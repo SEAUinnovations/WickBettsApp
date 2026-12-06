@@ -127,7 +127,7 @@ export interface ContextSnapshot {
   } | null;
   relationships: Array<{ id: string; label: string; r20d: number | null; r5d: number | null; factor: number | null; status: 'holding' | 'weak' | 'broken' | 'inverted' | 'unknown' }>;
   news: { equities: number; metals: number; yenHaven: number; summary: string; headlineCount: number } | null;
-  events: Array<{ name: string; at: number; approximate: boolean }>;
+  events: Array<{ name: string; at: number; approximate: boolean; impact?: 'high' | 'medium'; scope?: string; beforeMs?: number; afterMs?: number }>;
   blackout: { name: string; at: number } | null;
   symbols: Record<string, { bias: number; confidence: number; drivers: string[] }>;
 }
@@ -206,6 +206,15 @@ export interface Overview {
   context: ContextSnapshot | null;
   analyst: { latest: AnalystReport | null; daily: AnalystReport | null };
   sectorScan: SectorScan | null;
+  alerts: {
+    emailConfigured: boolean;
+    expoAccessTokenSet: boolean;
+    admins: number;
+    adminDevices: number;
+    emailRecipients: number;
+    demoOrderAlerts: boolean;
+    dailyBriefAlerts: boolean;
+  } | null;
   events: BotEvent[];
 }
 

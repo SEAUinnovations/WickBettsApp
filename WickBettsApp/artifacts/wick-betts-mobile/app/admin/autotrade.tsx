@@ -20,6 +20,7 @@ import {
 import { ContextCard } from '@/components/autotrade/ContextCard';
 import { AnalystCard } from '@/components/autotrade/AnalystCard';
 import { SectorCard } from '@/components/autotrade/SectorCard';
+import { AlertsCard } from '@/components/autotrade/AlertsCard';
 import { RiskPreviewCard } from '@/components/autotrade/RiskPreviewCard';
 import { StrategyEditor, StrategyRow } from '@/components/autotrade/StrategyCards';
 
@@ -161,6 +162,7 @@ export default function AdminAutotradeScreen() {
           <ActivityIndicator style={{ marginTop: 40 }} color={colors.primary} />
         ) : (
           <>
+            <AlertsCard status={data.alerts} api={api} busy={busy} />
             <AnalystCard analyst={data.analyst} busy={busy} run={run} api={api} />
             <SectorCard scan={data.sectorScan} busy={busy} run={run} api={api} />
             <ContextCard context={data.context} symbols={data.symbols} busy={busy} run={run} api={api} />

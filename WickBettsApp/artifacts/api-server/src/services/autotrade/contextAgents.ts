@@ -19,6 +19,7 @@ import { desc, lt } from "drizzle-orm";
 import { claudeJson, hasAnthropicKey } from "../../lib/anthropic.js";
 import { db, autotradeContextSnapshotsTable, autotradeAnalystReportsTable, type AutotradeAccount } from "../../lib/db.js";
 import { logger } from "../../lib/logger.js";
+import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { getMacroConfluence } from "../macroConfluence.js";
 import { fetchNextEarningsDate } from "../economicCalendar.js";
 import { INDEX_MOVING_EARNINGS, earningsEvent } from "../marketEvents.js";
@@ -539,6 +540,16 @@ async function doRunAnalyst(kind: AnalystReport["kind"], client: TradeLockerClie
       .where(lt(autotradeAnalystReportsTable.createdAt, new Date(now - 30 * 24 * HOUR)));
   } catch (err) {
     logger.warn({ err }, "[autotrade] could not store analyst report");
+  }
+  if (kind === "daily" && process.env.AUTOTRADE_ALERT_DAILY_BRIEF !== "false") {
+    const first = report.summary.split(/(?<=[.!?])\s/)[0] ?? report.summary;
+    notifyAdmins({
+      level: "info",
+      title: `Daily brief: ${report.regime}`,
+      body: first.slice(0, 180),
+      details: [report.summary, ...(report.risks.length ? [`Risks: ${report.risks.join("; ")}`] : [])],
+      dedupeKey: `brief:${new Date(now).toISOString().slice(0, 10)}`,
+    });
   }
   // Re-run the coordinator so the new views take effect right away.
   latest = null;

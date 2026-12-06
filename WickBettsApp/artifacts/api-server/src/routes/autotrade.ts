@@ -16,6 +16,7 @@ import {
   type AutotradeStrategy,
 } from "../lib/db.js";
 import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
+import { alertRecipients, sendAdminAlert } from "../utils/adminAlerts.js";
 import { logger } from "../lib/logger.js";
 import { encryptSecret, hasEncryptionKey } from "../lib/secretBox.js";
 import { TradeLockerClient, type TlEnvironment } from "../services/autotrade/tradelocker.js";
@@ -115,8 +116,40 @@ router.get("/", async (_req: Request, res: Response) => {
     context: latestContext(),
     analyst: await latestAnalystReports(),
     sectorScan: await latestSectorScan(),
+    alerts: await alertStatus(),
     events: events.map(({ payload: _p, ...e }) => e),
   });
+});
+
+async function alertStatus() {
+  try {
+    const r = await alertRecipients();
+    return {
+      emailConfigured: Boolean(process.env.RESEND_API_KEY),
+      expoAccessTokenSet: Boolean(process.env.EXPO_ACCESS_TOKEN),
+      admins: r.admins,
+      adminDevices: r.pushTokens.length,
+      emailRecipients: r.emails.length,
+      demoOrderAlerts: process.env.AUTOTRADE_ALERT_DEMO_ORDERS === "true",
+      dailyBriefAlerts: process.env.AUTOTRADE_ALERT_DAILY_BRIEF !== "false",
+    };
+  } catch {
+    return null;
+  }
+}
+
+// POST /api/admin/autotrade/alerts/test — { level?: "critical"|"warning"|"info" }.
+// Sends a real alert through every channel and reports what was delivered.
+router.post("/alerts/test", async (req: Request, res: Response) => {
+  const level = ["critical", "warning", "info"].includes(req.body?.level) ? req.body.level : "warning";
+  const delivery = await sendAdminAlert({
+    level,
+    title: "Test alert",
+    body: `If you can read this, ${level} auto-trader alerts reach you on this channel.`,
+    details: ["Sent from the auto-trader screen's \"Send test alert\" button."],
+    force: true,
+  });
+  res.json({ delivery, status: await alertStatus() });
 });
 
 // ── Accounts ────────────────────────────────────────────────────────────────

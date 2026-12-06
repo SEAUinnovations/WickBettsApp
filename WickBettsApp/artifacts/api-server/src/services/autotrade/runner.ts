@@ -26,6 +26,8 @@ import {
   type AutotradeStrategy,
 } from "../../lib/db.js";
 import { logger } from "../../lib/logger.js";
+import { notifyAdmins } from "../../utils/adminAlerts.js";
+import { alertFor } from "./alerts.js";
 import { decryptSecret } from "../../lib/secretBox.js";
 import { TradeLockerClient, type TlEnvironment, type TlPosition } from "./tradelocker.js";
 import { closedBars, timeframeMs } from "./strategy.js";
@@ -86,6 +88,58 @@ export async function logEvent(e: EventInput): Promise<void> {
     await db.insert(autotradeEventsTable).values({ id: randomUUID(), ...e });
   } catch (err) {
     logger.error({ err, event: e }, "[autotrade] failed to write event");
+  }
+  // Alert admins for the events that matter (see alerts.ts). Never blocks trading.
+  try {
+    const [acct] = await db
+      .select({ id: autotradeAccountsTable.id, label: autotradeAccountsTable.label, environment: autotradeAccountsTable.environment })
+      .from(autotradeAccountsTable)
+      .where(eq(autotradeAccountsTable.id, e.accountId));
+    const alert = acct ? alertFor(e, acct) : null;
+    if (alert) notifyAdmins(alert);
+  } catch (err) {
+    logger.warn({ err }, "[autotrade] alert lookup failed");
+  }
+}
+
+// ── Health monitoring ─────────────────────────────────────────────────────────
+
+/** First time each account's ticks started failing (cleared on success). */
+const failingSince = new Map<string, number>();
+
+function trackTickHealth(acct: AutotradeAccount, ok: boolean, message?: string) {
+  if (ok) {
+    if (failingSince.has(acct.id)) {
+      failingSince.delete(acct.id);
+      notifyAdmins({ level: "info", title: "Auto-trader recovered", body: `${acct.label}: trading normally again.`, dedupeKey: `recovered:${acct.id}` });
+    }
+    return;
+  }
+  const since = failingSince.get(acct.id) ?? Date.now();
+  failingSince.set(acct.id, since);
+  if (Date.now() - since >= 15 * 60_000) {
+    notifyAdmins({
+      level: "critical",
+      title: "Auto-trader can't trade",
+      body: `${acct.label}${acct.environment === "live" ? " (LIVE)" : ""} has been failing for ${Math.round((Date.now() - since) / 60_000)} min: ${message ?? "unknown error"}. Open positions still have their broker-side stop and target.`,
+      dedupeKey: `stuck:${acct.id}`,
+    });
+  }
+}
+
+/** Alerts when market-data agents the bot relies on are down. */
+function checkDataHealth() {
+  const snap = latestContext();
+  if (!snap) return;
+  for (const a of snap.agents) {
+    if ((a.name === "index" || a.name === "intermarket") && a.status !== "ok") {
+      notifyAdmins({
+        level: "warning",
+        title: `Market data unavailable: ${a.name === "index" ? "index prices" : "VIX / dollar / yields"}`,
+        body: `${a.detail}. Trades still run, but without this agent's input.`,
+        dedupeKey: `data:${a.name}`,
+      });
+    }
   }
 }
 
@@ -151,8 +205,9 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
       await maybeRunAnalyst(clientFor(first), first).catch(() => undefined);
     }
     for (const acct of accounts) {
-      await tickAccount(acct, now).catch(async (err) => {
+      await tickAccount(acct, now).then(() => trackTickHealth(acct, true)).catch(async (err) => {
         const message = err instanceof Error ? err.message : String(err);
+        trackTickHealth(acct, false, message);
         logger.error({ err, accountId: acct.id }, "[autotrade] tick failed");
         // Only log a new error event when the message changes, so a broker
         // outage doesn't write one row a minute.
@@ -165,6 +220,7 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
           .where(eq(autotradeAccountsTable.id, acct.id));
       });
     }
+    if (accounts.length) checkDataHealth();
   } finally {
     running = false;
   }
@@ -392,6 +448,28 @@ export function startAutotradeRunner(): void {
   setInterval(() => {
     void runAutotradeTick().catch((err) => logger.error({ err }, "[autotrade] tick crashed"));
   }, TICK_MS);
+
+  // After a deploy or restart: resume right away (30s for migrations and the
+  // DB pool to settle) instead of waiting a full interval, and tell the admins.
+  if (autotradeEnabled()) {
+    const boot = setTimeout(async () => {
+      try {
+        const enabled = await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.enabled, true));
+        if (enabled.length) {
+          notifyAdmins({
+            level: "info",
+            title: "Auto-trader restarted",
+            body: `Server restarted and the bot resumed on ${enabled.map((a) => `${a.label}${a.environment === "live" ? " (LIVE)" : ""}${a.haltedReason ? " (halted)" : ""}`).join(", ")}.`,
+            dedupeKey: "restart",
+          });
+        }
+        await runAutotradeTick();
+      } catch (err) {
+        logger.error({ err }, "[autotrade] startup tick failed");
+      }
+    }, 30_000);
+    boot.unref?.();
+  }
 }
 
 startAutotradeRunner();

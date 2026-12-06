@@ -24,6 +24,25 @@ const APP_ORIGIN = process.env.APP_ORIGIN || "https://wickbetts.app";
 // FROM_ADDRESS sends from.
 const REPLY_TO_ADDRESS = process.env.EMAIL_REPLY_TO || "support@seaubank.com";
 
+/**
+ * POST to Resend with a timeout and one retry on rate limits (429), server
+ * errors (5xx) or network failures. Without the timeout a slow Resend
+ * response could hang the caller indefinitely; without the retry a single
+ * transient blip silently dropped the whole send.
+ */
+async function resendFetch(url: string, init: RequestInit): Promise<Response> {
+  const attempt = () => fetch(url, { ...init, signal: AbortSignal.timeout(15_000) });
+  try {
+    const res = await attempt();
+    if (res.status !== 429 && res.status < 500) return res;
+    logger.warn({ status: res.status }, "Resend returned a retryable status; retrying once");
+  } catch (err) {
+    logger.warn({ err }, "Resend request failed; retrying once");
+  }
+  await new Promise((r) => setTimeout(r, 2_000));
+  return attempt();
+}
+
 function isConfigured(): boolean {
   return !!process.env.RESEND_API_KEY;
 }
@@ -58,7 +77,7 @@ async function sendBatch(emails: EmailPayload[]): Promise<void> {
     }));
 
     try {
-      const res = await fetch(RESEND_BATCH_URL, {
+      const res = await resendFetch(RESEND_BATCH_URL, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
@@ -403,7 +422,7 @@ export async function sendMentorshipRequestAdminNotice(request: {
     const subject = `[Wick Betts] New mentorship request: ${when}`;
     const bodyHtml = `<p>New mentorship session request from <strong>${escapeHtml(request.memberEmail)}</strong> for <strong>${escapeHtml(when)}</strong>.</p><p>Confirm or decline it from the admin Mentorship requests panel.</p>`;
     const text = `New mentorship session request from ${request.memberEmail} for ${when}.\nConfirm or decline it from the admin Mentorship requests panel.`;
-    const res = await fetch(RESEND_API_URL, {
+    const res = await resendFetch(RESEND_API_URL, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
@@ -450,7 +469,7 @@ export async function sendSupportTicketEmail(ticket: {
     const subject = `[Wick Betts Support] ${ticket.subject}`;
     const bodyHtml = `<p>New technical-support ticket from <strong>${escapeHtml(ticket.userEmail)}</strong>.</p><p style="white-space:pre-wrap;">${escapeHtml(ticket.message)}</p><p style="color:#6b7684;font-size:12px;">Ticket ID: ${escapeHtml(ticket.id)}</p>`;
     const text = `New technical-support ticket from ${ticket.userEmail}\n\n${ticket.message}\n\nTicket ID: ${ticket.id}`;
-    const res = await fetch(RESEND_API_URL, {
+    const res = await resendFetch(RESEND_API_URL, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
@@ -538,7 +557,7 @@ export async function sendDailyDayTradeDigest(rows: DigestSignalRow[]): Promise<
       : `[Wick Betts] No futures day-trade setups cleared 1:3 today — ${dateLabel}`;
     const bodyHtml = `<p>Today's automated futures scan (MES/MNQ/ES/NQ/MGC, 4H structure, 1:3+ reward:risk only):</p>${signalDigestListHtml(rows)}<p style="margin-top:16px;color:#8a94a3;font-size:12px;">Each is a "Watching" candidate awaiting your review — nothing here reaches subscribers until promoted to Active in the signal studio.</p>`;
     const text = `Futures day-trade call-outs — ${dateLabel}\n\n${rows.length > 0 ? rows.map(signalDigestLine).join("\n") : "None."}\n\nEach is a Watching candidate awaiting review in the signal studio.`;
-    const res = await fetch(RESEND_API_URL, {
+    const res = await resendFetch(RESEND_API_URL, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
@@ -590,7 +609,7 @@ export async function sendWeeklyOpsDigest(params: {
       `Weekly watchlist — week of ${weekLabel}\n\n` +
       `Went Active this past week:\n${activeThisWeek.length > 0 ? activeThisWeek.map(signalDigestLine).join("\n") : "None."}\n\n` +
       `New Watching candidates:\n${newWatching.length > 0 ? newWatching.map(signalDigestLine).join("\n") : "None."}`;
-    const res = await fetch(RESEND_API_URL, {
+    const res = await resendFetch(RESEND_API_URL, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
@@ -616,13 +635,13 @@ export async function sendWeeklyOpsDigest(params: {
 /** Direct single-recipient send, used outside the fan-out paths (e.g. future
  *  account-level notices). Kept small and generic so it doesn't need its own
  *  ADR entry — same transport as the two fan-out helpers above. */
-export async function sendEmail(payload: EmailPayload): Promise<void> {
+export async function sendEmail(payload: EmailPayload): Promise<{ ok: boolean; error?: string }> {
   if (!isConfigured()) {
     logger.warn({ to: payload.to }, "RESEND_API_KEY is not configured — skipping single email send.");
-    return;
+    return { ok: false, error: "RESEND_API_KEY is not set" };
   }
   try {
-    const res = await fetch(RESEND_API_URL, {
+    const res = await resendFetch(RESEND_API_URL, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
@@ -640,8 +659,30 @@ export async function sendEmail(payload: EmailPayload): Promise<void> {
     if (!res.ok) {
       const body = await res.text().catch(() => "");
       logger.error({ status: res.status, body }, "Resend single email send failed");
+      return { ok: false, error: `Resend ${res.status}: ${body.slice(0, 200)}` };
     }
+    return { ok: true };
   } catch (err) {
     logger.error({ err }, "Resend single email request threw");
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+/**
+ * Admin-only alert email (auto-trader halts, live orders, errors…), in the
+ * app's branded wrapper. Plain paragraphs only; `lines` are escaped here.
+ */
+export async function sendAdminAlertEmail(
+  to: string,
+  subject: string,
+  lines: string[],
+  ctaPath = "/admin/autotrade",
+): Promise<{ ok: boolean; error?: string }> {
+  const bodyHtml = lines.map((l) => `<p style="margin:0 0 10px 0;">${escapeHtml(l)}</p>`).join("");
+  return sendEmail({
+    to,
+    subject,
+    html: wrapHtml(subject, bodyHtml, "Open the auto-trader", ctaPath),
+    text: `${lines.join("\n\n")}\n\n${APP_ORIGIN}${ctaPath}`,
+  });
 }

@@ -13,6 +13,7 @@ import { useAuth as useClerkAuth, useUser } from '@clerk/expo';
 import * as Notifications from 'expo-notifications';
 import * as WebBrowser from 'expo-web-browser';
 import Constants from 'expo-constants';
+import { configureNotifications } from '@/lib/pushSetup';
 import { API_BASE } from '@/lib/apiUrl';
 
 export type Plan = 'signals' | 'mentorship' | 'membership';
@@ -125,6 +126,8 @@ export type PushRegistrationResult = 'registered' | 'denied' | 'unsupported' | '
 async function registerPushToken(token: string): Promise<PushRegistrationResult> {
   if (Platform.OS === 'web') return 'unsupported';
   try {
+    // Android: the channel must exist before asking for permission/token.
+    configureNotifications();
     type GrantedResult = { granted: boolean };
     const perms = (await Notifications.getPermissionsAsync()) as unknown as GrantedResult;
     let granted = perms.granted;

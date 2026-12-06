@@ -149,13 +149,20 @@ export function ContextCard({ context, symbols, busy, run, api }: {
             );
           })}
 
-          {context.events.filter((e) => e.at > Date.now()).length ? (
+          {context.events.filter((e) => e.at + (e.afterMs ?? 0) > Date.now()).length ? (
             <>
-              <Text style={[s.section, { color: colors.mutedForeground }]}>NEXT HIGH-IMPACT EVENTS (NO ENTRIES 15 MIN BEFORE → 30 AFTER)</Text>
-              {context.events.filter((e) => e.at > Date.now()).slice(0, 4).map((e) => (
-                <Text key={`${e.name}-${e.at}`} style={[s.small, { color: e.approximate ? ORANGE : colors.mutedForeground }]}>
-                  {fmtTime(e.at)} · {e.name}
-                </Text>
+              <Text style={[s.section, { color: colors.mutedForeground }]}>BIG NEWS DAYS · NEW ENTRIES BLOCKED AROUND EACH</Text>
+              {context.events.filter((e) => e.at + (e.afterMs ?? 0) > Date.now()).slice(0, 8).map((e) => (
+                <View key={`${e.name}-${e.at}`} style={{ flexDirection: 'row', gap: 6, alignItems: 'center', marginBottom: 4 }}>
+                  <Tag tone={e.impact === 'medium' ? 'muted' : 'orange'}>{e.impact === 'medium' ? 'MED' : 'HIGH'}</Tag>
+                  <Text style={[s.small, { color: e.approximate ? ORANGE : colors.mutedForeground, flex: 1 }]}>
+                    {fmtTime(e.at)} · {e.name}
+                    {e.scope === 'gbpjpy' ? ' · GBPJPY only' : e.scope === 'indexes' ? ' · indexes only' : ''}
+                    {e.beforeMs !== undefined && e.afterMs !== undefined
+                      ? ` · ${Math.round(e.beforeMs / 60_000)}m before → ${e.afterMs >= 3 * 3_600_000 ? 'next open' : `${Math.round(e.afterMs / 60_000)}m after`}`
+                      : ''}
+                  </Text>
+                </View>
               ))}
             </>
           ) : null}
