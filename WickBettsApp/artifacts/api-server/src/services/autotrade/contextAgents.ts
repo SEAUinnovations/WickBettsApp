@@ -8,12 +8,16 @@
 //   macro     VIX/dollar/gold/bonds regime (services/macroConfluence.ts)
 //   news      LLM read of the last 12h of market headlines (OpenAI; optional)
 //   intermarket  VIX level/change, dollar index, 10-year yield (Yahoo hourly)
+//   relationships  is each intermarket rule holding? (rolling correlations)
 //   calendar  NFP/CPI/FOMC schedule → blackout windows
+//   analyst   AI financial analyst: daily pre-market brief + hourly intraday
+//             updates from price action, levels, intermarket, relationships,
+//             calendar and headlines (runs on its own schedule; see below)
 
 import { randomUUID } from "node:crypto";
-import { lt } from "drizzle-orm";
+import { desc, lt } from "drizzle-orm";
 import OpenAI from "openai";
-import { db, autotradeContextSnapshotsTable, type AutotradeAccount } from "../../lib/db.js";
+import { db, autotradeContextSnapshotsTable, autotradeAnalystReportsTable, type AutotradeAccount } from "../../lib/db.js";
 import { logger } from "../../lib/logger.js";
 import { getMacroConfluence } from "../macroConfluence.js";
 import { FOMC_DECISION_DATES } from "../economicCalendar.js";
@@ -21,6 +25,15 @@ import { getLatestHeadlines } from "../../routes/news.js";
 import { fetchYahooHourlyBars } from "../intradayData.js";
 import type { TradeLockerClient } from "./tradelocker.js";
 import type { Bar } from "./strategy.js";
+import { factorsOf, readRelationships, type RelationshipReading, type SeriesMap } from "./relationships.js";
+import {
+  ANALYST_SYSTEM_PROMPT,
+  analystDue,
+  analystViewsAt,
+  buildDossier,
+  parseAnalystReport,
+  type AnalystReport,
+} from "./analyst.js";
 import { ALLOWED_SYMBOLS, INDEX_SYMBOLS, type CanonSymbol } from "./symbols.js";
 import {
   blackoutAt,
@@ -42,10 +55,12 @@ import {
 
 const HOUR = 3_600_000;
 export const CONTEXT_MAX_AGE_MS = 5 * 60_000;
+/** Analyst views older than this are ignored by the coordinator. */
+export const ANALYST_MAX_AGE_MS = 3 * HOUR;
 const NEWS_CACHE_MS = 15 * 60_000;
 
 export interface AgentStatus {
-  name: "index" | "intermarket" | "macro" | "news" | "calendar";
+  name: "index" | "intermarket" | "relationships" | "analyst" | "macro" | "news" | "calendar";
   status: "ok" | "unavailable" | "error";
   detail: string;
   ms: number;
@@ -58,6 +73,7 @@ export interface ContextSnapshot {
   equityBreadth: number | null;
   macro: { regime: string; score: number; note: string } | null;
   intermarket: IntermarketReading | null;
+  relationships: RelationshipReading[];
   news: NewsRead | null;
   /** High-impact events from 1h ago through the next 7 days. */
   events: CalendarEvent[];
@@ -120,6 +136,8 @@ export function inputsAt(snap: ContextSnapshot, now: number): ContextInputs {
     macroScore: snap.macro?.score ?? null,
     news: snap.news,
     intermarket: snap.intermarket?.scores ?? null,
+    relationships: factorsOf(snap.relationships ?? []),
+    analyst: analystViewsAt(analystCache.latest, now, ANALYST_MAX_AGE_MS),
     blackout: blackoutAt(now, snap.events),
   };
 }
@@ -154,12 +172,37 @@ async function timed<T>(
   }
 }
 
+/** Hourly prices for the six traded symbols, ~35 days, from TradeLocker. */
+async function fetchPriceSeries(client: TradeLockerClient, acct: AutotradeAccount, now: number) {
+  const out: Partial<Record<CanonSymbol, Bar[]>> = {};
+  const missing: string[] = [];
+  await Promise.all(
+    ALLOWED_SYMBOLS.map(async (sym) => {
+      try {
+        const ins = await client.findCanonical(acct.brokerAccountId, acct.brokerAccNum, sym);
+        if (!ins) {
+          missing.push(sym);
+          return;
+        }
+        const bars = await client.getBars(acct.brokerAccNum, ins, "1H", now - 35 * 24 * HOUR, now);
+        out[sym] = bars.filter((b) => b.t + HOUR <= now);
+      } catch {
+        missing.push(sym);
+      }
+    }),
+  );
+  return { prices: out, missing };
+}
+
+/** Price + intermarket series from the last agent run, for the analyst. */
+let latestSeries: { at: number; prices: Partial<Record<CanonSymbol, Bar[]>>; inter: IntermarketSeries } | null = null;
+
 async function runAgents(client: TradeLockerClient, acct: AutotradeAccount): Promise<ContextSnapshot> {
   const now = Date.now();
 
-  const [index, intermarket, macro, news, calendar] = await Promise.all([
-    timed("index", () => indexAgent(client, acct, now)),
-    timed("intermarket", () => intermarketAgent(now)),
+  const [priceData, interSeries, macro, news, calendar] = await Promise.all([
+    fetchPriceSeries(client, acct, now).catch(() => ({ prices: {} as Partial<Record<CanonSymbol, Bar[]>>, missing: [...ALLOWED_SYMBOLS] as string[] })),
+    fetchIntermarketSeries("60d").catch(() => ({ vix: null, dollar: null, rates: null }) as IntermarketSeries),
     timed("macro", async () => {
       const m = await getMacroConfluence();
       return { value: { regime: m.regime, score: m.score, note: m.note }, detail: `${m.regime} (${m.score >= 0 ? "+" : ""}${m.score.toFixed(1)})` };
@@ -175,6 +218,29 @@ async function runAgents(client: TradeLockerClient, acct: AutotradeAccount): Pro
       };
     }),
   ]);
+  latestSeries = { at: now, prices: priceData.prices, inter: interSeries };
+
+  const index = await timed("index", async () => indexAgent(priceData.prices, priceData.missing));
+  const intermarket = await timed("intermarket", async () => intermarketAgent(interSeries, now));
+  const relationships = await timed("relationships", async () => {
+    const readings = readRelationships(seriesMapOf(priceData.prices, interSeries), now);
+    const known = readings.filter((r) => r.status !== "unknown");
+    return {
+      value: readings,
+      detail: known.length ? known.map((r) => `${r.label}: ${r.status}`).join(" · ") : "Not enough overlapping data yet",
+      status: known.length ? ("ok" as const) : ("unavailable" as const),
+    };
+  });
+
+  const report = await currentAnalystReport();
+  const analystStatus: AgentStatus = report
+    ? {
+        name: "analyst",
+        status: now - report.at <= ANALYST_MAX_AGE_MS ? "ok" : "unavailable",
+        detail: `${report.kind === "daily" ? "Daily brief" : "Intraday update"} ${new Date(report.at).toISOString().slice(11, 16)} UTC · ${report.regime}${now - report.at > ANALYST_MAX_AGE_MS ? " (stale, not used)" : ""}`,
+        ms: 0,
+      }
+    : { name: "analyst", status: "unavailable", detail: process.env.OPENAI_API_KEY ? "No report yet" : "OPENAI_API_KEY not set", ms: 0 };
 
   const indexScores = index.value ?? {};
   const events = calendar.value ?? [];
@@ -183,17 +249,20 @@ async function runAgents(client: TradeLockerClient, acct: AutotradeAccount): Pro
     macroScore: macro.value?.score ?? null,
     news: news.value,
     intermarket: intermarket.value?.scores ?? null,
+    relationships: relationships.value ? factorsOf(relationships.value) : null,
+    analyst: analystViewsAt(report, now, ANALYST_MAX_AGE_MS),
     blackout: blackoutAt(now, events),
   };
   const symbols = Object.fromEntries(ALLOWED_SYMBOLS.map((s) => [s, symbolView(s, inputs)])) as Record<CanonSymbol, SymbolView>;
 
   const snap: ContextSnapshot = {
     at: now,
-    agents: [index.status, intermarket.status, macro.status, news.status, calendar.status],
+    agents: [index.status, intermarket.status, relationships.status, analystStatus, macro.status, news.status, calendar.status],
     indexScores,
     equityBreadth: equityBreadth(indexScores),
     macro: macro.value,
     intermarket: intermarket.value,
+    relationships: relationships.value ?? [],
     news: news.value,
     events,
     blackout: inputs.blackout,
@@ -212,30 +281,35 @@ async function runAgents(client: TradeLockerClient, acct: AutotradeAccount): Pro
   return snap;
 }
 
-async function indexAgent(client: TradeLockerClient, acct: AutotradeAccount, now: number) {
+/** Combines TradeLocker prices and Yahoo intermarket series for the relationship monitor. */
+export function seriesMapOf(prices: Partial<Record<CanonSymbol, Bar[]>>, inter: IntermarketSeries): SeriesMap {
+  return {
+    ...prices,
+    VIX: inter.vix?.bars,
+    DOLLAR: inter.dollar?.bars,
+    RATES: inter.rates?.bars,
+  };
+}
+
+function indexAgent(prices: Partial<Record<CanonSymbol, Bar[]>>, missing: string[]) {
   const scores: Partial<Record<CanonSymbol, number | null>> = {};
   const parts: string[] = [];
-  await Promise.all(
-    INDEX_SYMBOLS.map(async (sym) => {
-      const ins = await client.findCanonical(acct.brokerAccountId, acct.brokerAccNum, sym);
-      if (!ins) {
-        scores[sym] = null;
-        parts.push(`${sym} not on account`);
-        return;
-      }
-      const bars = await client.getBars(acct.brokerAccNum, ins, "1H", now - 400 * HOUR, now);
-      const closed = bars.filter((b) => b.t + HOUR <= now);
-      const s = indexTrendScores(closed).at(-1);
-      scores[sym] = s !== undefined && Number.isFinite(s) ? s : null;
-      parts.push(`${sym} ${scores[sym] === null ? "n/a" : (scores[sym]! >= 0 ? "+" : "") + scores[sym]!.toFixed(2)}`);
-    }),
-  );
+  for (const sym of INDEX_SYMBOLS) {
+    const bars = prices[sym];
+    if (!bars?.length) {
+      scores[sym] = null;
+      parts.push(`${sym} ${missing.includes(sym) ? "not on account" : "no data"}`);
+      continue;
+    }
+    const s = indexTrendScores(bars).at(-1);
+    scores[sym] = s !== undefined && Number.isFinite(s) ? s : null;
+    parts.push(`${sym} ${scores[sym] === null ? "n/a" : (scores[sym]! >= 0 ? "+" : "") + scores[sym]!.toFixed(2)}`);
+  }
   const got = Object.values(scores).filter((v) => v !== null).length;
   return { value: scores, detail: parts.join(" · "), status: got ? ("ok" as const) : ("unavailable" as const) };
 }
 
-async function intermarketAgent(now: number): Promise<{ value: IntermarketReading | null; detail: string; status?: AgentStatus["status"] }> {
-  const series = await fetchIntermarketSeries("10d");
+function intermarketAgent(series: IntermarketSeries, now: number): { value: IntermarketReading | null; detail: string; status?: AgentStatus["status"] } {
   const scores = intermarketAt(series, now);
   const last = (x: IntermarketSeries["vix"]) => (x ? x.bars.filter((b) => b.t + HOUR <= now).at(-1) ?? null : null);
   const ago = (x: IntermarketSeries["vix"], hours: number) => {
@@ -259,7 +333,7 @@ async function intermarketAgent(now: number): Promise<{ value: IntermarketReadin
     yieldChange5dBps: y && y5 ? (y.c - y5.c) * 100 : null,
   };
   const got = [scores.vix, scores.dollar, scores.rates].filter((x) => x !== null).length;
-  const f = (n: number | null, d = 2) => (n === null ? "n/a" : n.toFixed(d));
+  const f = (n: number | null, dg = 2) => (n === null ? "n/a" : n.toFixed(dg));
   const detail =
     `VIX ${f(reading.vix)} (${reading.vixChange24hPct === null ? "n/a" : `${reading.vixChange24hPct >= 0 ? "+" : ""}${reading.vixChange24hPct.toFixed(1)}%`} 24h) · ` +
     `Dollar ${f(reading.dollarIndex)} (${reading.dollarChange24hPct === null ? "n/a" : `${reading.dollarChange24hPct >= 0 ? "+" : ""}${reading.dollarChange24hPct.toFixed(2)}%`}) · ` +
@@ -319,4 +393,147 @@ async function newsAgent(now: number): Promise<{ value: NewsRead | null; detail:
     : "Model returned an unusable answer";
   newsCache = { at: now, read, detail };
   return { value: read, detail, status: read ? "ok" : "error" };
+}
+
+// ── AI financial analyst ─────────────────────────────────────────────────────
+//
+// Daily brief once each weekday from 11:00 UTC (≈ 6–7am ET, before the US
+// open) and intraday updates hourly 07:00–21:00 UTC after it. Also on demand
+// from the admin screen. Reports are stored in autotrade_analyst_reports.
+
+const analystCache: { latest: AnalystReport | null; lastDaily: AnalystReport | null; loaded: boolean } = {
+  latest: null,
+  lastDaily: null,
+  loaded: false,
+};
+let analystInflight: Promise<AnalystReport> | null = null;
+
+async function loadAnalystCache() {
+  if (analystCache.loaded) return;
+  analystCache.loaded = true;
+  try {
+    const rows = await db.select().from(autotradeAnalystReportsTable).orderBy(desc(autotradeAnalystReportsTable.createdAt)).limit(20);
+    const reports: AnalystReport[] = rows.map((r: { data: unknown }) => r.data as AnalystReport);
+    analystCache.latest = reports[0] ?? null;
+    analystCache.lastDaily = reports.find((r) => r.kind === "daily") ?? null;
+  } catch (err) {
+    logger.warn({ err }, "[autotrade] could not load analyst reports");
+  }
+}
+
+export async function currentAnalystReport(): Promise<AnalystReport | null> {
+  await loadAnalystCache();
+  return analystCache.latest;
+}
+
+export async function latestAnalystReports(): Promise<{ latest: AnalystReport | null; daily: AnalystReport | null }> {
+  await loadAnalystCache();
+  return { latest: analystCache.latest, daily: analystCache.lastDaily };
+}
+
+/** Runs the analyst if a scheduled report is due. Called from the runner each tick. */
+export async function maybeRunAnalyst(client: TradeLockerClient, acct: AutotradeAccount): Promise<void> {
+  if (!process.env.OPENAI_API_KEY) return;
+  await loadAnalystCache();
+  const lastIntraday = analystCache.latest?.kind === "intraday" ? analystCache.latest.at : null;
+  const due = analystDue(new Date(), analystCache.lastDaily?.at ?? null, lastIntraday);
+  if (!due) return;
+  try {
+    await runAnalyst(due, client, acct);
+  } catch (err) {
+    logger.warn({ err: err instanceof Error ? err.message : String(err) }, "[autotrade] analyst run failed");
+  }
+}
+
+export function runAnalyst(kind: AnalystReport["kind"], client: TradeLockerClient, acct: AutotradeAccount): Promise<AnalystReport> {
+  if (!analystInflight) {
+    analystInflight = doRunAnalyst(kind, client, acct).finally(() => {
+      analystInflight = null;
+    });
+  }
+  return analystInflight;
+}
+
+async function doRunAnalyst(kind: AnalystReport["kind"], client: TradeLockerClient, acct: AutotradeAccount): Promise<AnalystReport> {
+  if (!process.env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY is not set");
+  // Fresh market data first: the analyst works from the same snapshot the bot uses.
+  const snap = await refreshContext(client, acct);
+  const now = Date.now();
+  const series = latestSeries;
+  const dossiers = ALLOWED_SYMBOLS.map((sym) => (series?.prices[sym] ? buildDossier(sym, series.prices[sym]!, now) : null)).filter(Boolean);
+  if (dossiers.length < 3) throw new Error("Not enough price data for the analyst (need at least 3 symbols)");
+
+  let headlines: string[] = [];
+  try {
+    headlines = (await getLatestHeadlines())
+      .filter((h) => {
+        const t = Date.parse(h.publishedAt);
+        return Number.isFinite(t) && now - t < (kind === "daily" ? 18 : 4) * HOUR;
+      })
+      .slice(0, kind === "daily" ? 25 : 12)
+      .map((h) => `[${h.source}] ${h.headline}`);
+  } catch {
+    headlines = [];
+  }
+
+  const payload = {
+    reportType: kind === "daily" ? "Daily pre-market brief" : "Intraday update",
+    timeUtc: new Date(now).toISOString(),
+    symbols: dossiers,
+    intermarket: snap.intermarket
+      ? {
+          vix: snap.intermarket.vix,
+          vixChange24hPct: snap.intermarket.vixChange24hPct,
+          dollarIndex: snap.intermarket.dollarIndex,
+          dollarChange24hPct: snap.intermarket.dollarChange24hPct,
+          tenYearYieldPct: snap.intermarket.yield10y,
+          tenYearChange5dBps: snap.intermarket.yieldChange5dBps,
+        }
+      : null,
+    relationships: snap.relationships.map((r) => ({ rule: r.label, corr20d: r.r20d, corr5d: r.r5d, status: r.status })),
+    indexTrendScores: snap.indexScores,
+    macroRegime: snap.macro,
+    upcomingEvents: snap.events.filter((e) => e.at > now).slice(0, 5).map((e) => ({ name: e.name, timeUtc: new Date(e.at).toISOString(), approximate: e.approximate })),
+    previousReport:
+      kind === "intraday" && analystCache.latest
+        ? { kind: analystCache.latest.kind, timeUtc: new Date(analystCache.latest.at).toISOString(), regime: analystCache.latest.regime, summary: analystCache.latest.summary }
+        : null,
+    headlines,
+  };
+
+  const model = process.env.OPENAI_ANALYST_MODEL || "gpt-4o";
+  const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+  const res = await openai.chat.completions.create({
+    model,
+    temperature: 0.2,
+    max_tokens: 1800,
+    response_format: { type: "json_object" },
+    messages: [
+      { role: "system", content: ANALYST_SYSTEM_PROMPT },
+      { role: "user", content: `Market data (JSON):\n${JSON.stringify(payload)}` },
+    ],
+  });
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(res.choices[0]?.message?.content ?? "");
+  } catch {
+    /* handled below */
+  }
+  const report = parseAnalystReport(parsed, kind, now, model);
+  if (!report) throw new Error("The analyst model returned an unusable report");
+
+  analystCache.latest = report;
+  if (kind === "daily") analystCache.lastDaily = report;
+  try {
+    await db.insert(autotradeAnalystReportsTable).values({ id: randomUUID(), kind, data: report as any });
+    await db
+      .delete(autotradeAnalystReportsTable)
+      .where(lt(autotradeAnalystReportsTable.createdAt, new Date(now - 30 * 24 * HOUR)));
+  } catch (err) {
+    logger.warn({ err }, "[autotrade] could not store analyst report");
+  }
+  // Re-run the coordinator so the new views take effect right away.
+  latest = null;
+  await refreshContext(client, acct);
+  return report;
 }

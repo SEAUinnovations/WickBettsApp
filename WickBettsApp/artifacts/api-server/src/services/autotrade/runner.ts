@@ -30,7 +30,7 @@ import { decryptSecret } from "../../lib/secretBox.js";
 import { TradeLockerClient, type TlEnvironment, type TlPosition } from "./tradelocker.js";
 import { closedBars, timeframeMs } from "./strategy.js";
 import { blackoutAt, contextVerdict, intermarketVeto, symbolView } from "./context.js";
-import { ensureFreshContext, inputsAt } from "./contextAgents.js";
+import { ensureFreshContext, inputsAt, maybeRunAnalyst } from "./contextAgents.js";
 import { effectiveRiskPct, evaluatorFor, resolveInstrument } from "./execution.js";
 import {
   bracketPrices,
@@ -134,6 +134,12 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
       .select()
       .from(autotradeAccountsTable)
       .where(eq(autotradeAccountsTable.enabled, true));
+    // The AI analyst runs on its own schedule (daily brief + hourly updates),
+    // using the first enabled account for prices.
+    if (accounts[0]) {
+      const first = accounts[0];
+      await maybeRunAnalyst(clientFor(first), first).catch(() => undefined);
+    }
     for (const acct of accounts) {
       await tickAccount(acct, now).catch(async (err) => {
         const message = err instanceof Error ? err.message : String(err);

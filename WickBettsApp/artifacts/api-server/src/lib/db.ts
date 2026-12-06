@@ -96,6 +96,7 @@ export {
   autotradeEventsTable,
   autotradeContextSnapshotsTable,
   autotradeBacktestsTable,
+  autotradeAnalystReportsTable,
   type AutotradeAccount,
   type AutotradeStrategy,
   type AutotradeEvent,

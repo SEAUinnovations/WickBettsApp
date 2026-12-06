@@ -108,6 +108,27 @@ The **coordinator** blends everything into a bias per symbol:
 
 Missing inputs are dropped and the rest re-weighted.
 
+**Relationship monitor (adaptive rules).** Textbook relationships don't always
+hold (gold and the dollar often rose together in 2022–2024). Every agent run
+measures the correlation of matched hourly moves over 20 days (regime) and 5
+days (intraday) for: VIX↔SPX500, dollar↔gold, 10-year yield↔NAS100,
+10-year yield↔gold, SPX500↔GBPJPY. Each rule gets a factor: holding (≥ 0.3
+correlation in the expected direction) → full weight; weak → reduced; broken
+(|r| < 0.1) → off; inverted → the rule is flipped to follow what the market
+is actually doing. Hard rules only fire while their relationship is holding
+(factor ≥ 0.5). Replayed in backtests.
+
+**AI financial analyst.** A daily pre-market brief (weekdays from 11:00 UTC)
+and hourly intraday updates (07:00–21:00 UTC), plus on demand. It gets a
+price-first dossier per symbol (24h/5d change, position vs hourly EMA50/200,
+RSI, ATR %, nearest support/resistance zones, open fair value gaps, today's
+range), the VIX/dollar/yield readings, the relationship monitor, index trend
+scores, macro regime, upcoming events, its previous report and recent
+headlines. It returns a regime, a written brief, risks, and a bias and
+confidence per symbol, which feeds the coordinator (20% weight × confidence)
+for up to 3 hours. Model: `OPENAI_ANALYST_MODEL` (default gpt-4o). Reports
+are stored in `autotrade_analyst_reports`. It can't be replayed in backtests.
+
 **Hard rules**, applied before the blend: no index buys when VIX fear is high
 or spiking; no index sells when VIX is low and falling; no metal buys into a
 strong dollar rally; no metal sells while the dollar slides hard. A trade is **blocked** when

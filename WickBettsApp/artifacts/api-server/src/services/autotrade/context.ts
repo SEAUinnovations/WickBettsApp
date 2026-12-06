@@ -13,6 +13,7 @@
 
 import { ema, rsi, type Bar, type Side } from "./strategy.js";
 import { SYMBOL_SPECS, INDEX_SYMBOLS, type CanonSymbol } from "./symbols.js";
+import type { RelId, RelationshipFactors } from "./relationships.js";
 
 const clamp = (v: number, lo = -1, hi = 1) => Math.max(lo, Math.min(hi, v));
 
@@ -237,6 +238,13 @@ export interface ContextInputs {
   news: NewsRead | null;
   /** VIX / dollar / 10-year yield scores. */
   intermarket: IntermarketScores | null;
+  /**
+   * Relationship monitor factors (−1 inverted … +1 holding). Missing = assume
+   * the rule holds. Scales or flips the matching component below.
+   */
+  relationships?: RelationshipFactors | null;
+  /** AI analyst's per-symbol view, if a recent report exists (live only). */
+  analyst?: Partial<Record<CanonSymbol, { bias: number; confidence: number }>> | null;
   blackout: CalendarEvent | null;
 }
 
@@ -260,6 +268,7 @@ function blend(parts: Array<[number | null | undefined, number, string]>): Symbo
   let wall = 0;
   const drivers: string[] = [];
   for (const [v, w, label] of parts) {
+    if (w <= 0) continue; // switched off (broken relationship / no analyst)
     wall += w;
     if (v === null || v === undefined || !Number.isFinite(v)) continue;
     sum += v * w;
@@ -282,36 +291,58 @@ export function symbolView(sym: CanonSymbol, inp: ContextInputs): SymbolView {
   const rates = inp.intermarket?.rates ?? null;
   const neg = (v: number | null) => (v === null ? null : -v);
   const cls = SYMBOL_SPECS[sym].assetClass;
+
+  /**
+   * A rule-based component, scaled by how well its relationship is holding:
+   * factor 1 = full weight, 0 = off, negative = flipped (relationship inverted).
+   */
+  const rule = (v: number | null | undefined, w: number, label: string, id: RelId): [number | null | undefined, number, string] => {
+    const raw = inp.relationships?.[id];
+    const k = raw === null || raw === undefined ? 1 : raw;
+    if (v === null || v === undefined) return [v, w, label];
+    const tag = k < 0 ? " (inverted)" : k < 0.66 ? " (weak)" : "";
+    return [k < 0 ? -v : v, w * Math.abs(k), label + tag];
+  };
+  const analyst = inp.analyst?.[sym];
+  const analystPart: [number | null | undefined, number, string] = [
+    analyst?.bias,
+    0.2 * Math.max(0, Math.min(1, analyst?.confidence ?? 0)),
+    "AI analyst",
+  ];
+
   if (cls === "index") {
     // Rate-sensitive growth names make the Nasdaq react most to yields.
     const rateWeight = sym === "NAS100" ? 0.15 : 0.1;
     return blend([
       [inp.indexScores[sym], 0.3, `${sym} trend`],
-      [vix, 0.25, "VIX (high/rising = down)"],
+      rule(vix, 0.25, "VIX (high/rising = down)", "vix_stocks"),
       [breadth, 0.15, "index breadth"],
-      [neg(rates), rateWeight, "yields (rising = down)"],
+      rule(neg(rates), rateWeight, "yields (rising = down)", "yields_nasdaq"),
       [inp.news?.equities, 0.1, "news (stocks)"],
       [macro, 0.05, "macro risk-on"],
+      analystPart,
     ]);
   }
   if (cls === "metal") {
     return blend([
-      [neg(dollar), 0.35, "dollar (down = metals up)"],
-      [neg(rates), 0.15, "yields (rising = down)"],
+      rule(neg(dollar), 0.35, "dollar (down = metals up)", "dollar_gold"),
+      rule(neg(rates), 0.15, "yields (rising = down)", "yields_gold"),
       [inp.news?.metals, 0.25, "news (metals)"],
       [neg(vix), 0.1, "VIX fear bid"],
       [macro === null ? null : -macro, 0.1, "macro risk-off"],
       [breadth === null ? null : -breadth * 0.5, 0.05, "stocks weak"],
+      analystPart,
     ]);
   }
   // GBPJPY: a risk-on carry pair — rises with calm markets and higher yields,
   // falls when fear sends money into the yen.
   return blend([
-    [vix, 0.25, "VIX (fear = yen bid)"],
-    [breadth, 0.25, "index breadth"],
+    rule(vix, 0.25, "VIX (fear = yen bid)", "stocks_gbpjpy"),
+    rule(breadth, 0.25, "index breadth", "stocks_gbpjpy"),
     [rates, 0.15, "yields (rising = carry bid)"],
     [inp.news ? -inp.news.yenHaven : null, 0.25, "news (yen)"],
     [macro, 0.1, "macro risk-on"],
+    analystPart,
   ]);
 }
 
@@ -346,18 +377,30 @@ export const HARD_RULES = {
 } as const;
 
 /**
- * Hard vetoes that apply even when the blended bias is favorable:
+ * Hard vetoes that apply even when the blended bias is favorable, as long as
+ * the relationship monitor says the underlying relationship is holding:
  *   indexes: no buys in VIX fear; no sells when VIX is very calm and falling
  *   metals:  no buys into a strong dollar rally; no sells while the dollar slides
  */
-export function intermarketVeto(sym: CanonSymbol, side: Side, im: IntermarketScores | null): string | null {
+export function intermarketVeto(
+  sym: CanonSymbol,
+  side: Side,
+  im: IntermarketScores | null,
+  relationships?: RelationshipFactors | null,
+): string | null {
   if (!im) return null;
+  // Only enforce a hard rule while the relationship behind it is clearly holding
+  // (or hasn't been measured yet).
+  const holds = (id: RelId) => {
+    const f = relationships?.[id];
+    return f === null || f === undefined || f >= 0.5;
+  };
   const cls = SYMBOL_SPECS[sym].assetClass;
-  if (cls === "index" && im.vix !== null) {
+  if (cls === "index" && im.vix !== null && holds("vix_stocks")) {
     if (side === "buy" && im.vix <= HARD_RULES.vixFear) return "VIX rule: fear is high or spiking, no index buys";
     if (side === "sell" && im.vix >= HARD_RULES.vixCalm) return "VIX rule: VIX is low and falling, no index sells";
   }
-  if (cls === "metal" && im.dollar !== null) {
+  if (cls === "metal" && im.dollar !== null && holds("dollar_gold")) {
     if (side === "buy" && im.dollar >= HARD_RULES.dollarStrong) return "Dollar rule: dollar rallying, no gold/silver buys";
     if (side === "sell" && im.dollar <= -HARD_RULES.dollarStrong) return "Dollar rule: dollar falling, no gold/silver sells";
   }

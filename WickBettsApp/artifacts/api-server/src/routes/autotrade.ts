@@ -34,7 +34,16 @@ import {
 } from "../services/autotrade/context.js";
 import { runBacktest, BENCHMARK, type BacktestConfig } from "../services/autotrade/backtest.js";
 import { STRATEGY_TYPES, effectiveRiskPct, evaluatorFor, resolveInstrument } from "../services/autotrade/execution.js";
-import { fetchIntermarketSeries, intermarketAt, latestContext, refreshContext } from "../services/autotrade/contextAgents.js";
+import {
+  fetchIntermarketSeries,
+  intermarketAt,
+  latestAnalystReports,
+  latestContext,
+  refreshContext,
+  runAnalyst,
+  seriesMapOf,
+} from "../services/autotrade/contextAgents.js";
+import { factorsOf, readRelationships } from "../services/autotrade/relationships.js";
 import {
   autotradeEnabled,
   liveTradingAllowed,
@@ -103,6 +112,7 @@ router.get("/", async (_req: Request, res: Response) => {
     strategies,
     latestBacktest,
     context: latestContext(),
+    analyst: await latestAnalystReports(),
     events: events.map(({ payload: _p, ...e }) => e),
   });
 });
@@ -537,13 +547,17 @@ router.post("/strategies/:id/backtest", async (req: Request, res: Response) => {
     const contextNotes: string[] = [];
     if (strat.useMarketContext) {
       const indexSeries: Partial<Record<CanonSymbol, { bars: Bar[]; scores: number[] }>> = {};
+      // Hourly prices for all six symbols: indexes feed the index agent; all
+      // of them feed the relationship monitor.
+      const hourly: Partial<Record<CanonSymbol, Bar[]>> = {};
       await Promise.all(
-        INDEX_SYMBOLS.map(async (sym) => {
+        ALLOWED_SYMBOLS.map(async (sym) => {
           try {
             const ins = await client.findCanonical(acct.brokerAccountId, acct.brokerAccNum, sym);
             if (!ins) return;
-            const b = closedBars(await client.getBarsRange(acct.brokerAccNum, ins, "1H", HOUR, from - 300 * HOUR, to), HOUR, to);
-            indexSeries[sym] = { bars: b, scores: indexTrendScores(b) };
+            const b = closedBars(await client.getBarsRange(acct.brokerAccNum, ins, "1H", HOUR, from - 600 * HOUR, to), HOUR, to);
+            hourly[sym] = b;
+            if ((INDEX_SYMBOLS as string[]).includes(sym)) indexSeries[sym] = { bars: b, scores: indexTrendScores(b) };
           } catch (err) {
             contextNotes.push(`${sym}: ${errMsg(err)}`);
           }
@@ -556,6 +570,7 @@ router.post("/strategies/:id/backtest", async (req: Request, res: Response) => {
       const inter = await fetchIntermarketSeries(range);
       const missing = (["vix", "dollar", "rates"] as const).filter((k) => !inter[k]).map((k) => ({ vix: "VIX", dollar: "dollar index", rates: "10-year yield" })[k]);
       if (missing.length) contextNotes.push(`No history for ${missing.join(", ")}; those rules were skipped.`);
+      const relSeries = seriesMapOf(hourly, inter);
       context = (t, side) => {
         const indexScores: Partial<Record<CanonSymbol, number | null>> = {};
         for (const sym of INDEX_SYMBOLS) {
@@ -563,12 +578,15 @@ router.post("/strategies/:id/backtest", async (req: Request, res: Response) => {
           indexScores[sym] = series ? scoreAt(series.bars, series.scores, HOUR, t) : null;
         }
         const im = intermarketAt(inter, t);
-        const hard = intermarketVeto(inst.symbol, side, im);
+        const relationships = factorsOf(readRelationships(relSeries, t));
+        const hard = intermarketVeto(inst.symbol, side, im, relationships);
         if (hard) return { ok: false, sizeMultiplier: 0, reason: hard };
-        const view = symbolView(inst.symbol, { indexScores, macroScore: null, news: null, intermarket: im, blackout: null });
+        const view = symbolView(inst.symbol, { indexScores, macroScore: null, news: null, intermarket: im, relationships, blackout: null });
         return contextVerdict(view, side, blackoutAt(t, events));
       };
-      contextNotes.push("Index, VIX/dollar/yield and calendar agents replayed bar by bar. The macro ETF read and news sentiment can't be replayed, so they're left out.");
+      contextNotes.push(
+        "Index, VIX/dollar/yield, relationship-monitor and calendar agents replayed bar by bar. The macro ETF read, news sentiment and AI analyst can't be replayed, so they're left out.",
+      );
     }
 
     const rules = { ...rulesOf(acct), riskPerTradePct: effectiveRiskPct(acct, strat) };
@@ -652,6 +670,24 @@ router.post("/context/refresh", async (_req: Request, res: Response) => {
     res.json({ context: await refreshContext(clientFor(acct), acct) });
   } catch (err) {
     res.status(502).json({ error: `Context refresh failed: ${errMsg(err)}` });
+  }
+});
+
+// ── AI analyst ───────────────────────────────────────────────────────────────
+
+// POST /api/admin/autotrade/analyst/run — { kind: "daily" | "intraday" }. Runs
+// the analyst now (uses the first connected account for prices).
+router.post("/analyst/run", async (req: Request, res: Response) => {
+  const kind = req.body?.kind === "daily" ? "daily" : "intraday";
+  const [acct] = await db.select().from(autotradeAccountsTable).orderBy(autotradeAccountsTable.createdAt).limit(1);
+  if (!acct) {
+    res.status(400).json({ error: "Connect an account first; the analyst reads prices from it." });
+    return;
+  }
+  try {
+    res.json({ report: await runAnalyst(kind, clientFor(acct), acct) });
+  } catch (err) {
+    res.status(502).json({ error: `Analyst run failed: ${errMsg(err)}` });
   }
 });
 

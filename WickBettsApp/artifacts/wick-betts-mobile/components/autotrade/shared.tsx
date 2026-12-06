@@ -125,10 +125,22 @@ export interface ContextSnapshot {
     yield10y: number | null;
     yieldChange5dBps: number | null;
   } | null;
+  relationships: Array<{ id: string; label: string; r20d: number | null; r5d: number | null; factor: number | null; status: 'holding' | 'weak' | 'broken' | 'inverted' | 'unknown' }>;
   news: { equities: number; metals: number; yenHaven: number; summary: string; headlineCount: number } | null;
   events: Array<{ name: string; at: number; approximate: boolean }>;
   blackout: { name: string; at: number } | null;
   symbols: Record<string, { bias: number; confidence: number; drivers: string[] }>;
+}
+
+export interface AnalystReport {
+  kind: 'daily' | 'intraday';
+  at: number;
+  model: string;
+  regime: string;
+  summary: string;
+  relationships: string;
+  risks: string[];
+  symbols: Record<string, { bias: number; confidence: number; rationale: string; keyLevels: string }>;
 }
 
 export interface Overview {
@@ -143,6 +155,7 @@ export interface Overview {
   strategies: Strategy[];
   latestBacktest: Record<string, BacktestSummary>;
   context: ContextSnapshot | null;
+  analyst: { latest: AnalystReport | null; daily: AnalystReport | null };
   events: BotEvent[];
 }
 

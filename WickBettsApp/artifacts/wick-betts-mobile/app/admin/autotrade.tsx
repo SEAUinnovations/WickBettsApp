@@ -18,6 +18,7 @@ import {
   type Account, type Api, type ConfirmTap, type Overview, type Run, type Strategy,
 } from '@/components/autotrade/shared';
 import { ContextCard } from '@/components/autotrade/ContextCard';
+import { AnalystCard } from '@/components/autotrade/AnalystCard';
 import { RiskPreviewCard } from '@/components/autotrade/RiskPreviewCard';
 import { StrategyEditor, StrategyRow } from '@/components/autotrade/StrategyCards';
 
@@ -159,6 +160,7 @@ export default function AdminAutotradeScreen() {
           <ActivityIndicator style={{ marginTop: 40 }} color={colors.primary} />
         ) : (
           <>
+            <AnalystCard analyst={data.analyst} busy={busy} run={run} api={api} />
             <ContextCard context={data.context} symbols={data.symbols} busy={busy} run={run} api={api} />
 
             {data.accounts.map((a) => (

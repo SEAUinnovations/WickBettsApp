@@ -49,9 +49,41 @@ function IntermarketBlock({ im }: { im: NonNullable<ContextSnapshot['intermarket
   );
 }
 
+const REL_TONE = { holding: 'green', weak: 'muted', broken: 'orange', inverted: 'orange', unknown: 'muted' } as const;
+const REL_TEXT = {
+  holding: 'Holding: rule used at full strength',
+  weak: 'Weak: rule used at reduced strength',
+  broken: 'Broken: rule switched off',
+  inverted: 'Inverted: rule flipped to follow what the market is doing',
+  unknown: 'Not enough data yet',
+} as const;
+
+function RelationshipsBlock({ rels }: { rels: ContextSnapshot['relationships'] }) {
+  const colors = useColors();
+  const r = (n: number | null) => (n === null ? 'n/a' : n.toFixed(2));
+  return (
+    <>
+      <Text style={[s.section, { color: colors.mutedForeground }]}>ARE THE RULES HOLDING? (CORRELATION OF HOURLY MOVES)</Text>
+      {rels.map((x) => (
+        <View key={x.id} style={{ marginBottom: 7 }}>
+          <View style={s.rowBetween}>
+            <Text style={[s.small, { color: colors.foreground, fontFamily: 'Inter_600SemiBold', flex: 1 }]}>{x.label}</Text>
+            <Tag tone={REL_TONE[x.status]}>{x.status.toUpperCase()}</Tag>
+          </View>
+          <Text style={[s.small, { color: colors.mutedForeground }]}>
+            20d {r(x.r20d)} · 5d {r(x.r5d)} · {REL_TEXT[x.status]}
+          </Text>
+        </View>
+      ))}
+    </>
+  );
+}
+
 const AGENT_LABEL: Record<string, string> = {
   index: 'Index trend',
   intermarket: 'VIX, dollar & rates',
+  relationships: 'Relationship monitor',
+  analyst: 'AI analyst',
   macro: 'Macro (VIX, dollar, gold, bonds)',
   news: 'News sentiment (AI)',
   calendar: 'Economic calendar',
@@ -70,7 +102,7 @@ export function ContextCard({ context, symbols, busy, run, api }: {
         {context?.blackout ? <Tag tone="orange">BLACKOUT</Tag> : context ? <Tag tone="green">LIVE</Tag> : <Tag tone="muted">NOT RUN</Tag>}
       </View>
       <Text style={[s.small, { color: colors.mutedForeground }]}>
-        Five agents run in parallel every 5 minutes while the bot trades. Their combined bias can block a trade that fights the market or cut its size.
+        The agents run in parallel every 5 minutes while the bot trades. Their combined bias can block a trade that fights the market or cut its size.
         {ageMin !== null ? ` Updated ${ageMin} min ago.` : ''}
       </Text>
 
@@ -91,6 +123,7 @@ export function ContextCard({ context, symbols, busy, run, api }: {
             </View>
           ))}
           {context.intermarket ? <IntermarketBlock im={context.intermarket} /> : null}
+          {context.relationships?.length ? <RelationshipsBlock rels={context.relationships} /> : null}
 
           {context.news?.summary ? (
             <Text style={[s.small, { color: colors.mutedForeground, fontStyle: 'italic', marginTop: 2 }]}>“{context.news.summary}”</Text>

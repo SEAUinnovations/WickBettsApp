@@ -25,6 +25,8 @@ const testEntries = {
   "autotrade-symbols.test": path.resolve(artifactDir, "src/services/autotrade/symbols.test.ts"),
   "autotrade-context.test": path.resolve(artifactDir, "src/services/autotrade/context.test.ts"),
   "autotrade-backtest.test": path.resolve(artifactDir, "src/services/autotrade/backtest.test.ts"),
+  "autotrade-relationships.test": path.resolve(artifactDir, "src/services/autotrade/relationships.test.ts"),
+  "autotrade-analyst.test": path.resolve(artifactDir, "src/services/autotrade/analyst.test.ts"),
 };
 
 await esbuild({

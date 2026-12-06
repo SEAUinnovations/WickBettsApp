@@ -142,6 +142,15 @@ export const autotradeContextSnapshotsTable = pgTable("autotrade_context_snapsho
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
+/** AI financial analyst reports: daily pre-market briefs and intraday updates. */
+export const autotradeAnalystReportsTable = pgTable("autotrade_analyst_reports", {
+  id: text("id").primaryKey(),
+  /** "daily" | "intraday" */
+  kind: text("kind").notNull(),
+  data: jsonb("data").notNull(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
 /** Stored backtest results, newest shown first in the admin screen. */
 export const autotradeBacktestsTable = pgTable("autotrade_backtests", {
   id: text("id").primaryKey(),
