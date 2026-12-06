@@ -81,7 +81,7 @@ export function forgetClient(accountId: string): void {
 
 // ── Events ───────────────────────────────────────────────────────────────────
 
-type EventInput = Omit<typeof autotradeEventsTable.$inferInsert, "id" | "createdAt">;
+type EventInput = Omit<typeof autotradeEventsTable.$inferInsert, "id" | "createdAt"> & { accountId: string; kind: string; message: string };
 
 export async function logEvent(e: EventInput): Promise<void> {
   try {
@@ -127,10 +127,23 @@ function trackTickHealth(acct: AutotradeAccount, ok: boolean, message?: string) 
   }
 }
 
-/** Alerts when market-data agents the bot relies on are down. */
+/** Alerts when market-data agents the bot relies on are down or stale. */
 function checkDataHealth() {
   const snap = latestContext();
   if (!snap) return;
+  // During the US session (weekdays 14:00–21:00 UTC) VIX/dollar/yield bars
+  // should be under 2 hours old; older means Yahoo is serving cached data.
+  const now = new Date();
+  const usSession = now.getUTCDay() >= 1 && now.getUTCDay() <= 5 && now.getUTCHours() >= 14 && now.getUTCHours() < 21;
+  const last = snap.intermarket?.lastBarAt ?? null;
+  if (usSession && last && Date.now() - last > 2 * 3_600_000) {
+    notifyAdmins({
+      level: "warning",
+      title: "Market data is stale: VIX / dollar / yields",
+      body: `Newest bar is ${Math.round((Date.now() - last) / 60_000)} min old. Yahoo may be blocking requests; the bot is using the last good data.`,
+      dedupeKey: "data:stale-intermarket",
+    });
+  }
   for (const a of snap.agents) {
     if ((a.name === "index" || a.name === "intermarket") && a.status !== "ok") {
       notifyAdmins({

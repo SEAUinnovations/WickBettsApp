@@ -185,6 +185,7 @@ export interface OptionIdea {
 
 export interface SectorScan {
   at: number;
+  universe?: { asOf: number; source: 'market-cap' | 'fallback'; note: string };
   groups: SectorGroupStats[];
   headline: string;
   ideas: OptionIdea[];

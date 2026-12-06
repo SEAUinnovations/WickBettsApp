@@ -92,6 +92,8 @@ export interface IntermarketReading {
   dollarChange24hPct: number | null;
   yield10y: number | null;
   yieldChange5dBps: number | null;
+  /** Open time of the newest VIX/dollar/yield bar, to spot stale data. */
+  lastBarAt: number | null;
 }
 
 /** Yahoo symbols: CBOE VIX, ICE dollar index, 10-year Treasury yield (in %). */
@@ -347,6 +349,7 @@ function intermarketAgent(series: IntermarketSeries, now: number): { value: Inte
     dollarChange24hPct: d && d24 ? (d.c / d24.c - 1) * 100 : null,
     yield10y: y?.c ?? null,
     yieldChange5dBps: y && y5 ? (y.c - y5.c) * 100 : null,
+    lastBarAt: Math.max(v?.t ?? 0, d?.t ?? 0, y?.t ?? 0) || null,
   };
   const got = [scores.vix, scores.dollar, scores.rates].filter((x) => x !== null).length;
   const f = (n: number | null, dg = 2) => (n === null ? "n/a" : n.toFixed(dg));

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SECTOR_GROUPS, TOP25_NASDAQ, changePct, cohesion, groupStats, tickerSetup, underlyingPlan } from "./sectors.js";
+import { SECTOR_GROUPS, TOP25_NASDAQ, buildSectorGroups, changePct, classifyTicker, cohesion, groupStats, rankTopByMarketCap, tickerSetup, underlyingPlan } from "./sectors.js";
 import type { Bar } from "./strategy.js";
 
 const D = 86_400_000;
@@ -96,4 +96,33 @@ test("put plan mirrors the call plan", () => {
 test("universe is the top 25 Nasdaq names", () => {
   assert.equal(TOP25_NASDAQ.length, 25);
   assert.equal(new Set(TOP25_NASDAQ).size, 25);
+});
+
+test("dynamic top 25: ranks members by market cap, folds share classes, classifies sectors", () => {
+  const members = ["NVDA", "MSFT", "AAPL", "GOOGL", "GOOG", "XYZQ", "NEWSEMI", ...Array.from({ length: 30 }, (_, i) => `T${i}`)];
+  const rows = [
+    { symbol: "NVDA", marketCap: 5e12, industry: "Semiconductors" },
+    { symbol: "MSFT", marketCap: 4e12, industry: "Computer Software: Prepackaged Software" },
+    { symbol: "AAPL", marketCap: 3.9e12, industry: "Computer Manufacturing" },
+    { symbol: "GOOGL", marketCap: 3e12, industry: "Computer Software: Programming Data Processing" },
+    { symbol: "GOOG", marketCap: 3e12, industry: "Computer Software: Programming Data Processing" },
+    { symbol: "NEWSEMI", marketCap: 2e11, industry: "Semiconductors" },
+    { symbol: "NOTMEMBER", marketCap: 9e12, industry: "Banks" },
+    ...Array.from({ length: 30 }, (_, i) => ({ symbol: `T${i}`, marketCap: 1e11 - i * 1e9, industry: "Beverages" })),
+  ];
+  const top = rankTopByMarketCap(members, rows)!;
+  assert.equal(top.length, 25);
+  assert.deepEqual(top.slice(0, 4).map((t) => t.ticker), ["NVDA", "MSFT", "AAPL", "GOOGL"]);
+  assert.ok(!top.some((t) => t.ticker === "GOOG" || t.ticker === "NOTMEMBER"));
+  assert.equal(top.find((t) => t.ticker === "NEWSEMI")?.group, "semis");
+  assert.equal(top.find((t) => t.ticker === "T0")?.group, "other");
+  const groups = buildSectorGroups(top);
+  assert.ok(groups.find((g) => g.id === "semis")!.members.includes("NEWSEMI"));
+  assert.equal(groups.find((g) => g.id === "financials")!.etf, "XLF");
+});
+
+test("dynamic top 25 refuses a broken screener response", () => {
+  assert.equal(rankTopByMarketCap(["NVDA", "MSFT"], [{ symbol: "NVDA", marketCap: 1, industry: null }]), null);
+  assert.equal(classifyTicker("ASML", "Industrial Machinery/Components"), "semis");
+  assert.equal(classifyTicker("ZZZZ", "Computer Software: Prepackaged Software"), "software");
 });

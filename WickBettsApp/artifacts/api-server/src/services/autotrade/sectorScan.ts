@@ -20,11 +20,17 @@ import { fetchYahooDailyBars } from "../intradayData.js";
 import { fetchOptionsChain, contractMidPrice, selectContract } from "../optionsChain.js";
 import { blackScholes, formatExpirationCode, formatExpirationLabel, pickStrike } from "../optionsModel.js";
 import type { Bar } from "./strategy.js";
+import { fetchNasdaq100Constituents, fetchNasdaqMarketCaps } from "../stockUniverse.js";
 import {
-  ALL_TICKERS,
   BENCHMARK,
+  ETF_UNIVERSE,
   SECTOR_GROUPS,
+  TOP25_NASDAQ,
+  buildSectorGroups,
+  classifyTicker,
   groupOf,
+  rankTopByMarketCap,
+  type SectorGroup,
   groupStats,
   tickerSetup,
   underlyingPlan,
@@ -71,8 +77,16 @@ export interface OptionIdea {
   publishedSignalId: string | null;
 }
 
+export interface Universe {
+  asOf: number;
+  source: "market-cap" | "fallback";
+  top: Array<{ ticker: string; group: "semis" | "software" | "megacap" | "other"; marketCap: number }>;
+  note: string;
+}
+
 export interface SectorScan {
   at: number;
+  universe?: { asOf: number; source: Universe["source"]; note: string };
   groups: GroupStats[];
   headline: string;
   ideas: OptionIdea[];
@@ -81,6 +95,56 @@ export interface SectorScan {
 }
 
 let latestScan: SectorScan | null = null;
+let universe: Universe | null = null;
+
+const FALLBACK_UNIVERSE = (): Universe => ({
+  asOf: 0,
+  source: "fallback",
+  top: TOP25_NASDAQ.map((t) => ({ ticker: t, group: classifyTicker(t, null), marketCap: 0 })),
+  note: "Built-in list (market-cap refresh not available yet)",
+});
+
+/**
+ * Top 25 Nasdaq-100 names by market cap, refreshed weekly (Wikipedia
+ * membership × Nasdaq screener market caps) and persisted so restarts don't
+ * lose it. Keeps the previous list, or the built-in one, if a refresh fails.
+ */
+export async function currentUniverse(): Promise<Universe> {
+  if (!universe) {
+    try {
+      const [row] = await db
+        .select()
+        .from(autotradeAnalystReportsTable)
+        .where(eq(autotradeAnalystReportsTable.kind, "nasdaq_top25"))
+        .orderBy(desc(autotradeAnalystReportsTable.createdAt))
+        .limit(1);
+      universe = row ? (row.data as Universe) : FALLBACK_UNIVERSE();
+    } catch {
+      universe = FALLBACK_UNIVERSE();
+    }
+  }
+  if (Date.now() - universe.asOf < 7 * 24 * 3_600_000) return universe;
+  try {
+    const [members, caps] = await Promise.all([fetchNasdaq100Constituents(), fetchNasdaqMarketCaps()]);
+    const top = rankTopByMarketCap(members, caps);
+    if (!top) throw new Error("market-cap ranking matched too few Nasdaq-100 members");
+    const prev = new Set(universe.top.map((t) => t.ticker));
+    const added = top.filter((t) => !prev.has(t.ticker)).map((t) => t.ticker);
+    universe = {
+      asOf: Date.now(),
+      source: "market-cap",
+      top,
+      note: `Top 25 by market cap as of ${new Date().toISOString().slice(0, 10)}` + (added.length && prev.size ? `; new: ${added.join(", ")}` : ""),
+    };
+    await db.insert(autotradeAnalystReportsTable).values({ id: randomUUID(), kind: "nasdaq_top25", data: universe as any });
+    logger.info({ top: top.map((t) => t.ticker) }, "[autotrade] refreshed Nasdaq top 25");
+  } catch (err) {
+    logger.warn({ err: err instanceof Error ? err.message : String(err) }, "[autotrade] Nasdaq top-25 refresh failed; keeping previous list");
+    // Retry in a day rather than every scan.
+    universe = { ...universe, asOf: Math.max(universe.asOf, Date.now() - 6 * 24 * 3_600_000) };
+  }
+  return universe;
+}
 let loaded = false;
 let inflight: Promise<SectorScan> | null = null;
 
@@ -157,10 +221,13 @@ export async function maybeRunSectorScan(ctx: ContextLookup): Promise<void> {
 
 async function doScan(): Promise<SectorScan> {
   const now = Date.now();
-  const { bars, missing } = await fetchAll(ALL_TICKERS);
+  const uni = await currentUniverse();
+  const groupDefs: SectorGroup[] = uni.source === "fallback" ? SECTOR_GROUPS : buildSectorGroups(uni.top);
+  const tickers = [...uni.top.map((t) => t.ticker), ...ETF_UNIVERSE];
+  const { bars, missing } = await fetchAll(tickers);
   if (!bars[BENCHMARK]) throw new Error("Couldn't load VOO, the benchmark; try again shortly");
 
-  const groups = SECTOR_GROUPS.map((g) => groupStats(g, bars)).filter((g): g is GroupStats => g !== null);
+  const groups = groupDefs.map((g) => groupStats(g, bars)).filter((g): g is GroupStats => g !== null);
   const byId = new Map(groups.map((g) => [g.id, g]));
   const ranked = groups.filter((g) => g.id !== "sp500").sort((a, b) => b.score - a.score);
   const leaders = ranked.filter((g) => g.status === "Leading");
@@ -175,9 +242,9 @@ async function doScan(): Promise<SectorScan> {
   // Setups in both directions, gated by market context.
   const skipped: string[] = [];
   const setups: TickerSetup[] = [];
-  for (const ticker of ALL_TICKERS) {
+  for (const ticker of tickers) {
     if (!bars[ticker]) continue;
-    const g = groupOf(ticker);
+    const g = groupOf(ticker, groupDefs);
     const gs = g ? byId.get(g.id) ?? null : null;
     for (const direction of ["Long", "Short"] as const) {
       const s = tickerSetup(ticker, bars[ticker], bars[BENCHMARK], gs, direction);
@@ -198,7 +265,7 @@ async function doScan(): Promise<SectorScan> {
     let got = 0;
     for (const s of pick(dir, n)) {
       if (got >= n) break;
-      const idea = await buildIdea(s, byId);
+      const idea = await buildIdea(s, byId, groupDefs);
       if (typeof idea === "string") skipped.push(idea);
       else {
         ideas.push(idea);
@@ -207,7 +274,15 @@ async function doScan(): Promise<SectorScan> {
     }
   }
 
-  const scan: SectorScan = { at: now, groups, headline, ideas, skipped: skipped.slice(0, 20), missingData: missing };
+  const scan: SectorScan = {
+    at: now,
+    universe: { asOf: uni.asOf, source: uni.source, note: uni.note },
+    groups,
+    headline,
+    ideas,
+    skipped: skipped.slice(0, 20),
+    missingData: missing,
+  };
   latestScan = scan;
   try {
     await db.insert(autotradeAnalystReportsTable).values({ id: randomUUID(), kind: "sector_scan", data: scan as any });
@@ -217,7 +292,7 @@ async function doScan(): Promise<SectorScan> {
   return scan;
 }
 
-async function buildIdea(s: TickerSetup, groups: Map<string, GroupStats>): Promise<OptionIdea | string> {
+async function buildIdea(s: TickerSetup, groups: Map<string, GroupStats>, groupDefs: SectorGroup[]): Promise<OptionIdea | string> {
   const optionType = s.direction === "Long" ? "Call" : "Put";
   const chain = await fetchOptionsChain(s.ticker, MIN_DTE, MAX_DTE);
   if (!chain) return `${s.ticker}: no live options chain`;
@@ -234,7 +309,7 @@ async function buildIdea(s: TickerSetup, groups: Map<string, GroupStats>): Promi
   const optTarget = blackScholes(plan.target, picked.strike, later, iv, optionType).price;
   const optStop = blackScholes(plan.stop, picked.strike, later, iv, optionType).price;
   const ctx = contextFor(s.ticker);
-  const g = groupOf(s.ticker);
+  const g = groupOf(s.ticker, groupDefs);
   return {
     id: randomUUID(),
     ticker: s.ticker,

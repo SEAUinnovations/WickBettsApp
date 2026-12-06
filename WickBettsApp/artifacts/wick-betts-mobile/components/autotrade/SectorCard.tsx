@@ -18,11 +18,16 @@ export function SectorCard({ scan, busy, run, api }: { scan: SectorScan | null; 
         {scan ? <Tag tone="muted">{fmtTime(scan.at)}</Tag> : <Tag tone="muted">NOT RUN</Tag>}
       </View>
       <Text style={[s.small, { color: colors.mutedForeground }]}>
-        Top 25 Nasdaq-100 names plus SMH, XLF, VOO, GLD, DIA and QQQ. A sector leads when it beats the S&P (VOO) over 5 and 20 days with most members participating; tight correlation between members means it's moving as a group. Refreshes every 2 hours on weekdays. Semis leadership also feeds the NAS100 bias.
+        Top 25 Nasdaq-100 names by market cap (refreshed weekly) plus SMH, XLF, VOO, GLD, DIA and QQQ. A sector leads when it beats the S&P (VOO) over 5 and 20 days with most members participating; tight correlation between members means it's moving as a group. Refreshes every 2 hours on weekdays. Semis leadership also feeds the NAS100 bias.
       </Text>
 
       {scan ? (
         <>
+          {scan.universe ? (
+            <Text style={[s.small, { color: scan.universe.source === 'fallback' ? '#FDBA74' : colors.mutedForeground, marginTop: 6 }]}>
+              Universe: {scan.universe.note}
+            </Text>
+          ) : null}
           <Text style={{ fontSize: 13, lineHeight: 19, fontFamily: 'Inter_600SemiBold', color: colors.foreground, marginTop: 10 }}>{scan.headline}</Text>
 
           <Text style={[s.section, { color: colors.mutedForeground }]}>SECTORS VS S&P 500 (PERCENTAGE POINTS)</Text>

@@ -19,8 +19,9 @@ export interface SectorGroup {
 }
 
 /**
- * Top 25 Nasdaq-100 names by weight (review each quarter; weights shift) plus
- * the ETFs the owner follows. Financials, the Dow and gold are ETF-only
+ * Default top 25 Nasdaq-100 names plus the ETFs the owner follows. The stock
+ * lists are refreshed weekly by market cap (sectorScan.ts → rankTopByMarketCap);
+ * these are the fallback. Financials, the Dow and gold are ETF-only
  * groups because few Nasdaq-100 leaders sit in those sectors.
  */
 export const SECTOR_GROUPS: SectorGroup[] = [
@@ -35,9 +36,63 @@ export const SECTOR_GROUPS: SectorGroup[] = [
   { id: "sp500", label: "S&P 500", etf: "VOO", members: [] },
 ];
 
-export const TOP25_NASDAQ = SECTOR_GROUPS.filter((g) => ["semis", "software", "megacap", "other"].includes(g.id)).flatMap((g) => g.members);
+const STOCK_GROUP_IDS = ["semis", "software", "megacap", "other"] as const;
+type StockGroupId = (typeof STOCK_GROUP_IDS)[number];
+
+/** Fallback top-25 list, used until (or if) the weekly market-cap refresh fails. */
+export const TOP25_NASDAQ = SECTOR_GROUPS.filter((g) => (STOCK_GROUP_IDS as readonly string[]).includes(g.id)).flatMap((g) => g.members);
 export const ETF_UNIVERSE = ["SMH", "XLF", "VOO", "GLD", "DIA", "QQQ"];
 export const ALL_TICKERS = [...TOP25_NASDAQ, ...ETF_UNIVERSE];
+
+// ── Dynamic top 25 (weekly, by market cap) ───────────────────────────────────
+
+const KNOWN_SEMIS = new Set(["NVDA", "AVGO", "AMD", "ASML", "QCOM", "TXN", "MU", "AMAT", "LRCX", "KLAC", "INTC", "ADI", "MRVL", "NXPI", "MCHP", "ON", "ARM", "GFS", "MPWR"]);
+const KNOWN_SOFTWARE = new Set(["MSFT", "GOOGL", "GOOG", "META", "NFLX", "ADBE", "INTU", "PLTR", "CRWD", "PANW", "SNPS", "CDNS", "WDAY", "ADSK", "FTNT", "DDOG", "TEAM", "ZS", "MSTR", "APP", "SHOP", "ABNB", "DASH", "BKNG", "PYPL"]);
+const KNOWN_MEGACAP = new Set(["AAPL", "AMZN", "TSLA", "CSCO", "MELI", "PDD"]);
+
+/** Share classes of the same company: keep the first, drop the rest. */
+const SHARE_CLASS_DUPES: Array<[string, string]> = [["GOOGL", "GOOG"], ["FOXA", "FOX"], ["NWSA", "NWS"]];
+
+/** Which stock group a Nasdaq-100 name belongs in, from known names first, then Nasdaq's industry label. */
+export function classifyTicker(ticker: string, industry: string | null): StockGroupId {
+  if (KNOWN_SEMIS.has(ticker)) return "semis";
+  if (KNOWN_SOFTWARE.has(ticker)) return "software";
+  if (KNOWN_MEGACAP.has(ticker)) return "megacap";
+  const ind = (industry ?? "").toLowerCase();
+  if (/semiconductor/.test(ind)) return "semis";
+  if (/software|internet|edp services|data processing|programming/.test(ind)) return "software";
+  if (/computer manufacturing|consumer electronics|catalog|direct marketing|auto manufactur|communications equipment/.test(ind)) return "megacap";
+  return "other";
+}
+
+export interface ScreenerCap {
+  symbol: string;
+  marketCap: number;
+  industry: string | null;
+}
+
+/**
+ * Top N Nasdaq-100 members by market cap, with share classes folded together.
+ * Returns null if the inputs look broken (too few matches), so callers keep
+ * the previous list instead of trading on a garbage universe.
+ */
+export function rankTopByMarketCap(members: string[], rows: ScreenerCap[], n = 25): Array<{ ticker: string; group: StockGroupId; marketCap: number }> | null {
+  const memberSet = new Set(members.map((m) => m.toUpperCase().replace(".", "-")));
+  const drop = new Set(SHARE_CLASS_DUPES.filter(([keep]) => memberSet.has(keep)).map(([, d]) => d));
+  const ranked = rows
+    .filter((r) => memberSet.has(r.symbol) && !drop.has(r.symbol) && r.marketCap > 0)
+    .sort((a, b) => b.marketCap - a.marketCap)
+    .slice(0, n)
+    .map((r) => ({ ticker: r.symbol, group: classifyTicker(r.symbol, r.industry), marketCap: r.marketCap }));
+  return ranked.length >= Math.min(n, 20) ? ranked : null;
+}
+
+/** Sector groups with the stock members replaced by a (dynamic) top list. ETF groups are unchanged. */
+export function buildSectorGroups(top: Array<{ ticker: string; group: StockGroupId }>): SectorGroup[] {
+  return SECTOR_GROUPS.map((g) =>
+    (STOCK_GROUP_IDS as readonly string[]).includes(g.id) ? { ...g, members: top.filter((t) => t.group === g.id).map((t) => t.ticker) } : g,
+  );
+}
 
 /** % change between the close `days` sessions ago and the last close. */
 export function changePct(bars: Bar[], days: number): number | null {
@@ -243,6 +298,6 @@ export function underlyingPlan(s: TickerSetup): { target: number; stop: number }
 }
 
 /** Which group a ticker belongs to (members first, then ETFs). */
-export function groupOf(ticker: string): SectorGroup | null {
-  return SECTOR_GROUPS.find((g) => g.members.includes(ticker)) ?? SECTOR_GROUPS.find((g) => g.etf === ticker) ?? null;
+export function groupOf(ticker: string, groups: SectorGroup[] = SECTOR_GROUPS): SectorGroup | null {
+  return groups.find((g) => g.members.includes(ticker)) ?? groups.find((g) => g.etf === ticker) ?? null;
 }
