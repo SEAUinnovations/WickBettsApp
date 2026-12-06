@@ -1,0 +1,67 @@
+-- 0016: Admin-only automated trading (docs/adr/0012-admin-autotrade.md).
+-- Idempotent like the rest of the hand-checked migrations.
+CREATE TABLE IF NOT EXISTS "autotrade_accounts" (
+	"id" text PRIMARY KEY NOT NULL,
+	"provider" text DEFAULT 'tradelocker' NOT NULL,
+	"label" text NOT NULL,
+	"environment" text DEFAULT 'demo' NOT NULL,
+	"server" text NOT NULL,
+	"email" text NOT NULL,
+	"password_ciphertext" text NOT NULL,
+	"broker_account_id" text NOT NULL,
+	"broker_acc_num" text NOT NULL,
+	"currency" text,
+	"enabled" boolean DEFAULT false NOT NULL,
+	"risk_per_trade_pct" real DEFAULT 1 NOT NULL,
+	"max_daily_loss_pct" real DEFAULT 3 NOT NULL,
+	"max_open_positions" integer DEFAULT 1 NOT NULL,
+	"max_trades_per_day" integer DEFAULT 3 NOT NULL,
+	"max_lots_per_order" real DEFAULT 0.1 NOT NULL,
+	"session_start_utc" text DEFAULT '07:00' NOT NULL,
+	"session_end_utc" text DEFAULT '20:00' NOT NULL,
+	"day_start_date" text,
+	"day_start_equity" real,
+	"last_equity" real,
+	"halted_reason" text,
+	"halted_at" timestamp,
+	"last_tick_at" timestamp,
+	"last_error" text,
+	"created_at" timestamp DEFAULT now() NOT NULL,
+	"updated_at" timestamp DEFAULT now() NOT NULL
+);--> statement-breakpoint
+CREATE TABLE IF NOT EXISTS "autotrade_strategies" (
+	"id" text PRIMARY KEY NOT NULL,
+	"account_id" text NOT NULL REFERENCES "autotrade_accounts"("id") ON DELETE cascade,
+	"symbol" text NOT NULL,
+	"enabled" boolean DEFAULT false NOT NULL,
+	"type" text DEFAULT 'ema_cross' NOT NULL,
+	"timeframe" text DEFAULT '15m' NOT NULL,
+	"fast_period" integer DEFAULT 9 NOT NULL,
+	"slow_period" integer DEFAULT 21 NOT NULL,
+	"trend_period" integer DEFAULT 200 NOT NULL,
+	"atr_period" integer DEFAULT 14 NOT NULL,
+	"stop_atr_multiple" real DEFAULT 1.5 NOT NULL,
+	"reward_risk_ratio" real DEFAULT 2 NOT NULL,
+	"direction" text DEFAULT 'both' NOT NULL,
+	"contract_size" real DEFAULT 100000 NOT NULL,
+	"last_signal_bar_time" bigint,
+	"created_at" timestamp DEFAULT now() NOT NULL,
+	"updated_at" timestamp DEFAULT now() NOT NULL
+);--> statement-breakpoint
+CREATE TABLE IF NOT EXISTS "autotrade_events" (
+	"id" text PRIMARY KEY NOT NULL,
+	"account_id" text NOT NULL REFERENCES "autotrade_accounts"("id") ON DELETE cascade,
+	"strategy_id" text,
+	"kind" text NOT NULL,
+	"symbol" text,
+	"side" text,
+	"lots" real,
+	"entry_price" real,
+	"stop_loss" real,
+	"take_profit" real,
+	"broker_order_id" text,
+	"message" text NOT NULL,
+	"payload" jsonb,
+	"created_at" timestamp DEFAULT now() NOT NULL
+);--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "autotrade_events_account_created_idx" ON "autotrade_events" ("account_id", "created_at");

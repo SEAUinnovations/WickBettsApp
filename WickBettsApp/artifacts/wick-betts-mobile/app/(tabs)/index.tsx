@@ -188,6 +188,7 @@ export default function HomeScreen() {
             <View style={styles.adminActions}>
               <PrimaryButton onPress={() => router.push('/admin')} icon="create-outline">Open signal studio</PrimaryButton>
               <PrimaryButton onPress={() => router.push('/admin/users')} icon="people-outline">Manage users</PrimaryButton>
+              <PrimaryButton onPress={() => router.push('/admin/autotrade')} icon="pulse-outline">Auto-trader</PrimaryButton>
             </View>
           </Card>
         </>

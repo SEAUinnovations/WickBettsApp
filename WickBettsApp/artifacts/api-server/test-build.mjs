@@ -18,6 +18,9 @@ const outDir = path.resolve(artifactDir, "dist/test");
 const testEntries = {
   "clerk.test": path.resolve(artifactDir, "src/routes/clerk.test.ts"),
   "stripe.test": path.resolve(artifactDir, "src/routes/stripe.test.ts"),
+  // Pure unit tests (no DB) for the admin auto-trader's risk manager + strategy
+  "autotrade-risk.test": path.resolve(artifactDir, "src/services/autotrade/risk.test.ts"),
+  "autotrade-strategy.test": path.resolve(artifactDir, "src/services/autotrade/strategy.test.ts"),
 };
 
 await esbuild({

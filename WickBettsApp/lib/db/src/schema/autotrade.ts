@@ -1,0 +1,128 @@
+import {
+  pgTable,
+  text,
+  timestamp,
+  boolean,
+  integer,
+  real,
+  bigint,
+  jsonb,
+} from "drizzle-orm/pg-core";
+
+// ── Admin-only automated trading (docs/adr/0012-admin-autotrade.md) ─────────
+//
+// Only the owner's own broker accounts are connected here. Nothing in these
+// tables is ever exposed to members, and the runner refuses to touch an
+// account unless AUTOTRADE_ENABLED=true (and AUTOTRADE_ALLOW_LIVE=true for a
+// live account). Broker passwords are stored only as AES-256-GCM ciphertext
+// (see api-server/src/lib/secretBox.ts) and are never returned by the API.
+
+/** A connected broker login + the one trading account the bot uses on it. */
+export const autotradeAccountsTable = pgTable("autotrade_accounts", {
+  id: text("id").primaryKey(),
+  /** Only "tradelocker" today (GenesisFX Markets runs on TradeLocker). */
+  provider: text("provider").notNull().default("tradelocker"),
+  label: text("label").notNull(),
+  /** "demo" | "live" — picks demo.tradelocker.com vs live.tradelocker.com. */
+  environment: text("environment").notNull().default("demo"),
+  /** The broker's TradeLocker server name shown on its login screen. */
+  server: text("server").notNull(),
+  email: text("email").notNull(),
+  passwordCiphertext: text("password_ciphertext").notNull(),
+  /** TradeLocker account id (path param) and accNum (header). */
+  brokerAccountId: text("broker_account_id").notNull(),
+  brokerAccNum: text("broker_acc_num").notNull(),
+  currency: text("currency"),
+
+  // ── Risk rules ────────────────────────────────────────────────────────
+  /** Bot only trades this account when true. Off by default. */
+  enabled: boolean("enabled").notNull().default(false),
+  /** % of current equity risked between entry and stop on each trade. */
+  riskPerTradePct: real("risk_per_trade_pct").notNull().default(1),
+  /** Halts and flattens once equity is this % below the day's starting equity. */
+  maxDailyLossPct: real("max_daily_loss_pct").notNull().default(3),
+  maxOpenPositions: integer("max_open_positions").notNull().default(1),
+  maxTradesPerDay: integer("max_trades_per_day").notNull().default(3),
+  /** Hard cap on lots per order, whatever the sizing math says. */
+  maxLotsPerOrder: real("max_lots_per_order").notNull().default(0.1),
+  /** UTC "HH:MM" window the bot may open trades in. */
+  sessionStartUtc: text("session_start_utc").notNull().default("07:00"),
+  sessionEndUtc: text("session_end_utc").notNull().default("20:00"),
+
+  // ── Runtime state ─────────────────────────────────────────────────────
+  /** UTC date (YYYY-MM-DD) dayStartEquity belongs to. */
+  dayStartDate: text("day_start_date"),
+  dayStartEquity: real("day_start_equity"),
+  lastEquity: real("last_equity"),
+  /** Set when a risk rule stops the bot; it stays stopped until resumed. */
+  haltedReason: text("halted_reason"),
+  haltedAt: timestamp("halted_at"),
+  lastTickAt: timestamp("last_tick_at"),
+  lastError: text("last_error"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+/** One rule set trading one symbol on one account. */
+export const autotradeStrategiesTable = pgTable("autotrade_strategies", {
+  id: text("id").primaryKey(),
+  accountId: text("account_id")
+    .notNull()
+    .references(() => autotradeAccountsTable.id, { onDelete: "cascade" }),
+  /** Symbol as TradeLocker names it, e.g. "EURUSD" or "XAUUSD". */
+  symbol: text("symbol").notNull(),
+  enabled: boolean("enabled").notNull().default(false),
+  /** Only "ema_cross" today. */
+  type: text("type").notNull().default("ema_cross"),
+  /** TradeLocker resolution: 1m, 5m, 15m, 30m, 1H, 4H, 1D. */
+  timeframe: text("timeframe").notNull().default("15m"),
+  fastPeriod: integer("fast_period").notNull().default(9),
+  slowPeriod: integer("slow_period").notNull().default(21),
+  /** Optional trend filter: only trade in the direction of this EMA. 0 = off. */
+  trendPeriod: integer("trend_period").notNull().default(200),
+  atrPeriod: integer("atr_period").notNull().default(14),
+  stopAtrMultiple: real("stop_atr_multiple").notNull().default(1.5),
+  /** Take profit at this multiple of the stop distance. */
+  rewardRiskRatio: real("reward_risk_ratio").notNull().default(2),
+  /** "both" | "long" | "short" */
+  direction: text("direction").notNull().default("both"),
+  /**
+   * Units of the base asset in 1.00 lot (100000 for most FX pairs, 100 for
+   * XAUUSD on many brokers). Check the broker's contract spec. Sizing assumes
+   * the quote currency matches the account currency (e.g. *USD on a USD
+   * account); other pairs are blocked unless you override this knowingly.
+   */
+  contractSize: real("contract_size").notNull().default(100000),
+  /** Open time (ms) of the last bar acted on, so one cross = one trade. */
+  lastSignalBarTime: bigint("last_signal_bar_time", { mode: "number" }),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+/** Append-only audit log of everything the bot decided or sent. */
+export const autotradeEventsTable = pgTable("autotrade_events", {
+  id: text("id").primaryKey(),
+  accountId: text("account_id")
+    .notNull()
+    .references(() => autotradeAccountsTable.id, { onDelete: "cascade" }),
+  strategyId: text("strategy_id"),
+  /**
+   * order_placed | order_failed | risk_block | signal | halt | flatten |
+   * resume | error | connect
+   */
+  kind: text("kind").notNull(),
+  symbol: text("symbol"),
+  side: text("side"),
+  lots: real("lots"),
+  entryPrice: real("entry_price"),
+  stopLoss: real("stop_loss"),
+  takeProfit: real("take_profit"),
+  brokerOrderId: text("broker_order_id"),
+  message: text("message").notNull(),
+  payload: jsonb("payload"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+export type AutotradeAccount = typeof autotradeAccountsTable.$inferSelect;
+export type AutotradeStrategy = typeof autotradeStrategiesTable.$inferSelect;
+export type AutotradeEvent = typeof autotradeEventsTable.$inferSelect;
