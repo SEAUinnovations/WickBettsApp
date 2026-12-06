@@ -36,7 +36,9 @@ import {
   buildDossier,
   parseAnalystReport,
   type AnalystReport,
+  type SymbolDossier,
 } from "./analyst.js";
+import { briefSections } from "./tradePlan.js";
 import { ALLOWED_SYMBOLS, INDEX_SYMBOLS, type CanonSymbol } from "./symbols.js";
 import {
   blackoutAt,
@@ -525,13 +527,13 @@ async function doRunAnalyst(kind: AnalystReport["kind"], client: TradeLockerClie
       : process.env.ANTHROPIC_ANALYST_MODEL || "claude-sonnet-5-5";
   const parsed = await claudeJson({
     model,
-    maxTokens: 2500,
+    maxTokens: 4000,
     temperature: 0.2,
     timeoutMs: 120_000,
     system: ANALYST_SYSTEM_PROMPT,
     user: `Market data (JSON):\n${JSON.stringify(payload)}`,
   });
-  const report = parseAnalystReport(parsed, kind, now, model);
+  const report = parseAnalystReport(parsed, kind, now, model, dossiers as SymbolDossier[]);
   if (!report) throw new Error("The analyst model returned an unusable report");
 
   analystCache.latest = report;
@@ -546,11 +548,26 @@ async function doRunAnalyst(kind: AnalystReport["kind"], client: TradeLockerClie
   }
   if (kind === "daily" && process.env.AUTOTRADE_ALERT_DAILY_BRIEF !== "false") {
     const first = report.summary.split(/(?<=[.!?])\s/)[0] ?? report.summary;
+    let scan: Awaited<ReturnType<typeof latestSectorScan>> = null;
+    try {
+      scan = await latestSectorScan();
+    } catch {
+      scan = null;
+    }
+    const freshScan = scan && now - scan.at < 26 * HOUR ? scan : null;
     notifyAdmins({
       level: "info",
       title: `Daily brief: ${report.regime}`,
       body: first.slice(0, 180),
-      details: [report.summary, ...(report.risks.length ? [`Risks: ${report.risks.join("; ")}`] : [])],
+      sections: briefSections(report, {
+        coordinator: Object.fromEntries(
+          Object.entries(snap.symbols).map(([sym, v]) => [sym, { bias: v.bias, confidence: v.confidence }]),
+        ),
+        events: snap.events.filter((e) => e.at > now).slice(0, 8),
+        ideas: freshScan?.ideas ?? [],
+        sectorHeadline: freshScan?.headline ?? null,
+      }),
+      email: true,
       dedupeKey: `brief:${new Date(now).toISOString().slice(0, 10)}`,
     });
   }

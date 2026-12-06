@@ -10,6 +10,9 @@
 //   critical  push + email, repeats allowed after 10 minutes
 //   warning   push + email, repeats after 30 minutes
 //   info      push only (email only if ADMIN_ALERT_EMAIL_INFO=true), repeats after 5 minutes
+//             — except alerts marked `email: true` (trade plans, the daily brief,
+//             new options ideas), which always email
+//             (turn off with ADMIN_ALERT_EMAIL_PLANS=false)
 // Never throws: alerting must not break trading.
 
 import { Expo, type ExpoPushMessage } from "expo-server-sdk";
@@ -17,7 +20,7 @@ import { eq } from "drizzle-orm";
 import { db, usersTable } from "../lib/db.js";
 import { logger } from "../lib/logger.js";
 import { sendExpoPush, type PushResult } from "./pushNotifications.js";
-import { sendAdminAlertEmail } from "./emailNotifications.js";
+import { sendAdminAlertEmail, type EmailSection } from "./emailNotifications.js";
 
 export type AlertLevel = "critical" | "warning" | "info";
 
@@ -28,6 +31,10 @@ export interface AdminAlert {
   body: string;
   /** Extra paragraphs for the email only. */
   details?: string[];
+  /** Structured email blocks (trade plan, biases, targets), rendered as tables. */
+  sections?: EmailSection[];
+  /** Email even at info level (trade plans, briefs). */
+  email?: boolean;
   /** Same key within the cooldown is sent only once. Defaults to title. */
   dedupeKey?: string;
   /** Skip the cooldown (e.g. a deliberate test). */
@@ -99,11 +106,14 @@ export async function sendAdminAlert(alert: AdminAlert): Promise<AlertDelivery> 
     }));
     const push = { ...(await sendExpoPush(messages, `admin-alert:${alert.level}`)), recipients: pushTokens.length };
 
-    const emailWanted = alert.level !== "info" || process.env.ADMIN_ALERT_EMAIL_INFO === "true";
+    const emailWanted =
+      alert.level !== "info" ||
+      process.env.ADMIN_ALERT_EMAIL_INFO === "true" ||
+      (alert.email === true && process.env.ADMIN_ALERT_EMAIL_PLANS !== "false");
     const email = { recipients: emailWanted ? emails.length : 0, sent: 0, errors: [] as string[] };
     if (emailWanted) {
       const subject = `[Wick Betts ${alert.level === "critical" ? "CRITICAL" : alert.level === "warning" ? "Warning" : "Info"}] ${alert.title}`;
-      const results = await Promise.all(emails.map((to) => sendAdminAlertEmail(to, subject, [alert.body, ...(alert.details ?? [])])));
+      const results = await Promise.all(emails.map((to) => sendAdminAlertEmail(to, subject, [alert.body, ...(alert.details ?? [])], "/admin/autotrade", alert.sections ?? [])));
       for (const r of results) {
         if (r.ok) email.sent++;
         else if (r.error) email.errors.push(r.error);

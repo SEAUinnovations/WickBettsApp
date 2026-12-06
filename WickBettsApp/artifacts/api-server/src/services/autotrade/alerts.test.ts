@@ -15,14 +15,53 @@ test("close-all failure is critical; other errors warn", () => {
   assert.equal(alertFor({ kind: "error", message: "TradeLocker GET /state failed (502)" }, live)?.level, "warning");
 });
 
-test("live orders alert; demo orders only when opted in", () => {
-  const order = { kind: "order_placed", symbol: "XAUUSD", side: "buy", lots: 0.05, entryPrice: 2650, stopLoss: 2640, takeProfit: 2670, message: "BUY 0.05 XAUUSD" };
+test("orders alert with the full plan and always email; demo orders can be turned off", () => {
+  const plan = {
+    account: "GenesisFX live",
+    live: true,
+    symbol: "XAUUSD",
+    side: "buy" as const,
+    lots: 0.05,
+    currency: "USD",
+    entry: 2650,
+    stopLoss: 2640,
+    takeProfit: 2670,
+    equity: 10_000,
+    riskAmount: 50,
+    strategy: { label: "S/R + FVG + RSI confluence", timeframe: "15m", reason: "Bullish FVG retest at support 2648, RSI 41 turning up" },
+    levels: { support: [2641.5], resistance: [2662, 2675] },
+    context: {
+      bias: 0.42,
+      confidence: 0.8,
+      drivers: ["dollar falling", "yields down"],
+      sizeNote: "context bias +0.42: full size",
+      intermarket: { vix: 14.2, vixChange24hPct: -3.1, dollarIndex: 103.4, dollarChange24hPct: -0.4, yield10y: 4.12, yieldChange5dBps: -9 },
+      relationships: [{ label: "Dollar ↔ gold", status: "holding" }],
+      analyst: {
+        at: Date.UTC(2026, 11, 7, 12),
+        regime: "Risk-on trend",
+        bias: 0.5,
+        confidence: 0.7,
+        rationale: "Holding above the 2645 shelf.",
+        keyLevels: "2645, 2662, 2675",
+        plan: { direction: "long" as const, entryLow: 2645, entryHigh: 2652, stop: 2638, target1: 2662, target2: 2675 },
+      },
+      nextEvent: { name: "US CPI", at: Date.UTC(2026, 11, 10, 13, 30) },
+    },
+  };
+  const order = { kind: "order_placed", symbol: "XAUUSD", side: "buy", lots: 0.05, entryPrice: 2650, stopLoss: 2640, takeProfit: 2670, message: "BUY 0.05 XAUUSD", plan };
   const a = alertFor(order, live)!;
   assert.equal(a.level, "info");
+  assert.equal(a.email, true);
   assert.match(a.title, /LIVE BUY 0\.05 XAUUSD/);
+  assert.match(a.body, /target 2,670\.00 \(2\.0R\)/);
+  const text = JSON.stringify(a.sections);
+  for (const want of ["Target (take profit)", "2,670.00", "1R checkpoint", "2,660.00", "2.00 : 1", "50.00 USD", "Bullish (+0.42", "AI target 2", "2,675.00", "US CPI", "Dollar index"]) {
+    assert.ok(text.includes(want), `missing ${want}`);
+  }
+  assert.ok(alertFor({ ...order, plan: { ...plan, live: false } }, demo));
+  process.env.AUTOTRADE_ALERT_DEMO_ORDERS = "false";
   assert.equal(alertFor(order, demo), null);
-  process.env.AUTOTRADE_ALERT_DEMO_ORDERS = "true";
-  assert.ok(alertFor(order, demo));
   delete process.env.AUTOTRADE_ALERT_DEMO_ORDERS;
 });
 

@@ -255,8 +255,26 @@ The same calendar drives the live runner, the backtester and the app's
   - Push uses `EXPO_ACCESS_TOKEN` when set, clears dead tokens, and checks
     receipts.
   - Resend calls have a timeout and one retry.
+- **Trade-plan emails:** these go out by email even at info level
+  (`ADMIN_ALERT_EMAIL_PLANS=false` turns them off). Each email lays the plan
+  out in tables (`tradePlan.ts`):
+  - **Order placed:** entry, stop and target with distances and %, a 1R
+    checkpoint, reward-to-risk, dollar risk and reward, and the strategy's
+    reason. It also includes nearby support and resistance, the
+    market-context bias and its drivers, VIX, the dollar and yields, which
+    relationships hold, the AI analyst's bias and plan, and the next big news
+    event. Demo orders are included unless `AUTOTRADE_ALERT_DEMO_ORDERS=false`.
+  - **Order failed:** the plan that wasn't placed.
+  - **Daily brief:** the regime, a bias table for all six symbols, and for
+    each symbol the analyst's plan (entry zone, stop, target 1 and 2) with
+    computed support and resistance. It also lists risks, upcoming news, and
+    the top options ideas with underlying and option targets.
+  - **New options ideas:** sent once a day per ticker and direction.
+- **AI plan checks:** the analyst's plan prices are checked before they're
+  used. Each must be within 8% of the live price, in the right order, and
+  otherwise the plan is dropped, so a made-up price never reaches an email.
 - **Admin screen:** "Register this phone" and "Send test alert" check the
-  whole path end to end.
+  whole path end to end. The test email includes a sample trade plan.
 - **Health alerts:** the runner alerts when ticks keep failing (critical
   after 15 minutes, with a recovery notice), when a market-data agent goes
   down, and when intermarket data goes stale during US hours. It also sends

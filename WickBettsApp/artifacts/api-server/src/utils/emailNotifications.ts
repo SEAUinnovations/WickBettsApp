@@ -672,17 +672,54 @@ export async function sendEmail(payload: EmailPayload): Promise<{ ok: boolean; e
  * Admin-only alert email (auto-trader halts, live orders, errors…), in the
  * app's branded wrapper. Plain paragraphs only; `lines` are escaped here.
  */
+/** A block of an admin alert email: a heading, label/value rows and/or paragraphs. */
+export interface EmailSection {
+  heading: string;
+  rows?: Array<[string, string]>;
+  paragraphs?: string[];
+}
+
+function sectionHtml(sec: EmailSection): string {
+  const rows = (sec.rows ?? [])
+    .map(
+      ([k, v]) =>
+        `<tr><td style="padding:5px 10px 5px 0;color:#8b97a5;font-size:13px;vertical-align:top;white-space:nowrap;">${escapeHtml(k)}</td>` +
+        `<td style="padding:5px 0;color:#f4f7f9;font-size:13px;font-weight:600;vertical-align:top;">${escapeHtml(v)}</td></tr>`,
+    )
+    .join("");
+  const paras = (sec.paragraphs ?? [])
+    .map((p) => `<p style="margin:6px 0 0 0;font-size:13px;color:#c7d0d9;">${escapeHtml(p)}</p>`)
+    .join("");
+  return (
+    `<div style="margin:18px 0 0 0;padding-top:12px;border-top:1px solid #1f2833;">` +
+    `<div style="color:#5eead4;font-size:12px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;margin-bottom:6px;">${escapeHtml(sec.heading)}</div>` +
+    (rows ? `<table role="presentation" width="100%" style="border-collapse:collapse;">${rows}</table>` : "") +
+    paras +
+    `</div>`
+  );
+}
+
+function sectionText(sec: EmailSection): string {
+  const lines = [sec.heading.toUpperCase()];
+  for (const [k, v] of sec.rows ?? []) lines.push(`  ${k}: ${v}`);
+  for (const p of sec.paragraphs ?? []) lines.push(`  ${p}`);
+  return lines.join("\n");
+}
+
 export async function sendAdminAlertEmail(
   to: string,
   subject: string,
   lines: string[],
   ctaPath = "/admin/autotrade",
+  sections: EmailSection[] = [],
 ): Promise<{ ok: boolean; error?: string }> {
-  const bodyHtml = lines.map((l) => `<p style="margin:0 0 10px 0;">${escapeHtml(l)}</p>`).join("");
+  const bodyHtml =
+    lines.map((l) => `<p style="margin:0 0 10px 0;">${escapeHtml(l)}</p>`).join("") + sections.map(sectionHtml).join("");
+  const text = [lines.join("\n\n"), ...sections.map(sectionText)].filter(Boolean).join("\n\n");
   return sendEmail({
     to,
     subject,
     html: wrapHtml(subject, bodyHtml, "Open the auto-trader", ctaPath),
-    text: `${lines.join("\n\n")}\n\n${APP_ORIGIN}${ctaPath}`,
+    text: `${text}\n\n${APP_ORIGIN}${ctaPath}`,
   });
 }

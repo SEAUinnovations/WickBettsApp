@@ -30,9 +30,10 @@ import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { alertFor } from "./alerts.js";
 import { decryptSecret } from "../../lib/secretBox.js";
 import { TradeLockerClient, type TlEnvironment, type TlPosition } from "./tradelocker.js";
-import { closedBars, timeframeMs } from "./strategy.js";
-import { blackoutAt, contextVerdict, intermarketVeto, symbolView } from "./context.js";
-import { ensureFreshContext, inputsAt, latestContext, maybeRunAnalyst } from "./contextAgents.js";
+import { atr, closedBars, srZones, swingPivots, timeframeMs, type Bar } from "./strategy.js";
+import { blackoutAt, contextVerdict, intermarketVeto, symbolView, type SymbolView } from "./context.js";
+import { currentAnalystReport, ensureFreshContext, inputsAt, latestContext, maybeRunAnalyst, type ContextSnapshot } from "./contextAgents.js";
+import type { PlanContext, TradePlan } from "./tradePlan.js";
 import { maybeRunSectorScan } from "./sectorScan.js";
 import type { CanonSymbol } from "./symbols.js";
 import { effectiveRiskPct, evaluatorFor, resolveInstrument } from "./execution.js";
@@ -83,7 +84,7 @@ export function forgetClient(accountId: string): void {
 
 type EventInput = Omit<typeof autotradeEventsTable.$inferInsert, "id" | "createdAt"> & { accountId: string; kind: string; message: string };
 
-export async function logEvent(e: EventInput): Promise<void> {
+export async function logEvent(e: EventInput, plan?: TradePlan | null): Promise<void> {
   try {
     await db.insert(autotradeEventsTable).values({ id: randomUUID(), ...e });
   } catch (err) {
@@ -95,7 +96,7 @@ export async function logEvent(e: EventInput): Promise<void> {
       .select({ id: autotradeAccountsTable.id, label: autotradeAccountsTable.label, environment: autotradeAccountsTable.environment })
       .from(autotradeAccountsTable)
       .where(eq(autotradeAccountsTable.id, e.accountId));
-    const alert = acct ? alertFor(e, acct) : null;
+    const alert = acct ? alertFor({ ...e, plan }, acct) : null;
     if (alert) notifyAdmins(alert);
   } catch (err) {
     logger.warn({ err }, "[autotrade] alert lookup failed");
@@ -365,6 +366,7 @@ async function tickStrategy(
   // Market-context agents: veto, or scale the size down.
   let sizeMultiplier = 1;
   let contextNote = "";
+  let planCtx: { snap: ContextSnapshot; view: SymbolView; sizeNote: string } | null = null;
   if (strat.useMarketContext) {
     const snap = await ensureFreshContext(client, acct);
     const inputs = inputsAt(snap, nowMs);
@@ -380,6 +382,7 @@ async function tickStrategy(
     }
     sizeMultiplier = cv.sizeMultiplier;
     contextNote = ` (${cv.reason})`;
+    planCtx = { snap, view: symbolView(inst.symbol, inputs), sizeNote: cv.reason };
   }
 
   const quote = await client.getQuote(acct.brokerAccNum, inst.ins);
@@ -404,6 +407,23 @@ async function tickStrategy(
   const digits = priceDigits(entry);
   const sl = Number(stopLoss.toFixed(digits));
   const tp = Number(takeProfit.toFixed(digits));
+  const plan = await buildTradePlan({
+    acct,
+    strat,
+    symbol: inst.symbol,
+    side: idea.side,
+    lots: sizing.lots,
+    currency: inst.accountCurrency,
+    entry,
+    stopLoss: sl,
+    takeProfit: tp,
+    equity: ctx.equity,
+    riskAmount: sizing.riskAmount,
+    reason: idea.reason,
+    bars: closed,
+    planCtx,
+    nowMs,
+  });
   try {
     const { orderId, response } = await client.placeMarketBracket(
       acct.brokerAccountId,
@@ -426,14 +446,97 @@ async function tickStrategy(
       message:
         `${idea.side.toUpperCase()} ${sizing.lots} ${inst.symbol} @ ~${entry}, risking ~${sizing.riskAmount.toFixed(2)} ${inst.accountCurrency}` +
         contextNote,
-      payload: response as any,
-    });
+      payload: { order: response, plan } as any,
+    }, plan);
     return true;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    await logEvent({ ...base, kind: "order_failed", lots: sizing.lots, entryPrice: entry, stopLoss: sl, takeProfit: tp, message });
+    await logEvent({ ...base, kind: "order_failed", lots: sizing.lots, entryPrice: entry, stopLoss: sl, takeProfit: tp, message, payload: { plan } as any }, plan);
     return false;
   }
+}
+
+const STRATEGY_LABELS: Record<string, string> = {
+  ema_cross: "EMA cross",
+  smc_confluence: "Support/resistance + fair value gap + RSI confluence",
+};
+
+/** Nearest support/resistance zones (2+ touches) around a price, from the strategy's bars. */
+function nearbyLevels(bars: Bar[], price: number): { support: number[]; resistance: number[] } {
+  const a = atr(bars, 14).at(-1);
+  if (!a || !Number.isFinite(a)) return { support: [], resistance: [] };
+  const zones = srZones(swingPivots(bars, 3), a * 0.5).filter((z) => z.touches >= 2);
+  return {
+    support: zones.filter((z) => z.mid < price).map((z) => z.mid).sort((x, y) => y - x).slice(0, 2),
+    resistance: zones.filter((z) => z.mid > price).map((z) => z.mid).sort((x, y) => x - y).slice(0, 2),
+  };
+}
+
+/** Everything the order email needs. Never throws: a missing piece just drops out. */
+async function buildTradePlan(x: {
+  acct: AutotradeAccount;
+  strat: AutotradeStrategy;
+  symbol: CanonSymbol;
+  side: "buy" | "sell";
+  lots: number;
+  currency: string;
+  entry: number;
+  stopLoss: number;
+  takeProfit: number;
+  equity: number;
+  riskAmount: number;
+  reason: string;
+  bars: Bar[];
+  planCtx: { snap: ContextSnapshot; view: SymbolView; sizeNote: string } | null;
+  nowMs: number;
+}): Promise<TradePlan> {
+  let context: PlanContext | null = null;
+  if (x.planCtx) {
+    const { snap, view, sizeNote } = x.planCtx;
+    let analyst: PlanContext["analyst"] = null;
+    try {
+      const report = await currentAnalystReport();
+      const v = report?.symbols[x.symbol];
+      if (report && v) {
+        analyst = { at: report.at, regime: report.regime, bias: v.bias, confidence: v.confidence, rationale: v.rationale, keyLevels: v.keyLevels, plan: v.plan };
+      }
+    } catch {
+      analyst = null;
+    }
+    const next = snap.events.filter((e) => e.at > x.nowMs).sort((a, b) => a.at - b.at)[0];
+    context = {
+      bias: view.bias,
+      confidence: view.confidence,
+      drivers: view.drivers,
+      sizeNote,
+      intermarket: snap.intermarket,
+      relationships: snap.relationships.map((r) => ({ label: r.label, status: r.status })),
+      analyst,
+      nextEvent: next ? { name: next.name, at: next.at } : null,
+    };
+  }
+  let levels: TradePlan["levels"];
+  try {
+    levels = nearbyLevels(x.bars, x.entry);
+  } catch {
+    levels = undefined;
+  }
+  return {
+    account: x.acct.label,
+    live: x.acct.environment === "live",
+    symbol: x.symbol,
+    side: x.side,
+    lots: x.lots,
+    currency: x.currency,
+    entry: x.entry,
+    stopLoss: x.stopLoss,
+    takeProfit: x.takeProfit,
+    equity: x.equity,
+    riskAmount: x.riskAmount,
+    strategy: { label: STRATEGY_LABELS[x.strat.type] ?? x.strat.type, timeframe: x.strat.timeframe, reason: x.reason },
+    levels,
+    context,
+  };
 }
 
 /**

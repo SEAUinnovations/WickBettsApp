@@ -4,11 +4,14 @@
 //
 //   critical  daily loss limit hit, close-all failed, bot unable to trade for 15+ min
 //   warning   order rejected/failed, new error, live trading armed, market data down
-//   info      live order placed, positions flattened, bot on/off, restart, daily brief
-// Demo orders don't alert unless AUTOTRADE_ALERT_DEMO_ORDERS=true.
+//   info      order placed, positions flattened, bot on/off, restart, daily brief
+// Orders carry the full trade plan (entry, stop, targets, R:R, risk, biases,
+// analyst view) and are always emailed. Demo orders alert too unless
+// AUTOTRADE_ALERT_DEMO_ORDERS=false.
 
 import type { AdminAlert } from "../../utils/adminAlerts.js";
 import type { AutotradeAccount } from "../../lib/db.js";
+import { orderPlanSections, orderPushBody, type TradePlan } from "./tradePlan.js";
 
 export interface AlertableEvent {
   kind: string;
@@ -19,6 +22,8 @@ export interface AlertableEvent {
   stopLoss?: number | null;
   takeProfit?: number | null;
   message: string;
+  /** Full plan for order events (built by the runner). */
+  plan?: TradePlan | null;
 }
 
 /** Pure mapping from an event to an alert (or null). Exported for tests. */
@@ -28,12 +33,16 @@ export function alertFor(e: AlertableEvent, acct: Pick<AutotradeAccount, "id" | 
   const sym = e.symbol ? `${e.symbol} ` : "";
   switch (e.kind) {
     case "order_placed": {
-      if (!live && process.env.AUTOTRADE_ALERT_DEMO_ORDERS !== "true") return null;
+      if (!live && process.env.AUTOTRADE_ALERT_DEMO_ORDERS === "false") return null;
       return {
         level: "info",
-        title: `${live ? "LIVE " : ""}${(e.side ?? "").toUpperCase()} ${e.lots ?? ""} ${e.symbol ?? ""}`.replace(/\s+/g, " ").trim(),
-        body: `${where}: entry ~${e.entryPrice ?? "?"}, stop ${e.stopLoss ?? "?"}, target ${e.takeProfit ?? "?"}`,
+        title: `${live ? "LIVE " : "Demo "}${(e.side ?? "").toUpperCase()} ${e.lots ?? ""} ${e.symbol ?? ""}`.replace(/\s+/g, " ").trim(),
+        body: e.plan
+          ? `${where}: ${orderPushBody(e.plan)}`
+          : `${where}: entry ~${e.entryPrice ?? "?"}, stop ${e.stopLoss ?? "?"}, target ${e.takeProfit ?? "?"}`,
         details: [e.message],
+        sections: e.plan ? orderPlanSections(e.plan) : undefined,
+        email: true,
         dedupeKey: `order:${acct.id}:${e.symbol}:${e.entryPrice}`,
       };
     }
@@ -42,6 +51,8 @@ export function alertFor(e: AlertableEvent, acct: Pick<AutotradeAccount, "id" | 
         level: "warning",
         title: `Order failed: ${sym}${e.side ?? ""}`.trim(),
         body: `${where}: ${e.message}`,
+        details: e.plan ? ["The order was not placed. This was the plan:"] : undefined,
+        sections: e.plan ? orderPlanSections(e.plan) : undefined,
         dedupeKey: `order_failed:${acct.id}:${e.symbol}:${e.message}`,
       };
     case "halt":

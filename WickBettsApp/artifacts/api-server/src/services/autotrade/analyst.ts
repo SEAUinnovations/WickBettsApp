@@ -89,11 +89,59 @@ export function buildDossier(sym: CanonSymbol, barsIn: Bar[], now: number): Symb
   };
 }
 
+/** The analyst's own trade plan for a symbol, checked against the live price. */
+export interface AnalystPlan {
+  direction: "long" | "short" | "stand aside";
+  entryLow: number | null;
+  entryHigh: number | null;
+  stop: number | null;
+  target1: number | null;
+  target2: number | null;
+}
+
 export interface AnalystSymbolView {
   bias: number;
   confidence: number;
   rationale: string;
   keyLevels: string;
+  /** Present only if the model gave a plan that passes the sanity checks. */
+  plan?: AnalystPlan;
+}
+
+/** How far from the current price any plan level may sit. */
+export const PLAN_MAX_DISTANCE_PCT = 8;
+
+/**
+ * Validates the model's plan: numbers near the real price, and in the right
+ * order (long: stop < entry zone < target 1 ≤ target 2; short mirrored).
+ * Returns undefined for anything off, so a hallucinated price never reaches an email.
+ */
+export function parsePlan(raw: unknown, price: number | undefined): AnalystPlan | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const o = raw as Record<string, unknown>;
+  const dir = typeof o.direction === "string" ? o.direction.trim().toLowerCase() : "";
+  if (dir === "stand aside" || dir === "flat" || dir === "none") {
+    return { direction: "stand aside", entryLow: null, entryHigh: null, stop: null, target1: null, target2: null };
+  }
+  if (dir !== "long" && dir !== "short") return undefined;
+  if (!(price && price > 0)) return undefined;
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
+  const near = (v: number | null) => v !== null && Math.abs(v / price - 1) * 100 <= PLAN_MAX_DISTANCE_PCT;
+  let lo = num(o.entryLow);
+  let hi = num(o.entryHigh) ?? lo;
+  lo = lo ?? hi;
+  const stop = num(o.stop);
+  const t1 = num(o.target1);
+  const t2 = num(o.target2);
+  if (lo === null || hi === null || stop === null || t1 === null) return undefined;
+  if (lo > hi) [lo, hi] = [hi, lo];
+  if (![lo, hi, stop, t1].every(near) || (t2 !== null && !near(t2))) return undefined;
+  const ok =
+    dir === "long"
+      ? stop < lo && t1 > hi && (t2 === null || t2 >= t1)
+      : stop > hi && t1 < lo && (t2 === null || t2 <= t1);
+  if (!ok) return undefined;
+  return { direction: dir, entryLow: lo, entryHigh: hi, stop, target1: t1, target2: t2 };
 }
 
 export interface AnalystReport {
@@ -105,10 +153,19 @@ export interface AnalystReport {
   relationships: string;
   risks: string[];
   symbols: Partial<Record<CanonSymbol, AnalystSymbolView>>;
+  /** Price and computed support/resistance per symbol when the report ran. */
+  levels?: Partial<Record<CanonSymbol, { price: number; support: number[]; resistance: number[] }>>;
 }
 
 /** Validates and clamps the model's answer. Returns null if it's unusable. */
-export function parseAnalystReport(raw: unknown, kind: AnalystReport["kind"], at: number, model: string): AnalystReport | null {
+export function parseAnalystReport(
+  raw: unknown,
+  kind: AnalystReport["kind"],
+  at: number,
+  model: string,
+  dossiers: SymbolDossier[] = [],
+): AnalystReport | null {
+  const priceOf = new Map(dossiers.map((d) => [d.symbol, d.price]));
   if (!raw || typeof raw !== "object") return null;
   const o = raw as Record<string, unknown>;
   const str = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
@@ -121,7 +178,8 @@ export function parseAnalystReport(raw: unknown, kind: AnalystReport["kind"], at
     const bias = typeof x.bias === "number" && Number.isFinite(x.bias) ? clamp(x.bias) : null;
     const confidence = typeof x.confidence === "number" && Number.isFinite(x.confidence) ? clamp(x.confidence, 0, 1) : null;
     if (bias === null || confidence === null) continue;
-    symbols[sym] = { bias, confidence, rationale: str(x.rationale, 300), keyLevels: str(x.keyLevels, 160) };
+    const plan = parsePlan(x.plan, priceOf.get(sym));
+    symbols[sym] = { bias, confidence, rationale: str(x.rationale, 300), keyLevels: str(x.keyLevels, 160), ...(plan ? { plan } : {}) };
   }
   if (Object.keys(symbols).length < 3) return null;
   return {
@@ -133,6 +191,13 @@ export function parseAnalystReport(raw: unknown, kind: AnalystReport["kind"], at
     relationships: str(o.relationships, 500),
     risks: Array.isArray(o.risks) ? o.risks.filter((r): r is string => typeof r === "string").slice(0, 5).map((r) => r.slice(0, 200)) : [],
     symbols,
+    ...(dossiers.length
+      ? {
+          levels: Object.fromEntries(
+            dossiers.map((d) => [d.symbol, { price: d.price, support: d.support.map((z) => z.level), resistance: d.resistance.map((z) => z.level) }]),
+          ),
+        }
+      : {}),
   };
 }
 
@@ -175,5 +240,10 @@ export const ANALYST_SYSTEM_PROMPT =
   '"risks": string[] (up to 5 specific risks or events), ' +
   '"symbols": {"<SYMBOL>": {"bias": number -1 (bearish) to 1 (bullish) for the next several hours, ' +
   '"confidence": number 0 to 1, "rationale": string (one or two sentences citing price evidence), ' +
-  '"keyLevels": string (the levels that matter, from the data)}} for all six symbols}. ' +
+  '"keyLevels": string (the levels that matter, from the data), ' +
+  '"plan": {"direction": "long" | "short" | "stand aside", "entryLow": number, "entryHigh": number, ' +
+  '"stop": number, "target1": number, "target2": number} (a concrete trade plan for the session; ' +
+  'build entries, stops and targets from the support, resistance, open gaps, day range and ATR in the data; ' +
+  'long needs stop < entryLow <= entryHigh < target1 <= target2, short the mirror; all within ' +
+  `${PLAN_MAX_DISTANCE_PCT}% of price; use "stand aside" with no numbers when there is no clear edge)}} for all six symbols}. ` +
   "Be calibrated: use bias near 0 and low confidence when evidence is mixed. Never invent prices not in the data.";

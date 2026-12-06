@@ -33,6 +33,7 @@ import {
   symbolView,
 } from "../services/autotrade/context.js";
 import { runBacktest, BENCHMARK, type BacktestConfig } from "../services/autotrade/backtest.js";
+import { orderPlanSections, type TradePlan } from "../services/autotrade/tradePlan.js";
 import { STRATEGY_TYPES, effectiveRiskPct, evaluatorFor, resolveInstrument } from "../services/autotrade/execution.js";
 import {
   fetchIntermarketSeries,
@@ -140,13 +141,52 @@ async function alertStatus() {
 
 // POST /api/admin/autotrade/alerts/test — { level?: "critical"|"warning"|"info" }.
 // Sends a real alert through every channel and reports what was delivered.
+/** Made-up order for the test email. */
+const SAMPLE_PLAN: TradePlan = {
+  account: "SAMPLE (no order placed)",
+  live: false,
+  symbol: "XAUUSD",
+  side: "buy",
+  lots: 0.05,
+  currency: "USD",
+  entry: 2650,
+  stopLoss: 2640,
+  takeProfit: 2670,
+  equity: 10_000,
+  riskAmount: 50,
+  strategy: { label: "Support/resistance + fair value gap + RSI confluence", timeframe: "15m", reason: "Sample: bullish gap retest at support with RSI turning up." },
+  levels: { support: [2641.5], resistance: [2662, 2675] },
+  context: {
+    bias: 0.42,
+    confidence: 0.8,
+    drivers: ["sample: dollar falling", "sample: yields down"],
+    sizeNote: "context bias +0.42: full size",
+    intermarket: { vix: 14.2, vixChange24hPct: -3.1, dollarIndex: 103.4, dollarChange24hPct: -0.4, yield10y: 4.12, yieldChange5dBps: -9 },
+    relationships: [{ label: "Dollar ↔ gold", status: "holding" }],
+    analyst: {
+      at: Date.now(),
+      regime: "Sample regime",
+      bias: 0.5,
+      confidence: 0.7,
+      rationale: "Sample analyst rationale.",
+      keyLevels: "2645, 2662, 2675",
+      plan: { direction: "long", entryLow: 2645, entryHigh: 2652, stop: 2638, target1: 2662, target2: 2675 },
+    },
+    nextEvent: null,
+  },
+};
+
 router.post("/alerts/test", async (req: Request, res: Response) => {
   const level = ["critical", "warning", "info"].includes(req.body?.level) ? req.body.level : "warning";
   const delivery = await sendAdminAlert({
     level,
     title: "Test alert",
     body: `If you can read this, ${level} auto-trader alerts reach you on this channel.`,
-    details: ["Sent from the auto-trader screen's \"Send test alert\" button."],
+    details: [
+      "Sent from the auto-trader screen's \"Send test alert\" button.",
+      "Below is a SAMPLE trade plan (made-up numbers, no order was placed) so you can see what order emails look like.",
+    ],
+    sections: orderPlanSections(SAMPLE_PLAN),
     force: true,
   });
   res.json({ delivery, status: await alertStatus() });

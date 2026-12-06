@@ -38,6 +38,8 @@ import {
   type TickerSetup,
 } from "./sectors.js";
 import type { CanonSymbol } from "./symbols.js";
+import { notifyAdmins } from "../../utils/adminAlerts.js";
+import { ideaSections } from "./tradePlan.js";
 
 /** Current market-context bias for a CFD symbol, or null if no fresh snapshot. Passed in to avoid a module cycle. */
 export type ContextLookup = (sym: CanonSymbol) => number | null;
@@ -213,10 +215,32 @@ export async function maybeRunSectorScan(ctx: ContextLookup): Promise<void> {
   if (day === 0 || day === 6 || h < 11 || h >= 21) return;
   if (latestScan && now.getTime() - latestScan.at < 2 * 3_600_000) return;
   try {
-    await runSectorScan(ctx);
+    const scan = await runSectorScan(ctx);
+    alertNewIdeas(scan);
   } catch (err) {
     logger.warn({ err: err instanceof Error ? err.message : String(err) }, "[autotrade] sector scan failed");
   }
+}
+
+/** ticker:direction → UTC date it was last emailed, so each setup alerts once a day. */
+const alertedIdeas = new Map<string, string>();
+
+/** Emails options ideas that weren't already sent today, with full targets. */
+export function alertNewIdeas(scan: SectorScan): void {
+  if (process.env.AUTOTRADE_ALERT_OPTIONS_IDEAS === "false") return;
+  const today = new Date(scan.at).toISOString().slice(0, 10);
+  const fresh = scan.ideas.filter((i) => alertedIdeas.get(`${i.ticker}:${i.direction}`) !== today);
+  if (!fresh.length) return;
+  for (const i of fresh) alertedIdeas.set(`${i.ticker}:${i.direction}`, today);
+  const names = fresh.map((i) => `${i.ticker} ${i.optionType.toLowerCase()}`).join(", ");
+  notifyAdmins({
+    level: "info",
+    title: `Options ideas: ${names}`.slice(0, 120),
+    body: `${scan.headline} ${fresh.length} new idea${fresh.length === 1 ? "" : "s"} with targets and stops.`,
+    sections: ideaSections(fresh, scan.headline, 8),
+    email: true,
+    dedupeKey: `ideas:${today}:${fresh.map((i) => i.contract).join(",")}`,
+  });
 }
 
 async function doScan(): Promise<SectorScan> {
