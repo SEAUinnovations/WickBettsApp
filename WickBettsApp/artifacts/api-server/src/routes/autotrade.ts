@@ -11,20 +11,37 @@ import {
   autotradeAccountsTable,
   autotradeStrategiesTable,
   autotradeEventsTable,
+  autotradeBacktestsTable,
   type AutotradeAccount,
+  type AutotradeStrategy,
 } from "../lib/db.js";
 import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
 import { logger } from "../lib/logger.js";
 import { encryptSecret, hasEncryptionKey } from "../lib/secretBox.js";
+import { FOMC_DECISION_DATES } from "../services/economicCalendar.js";
 import { TradeLockerClient, type TlEnvironment } from "../services/autotrade/tradelocker.js";
-import { validateRules, RISK_LIMITS } from "../services/autotrade/risk.js";
-import { timeframeMs } from "../services/autotrade/strategy.js";
+import { validateRules, riskPreview, RISK_LIMITS } from "../services/autotrade/risk.js";
+import { atr, closedBars, timeframeMs, DEFAULT_SMC_PARAMS, type Bar, type SmcParams } from "../services/autotrade/strategy.js";
+import { ALLOWED_SYMBOLS, INDEX_SYMBOLS, SYMBOL_SPECS, canonicalSymbol, type CanonSymbol } from "../services/autotrade/symbols.js";
+import {
+  blackoutAt,
+  contextVerdict,
+  highImpactEvents,
+  indexTrendScores,
+  scoreAt,
+  symbolView,
+} from "../services/autotrade/context.js";
+import { runBacktest, BENCHMARK, type BacktestConfig } from "../services/autotrade/backtest.js";
+import { STRATEGY_TYPES, effectiveRiskPct, evaluatorFor, resolveInstrument } from "../services/autotrade/execution.js";
+import { latestContext, refreshContext } from "../services/autotrade/contextAgents.js";
 import {
   autotradeEnabled,
   liveTradingAllowed,
+  clientFor,
   forgetClient,
   haltAndFlatten,
   logEvent,
+  rulesOf,
   runAutotradeTick,
 } from "../services/autotrade/runner.js";
 
@@ -32,6 +49,8 @@ const router = Router();
 router.use(requireAuth, requireAdmin);
 
 const TIMEFRAMES = ["1m", "5m", "15m", "30m", "1H", "4H", "1D"] as const;
+const DAY = 86_400_000;
+const HOUR = 3_600_000;
 
 function publicAccount(a: AutotradeAccount) {
   const { passwordCiphertext: _omit, ...rest } = a;
@@ -42,13 +61,31 @@ function errMsg(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+async function loadAccount(id: string) {
+  const [a] = await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.id, id));
+  return a ?? null;
+}
+
+async function loadStrategy(id: string) {
+  const [s] = await db.select().from(autotradeStrategiesTable).where(eq(autotradeStrategiesTable.id, id));
+  return s ?? null;
+}
+
 // GET /api/admin/autotrade — everything the admin screen needs in one call.
 router.get("/", async (_req: Request, res: Response) => {
-  const [accounts, strategies, events] = await Promise.all([
+  const [accounts, strategies, events, backtests] = await Promise.all([
     db.select().from(autotradeAccountsTable).orderBy(autotradeAccountsTable.createdAt),
     db.select().from(autotradeStrategiesTable).orderBy(autotradeStrategiesTable.createdAt),
     db.select().from(autotradeEventsTable).orderBy(desc(autotradeEventsTable.createdAt)).limit(100),
+    db.select().from(autotradeBacktestsTable).orderBy(desc(autotradeBacktestsTable.createdAt)).limit(50),
   ]);
+  // Newest backtest per strategy, without the bulky trade list.
+  const latestBacktest: Record<string, unknown> = {};
+  for (const b of backtests) {
+    if (latestBacktest[b.strategyId]) continue;
+    const { trades: _t, ...summary } = (b.result ?? {}) as Record<string, unknown>;
+    latestBacktest[b.strategyId] = { id: b.id, pass: b.pass, createdAt: b.createdAt, config: b.config, result: summary };
+  }
   res.json({
     runner: {
       enabled: autotradeEnabled(),
@@ -56,12 +93,20 @@ router.get("/", async (_req: Request, res: Response) => {
       encryptionKeySet: hasEncryptionKey(),
     },
     limits: RISK_LIMITS,
+    benchmark: BENCHMARK,
     timeframes: TIMEFRAMES,
+    symbols: ALLOWED_SYMBOLS.map((s) => ({ symbol: s, ...SYMBOL_SPECS[s] })),
+    strategyTypes: STRATEGY_TYPES,
+    smcDefaults: DEFAULT_SMC_PARAMS,
     accounts: accounts.map(publicAccount),
     strategies,
+    latestBacktest,
+    context: latestContext(),
     events: events.map(({ payload: _p, ...e }) => e),
   });
 });
+
+// ── Accounts ────────────────────────────────────────────────────────────────
 
 // POST /api/admin/autotrade/accounts
 // Body: { label?, environment: "demo"|"live", server, email, password, brokerAccountId? }
@@ -126,13 +171,14 @@ router.post("/accounts", async (req: Request, res: Response) => {
     enabled: false,
   });
   await logEvent({ accountId: id, kind: "connect", message: `Connected ${environment} account ${chosen.name} (bot off)` });
-  const [row] = await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.id, id));
-  res.status(201).json({ account: publicAccount(row) });
+  const row = await loadAccount(id);
+  res.status(201).json({ account: row && publicAccount(row) });
 });
 
 // PATCH /api/admin/autotrade/accounts/:id — risk rules, label, on/off.
+// Turning a LIVE account on requires { confirm: "LIVE" }.
 router.patch("/accounts/:id", async (req: Request, res: Response) => {
-  const [acct] = await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.id, req.params.id));
+  const acct = await loadAccount(req.params.id);
   if (!acct) {
     res.status(404).json({ error: "Account not found" });
     return;
@@ -154,9 +200,16 @@ router.patch("/accounts/:id", async (req: Request, res: Response) => {
     return;
   }
   const enabled = typeof b.enabled === "boolean" ? b.enabled : acct.enabled;
-  if (enabled && !acct.enabled && acct.environment === "live" && !liveTradingAllowed()) {
-    res.status(400).json({ error: "Live trading is off on the server (AUTOTRADE_ALLOW_LIVE). Use a demo account or turn it on in Railway." });
-    return;
+  const turningOn = enabled && !acct.enabled;
+  if (turningOn && acct.environment === "live") {
+    if (!liveTradingAllowed()) {
+      res.status(400).json({ error: "Live trading is switched off on the server. Set AUTOTRADE_ALLOW_LIVE=true in Railway, then try again." });
+      return;
+    }
+    if (b.confirm !== "LIVE") {
+      res.status(400).json({ error: "Type LIVE to confirm trading real money on this account." });
+      return;
+    }
   }
   const label = typeof b.label === "string" && b.label.trim() ? b.label.trim() : acct.label;
 
@@ -165,16 +218,20 @@ router.patch("/accounts/:id", async (req: Request, res: Response) => {
     .set({ ...next, enabled, label, updatedAt: new Date() })
     .where(eq(autotradeAccountsTable.id, acct.id));
   if (enabled !== acct.enabled) {
-    await logEvent({ accountId: acct.id, kind: enabled ? "resume" : "halt", message: enabled ? "Bot turned on" : "Bot turned off" });
+    await logEvent({
+      accountId: acct.id,
+      kind: enabled ? "resume" : "halt",
+      message: enabled ? `Bot turned on${acct.environment === "live" ? " (LIVE, real money)" : ""}` : "Bot turned off",
+    });
   }
-  const [row] = await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.id, acct.id));
-  res.json({ account: publicAccount(row) });
+  const row = await loadAccount(acct.id);
+  res.json({ account: row && publicAccount(row) });
 });
 
 // POST /api/admin/autotrade/accounts/:id/flatten — panic button: turn the
 // bot off, halt it, and close every open position on the account.
 router.post("/accounts/:id/flatten", async (req: Request, res: Response) => {
-  const [acct] = await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.id, req.params.id));
+  const acct = await loadAccount(req.params.id);
   if (!acct) {
     res.status(404).json({ error: "Account not found" });
     return;
@@ -212,12 +269,145 @@ router.delete("/accounts/:id", async (req: Request, res: Response) => {
   res.json({ ok: true });
 });
 
+// GET /api/admin/autotrade/accounts/:id/risk-preview?riskPct=1&stopAtr=1.5&rr=2&timeframe=15m
+// For every allowed symbol: price, spread, ATR, the stop those settings give,
+// and the resulting lot size / money at risk, using the live sizing code.
+// Symbols with a strategy use that strategy's risk % unless riskPct is passed.
+router.get("/accounts/:id/risk-preview", async (req: Request, res: Response) => {
+  const acct = await loadAccount(req.params.id);
+  if (!acct) {
+    res.status(404).json({ error: "Account not found" });
+    return;
+  }
+  const q = req.query as Record<string, string | undefined>;
+  const riskOverride = q.riskPct !== undefined && q.riskPct !== "" ? Number(q.riskPct) : null;
+  if (riskOverride !== null && !(riskOverride > 0 && riskOverride <= RISK_LIMITS.maxRiskPerTradePct)) {
+    res.status(400).json({ error: `riskPct must be 0.01–${RISK_LIMITS.maxRiskPerTradePct}` });
+    return;
+  }
+  const stopAtr = Math.min(10, Math.max(0.2, Number(q.stopAtr ?? 1.5) || 1.5));
+  const rr = Math.min(10, Math.max(0.5, Number(q.rr ?? 2) || 2));
+  const timeframe = (TIMEFRAMES as readonly string[]).includes(q.timeframe ?? "") ? (q.timeframe as string) : "15m";
+  const tfMs = timeframeMs(timeframe)!;
+
+  try {
+    const client = clientFor(acct);
+    const state = await client.getAccountState(acct.brokerAccountId, acct.brokerAccNum);
+    const equity = state.equity ?? acct.lastEquity ?? 0;
+    const strategies = await db.select().from(autotradeStrategiesTable).where(eq(autotradeStrategiesTable.accountId, acct.id));
+    const now = Date.now();
+
+    const rows = await Promise.all(
+      ALLOWED_SYMBOLS.map(async (sym) => {
+        const strat = strategies.find((s: AutotradeStrategy) => canonicalSymbol(s.symbol) === sym) ?? null;
+        const riskPct = riskOverride ?? (strat ? effectiveRiskPct(acct, strat) : acct.riskPerTradePct);
+        try {
+          const inst = await resolveInstrument(client, acct, sym, strat?.contractSize);
+          const [quote, bars] = await Promise.all([
+            client.getQuote(acct.brokerAccNum, inst.ins),
+            client.getBars(acct.brokerAccNum, inst.ins, timeframe, now - 60 * tfMs * 2, now),
+          ]);
+          const a = atr(closedBars(bars, tfMs, now), 14).at(-1);
+          if (a === undefined || !Number.isFinite(a)) throw new Error("Not enough recent bars for ATR");
+          const price = (quote.ask + quote.bid) / 2;
+          const spread = Math.max(0, quote.ask - quote.bid);
+          const stopDistance = a * stopAtr;
+          const preview = riskPreview({
+            equity,
+            riskPerTradePct: riskPct,
+            stopDistance,
+            contractSize: inst.contractSize,
+            quoteToAccount: inst.quoteToAccount,
+            maxLotsPerOrder: acct.maxLotsPerOrder,
+            minLot: inst.minLot,
+            lotStep: inst.lotStep,
+            price,
+            spread,
+            rewardRisk: rr,
+          });
+          return {
+            symbol: sym,
+            label: SYMBOL_SPECS[sym].label,
+            available: true,
+            brokerName: inst.ins.name,
+            riskPct,
+            hasStrategy: !!strat,
+            price,
+            spread,
+            atr: a,
+            stopDistance,
+            contractSize: inst.contractSize,
+            contractSizeSource: inst.contractSizeSource,
+            quoteCurrency: inst.quoteCurrency,
+            ...preview,
+          };
+        } catch (err) {
+          return { symbol: sym, label: SYMBOL_SPECS[sym].label, available: false, ok: false, riskPct, reason: errMsg(err) };
+        }
+      }),
+    );
+    res.json({ equity, currency: acct.currency ?? "USD", timeframe, stopAtr, rewardRisk: rr, rows });
+  } catch (err) {
+    res.status(502).json({ error: `Couldn't build the preview: ${errMsg(err)}` });
+  }
+});
+
 // ── Strategies ───────────────────────────────────────────────────────────────
 
-function parseStrategy(b: any, base?: Record<string, any>) {
-  const pick = <T,>(k: string, conv: (v: any) => T): T => (b[k] === undefined ? base?.[k] : conv(b[k]));
+/** Allowed ranges for the confluence strategy's settings: [min, max, wholeNumber]. */
+const SMC_RANGES: Record<Exclude<keyof SmcParams, "direction">, [number, number, boolean]> = {
+  trendPeriod: [0, 400, true],
+  atrPeriod: [2, 100, true],
+  rsiPeriod: [2, 100, true],
+  rsiPullback: [10, 60, false],
+  pivotStrength: [1, 10, true],
+  fvgLookback: [3, 200, true],
+  minFvgAtr: [0, 5, false],
+  zoneToleranceAtr: [0.05, 5, false],
+  minZoneTouches: [1, 10, true],
+  stopBufferAtr: [0, 5, false],
+  minRewardRisk: [0.5, 10, false],
+  fallbackRewardRisk: [0.5, 10, false],
+};
+
+function parseSmcParams(raw: unknown, errs: string[]): Record<string, number> | undefined {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== "object") {
+    errs.push("params must be an object");
+    return undefined;
+  }
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const range = SMC_RANGES[k as keyof typeof SMC_RANGES];
+    if (!range) continue;
+    const n = Number(v);
+    const [lo, hi, int] = range;
+    if (!Number.isFinite(n) || n < lo || n > hi || (int && !Number.isInteger(n))) {
+      errs.push(`${k} must be ${int ? "a whole number " : ""}${lo}–${hi}`);
+      continue;
+    }
+    out[k] = n;
+  }
+  return out;
+}
+
+function parseStrategy(b: any, base?: AutotradeStrategy) {
+  const errs: string[] = [];
+  const pick = <T,>(k: string, conv: (v: any) => T): T | undefined => (b[k] === undefined ? undefined : conv(b[k]));
+  const rawSymbol = pick("symbol", (v) => String(v).trim());
+  const symbol = rawSymbol === undefined ? undefined : canonicalSymbol(rawSymbol);
+  if (rawSymbol !== undefined && !symbol) errs.push(`Symbol must be one of ${ALLOWED_SYMBOLS.join(", ")}`);
+  const riskRaw = b.riskPerTradePct;
+  let riskPerTradePct: number | null | undefined;
+  if (riskRaw === null || riskRaw === "") riskPerTradePct = null;
+  else if (riskRaw !== undefined) {
+    riskPerTradePct = Number(riskRaw);
+    if (!(riskPerTradePct >= 0.01 && riskPerTradePct <= RISK_LIMITS.maxRiskPerTradePct))
+      errs.push(`Risk per trade must be 0.01–${RISK_LIMITS.maxRiskPerTradePct}% (or blank to use the account's)`);
+  }
   const s = {
-    symbol: pick("symbol", (v) => String(v).trim().toUpperCase()),
+    symbol: symbol ?? undefined,
+    type: pick("type", String),
     enabled: pick("enabled", Boolean),
     timeframe: pick("timeframe", String),
     fastPeriod: pick("fastPeriod", Number),
@@ -228,12 +418,15 @@ function parseStrategy(b: any, base?: Record<string, any>) {
     rewardRiskRatio: pick("rewardRiskRatio", Number),
     direction: pick("direction", String),
     contractSize: pick("contractSize", Number),
+    useMarketContext: pick("useMarketContext", Boolean),
+    commissionPerLot: pick("commissionPerLot", Number),
+    riskPerTradePct,
+    params: parseSmcParams(b.params, errs) as unknown,
   };
-  const errs: string[] = [];
   const int = (v: any, lo: number, hi: number) => v === undefined || (Number.isInteger(v) && v >= lo && v <= hi);
   const real = (v: any, lo: number, hi: number) => v === undefined || (Number.isFinite(v) && v >= lo && v <= hi);
-  if (s.symbol !== undefined && !/^[A-Z0-9._/-]{2,20}$/.test(s.symbol)) errs.push("Symbol looks invalid");
-  if (s.timeframe !== undefined && (!TIMEFRAMES.includes(s.timeframe as any) || !timeframeMs(s.timeframe)))
+  if (s.type !== undefined && !(STRATEGY_TYPES as readonly string[]).includes(s.type)) errs.push(`Type must be ${STRATEGY_TYPES.join(" or ")}`);
+  if (s.timeframe !== undefined && (!(TIMEFRAMES as readonly string[]).includes(s.timeframe) || !timeframeMs(s.timeframe)))
     errs.push(`Timeframe must be one of ${TIMEFRAMES.join(", ")}`);
   if (!int(s.fastPeriod, 2, 200)) errs.push("Fast EMA must be 2–200");
   if (!int(s.slowPeriod, 3, 400)) errs.push("Slow EMA must be 3–400");
@@ -243,17 +436,20 @@ function parseStrategy(b: any, base?: Record<string, any>) {
   if (!real(s.rewardRiskRatio, 0.5, 10)) errs.push("Reward:risk must be 0.5–10");
   if (s.direction !== undefined && !["both", "long", "short"].includes(s.direction)) errs.push("Direction must be both, long or short");
   if (!real(s.contractSize, 0.0001, 10_000_000)) errs.push("Contract size must be positive");
+  if (!real(s.commissionPerLot, 0, 1000)) errs.push("Commission must be 0–1000 per lot");
   const fast = s.fastPeriod ?? base?.fastPeriod;
   const slow = s.slowPeriod ?? base?.slowPeriod;
   if (fast !== undefined && slow !== undefined && fast >= slow) errs.push("Fast EMA must be shorter than slow EMA");
-  return { s, errs };
+  const clean: Record<string, unknown> = Object.fromEntries(Object.entries(s).filter(([, v]) => v !== undefined));
+  // Merge partial params over the stored ones on edit.
+  if (clean.params && base) clean.params = { ...((base.params as object) ?? {}), ...(clean.params as object) };
+  return { s: clean, errs };
 }
 
-// POST /api/admin/autotrade/strategies — { accountId, symbol, ...params }.
-// Starts disabled.
+// POST /api/admin/autotrade/strategies — { accountId, symbol, type?, ...settings }. Starts disabled.
 router.post("/strategies", async (req: Request, res: Response) => {
   const b = req.body ?? {};
-  const [acct] = await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.id, String(b.accountId ?? "")));
+  const acct = await loadAccount(String(b.accountId ?? ""));
   if (!acct) {
     res.status(404).json({ error: "Account not found" });
     return;
@@ -264,15 +460,15 @@ router.post("/strategies", async (req: Request, res: Response) => {
     res.status(400).json({ error: errs.join(". ") });
     return;
   }
-  const clean = Object.fromEntries(Object.entries(s).filter(([, v]) => v !== undefined));
+  const symbol = s.symbol as CanonSymbol;
+  if (s.contractSize === undefined) s.contractSize = SYMBOL_SPECS[symbol].defaultContractSize;
   const id = randomUUID();
-  await db.insert(autotradeStrategiesTable).values({ id, accountId: acct.id, symbol: s.symbol!, ...clean });
-  const [row] = await db.select().from(autotradeStrategiesTable).where(eq(autotradeStrategiesTable.id, id));
-  res.status(201).json({ strategy: row });
+  await db.insert(autotradeStrategiesTable).values({ ...(s as any), id, accountId: acct.id, symbol });
+  res.status(201).json({ strategy: await loadStrategy(id) });
 });
 
 router.patch("/strategies/:id", async (req: Request, res: Response) => {
-  const [cur] = await db.select().from(autotradeStrategiesTable).where(eq(autotradeStrategiesTable.id, req.params.id));
+  const cur = await loadStrategy(req.params.id);
   if (!cur) {
     res.status(404).json({ error: "Strategy not found" });
     return;
@@ -284,15 +480,169 @@ router.patch("/strategies/:id", async (req: Request, res: Response) => {
   }
   await db
     .update(autotradeStrategiesTable)
-    .set({ ...s, updatedAt: new Date() })
+    .set({ ...(s as any), updatedAt: new Date() })
     .where(eq(autotradeStrategiesTable.id, cur.id));
-  const [row] = await db.select().from(autotradeStrategiesTable).where(eq(autotradeStrategiesTable.id, cur.id));
-  res.json({ strategy: row });
+  res.json({ strategy: await loadStrategy(cur.id) });
 });
 
 router.delete("/strategies/:id", async (req: Request, res: Response) => {
   await db.delete(autotradeStrategiesTable).where(eq(autotradeStrategiesTable.id, req.params.id));
   res.json({ ok: true });
+});
+
+// ── Backtests ────────────────────────────────────────────────────────────────
+
+// POST /api/admin/autotrade/strategies/:id/backtest — { days?: 7–365, startEquity? }
+// Replays the strategy over TradeLocker history with the account's risk
+// rules, the live spread, the strategy's commission and — if the strategy
+// uses market context — the index and calendar agents as of each bar.
+router.post("/strategies/:id/backtest", async (req: Request, res: Response) => {
+  const strat = await loadStrategy(req.params.id);
+  if (!strat) {
+    res.status(404).json({ error: "Strategy not found" });
+    return;
+  }
+  const acct = await loadAccount(strat.accountId);
+  if (!acct) {
+    res.status(404).json({ error: "Account not found" });
+    return;
+  }
+  const tfMs = timeframeMs(strat.timeframe);
+  if (!tfMs) {
+    res.status(400).json({ error: `Unknown timeframe ${strat.timeframe}` });
+    return;
+  }
+  const days = Math.min(365, Math.max(7, Math.round(Number(req.body?.days) || 90)));
+  const startEquity =
+    Number(req.body?.startEquity) > 0 ? Number(req.body.startEquity) : acct.lastEquity && acct.lastEquity > 0 ? acct.lastEquity : 10_000;
+
+  try {
+    const client = clientFor(acct);
+    const inst = await resolveInstrument(client, acct, strat.symbol, strat.contractSize);
+    const ev = evaluatorFor(strat);
+    const to = Date.now();
+    const from = to - days * DAY - ev.warmup * tfMs * 2;
+    const [bars, quote] = await Promise.all([
+      client.getBarsRange(acct.brokerAccNum, inst.ins, strat.timeframe, tfMs, from, to),
+      client.getQuote(acct.brokerAccNum, inst.ins),
+    ]);
+    const closed = closedBars(bars, tfMs, to);
+    if (closed.length < ev.warmup + 50) {
+      res.status(400).json({ error: `Only ${closed.length} bars of history came back; need at least ${ev.warmup + 50}.` });
+      return;
+    }
+
+    let context: BacktestConfig["context"];
+    const contextNotes: string[] = [];
+    if (strat.useMarketContext) {
+      const indexSeries: Partial<Record<CanonSymbol, { bars: Bar[]; scores: number[] }>> = {};
+      await Promise.all(
+        INDEX_SYMBOLS.map(async (sym) => {
+          try {
+            const ins = await client.findCanonical(acct.brokerAccountId, acct.brokerAccNum, sym);
+            if (!ins) return;
+            const b = closedBars(await client.getBarsRange(acct.brokerAccNum, ins, "1H", HOUR, from - 300 * HOUR, to), HOUR, to);
+            indexSeries[sym] = { bars: b, scores: indexTrendScores(b) };
+          } catch (err) {
+            contextNotes.push(`${sym}: ${errMsg(err)}`);
+          }
+        }),
+      );
+      const events = highImpactEvents(from, to, [...FOMC_DECISION_DATES]);
+      context = (t, side) => {
+        const indexScores: Partial<Record<CanonSymbol, number | null>> = {};
+        for (const sym of INDEX_SYMBOLS) {
+          const series = indexSeries[sym];
+          indexScores[sym] = series ? scoreAt(series.bars, series.scores, HOUR, t) : null;
+        }
+        const view = symbolView(inst.symbol, { indexScores, macroScore: null, news: null, blackout: null });
+        return contextVerdict(view, side, blackoutAt(t, events));
+      };
+      contextNotes.push("Index and calendar agents replayed bar by bar. Macro and news agents can't be replayed, so they're left out.");
+    }
+
+    const rules = { ...rulesOf(acct), riskPerTradePct: effectiveRiskPct(acct, strat) };
+    const spread = Math.max(0, quote.ask - quote.bid);
+    const result = runBacktest({
+      bars: closed,
+      tfMs,
+      evaluate: ev.evaluate,
+      warmup: ev.warmup,
+      window: ev.window,
+      rewardRiskRatio: strat.rewardRiskRatio,
+      rules,
+      startEquity,
+      contractSize: inst.contractSize,
+      quoteToAccount: inst.quoteToAccount,
+      minLot: inst.minLot,
+      lotStep: inst.lotStep,
+      spread,
+      commissionPerLot: strat.commissionPerLot,
+      context,
+      oosFraction: 0.3,
+    });
+
+    const config = {
+      days,
+      startEquity,
+      symbol: inst.symbol,
+      brokerName: inst.ins.name,
+      type: strat.type,
+      timeframe: strat.timeframe,
+      params:
+        strat.type === "smc_confluence"
+          ? strat.params
+          : {
+              fastPeriod: strat.fastPeriod,
+              slowPeriod: strat.slowPeriod,
+              trendPeriod: strat.trendPeriod,
+              atrPeriod: strat.atrPeriod,
+              stopAtrMultiple: strat.stopAtrMultiple,
+              rewardRiskRatio: strat.rewardRiskRatio,
+            },
+      riskPerTradePct: rules.riskPerTradePct,
+      spread,
+      commissionPerLot: strat.commissionPerLot,
+      contractSize: inst.contractSize,
+      contractSizeSource: inst.contractSizeSource,
+      quoteToAccount: inst.quoteToAccount,
+      useMarketContext: strat.useMarketContext,
+      contextNotes,
+    };
+    const id = randomUUID();
+    await db.insert(autotradeBacktestsTable).values({ id, strategyId: strat.id, config, result: result as any, pass: result.pass });
+    res.json({ backtest: { id, pass: result.pass, createdAt: new Date(), config, result } });
+  } catch (err) {
+    logger.warn({ err: errMsg(err), strategyId: strat.id }, "[autotrade] backtest failed");
+    res.status(502).json({ error: `Backtest failed: ${errMsg(err)}` });
+  }
+});
+
+// GET /api/admin/autotrade/backtests/:id — full result including trades.
+router.get("/backtests/:id", async (req: Request, res: Response) => {
+  const [b] = await db.select().from(autotradeBacktestsTable).where(eq(autotradeBacktestsTable.id, req.params.id));
+  if (!b) {
+    res.status(404).json({ error: "Backtest not found" });
+    return;
+  }
+  res.json({ backtest: b });
+});
+
+// ── Market context ───────────────────────────────────────────────────────────
+
+// POST /api/admin/autotrade/context/refresh — run the agents now. Uses the
+// first connected account for index prices.
+router.post("/context/refresh", async (_req: Request, res: Response) => {
+  const [acct] = await db.select().from(autotradeAccountsTable).orderBy(autotradeAccountsTable.createdAt).limit(1);
+  if (!acct) {
+    res.status(400).json({ error: "Connect an account first; the index agent reads prices from it." });
+    return;
+  }
+  try {
+    res.json({ context: await refreshContext(clientFor(acct), acct) });
+  } catch (err) {
+    res.status(502).json({ error: `Context refresh failed: ${errMsg(err)}` });
+  }
 });
 
 // POST /api/admin/autotrade/tick — run one pass now instead of waiting for

@@ -18,6 +18,7 @@
 // so this client maps them by column id rather than by index.
 
 import type { Bar, Side } from "./strategy.js";
+import { matchBrokerName, type CanonSymbol } from "./symbols.js";
 
 export type TlEnvironment = "demo" | "live";
 
@@ -41,6 +42,16 @@ export interface TlInstrument {
   name: string;
   infoRouteId: number;
   tradeRouteId: number;
+}
+
+export interface TlInstrumentSpecs {
+  /** Units per 1.00 lot, if the broker reported it. */
+  contractSize: number | null;
+  minLot: number | null;
+  lotStep: number | null;
+  quoteCurrency: string | null;
+  /** Raw response, so the admin screen can show what was detected. */
+  raw: Record<string, unknown>;
 }
 
 export interface TlPosition {
@@ -175,6 +186,45 @@ export class TradeLockerClient {
     );
   }
 
+  /** Finds a canonical symbol (NAS100, XAUUSD…) under whatever name this broker uses. */
+  async findCanonical(accountId: string, accNum: string, sym: CanonSymbol): Promise<TlInstrument | null> {
+    const list = await this.getInstruments(accountId, accNum);
+    const name = matchBrokerName(sym, list.map((i) => i.name));
+    return name ? (list.find((i) => i.name === name) ?? null) : null;
+  }
+
+  private specCache = new Map<number, TlInstrumentSpecs>();
+
+  /**
+   * Lot size, lot step, minimum order and quote currency from
+   * /trade/instruments/{id}. TradeLocker doesn't publish the field names,
+   * so this tries the common ones and returns nulls for anything missing;
+   * callers fall back to the configured values.
+   */
+  async getInstrumentSpecs(accNum: string, ins: TlInstrument): Promise<TlInstrumentSpecs> {
+    const hit = this.specCache.get(ins.tradableInstrumentId);
+    if (hit) return hit;
+    const json = await this.call("GET", `/trade/instruments/${ins.tradableInstrumentId}`, {
+      accNum,
+      query: { routeId: ins.tradeRouteId },
+    });
+    const raw = (json?.d ?? json ?? {}) as Record<string, unknown>;
+    const n = (keys: string[]) => {
+      const v = toNum(pick(raw, keys));
+      return v !== null && v > 0 ? v : null;
+    };
+    const ccy = pick(raw, ["quotingCurrency", "quoteCurrency", "currency"]);
+    const specs: TlInstrumentSpecs = {
+      contractSize: n(["contractSize", "lotSize", "contractMultiplier"]),
+      minLot: n(["minOrderSize", "minQty", "minLot"]),
+      lotStep: n(["lotStep", "qtyStep", "stepSize"]),
+      quoteCurrency: typeof ccy === "string" && /^[A-Za-z]{3}$/.test(ccy) ? ccy.toUpperCase() : null,
+      raw,
+    };
+    this.specCache.set(ins.tradableInstrumentId, specs);
+    return specs;
+  }
+
   /**
    * Account state mapped by the config's column ids. Equity is
    * `projectedBalance` (balance + open P&L) when present, else `balance`.
@@ -238,6 +288,28 @@ export class TradeLockerClient {
     return bars
       .map((b) => ({ t: Number(b.t), o: Number(b.o), h: Number(b.h), l: Number(b.l), c: Number(b.c) }))
       .filter((b) => [b.t, b.o, b.h, b.l, b.c].every(Number.isFinite));
+  }
+
+  /**
+   * Bars over a long range, fetched in chunks so no single request exceeds
+   * TradeLocker's 20,000-bar limit.
+   */
+  async getBarsRange(
+    accNum: string,
+    ins: TlInstrument,
+    resolution: string,
+    barMs: number,
+    fromMs: number,
+    toMs: number,
+  ): Promise<Bar[]> {
+    const chunk = barMs * 15_000;
+    const seen = new Map<number, Bar>();
+    for (let start = fromMs; start < toMs; start += chunk) {
+      const end = Math.min(toMs, start + chunk - 1);
+      const part = await this.getBars(accNum, ins, resolution, start, end);
+      for (const b of part) seen.set(b.t, b);
+    }
+    return [...seen.values()].sort((a, b) => a.t - b.t);
   }
 
   async getQuote(accNum: string, ins: TlInstrument): Promise<{ ask: number; bid: number }> {

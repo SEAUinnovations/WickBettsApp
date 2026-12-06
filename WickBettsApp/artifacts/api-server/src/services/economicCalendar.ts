@@ -27,6 +27,9 @@ const FOMC_2026: string[] = [
   "2026-12-09",
 ];
 
+/** FOMC statement days (YYYY-MM-DD), shared with the auto-trader's calendar agent. */
+export const FOMC_DECISION_DATES: readonly string[] = FOMC_2026;
+
 function firstFridayOfMonth(year: number, monthIndex0: number): Date {
   const d = new Date(Date.UTC(year, monthIndex0, 1));
   const dayOfWeek = d.getUTCDay();

@@ -6,6 +6,7 @@ import {
   dailyLossBreached,
   fxWeekOpen,
   inSession,
+  riskPreview,
   sizePosition,
   validateRules,
   type AccountSnapshot,
@@ -113,4 +114,35 @@ test("validateRules rejects out-of-range settings", () => {
   assert.ok(validateRules({ ...rules, riskPerTradePct: 10 }).length > 0);
   assert.ok(validateRules({ ...rules, maxOpenPositions: 1.5 }).length > 0);
   assert.ok(validateRules({ ...rules, sessionStartUtc: "7am" }).length > 0);
+});
+
+test("risk preview: gold, 1% of 10k, $15 stop", () => {
+  const p = riskPreview({
+    equity: 10_000, riskPerTradePct: 1, stopDistance: 15, contractSize: 100, maxLotsPerOrder: 5,
+    price: 2650, spread: 0.3, rewardRisk: 2,
+  });
+  // $100 / (15 × 100) = 0.0667 → 0.06 lots, risking $90
+  assert.equal(p.lots, 0.06);
+  assert.ok(Math.abs(p.riskAmount - 90) < 1e-9);
+  assert.ok(Math.abs(p.targetAmount - 180) < 1e-9);
+  assert.ok(Math.abs(p.stopPct - (15 / 2650) * 100) < 1e-9);
+  assert.equal(p.valuePerPointPerLot, 100);
+  assert.ok(Math.abs(p.spreadCost - 1.8) < 1e-9);
+});
+
+test("risk preview: GBPJPY converts yen to dollars", () => {
+  const p = riskPreview({
+    equity: 10_000, riskPerTradePct: 1, stopDistance: 0.3, contractSize: 100_000, quoteToAccount: 1 / 150,
+    maxLotsPerOrder: 5, price: 195, spread: 0.03, rewardRisk: 2,
+  });
+  // 0.30 × 100k = ¥30,000/lot = $200/lot → $100 budget → 0.5 lots
+  assert.equal(p.lots, 0.5);
+  assert.ok(Math.abs(p.riskAmount - 100) < 1e-9);
+});
+
+test("risk preview explains when the minimum lot is too big", () => {
+  const p = riskPreview({ equity: 100, riskPerTradePct: 1, stopDistance: 15, contractSize: 100, maxLotsPerOrder: 5, price: 2650, spread: 0.3, rewardRisk: 2 });
+  assert.equal(p.ok, false);
+  assert.match(p.reason!, /Minimum/);
+  assert.ok(p.rawLots < 0.01);
 });

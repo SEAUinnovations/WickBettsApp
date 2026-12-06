@@ -72,7 +72,7 @@ export const autotradeStrategiesTable = pgTable("autotrade_strategies", {
   /** Symbol as TradeLocker names it, e.g. "EURUSD" or "XAUUSD". */
   symbol: text("symbol").notNull(),
   enabled: boolean("enabled").notNull().default(false),
-  /** Only "ema_cross" today. */
+  /** "ema_cross" | "smc_confluence" (support/resistance + fair value gap + RSI). */
   type: text("type").notNull().default("ema_cross"),
   /** TradeLocker resolution: 1m, 5m, 15m, 30m, 1H, 4H, 1D. */
   timeframe: text("timeframe").notNull().default("15m"),
@@ -93,6 +93,18 @@ export const autotradeStrategiesTable = pgTable("autotrade_strategies", {
    * account); other pairs are blocked unless you override this knowingly.
    */
   contractSize: real("contract_size").notNull().default(100000),
+  /**
+   * Strategy-specific settings for types other than ema_cross, e.g. the
+   * smc_confluence params (see services/autotrade/strategy.ts SmcParams).
+   * Missing keys fall back to the defaults.
+   */
+  params: jsonb("params").notNull().default({}),
+  /** Let the market-context agents veto or downsize this strategy's trades. */
+  useMarketContext: boolean("use_market_context").notNull().default(true),
+  /** Per-symbol override of the account's risk per trade (% equity). Null = use the account's. */
+  riskPerTradePct: real("risk_per_trade_pct"),
+  /** Round-turn commission per 1.00 lot in account currency, used by the backtester. */
+  commissionPerLot: real("commission_per_lot").notNull().default(0),
   /** Open time (ms) of the last bar acted on, so one cross = one trade. */
   lastSignalBarTime: bigint("last_signal_bar_time", { mode: "number" }),
   createdAt: timestamp("created_at").notNull().defaultNow(),
@@ -123,6 +135,27 @@ export const autotradeEventsTable = pgTable("autotrade_events", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
+/** One coordinator run of the market-context agents. */
+export const autotradeContextSnapshotsTable = pgTable("autotrade_context_snapshots", {
+  id: text("id").primaryKey(),
+  data: jsonb("data").notNull(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+/** Stored backtest results, newest shown first in the admin screen. */
+export const autotradeBacktestsTable = pgTable("autotrade_backtests", {
+  id: text("id").primaryKey(),
+  strategyId: text("strategy_id")
+    .notNull()
+    .references(() => autotradeStrategiesTable.id, { onDelete: "cascade" }),
+  /** Strategy settings and costs the run used, for reproducibility. */
+  config: jsonb("config").notNull(),
+  result: jsonb("result").notNull(),
+  pass: boolean("pass").notNull(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
 export type AutotradeAccount = typeof autotradeAccountsTable.$inferSelect;
 export type AutotradeStrategy = typeof autotradeStrategiesTable.$inferSelect;
 export type AutotradeEvent = typeof autotradeEventsTable.$inferSelect;
+export type AutotradeBacktest = typeof autotradeBacktestsTable.$inferSelect;

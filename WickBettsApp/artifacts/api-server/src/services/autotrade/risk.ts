@@ -117,6 +117,11 @@ export interface SizingInput {
   stopDistance: number;
   /** Units of base asset per 1.00 lot. */
   contractSize: number;
+  /**
+   * Account-currency value of 1 unit of the instrument's quote currency
+   * (1 for USD-quoted on a USD account; 1/USDJPY for GBPJPY on a USD account).
+   */
+  quoteToAccount?: number;
   maxLotsPerOrder: number;
   /** Broker's minimum lot and lot step (0.01 for most FX). */
   minLot?: number;
@@ -131,15 +136,17 @@ export type Sizing =
  * lots = (equity × risk%) / (stopDistance × contractSize), rounded DOWN to the
  * lot step and capped at maxLotsPerOrder. If even the minimum lot would risk
  * more than allowed, the trade is skipped rather than oversized.
- * Assumes the instrument's quote currency equals the account currency.
+ * P&L in the quote currency is converted with quoteToAccount (default 1).
  */
 export function sizePosition(i: SizingInput): Sizing {
   const minLot = i.minLot ?? 0.01;
   const step = i.lotStep ?? 0.01;
   if (!(i.stopDistance > 0)) return { ok: false, reason: "Stop distance must be positive" };
   if (!(i.contractSize > 0)) return { ok: false, reason: "Contract size must be positive" };
+  const fx = i.quoteToAccount ?? 1;
+  if (!(fx > 0)) return { ok: false, reason: "Currency conversion rate unavailable" };
   const riskBudget = i.equity * (i.riskPerTradePct / 100);
-  const lossPerLot = i.stopDistance * i.contractSize;
+  const lossPerLot = i.stopDistance * i.contractSize * fx;
   const raw = riskBudget / lossPerLot;
   // Small epsilon so 0.3 / 0.01 floating error doesn't drop a whole step.
   let lots = Math.floor(raw / step + 1e-9) * step;
@@ -172,4 +179,51 @@ export function bracketPrices(side: Side, entry: number, stopDistance: number, r
 /** UTC calendar date, used to roll the day's starting equity. */
 export function utcDate(now: Date): string {
   return now.toISOString().slice(0, 10);
+}
+
+export interface RiskPreviewInput extends SizingInput {
+  price: number;
+  spread: number;
+  rewardRisk: number;
+}
+
+export interface RiskPreview {
+  ok: boolean;
+  reason: string | null;
+  lots: number;
+  /** Account currency lost if the stop is hit (excluding spread/slippage). */
+  riskAmount: number;
+  /** Account currency gained if the target is hit. */
+  targetAmount: number;
+  /** Stop distance as % of price. */
+  stopPct: number;
+  /** Account currency per 1.00 price move for 1.00 lot. */
+  valuePerPointPerLot: number;
+  /** Account currency paid in spread on the suggested size. */
+  spreadCost: number;
+  /** Lots you'd need to hit the full risk % if the minimum lot isn't the binding constraint. */
+  rawLots: number;
+}
+
+/** What one trade would look like at the given settings, using the live sizing code. */
+export function riskPreview(i: RiskPreviewInput): RiskPreview {
+  const fx = i.quoteToAccount ?? 1;
+  const valuePerPointPerLot = i.contractSize * fx;
+  const stopPct = i.price > 0 ? (i.stopDistance / i.price) * 100 : 0;
+  const rawLots = valuePerPointPerLot > 0 && i.stopDistance > 0 ? (i.equity * (i.riskPerTradePct / 100)) / (i.stopDistance * valuePerPointPerLot) : 0;
+  const s = sizePosition(i);
+  if (!s.ok) {
+    return { ok: false, reason: s.reason, lots: 0, riskAmount: 0, targetAmount: 0, stopPct, valuePerPointPerLot, spreadCost: 0, rawLots };
+  }
+  return {
+    ok: true,
+    reason: null,
+    lots: s.lots,
+    riskAmount: s.riskAmount,
+    targetAmount: s.riskAmount * i.rewardRisk,
+    stopPct,
+    valuePerPointPerLot,
+    spreadCost: i.spread * s.lots * valuePerPointPerLot,
+    rawLots,
+  };
 }

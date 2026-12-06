@@ -94,7 +94,10 @@ export {
   autotradeAccountsTable,
   autotradeStrategiesTable,
   autotradeEventsTable,
+  autotradeContextSnapshotsTable,
+  autotradeBacktestsTable,
   type AutotradeAccount,
   type AutotradeStrategy,
   type AutotradeEvent,
+  type AutotradeBacktest,
 } from "@workspace/db";

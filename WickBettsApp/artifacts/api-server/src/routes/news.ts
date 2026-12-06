@@ -670,4 +670,13 @@ router.delete("/articles", requireAuth, requireAdmin, async (req: Request, res: 
   }
 });
 
+/**
+ * Latest cached market headlines for in-process consumers (the auto-trader's
+ * news agent). Uses the same cache as GET /feed; fetches once if it's empty.
+ */
+export async function getLatestHeadlines(): Promise<Array<{ headline: string; source: string; publishedAt: string; summary: string }>> {
+  const current = cache ?? (await ensureCache("request-miss"));
+  return current.articles.map((a) => ({ headline: a.headline, source: a.source, publishedAt: a.publishedAt, summary: a.summary }));
+}
+
 export default router;

@@ -28,7 +28,10 @@ import {
 import { logger } from "../../lib/logger.js";
 import { decryptSecret } from "../../lib/secretBox.js";
 import { TradeLockerClient, type TlEnvironment, type TlPosition } from "./tradelocker.js";
-import { closedBars, evaluateEmaCross, timeframeMs, type EmaCrossParams } from "./strategy.js";
+import { closedBars, timeframeMs } from "./strategy.js";
+import { blackoutAt, contextVerdict, symbolView } from "./context.js";
+import { ensureFreshContext, inputsAt } from "./contextAgents.js";
+import { effectiveRiskPct, evaluatorFor, resolveInstrument } from "./execution.js";
 import {
   bracketPrices,
   checkEntry,
@@ -84,7 +87,7 @@ export async function logEvent(e: EventInput): Promise<void> {
   }
 }
 
-function rulesOf(a: AutotradeAccount): RiskRules {
+export function rulesOf(a: AutotradeAccount): RiskRules {
   return {
     riskPerTradePct: a.riskPerTradePct,
     maxDailyLossPct: a.maxDailyLossPct,
@@ -93,18 +96,6 @@ function rulesOf(a: AutotradeAccount): RiskRules {
     maxLotsPerOrder: a.maxLotsPerOrder,
     sessionStartUtc: a.sessionStartUtc,
     sessionEndUtc: a.sessionEndUtc,
-  };
-}
-
-function paramsOf(s: AutotradeStrategy): EmaCrossParams {
-  return {
-    fastPeriod: s.fastPeriod,
-    slowPeriod: s.slowPeriod,
-    trendPeriod: s.trendPeriod,
-    atrPeriod: s.atrPeriod,
-    stopAtrMultiple: s.stopAtrMultiple,
-    rewardRiskRatio: s.rewardRiskRatio,
-    direction: (s.direction as EmaCrossParams["direction"]) ?? "both",
   };
 }
 
@@ -240,14 +231,12 @@ async function tickStrategy(
   const tfMs = timeframeMs(strat.timeframe);
   if (!tfMs) throw new Error(`Unknown timeframe "${strat.timeframe}" on ${strat.symbol}`);
 
-  const ins = await client.findInstrument(acct.brokerAccountId, acct.brokerAccNum, strat.symbol);
-  if (!ins) throw new Error(`Symbol ${strat.symbol} not found on this TradeLocker account`);
-
-  const lookback = Math.max(strat.slowPeriod, strat.trendPeriod, strat.atrPeriod) + 60;
+  const inst = await resolveInstrument(client, acct, strat.symbol, strat.contractSize);
+  const ev = evaluatorFor(strat);
   const nowMs = ctx.now.getTime();
-  const bars = await client.getBars(acct.brokerAccNum, ins, strat.timeframe, nowMs - lookback * tfMs * 2, nowMs);
-  const closed = closedBars(bars, tfMs, nowMs);
-  const idea = evaluateEmaCross(closed, paramsOf(strat));
+  const bars = await client.getBars(acct.brokerAccNum, inst.ins, strat.timeframe, nowMs - (ev.window + 20) * tfMs * 2, nowMs);
+  const closed = closedBars(bars, tfMs, nowMs).slice(-ev.window);
+  const idea = ev.evaluate(closed);
   if (!idea) return false;
   if (strat.lastSignalBarTime !== null && idea.barTime <= strat.lastSignalBarTime) return false;
 
@@ -257,11 +246,11 @@ async function tickStrategy(
     .set({ lastSignalBarTime: idea.barTime, updatedAt: new Date() })
     .where(eq(autotradeStrategiesTable.id, strat.id));
 
-  const base = { accountId: acct.id, strategyId: strat.id, symbol: strat.symbol, side: idea.side };
+  const base = { accountId: acct.id, strategyId: strat.id, symbol: inst.symbol, side: idea.side };
   await logEvent({ ...base, kind: "signal", message: idea.reason, entryPrice: idea.referencePrice });
 
   // Ignore signals from bars that closed more than one bar ago (e.g. right
-  // after a restart or a broker outage). Chasing an old cross is how bots
+  // after a restart or a broker outage). Chasing an old signal is how bots
   // buy tops.
   const barClose = idea.barTime + tfMs;
   if (nowMs - barClose > tfMs) {
@@ -269,15 +258,10 @@ async function tickStrategy(
     return false;
   }
 
-  const mismatch = quoteCurrencyMismatch(strat.symbol, acct.currency);
-  if (mismatch) {
-    await logEvent({ ...base, kind: "risk_block", message: mismatch });
-    return false;
-  }
-
-  const onSymbol = ctx.positions.filter((p) => p.tradableInstrumentId === ins.tradableInstrumentId).length;
+  const onSymbol = ctx.positions.filter((p) => p.tradableInstrumentId === inst.ins.tradableInstrumentId).length;
+  const riskPct = effectiveRiskPct(acct, strat);
   const verdict = checkEntry(
-    rules,
+    { ...rules, riskPerTradePct: riskPct },
     {
       equity: ctx.equity,
       dayStartEquity: ctx.dayStartEquity,
@@ -293,15 +277,33 @@ async function tickStrategy(
     return false;
   }
 
-  const quote = await client.getQuote(acct.brokerAccNum, ins);
+  // Market-context agents: veto, or scale the size down.
+  let sizeMultiplier = 1;
+  let contextNote = "";
+  if (strat.useMarketContext) {
+    const snap = await ensureFreshContext(client, acct);
+    const cv = contextVerdict(symbolView(inst.symbol, inputsAt(snap, nowMs)), idea.side, blackoutAt(nowMs, snap.events));
+    if (!cv.ok) {
+      await logEvent({ ...base, kind: "risk_block", message: cv.reason });
+      return false;
+    }
+    sizeMultiplier = cv.sizeMultiplier;
+    contextNote = ` (${cv.reason})`;
+  }
+
+  const quote = await client.getQuote(acct.brokerAccNum, inst.ins);
   const entry = idea.side === "buy" ? quote.ask : quote.bid;
-  const { stopLoss, takeProfit } = bracketPrices(idea.side, entry, idea.stopDistance, strat.rewardRiskRatio);
+  const targetDistance = idea.targetDistance ?? idea.stopDistance * strat.rewardRiskRatio;
+  const { stopLoss, takeProfit } = bracketPrices(idea.side, entry, idea.stopDistance, targetDistance / idea.stopDistance);
   const sizing = sizePosition({
     equity: ctx.equity,
-    riskPerTradePct: rules.riskPerTradePct,
+    riskPerTradePct: riskPct * sizeMultiplier,
     stopDistance: idea.stopDistance,
-    contractSize: strat.contractSize,
+    contractSize: inst.contractSize,
+    quoteToAccount: inst.quoteToAccount,
     maxLotsPerOrder: rules.maxLotsPerOrder,
+    minLot: inst.minLot,
+    lotStep: inst.lotStep,
   });
   if (!sizing.ok) {
     await logEvent({ ...base, kind: "risk_block", message: sizing.reason, entryPrice: entry, stopLoss, takeProfit });
@@ -315,7 +317,7 @@ async function tickStrategy(
     const { orderId, response } = await client.placeMarketBracket(
       acct.brokerAccountId,
       acct.brokerAccNum,
-      ins,
+      inst.ins,
       idea.side,
       sizing.lots,
       sl,
@@ -330,7 +332,9 @@ async function tickStrategy(
       stopLoss: sl,
       takeProfit: tp,
       brokerOrderId: orderId,
-      message: `${idea.side.toUpperCase()} ${sizing.lots} ${strat.symbol} @ ~${entry}, risking ~${sizing.riskAmount.toFixed(2)}`,
+      message:
+        `${idea.side.toUpperCase()} ${sizing.lots} ${inst.symbol} @ ~${entry}, risking ~${sizing.riskAmount.toFixed(2)} ${inst.accountCurrency}` +
+        contextNote,
       payload: response as any,
     });
     return true;
@@ -350,20 +354,6 @@ export function priceDigits(price: number): number {
   if (price >= 1000) return 2;
   if (price >= 10) return 3;
   return 5;
-}
-
-/**
- * Sizing assumes P&L is in the account currency. For a 6-letter FX pair
- * (EURGBP, USDJPY…) that's only true when the quote currency matches.
- */
-export function quoteCurrencyMismatch(symbol: string, accountCurrency: string | null): string | null {
-  const sym = symbol.toUpperCase().replace(/[^A-Z]/g, "");
-  if (!accountCurrency || sym.length !== 6) return null;
-  const quote = sym.slice(3);
-  const ccy = accountCurrency.toUpperCase();
-  return quote === ccy
-    ? null
-    : `${symbol} is quoted in ${quote} but the account is in ${ccy}; position sizing would be wrong, so it's blocked`;
 }
 
 // ── Scheduler ────────────────────────────────────────────────────────────────

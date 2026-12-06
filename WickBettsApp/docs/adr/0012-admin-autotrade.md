@@ -2,21 +2,34 @@
 
 ## Status
 
-Accepted, 2026-12-06. Demo-first; live trading stays off until deliberately enabled.
+Accepted, 2026-12-06. Proof of concept. Runs on demo by default; live
+GenesisFX accounts are supported behind a server switch plus a typed "LIVE"
+confirmation.
 
 ## Context
 
-The owner wants WickBetts to run their own rules-based trading bot against
-their own GenesisFX Markets account, with their own risk management. GenesisFX
-runs on TradeLocker, which has a public REST API (JWT login with the same
-email, password and server used to sign in to TradeLocker; demo and live
-environments). Tradovate was considered and dropped.
+The owner wants WickBetts to run their own rules-based trading system against
+their own GenesisFX Markets accounts (demo and live), with adjustable risk
+management. GenesisFX runs on TradeLocker, which has a public REST API (JWT
+login with the same email, password and server used to sign in to
+TradeLocker; demo and live environments). Tradovate was considered and dropped.
+
+Scope set by the owner:
+
+- **Instruments:** NAS100, US30 (Dow), SPX500, XAUUSD (gold), XAGUSD (silver)
+  and GBPJPY only.
+- **Strategies:** support/resistance, fair value gaps and RSI, plus the
+  original EMA crossover.
+- **Market awareness:** agents that track the stock indexes and overall
+  sentiment in real time, so each trade is positioned with the market.
+- **Benchmark:** the owner's target is 90% "correct". The backtester reports
+  win rate against that target, but pass/fail is decided on profitability
+  (see Backtester), because a high win rate alone says nothing about whether
+  a system makes money.
 
 The broker handoff plan (docs/broker-handoff-plan.md) rules out auto-trading
 and copy-trading **for members**. This feature doesn't change that: it is
-admin-only, trades only the owner's own accounts, and does not act on member
-signals. Opening it to members would mean trading other people's money, which
-needs regulatory review (CFTC/NFA for forex) and is out of scope.
+admin-only and trades only the owner's own accounts.
 
 ## Decision
 
@@ -24,81 +37,147 @@ needs regulatory review (CFTC/NFA for forex) and is out of scope.
 
 | File | Role |
 |---|---|
-| `lib/db/src/schema/autotrade.ts`, `drizzle/0016_autotrade.sql` | `autotrade_accounts` (login + risk rules + runtime state), `autotrade_strategies`, `autotrade_events` (audit log) |
+| `lib/db/src/schema/autotrade.ts`, `drizzle/0016_*.sql`, `drizzle/0017_*.sql` | Accounts (login + risk rules + runtime state), strategies, audit events, context snapshots, stored backtests |
 | `api-server/src/lib/secretBox.ts` | AES-256-GCM for the saved TradeLocker password |
-| `api-server/src/services/autotrade/tradelocker.ts` | TradeLocker REST client |
-| `api-server/src/services/autotrade/strategy.ts` | EMA crossover with optional trend filter and ATR stop (pure) |
-| `api-server/src/services/autotrade/risk.ts` | Risk manager and position sizing (pure) |
-| `api-server/src/services/autotrade/runner.ts` | One-minute loop: equity → daily-loss check → signals → risk → order |
+| `services/autotrade/tradelocker.ts` | TradeLocker REST client (auth, instruments + specs, bars incl. chunked history, quotes, orders, close-all) |
+| `services/autotrade/symbols.ts` | The six allowed symbols, broker aliases (US500, USTEC, …), currency conversion (pure) |
+| `services/autotrade/strategy.ts` | EMA crossover; RSI, swing pivots, S/R zones, fair value gaps and the confluence strategy (pure) |
+| `services/autotrade/risk.ts` | Risk manager, position sizing with currency conversion, risk preview (pure) |
+| `services/autotrade/context.ts` | Index trend scoring, economic calendar, news-read validation, coordinator (pure) |
+| `services/autotrade/contextAgents.ts` | Runs the four agents in parallel, caches and stores snapshots |
+| `services/autotrade/backtest.ts` | Bar-by-bar backtester and benchmark verdict (pure) |
+| `services/autotrade/execution.ts` | Shared instrument resolution, strategy dispatch and per-symbol risk |
+| `services/autotrade/runner.ts` | One-minute loop: equity → daily-loss check → signals → risk → context gate → order |
 | `api-server/src/routes/autotrade.ts` | `/api/admin/autotrade/*`, `requireAuth` + `requireAdmin` |
-| `wick-betts-mobile/app/admin/autotrade.tsx` | Admin screen (Home → Admin quick actions → Auto-trader) |
+| `wick-betts-mobile/app/admin/autotrade.tsx`, `components/autotrade/*` | Admin screen (Home → Admin quick actions → Auto-trader) |
 
-### Strategy
+### Strategies
 
-EMA fast/slow crossover on **closed** bars only. Optional trend EMA (default
-200): longs only above it, shorts only below. Stop = ATR × multiple; take
-profit = stop × reward:risk. Each crossover can trigger at most one order,
-because `lastSignalBarTime` is saved before the order is sent. Signals from a bar
-that closed more than one bar ago (after a restart or outage) are skipped.
+Both act on **closed** bars only. Each signal bar can trigger at most one
+order (`lastSignalBarTime` is saved before the order is sent), and signals
+from a bar that closed more than one bar ago (after a restart or outage) are
+skipped.
 
-### Risk rules (per account, editable in the screen)
+**S/R + FVG + RSI confluence (`smc_confluence`)**. For a long (shorts mirror it):
+
+1. Trend: close above the trend EMA (default 200; 0 turns it off).
+2. Imbalance: an unfilled bullish fair value gap (candle 1 high < candle 3 low)
+   formed in the last 30 bars, at least 0.25 × ATR tall.
+3. Retest: this bar trades down into the gap, then closes back above the gap's
+   bottom and above its own open.
+4. Structure: the gap sits on a support zone built from ≥ 2 swing points
+   (swing points confirmed by 3 bars each side, clustered within 0.5 × ATR).
+5. Momentum: RSI(14) dipped to ≤ 45 in the last 5 bars and is turning up.
+6. Room: the next resistance zone is ≥ 1.5 × the stop distance away and
+   becomes the target (2R if there's no zone in range).
+
+Stop: below the lower of gap and zone, minus 0.3 × ATR. Every threshold is
+editable per strategy.
+
+**EMA crossover (`ema_cross`)**. Fast/slow cross in the direction of the
+trend EMA; stop = ATR × multiple; target = stop × reward:risk.
+
+### Market-context agents
+
+Four agents run concurrently (each failure is isolated) at most every 5
+minutes while the bot trades, or on demand from the screen:
+
+| Agent | Input | Output | In backtests? |
+|---|---|---|---|
+| Index | 1H bars for NAS100, US30, SPX500 from TradeLocker | Trend score −1…+1 per index (EMA50/200 position + RSI) | Yes, replayed bar by bar |
+| Macro | VIX, dollar, gold, bonds (existing `macroConfluence.ts`) | Risk-on/off score | No |
+| News | Last 12h of market headlines (existing news feed) → OpenAI (`OPENAI_AUTOTRADE_MODEL`, default gpt-4o-mini) | Sentiment for stocks, metals, yen | No |
+| Calendar | NFP (first Friday 08:30 ET), CPI (~12th, approximate), FOMC (14:00 ET) | Blackout 15 min before → 30 min after | Yes |
+
+The **coordinator** blends them into a bias per symbol: indexes weight their
+own trend, breadth across the three, macro and news; metals lean on news and
+risk-off; GBPJPY is treated as a risk-on carry pair. A trade is **blocked** when
+the bias is ≥ 0.35 against it or during a blackout. Otherwise it's sized at
+½ (bias mildly against), ¾ (neutral) or full (bias with it). Strategies can
+opt out ("Let market-context agents block or downsize trades").
+
+### Risk rules
+
+Per account (defaults), with each symbol able to set its own risk %:
 
 | Rule | Default | Hard ceiling |
 |---|---|---|
-| Risk per trade (% of equity, entry to stop) | 1% | 5% |
+| Risk per trade (% of equity, entry to stop) | 1% (per-symbol override allowed) | 5% |
 | Max daily loss: **halts the bot and closes all positions** | 3% | 20% |
 | Max open positions | 1 | 10 |
 | Max trades per day | 3 | 50 |
 | Max lots per order | 0.10 | 100 |
 | Trading session (UTC) | 07:00–20:00 | n/a |
 
-Also: one position per symbol, no new entries over the FX weekend, and every
-order is sent with an absolute stop loss and take profit attached. Lots are
-rounded **down**. If even 0.01 lot would risk more than the budget, the trade
-is skipped instead of being oversized. This matters for very small accounts.
+Also: one position per symbol, no new entries over the weekend, and every
+order carries an absolute stop loss and take profit. Lots round **down**, and
+the broker's minimum lot and lot step are respected. If the minimum lot would
+risk more than the budget, the trade is skipped. GBPJPY P&L is converted from
+yen with the live USDJPY price. Contract size comes from TradeLocker's
+instrument specs when reported; otherwise the strategy's value, then a
+default per symbol. The screen says which one was used.
 
-The daily loss limit is measured from equity at 00:00 UTC. A halt stays in
-place across days until "Clear halt" is tapped.
+The **risk calculator** in the screen shows, for every symbol at current
+prices: stop distance (ATR × multiple) in price and as % of price, lot size,
+money lost at the stop, money made at the target, spread cost, and value per
+point per lot. Risk %, stop multiple, target multiple and timeframe are
+adjustable.
 
-### Kill switches
+### Backtester
+
+Replays a strategy over TradeLocker history (up to 1 year, fetched in chunks
+under the 20,000-bar limit) with the same strategy code, risk rules, sizing
+and context gate as live. Fill model is pessimistic: entry at the next bar's
+open plus the live spread, stop assumed first when a bar touches both, gaps
+through the stop fill at the open, and per-lot commission is charged. The
+last 30% of the period is reported separately as out-of-sample.
+
+**Pass** requires all of: ≥ 20 out-of-sample trades, out-of-sample profit
+factor ≥ 1.5, positive out-of-sample expectancy, and max drawdown ≤ 10%.
+Win rate is shown against the 90% target alongside, but doesn't decide pass/fail.
+
+Differences from live: the daily-loss halt resets each UTC day in the backtest,
+and the macro and news agents can't be replayed.
+
+### Kill switches and live trading
 
 1. `AUTOTRADE_ENABLED=true` on the server, or nothing runs.
-2. `AUTOTRADE_ALLOW_LIVE=true`, or live accounts are refused (demo only).
-3. Per-account **Turn bot on** (two-tap confirm). New accounts and strategies start off.
-4. **Stop & flatten**: turns the bot off, halts it, and closes every position.
+2. `AUTOTRADE_ALLOW_LIVE=true`, or live accounts can't be armed.
+3. Live accounts are armed per account by typing **LIVE** in the screen (the
+   API checks `confirm: "LIVE"`). Demo accounts use a two-tap confirm.
+4. New accounts and strategies start off. Enabling a strategy that hasn't
+   passed a backtest takes an extra tap with a warning.
+5. **Stop & flatten** turns the bot off, halts it, and closes every position.
 
 ### Credentials
 
-The password is entered once in the admin screen, verified with a real
-login, encrypted with `AUTOTRADE_ENCRYPTION_KEY`, and never returned by the
-API. It's only decrypted in memory to log in. Rotating the key means
-reconnecting.
+The password is entered once, verified with a real login, encrypted with
+`AUTOTRADE_ENCRYPTION_KEY`, and never returned by the API. Rotating the key
+means reconnecting.
 
 ## Known limits
 
-- **Sizing assumes the quote currency matches the account currency** (e.g.
-  EURUSD, XAUUSD on a USD account). Six-letter FX pairs whose quote currency
-  differs (USDJPY, EURGBP on a USD account) are blocked by the runner until
-  currency conversion is added. Non-FX symbols aren't checked, so set their
-  contract size carefully.
-- **Contract size is set per strategy** (default 100,000 for FX). Gold, indices
-  and crypto CFDs differ by broker, so check GenesisFX's contract specs before
-  enabling one.
-- TradeLocker returns positions and account state as arrays whose columns are
-  defined by `/trade/config`. The client maps them by column id (`balance`,
-  `projectedBalance`, `qty`, `tradableInstrumentId`…). If GenesisFX's config
-  uses different ids, equity reads fail loudly (`lastError`) rather than
-  guessing.
+- TradeLocker returns positions, account state and instrument specs without a
+  published schema. The client maps them by field id. If GenesisFX's names
+  differ, equity reads fail loudly (`lastError`), and contract size falls back
+  to the configured value (shown in the risk calculator).
+- Index CFD contract sizes vary by broker (often 1 or 10 per point). Confirm
+  them in the risk calculator before trading indexes.
+- The CPI date is approximate (around the 12th). FOMC dates cover 2026 only
+  (`economicCalendar.ts`); add 2027 dates when the Fed publishes them.
+- The confluence strategy is selective by design. Backtest each symbol and
+  timeframe, and loosen thresholds only if out-of-sample results hold up.
 - Runs inside the API process. A Railway restart pauses it for the restart;
   open trades keep their broker-side stop and take profit.
-- No backtester yet. Validate on demo for several weeks before considering live.
 
 ## Rollout
 
-1. Set `AUTOTRADE_ENCRYPTION_KEY` (`openssl rand -base64 32`) and `AUTOTRADE_ENABLED=true` in Railway. Leave `AUTOTRADE_ALLOW_LIVE=false`.
-2. Connect a **GenesisFX demo** login, add a strategy, turn both on.
-3. Watch the Activity log for at least a few weeks: signals, risk blocks, fills, and that SL/TP show up on the orders in TradeLocker.
-4. Only then, consider live with small size and `AUTOTRADE_ALLOW_LIVE=true`.
+1. Railway: set `AUTOTRADE_ENCRYPTION_KEY` (`openssl rand -base64 32`) and
+   `AUTOTRADE_ENABLED=true`. `OPENAI_API_KEY` enables the news agent.
+2. Connect a GenesisFX **demo** login. Open the risk calculator and confirm
+   contract sizes and dollar risk look right for each symbol.
+3. Add strategies, run 90-day and 1-year backtests, and enable only those that pass.
+4. Run on demo and compare the activity log with what the backtest predicted.
+5. For live: set `AUTOTRADE_ALLOW_LIVE=true`, connect the live login, and arm it by typing LIVE.
 
-Check GenesisFX's terms on automated trading/API use before going live.
 *Not financial advice.*
