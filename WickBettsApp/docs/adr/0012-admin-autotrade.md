@@ -221,6 +221,61 @@ The password is entered once, verified with a real login, encrypted with
 `AUTOTRADE_ENCRYPTION_KEY`, and never returned by the API. Rotating the key
 means reconnecting.
 
+### Big news days
+
+`services/marketEvents.ts` holds the official release dates, typed in from the
+publishers. FOMC comes from the Federal Reserve (2026, the revised 2027
+schedule, and Jan 2028). CPI, NFP and PPI come from the BLS. PCE and GDP come
+from the BEA, and retail sales from the Census Bureau. Bank of England and
+Bank of Japan decisions come from those central banks.
+
+- **Outside the tables:** dates past the published tables use rule-based
+  estimates, flagged `approximate`.
+- **Mega-cap earnings:** these block indexes only, from the 15:45 ET close
+  until 10:00 ET the next trading day.
+- **Scope:** each event has an impact level and a scope. BoE and BoJ block
+  GBPJPY only; US data blocks everything.
+- **Windows:** high impact runs 15 minutes before to 30 after. FOMC runs 30
+  before to 90 after. Medium impact (ISM) runs 5 before to 15 after.
+
+The same calendar drives the live runner, the backtester and the app's
+"Big news days" list.
+
+### Alerts
+
+- **Event mapping:** `alerts.ts` maps each activity event to critical,
+  warning or info.
+- **Delivery:** `utils/adminAlerts.ts` sends each alert to every admin as an
+  Expo push and an email through Resend. Recipients are users with the admin
+  role plus `ADMIN_ALERT_EMAILS`. Each send has a cooldown, so a flapping
+  error can't flood the phone.
+- **Phone side:** the app sets a foreground notification handler and an
+  Android channel, and taps open the right screen.
+- **Server side:**
+  - Push uses `EXPO_ACCESS_TOKEN` when set, clears dead tokens, and checks
+    receipts.
+  - Resend calls have a timeout and one retry.
+- **Admin screen:** "Register this phone" and "Send test alert" check the
+  whole path end to end.
+- **Health alerts:** the runner alerts when ticks keep failing (critical
+  after 15 minutes, with a recovery notice), when a market-data agent goes
+  down, and when intermarket data goes stale during US hours. It also sends
+  a notice after a restart.
+
+### Resilience
+
+- **Yahoo data:** requests fail over from query1 to query2 and fall back to
+  the last good series for up to 6 hours.
+- **Nasdaq top 25:** rebuilt weekly from Nasdaq-100 membership and market
+  caps, stored as an analyst report (`nasdaq_top25`). A built-in list is the
+  fallback.
+
+### CI
+
+The `Typecheck` workflow runs `tsc` over the shared libs, the API server and
+the mobile/web app on every PR. The esbuild build only strips types, so before
+this nothing checked them.
+
 ## Known limits
 
 - TradeLocker returns positions, account state and instrument specs without a
@@ -229,8 +284,10 @@ means reconnecting.
   to the configured value (shown in the risk calculator).
 - Index CFD contract sizes vary by broker (often 1 or 10 per point). Confirm
   them in the risk calculator before trading indexes.
-- The CPI date is approximate (around the 12th). FOMC dates cover 2026 only
-  (`economicCalendar.ts`); add 2027 dates when the Fed publishes them.
+- Release dates are hand-entered from the official calendars. Extend
+  `marketEvents.ts` each year; until then later dates are estimates flagged
+  `approximate`. Unscheduled events (emergency Fed moves, surprise
+  interventions) are caught only by the news agent.
 - The confluence strategy is selective by design. Backtest each symbol and
   timeframe, and loosen thresholds only if out-of-sample results hold up.
 - Runs inside the API process. A Railway restart pauses it for the restart;
@@ -239,11 +296,14 @@ means reconnecting.
 ## Rollout
 
 1. Railway: set `AUTOTRADE_ENCRYPTION_KEY` (`openssl rand -base64 32`) and
-   `AUTOTRADE_ENABLED=true`. `ANTHROPIC_API_KEY` enables the AI analyst and news agent.
-2. Connect a GenesisFX **demo** login. Open the risk calculator and confirm
+   `AUTOTRADE_ENABLED=true`. `ANTHROPIC_API_KEY` enables the AI analyst, news agent and Review My Trade.
+   `RESEND_API_KEY` enables alert emails; `EXPO_ACCESS_TOKEN` is needed only if
+   push security is on in your Expo project.
+2. In the app's admin screen, tap "Register this phone", then "Send test alert".
+3. Connect a GenesisFX **demo** login. Open the risk calculator and confirm
    contract sizes and dollar risk look right for each symbol.
-3. Add strategies, run 90-day and 1-year backtests, and enable only those that pass.
-4. Run on demo and compare the activity log with what the backtest predicted.
-5. For live: set `AUTOTRADE_ALLOW_LIVE=true`, connect the live login, and arm it by typing LIVE.
+4. Add strategies, run 90-day and 1-year backtests, and enable only those that pass.
+5. Run on demo and compare the activity log with what the backtest predicted.
+6. For live: set `AUTOTRADE_ALLOW_LIVE=true`, connect the live login, and arm it by typing LIVE.
 
 *Not financial advice.*
