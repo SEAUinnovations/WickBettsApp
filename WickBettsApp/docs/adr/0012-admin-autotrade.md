@@ -87,7 +87,7 @@ minutes while the bot trades, or on demand from the screen:
 | Index | 1H bars for NAS100, US30, SPX500 from TradeLocker | Trend score −1…+1 per index (EMA50/200 position + RSI) | Yes, replayed bar by bar |
 | Intermarket | Hourly `^VIX`, `DX-Y.NYB` (dollar index), `^TNX` (10-year yield) from Yahoo | VIX score (level + 24h change), dollar trend (24h), yield trend (5 days) | Yes, replayed bar by bar |
 | Macro | VIX, dollar, gold, bonds ETFs, 10-session trend (existing `macroConfluence.ts`) | Risk-on/off score | No |
-| News | Last 12h of market headlines (existing news feed) → OpenAI (`OPENAI_AUTOTRADE_MODEL`, default gpt-4o-mini) | Sentiment for stocks, metals, yen | No |
+| News | Last 12h of market headlines (existing news feed) → Claude (`ANTHROPIC_NEWS_MODEL`, default claude-haiku-5-5) | Sentiment for stocks, metals, yen | No |
 | Calendar | NFP (first Friday 08:30 ET), CPI (~12th, approximate), FOMC (14:00 ET) | Blackout 15 min before → 30 min after | Yes |
 
 The owner's intermarket rules drive the coordinator:
@@ -126,7 +126,7 @@ range), the VIX/dollar/yield readings, the relationship monitor, index trend
 scores, macro regime, upcoming events, its previous report and recent
 headlines. It returns a regime, a written brief, risks, and a bias and
 confidence per symbol, which feeds the coordinator (20% weight × confidence)
-for up to 3 hours. Model: `OPENAI_ANALYST_MODEL` (default gpt-4o). Reports
+for up to 3 hours. Runs on Claude via `ANTHROPIC_API_KEY`: the daily brief on `ANTHROPIC_ANALYST_DAILY_MODEL` (default claude-opus-5-5), hourly updates on `ANTHROPIC_ANALYST_MODEL` (default claude-sonnet-5-5). Called over raw HTTP (`lib/anthropic.ts`), no SDK dependency. Reports
 are stored in `autotrade_analyst_reports`. It can't be replayed in backtests.
 
 **Sector leadership & options ideas** (`sectors.ts`, `sectorScan.ts`). Every
@@ -239,7 +239,7 @@ means reconnecting.
 ## Rollout
 
 1. Railway: set `AUTOTRADE_ENCRYPTION_KEY` (`openssl rand -base64 32`) and
-   `AUTOTRADE_ENABLED=true`. `OPENAI_API_KEY` enables the news agent.
+   `AUTOTRADE_ENABLED=true`. `ANTHROPIC_API_KEY` enables the AI analyst and news agent.
 2. Connect a GenesisFX **demo** login. Open the risk calculator and confirm
    contract sizes and dollar risk look right for each symbol.
 3. Add strategies, run 90-day and 1-year backtests, and enable only those that pass.

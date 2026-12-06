@@ -168,7 +168,7 @@ export const ANALYST_SYSTEM_PROMPT =
   "Textbook relationships (VIX up → stocks down, dollar up → gold down, yields up → Nasdaq and gold down) " +
   "often hold but not always; trust the measured correlations provided over the textbook when they disagree. " +
   "Instruments: NAS100, US30, SPX500, XAUUSD, XAGUSD, GBPJPY. " +
-  "Respond with JSON only, exactly this shape: " +
+  "Respond with a single JSON object and nothing else (no prose, no code fences), exactly this shape: " +
   '{"regime": string (e.g. "Risk-on trend", "Risk-off", "Range-bound", "Event-driven"), ' +
   '"summary": string (4-8 plain sentences: what price is doing, what is driving it, what to watch), ' +
   '"relationships": string (which intermarket relationships are holding or broken today and what that means), ' +

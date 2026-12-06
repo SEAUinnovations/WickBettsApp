@@ -24,7 +24,7 @@ export function AnalystCard({ analyst, busy, run, api }: { analyst: Overview['an
 
       {report ? <ReportView report={report} /> : (
         <Text style={[s.small, { color: colors.mutedForeground, marginTop: 10 }]}>
-          No {view === 'daily' ? 'daily brief' : 'intraday update'} yet. It needs OPENAI_API_KEY on the server and a connected account.
+          No {view === 'daily' ? 'daily brief' : 'intraday update'} yet. It needs ANTHROPIC_API_KEY on the server and a connected account.
         </Text>
       )}
 
