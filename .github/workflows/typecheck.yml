@@ -1,0 +1,45 @@
+name: Typecheck
+
+# esbuild (the API server build) strips types without checking them, so type
+# errors can ship unnoticed. This job runs the real TypeScript compiler over
+# the shared libs, the API server and the mobile/web app on every PR.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.21.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: WickBettsApp/pnpm-lock.yaml
+
+      - name: Install dependencies
+        working-directory: WickBettsApp
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck shared libs
+        working-directory: WickBettsApp
+        run: pnpm run typecheck:libs
+
+      - name: Typecheck API server
+        working-directory: WickBettsApp
+        run: pnpm --filter @workspace/api-server typecheck
+
+      - name: Typecheck mobile / web app
+        working-directory: WickBettsApp
+        run: pnpm --filter @workspace/wick-betts-mobile typecheck

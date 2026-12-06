@@ -27,6 +27,26 @@ export class AnthropicError extends Error {
  * The prompt must ask for JSON only; this tolerates code fences or stray
  * text around the object by taking the outermost {...}.
  */
+export interface ClaudeImage {
+  mediaType: "image/jpeg" | "image/png" | "image/gif" | "image/webp";
+  /** Base64 without the data-URL prefix. */
+  data: string;
+}
+
+const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
+/** Claude accepts images up to 5 MB each (base64 is ~4/3 the raw size). */
+const MAX_IMAGE_BASE64 = Math.floor((5 * 1024 * 1024 * 4) / 3);
+
+/** Splits a data URL into a Claude image block, or explains why it can't be used. */
+export function imageFromDataUrl(dataUrl: string): ClaudeImage | string {
+  const m = /^data:(image\/[a-z+.-]+);base64,(.+)$/i.exec(dataUrl.trim());
+  if (!m) return "Image must be a base64 data URL (data:image/...;base64,...)";
+  const mediaType = m[1].toLowerCase() === "image/jpg" ? "image/jpeg" : m[1].toLowerCase();
+  if (!IMAGE_TYPES.has(mediaType)) return "Image must be JPEG, PNG, GIF or WebP";
+  if (m[2].length > MAX_IMAGE_BASE64) return "Image is larger than 5 MB; please upload a smaller screenshot";
+  return { mediaType: mediaType as ClaudeImage["mediaType"], data: m[2] };
+}
+
 export async function claudeJson(opts: {
   model: string;
   system: string;
@@ -34,6 +54,8 @@ export async function claudeJson(opts: {
   maxTokens: number;
   temperature?: number;
   timeoutMs?: number;
+  /** Images sent before the text in the user turn. */
+  images?: ClaudeImage[];
 }): Promise<unknown> {
   const key = process.env.ANTHROPIC_API_KEY?.trim();
   if (!key) throw new AnthropicError("ANTHROPIC_API_KEY is not set");
@@ -50,7 +72,17 @@ export async function claudeJson(opts: {
       max_tokens: opts.maxTokens,
       temperature: opts.temperature ?? 0,
       system: opts.system,
-      messages: [{ role: "user", content: opts.user }],
+      messages: [
+        {
+          role: "user",
+          content: opts.images?.length
+            ? [
+                ...opts.images.map((img) => ({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.data } })),
+                { type: "text", text: opts.user },
+              ]
+            : opts.user,
+        },
+      ],
     }),
     signal: AbortSignal.timeout(opts.timeoutMs ?? 90_000),
   });
