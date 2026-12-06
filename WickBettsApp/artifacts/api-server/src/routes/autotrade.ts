@@ -28,12 +28,13 @@ import {
   contextVerdict,
   highImpactEvents,
   indexTrendScores,
+  intermarketVeto,
   scoreAt,
   symbolView,
 } from "../services/autotrade/context.js";
 import { runBacktest, BENCHMARK, type BacktestConfig } from "../services/autotrade/backtest.js";
 import { STRATEGY_TYPES, effectiveRiskPct, evaluatorFor, resolveInstrument } from "../services/autotrade/execution.js";
-import { latestContext, refreshContext } from "../services/autotrade/contextAgents.js";
+import { fetchIntermarketSeries, intermarketAt, latestContext, refreshContext } from "../services/autotrade/contextAgents.js";
 import {
   autotradeEnabled,
   liveTradingAllowed,
@@ -549,16 +550,25 @@ router.post("/strategies/:id/backtest", async (req: Request, res: Response) => {
         }),
       );
       const events = highImpactEvents(from, to, [...FOMC_DECISION_DATES]);
+      // VIX / dollar / 10-year yield history (Yahoo serves hourly bars for up to ~2 years).
+      const spanDays = (to - from) / DAY + 15;
+      const range = spanDays <= 58 ? "60d" : spanDays <= 360 ? "1y" : "2y";
+      const inter = await fetchIntermarketSeries(range);
+      const missing = (["vix", "dollar", "rates"] as const).filter((k) => !inter[k]).map((k) => ({ vix: "VIX", dollar: "dollar index", rates: "10-year yield" })[k]);
+      if (missing.length) contextNotes.push(`No history for ${missing.join(", ")}; those rules were skipped.`);
       context = (t, side) => {
         const indexScores: Partial<Record<CanonSymbol, number | null>> = {};
         for (const sym of INDEX_SYMBOLS) {
           const series = indexSeries[sym];
           indexScores[sym] = series ? scoreAt(series.bars, series.scores, HOUR, t) : null;
         }
-        const view = symbolView(inst.symbol, { indexScores, macroScore: null, news: null, blackout: null });
+        const im = intermarketAt(inter, t);
+        const hard = intermarketVeto(inst.symbol, side, im);
+        if (hard) return { ok: false, sizeMultiplier: 0, reason: hard };
+        const view = symbolView(inst.symbol, { indexScores, macroScore: null, news: null, intermarket: im, blackout: null });
         return contextVerdict(view, side, blackoutAt(t, events));
       };
-      contextNotes.push("Index and calendar agents replayed bar by bar. Macro and news agents can't be replayed, so they're left out.");
+      contextNotes.push("Index, VIX/dollar/yield and calendar agents replayed bar by bar. The macro ETF read and news sentiment can't be replayed, so they're left out.");
     }
 
     const rules = { ...rulesOf(acct), riskPerTradePct: effectiveRiskPct(acct, strat) };

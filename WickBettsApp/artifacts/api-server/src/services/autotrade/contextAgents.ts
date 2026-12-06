@@ -7,6 +7,7 @@
 //   index     1H bars for NAS100/US30/SPX500 from TradeLocker → trend scores
 //   macro     VIX/dollar/gold/bonds regime (services/macroConfluence.ts)
 //   news      LLM read of the last 12h of market headlines (OpenAI; optional)
+//   intermarket  VIX level/change, dollar index, 10-year yield (Yahoo hourly)
 //   calendar  NFP/CPI/FOMC schedule → blackout windows
 
 import { randomUUID } from "node:crypto";
@@ -17,10 +18,16 @@ import { logger } from "../../lib/logger.js";
 import { getMacroConfluence } from "../macroConfluence.js";
 import { FOMC_DECISION_DATES } from "../economicCalendar.js";
 import { getLatestHeadlines } from "../../routes/news.js";
+import { fetchYahooHourlyBars } from "../intradayData.js";
 import type { TradeLockerClient } from "./tradelocker.js";
+import type { Bar } from "./strategy.js";
 import { ALLOWED_SYMBOLS, INDEX_SYMBOLS, type CanonSymbol } from "./symbols.js";
 import {
   blackoutAt,
+  dollarScores,
+  ratesScores,
+  scoreAt,
+  vixScores,
   equityBreadth,
   highImpactEvents,
   indexTrendScores,
@@ -28,6 +35,7 @@ import {
   symbolView,
   type CalendarEvent,
   type ContextInputs,
+  type IntermarketScores,
   type NewsRead,
   type SymbolView,
 } from "./context.js";
@@ -37,7 +45,7 @@ export const CONTEXT_MAX_AGE_MS = 5 * 60_000;
 const NEWS_CACHE_MS = 15 * 60_000;
 
 export interface AgentStatus {
-  name: "index" | "macro" | "news" | "calendar";
+  name: "index" | "intermarket" | "macro" | "news" | "calendar";
   status: "ok" | "unavailable" | "error";
   detail: string;
   ms: number;
@@ -49,11 +57,52 @@ export interface ContextSnapshot {
   indexScores: Partial<Record<CanonSymbol, number | null>>;
   equityBreadth: number | null;
   macro: { regime: string; score: number; note: string } | null;
+  intermarket: IntermarketReading | null;
   news: NewsRead | null;
   /** High-impact events from 1h ago through the next 7 days. */
   events: CalendarEvent[];
   blackout: CalendarEvent | null;
   symbols: Record<CanonSymbol, SymbolView>;
+}
+
+export interface IntermarketReading {
+  scores: IntermarketScores;
+  vix: number | null;
+  vixChange24hPct: number | null;
+  dollarIndex: number | null;
+  dollarChange24hPct: number | null;
+  yield10y: number | null;
+  yieldChange5dBps: number | null;
+}
+
+/** Yahoo symbols: CBOE VIX, ICE dollar index, 10-year Treasury yield (in %). */
+export const INTERMARKET_SYMBOLS = { vix: "^VIX", dollar: "DX-Y.NYB", rates: "^TNX" } as const;
+
+export interface IntermarketSeries {
+  vix: { bars: Bar[]; scores: number[] } | null;
+  dollar: { bars: Bar[]; scores: number[] } | null;
+  rates: { bars: Bar[]; scores: number[] } | null;
+}
+
+/** Hourly VIX, dollar and 10-year yield with their scores. range: Yahoo range string ("10d", "60d", "1y", "2y"). */
+export async function fetchIntermarketSeries(range: string): Promise<IntermarketSeries> {
+  const load = async (sym: string, score: (b: Bar[]) => number[]) => {
+    const raw = await fetchYahooHourlyBars(sym, range);
+    const bars: Bar[] = raw.map((b) => ({ t: Date.parse(b.date), o: b.open, h: b.high, l: b.low, c: b.close })).filter((b) => Number.isFinite(b.t));
+    return bars.length ? { bars, scores: score(bars) } : null;
+  };
+  const [vix, dollar, rates] = await Promise.all([
+    load(INTERMARKET_SYMBOLS.vix, vixScores),
+    load(INTERMARKET_SYMBOLS.dollar, dollarScores),
+    load(INTERMARKET_SYMBOLS.rates, ratesScores),
+  ]);
+  return { vix, dollar, rates };
+}
+
+/** Scores as of t (hourly bars that had closed by then). */
+export function intermarketAt(series: IntermarketSeries, t: number): IntermarketScores {
+  const at = (x: IntermarketSeries["vix"]) => (x ? scoreAt(x.bars, x.scores, HOUR, t) : null);
+  return { vix: at(series.vix), dollar: at(series.dollar), rates: at(series.rates) };
 }
 
 let latest: ContextSnapshot | null = null;
@@ -70,6 +119,7 @@ export function inputsAt(snap: ContextSnapshot, now: number): ContextInputs {
     indexScores: snap.indexScores,
     macroScore: snap.macro?.score ?? null,
     news: snap.news,
+    intermarket: snap.intermarket?.scores ?? null,
     blackout: blackoutAt(now, snap.events),
   };
 }
@@ -107,8 +157,9 @@ async function timed<T>(
 async function runAgents(client: TradeLockerClient, acct: AutotradeAccount): Promise<ContextSnapshot> {
   const now = Date.now();
 
-  const [index, macro, news, calendar] = await Promise.all([
+  const [index, intermarket, macro, news, calendar] = await Promise.all([
     timed("index", () => indexAgent(client, acct, now)),
+    timed("intermarket", () => intermarketAgent(now)),
     timed("macro", async () => {
       const m = await getMacroConfluence();
       return { value: { regime: m.regime, score: m.score, note: m.note }, detail: `${m.regime} (${m.score >= 0 ? "+" : ""}${m.score.toFixed(1)})` };
@@ -131,16 +182,18 @@ async function runAgents(client: TradeLockerClient, acct: AutotradeAccount): Pro
     indexScores,
     macroScore: macro.value?.score ?? null,
     news: news.value,
+    intermarket: intermarket.value?.scores ?? null,
     blackout: blackoutAt(now, events),
   };
   const symbols = Object.fromEntries(ALLOWED_SYMBOLS.map((s) => [s, symbolView(s, inputs)])) as Record<CanonSymbol, SymbolView>;
 
   const snap: ContextSnapshot = {
     at: now,
-    agents: [index.status, macro.status, news.status, calendar.status],
+    agents: [index.status, intermarket.status, macro.status, news.status, calendar.status],
     indexScores,
     equityBreadth: equityBreadth(indexScores),
     macro: macro.value,
+    intermarket: intermarket.value,
     news: news.value,
     events,
     blackout: inputs.blackout,
@@ -179,6 +232,39 @@ async function indexAgent(client: TradeLockerClient, acct: AutotradeAccount, now
   );
   const got = Object.values(scores).filter((v) => v !== null).length;
   return { value: scores, detail: parts.join(" · "), status: got ? ("ok" as const) : ("unavailable" as const) };
+}
+
+async function intermarketAgent(now: number): Promise<{ value: IntermarketReading | null; detail: string; status?: AgentStatus["status"] }> {
+  const series = await fetchIntermarketSeries("10d");
+  const scores = intermarketAt(series, now);
+  const last = (x: IntermarketSeries["vix"]) => (x ? x.bars.filter((b) => b.t + HOUR <= now).at(-1) ?? null : null);
+  const ago = (x: IntermarketSeries["vix"], hours: number) => {
+    if (!x) return null;
+    const cutoff = now - HOUR - hours * HOUR;
+    return [...x.bars].reverse().find((b) => b.t <= cutoff) ?? null;
+  };
+  const v = last(series.vix);
+  const v24 = ago(series.vix, 24);
+  const d = last(series.dollar);
+  const d24 = ago(series.dollar, 24);
+  const y = last(series.rates);
+  const y5 = ago(series.rates, 120);
+  const reading: IntermarketReading = {
+    scores,
+    vix: v?.c ?? null,
+    vixChange24hPct: v && v24 ? (v.c / v24.c - 1) * 100 : null,
+    dollarIndex: d?.c ?? null,
+    dollarChange24hPct: d && d24 ? (d.c / d24.c - 1) * 100 : null,
+    yield10y: y?.c ?? null,
+    yieldChange5dBps: y && y5 ? (y.c - y5.c) * 100 : null,
+  };
+  const got = [scores.vix, scores.dollar, scores.rates].filter((x) => x !== null).length;
+  const f = (n: number | null, d = 2) => (n === null ? "n/a" : n.toFixed(d));
+  const detail =
+    `VIX ${f(reading.vix)} (${reading.vixChange24hPct === null ? "n/a" : `${reading.vixChange24hPct >= 0 ? "+" : ""}${reading.vixChange24hPct.toFixed(1)}%`} 24h) · ` +
+    `Dollar ${f(reading.dollarIndex)} (${reading.dollarChange24hPct === null ? "n/a" : `${reading.dollarChange24hPct >= 0 ? "+" : ""}${reading.dollarChange24hPct.toFixed(2)}%`}) · ` +
+    `10Y ${f(reading.yield10y)}% (${reading.yieldChange5dBps === null ? "n/a" : `${reading.yieldChange5dBps >= 0 ? "+" : ""}${reading.yieldChange5dBps.toFixed(0)} bps 5d`})`;
+  return { value: got ? reading : null, detail, status: got ? "ok" : "unavailable" };
 }
 
 async function newsAgent(now: number): Promise<{ value: NewsRead | null; detail: string; status?: AgentStatus["status"] }> {

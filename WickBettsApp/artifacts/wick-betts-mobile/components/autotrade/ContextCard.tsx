@@ -5,8 +5,53 @@ import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { BiasBar, Btn, ORANGE, fmtSigned, fmtTime, s, type Api, type ContextSnapshot, type Run, type SymbolInfo } from './shared';
 
+function IntermarketBlock({ im }: { im: NonNullable<ContextSnapshot['intermarket']> }) {
+  const colors = useColors();
+  const pct = (n: number | null, d = 1) => (n === null ? 'n/a' : `${n >= 0 ? '+' : ''}${n.toFixed(d)}%`);
+  const rows: Array<{ title: string; value: string; reading: string; score: number | null }> = [
+    {
+      title: 'VIX',
+      value: im.vix === null ? 'n/a' : `${im.vix.toFixed(2)} (${pct(im.vixChange24hPct)} 24h)`,
+      reading:
+        im.scores.vix === null ? 'No data' : im.scores.vix <= -0.25 ? 'High or rising fear → indexes lean DOWN' : im.scores.vix >= 0.25 ? 'Calm or falling → indexes lean UP' : 'Neutral',
+      score: im.scores.vix,
+    },
+    {
+      title: 'Dollar index',
+      value: im.dollarIndex === null ? 'n/a' : `${im.dollarIndex.toFixed(2)} (${pct(im.dollarChange24hPct, 2)} 24h)`,
+      reading:
+        im.scores.dollar === null ? 'No data' : im.scores.dollar <= -0.25 ? 'Dollar falling → gold & silver lean UP' : im.scores.dollar >= 0.25 ? 'Dollar rising → gold & silver lean DOWN' : 'Flat',
+      score: im.scores.dollar === null ? null : -im.scores.dollar,
+    },
+    {
+      title: '10-year yield',
+      value: im.yield10y === null ? 'n/a' : `${im.yield10y.toFixed(2)}% (${im.yieldChange5dBps === null ? 'n/a' : `${im.yieldChange5dBps >= 0 ? '+' : ''}${im.yieldChange5dBps.toFixed(0)} bps 5d`})`,
+      reading:
+        im.scores.rates === null ? 'No data' : im.scores.rates >= 0.25 ? 'Yields rising → pressure on Nasdaq & gold' : im.scores.rates <= -0.25 ? 'Yields falling → tailwind for Nasdaq & gold' : 'Steady',
+      score: im.scores.rates === null ? null : -im.scores.rates,
+    },
+  ];
+  return (
+    <>
+      <Text style={[s.section, { color: colors.mutedForeground }]}>INTERMARKET</Text>
+      {rows.map((r) => (
+        <View key={r.title} style={{ marginBottom: 8 }}>
+          <View style={s.rowBetween}>
+            <Text style={[s.small, { color: colors.foreground, fontFamily: 'Inter_600SemiBold' }]}>{r.title}</Text>
+            <Text style={[s.small, { color: colors.mutedForeground }]}>{r.value}</Text>
+          </View>
+          <Text style={[s.small, { color: r.score === null ? colors.mutedForeground : r.score >= 0.25 ? '#7AE2AA' : r.score <= -0.25 ? colors.destructive : colors.mutedForeground }]}>
+            {r.reading}
+          </Text>
+        </View>
+      ))}
+    </>
+  );
+}
+
 const AGENT_LABEL: Record<string, string> = {
   index: 'Index trend',
+  intermarket: 'VIX, dollar & rates',
   macro: 'Macro (VIX, dollar, gold, bonds)',
   news: 'News sentiment (AI)',
   calendar: 'Economic calendar',
@@ -25,7 +70,7 @@ export function ContextCard({ context, symbols, busy, run, api }: {
         {context?.blackout ? <Tag tone="orange">BLACKOUT</Tag> : context ? <Tag tone="green">LIVE</Tag> : <Tag tone="muted">NOT RUN</Tag>}
       </View>
       <Text style={[s.small, { color: colors.mutedForeground }]}>
-        Four agents run in parallel every 5 minutes while the bot trades. Their combined bias can block a trade that fights the market or cut its size.
+        Five agents run in parallel every 5 minutes while the bot trades. Their combined bias can block a trade that fights the market or cut its size.
         {ageMin !== null ? ` Updated ${ageMin} min ago.` : ''}
       </Text>
 
@@ -45,6 +90,8 @@ export function ContextCard({ context, symbols, busy, run, api }: {
               </View>
             </View>
           ))}
+          {context.intermarket ? <IntermarketBlock im={context.intermarket} /> : null}
+
           {context.news?.summary ? (
             <Text style={[s.small, { color: colors.mutedForeground, fontStyle: 'italic', marginTop: 2 }]}>“{context.news.summary}”</Text>
           ) : null}

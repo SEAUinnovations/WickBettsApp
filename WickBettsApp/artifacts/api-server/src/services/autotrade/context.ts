@@ -5,6 +5,7 @@
 //   index     NAS100 / US30 / SPX500 trend + momentum from 1H bars   (backtestable)
 //   macro     VIX / dollar / gold / bonds regime (macroConfluence.ts)  (live only)
 //   news      LLM read of the latest market headlines                 (live only)
+//   intermarket VIX level/change, dollar index and 10-year yield trend (backtestable)
 //   calendar  blackout around NFP, CPI and FOMC releases              (backtestable)
 // Coordinator
 //   turns those into, per symbol: a bias from −1 (bearish) to +1 (bullish),
@@ -49,6 +50,88 @@ export function scoreAt(bars: Bar[], scores: number[], barMs: number, t: number)
   if (found < 0) return null;
   const s = scores[found];
   return Number.isFinite(s) ? s : null;
+}
+
+// ── Intermarket agent (VIX, dollar, rates) ───────────────────────────────────
+//
+// The owner's rules, scored hour by hour so they can be replayed in backtests:
+//   • High or rising VIX → stock indexes lean down; low or falling VIX → up.
+//   • Dollar down → gold/silver up; dollar up → metals down.
+//   • Rising yields (10-year) → pressure on stocks (Nasdaq most), gold and
+//     silver; falling yields → the reverse. Yields are also tracked for GBPJPY.
+
+/** Index of the last bar whose open time is ≤ t − hours, or −1. */
+function barHoursBefore(bars: Bar[], i: number, hours: number): number {
+  const target = bars[i].t - hours * 3_600_000;
+  let lo = 0;
+  let hi = i;
+  let found = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (bars[mid].t <= target) {
+      found = mid;
+      lo = mid + 1;
+    } else hi = mid - 1;
+  }
+  return found;
+}
+
+/** Piecewise-linear map from VIX level to a stock bias: calm → +, fearful → −. */
+export function vixLevelScore(level: number): number {
+  const pts: Array<[number, number]> = [[12, 0.5], [15, 0.3], [18, 0], [22, -0.4], [26, -0.75], [32, -1]];
+  if (level <= pts[0][0]) return pts[0][1];
+  for (let k = 1; k < pts.length; k++) {
+    const [x1, y1] = pts[k];
+    const [x0, y0] = pts[k - 1];
+    if (level <= x1) return y0 + ((level - x0) / (x1 - x0)) * (y1 - y0);
+  }
+  return -1;
+}
+
+/**
+ * Per-bar VIX score for stocks (+1 bullish … −1 bearish):
+ *   half from the level (above ~18 turns negative, 30+ is fully bearish),
+ *   half from the 24h change (VIX +10% in a day → fully bearish).
+ */
+export function vixScores(bars: Bar[]): number[] {
+  return bars.map((b, i) => {
+    const j = barHoursBefore(bars, i, 24);
+    const levelPart = vixLevelScore(b.c);
+    if (j < 0 || !(bars[j].c > 0)) return clamp(levelPart);
+    const change = b.c / bars[j].c - 1;
+    return clamp(0.5 * levelPart + 0.5 * clamp(-change / 0.1));
+  });
+}
+
+/**
+ * Per-bar trend score (+1 rising … −1 falling) for the dollar index or the
+ * 10-year yield: 40% EMA20 vs EMA50 on hourly bars, 60% change over
+ * `hours`, scaled so `fullMove` counts as a full ±1.
+ *   dollar: 24h change, full at ±0.5%   (relative)
+ *   yields: 120h (5 days) change, full at ±15 bps (absolute, ^TNX is in %)
+ */
+export function trendScores(bars: Bar[], hours: number, fullMove: number, mode: "relative" | "absolute"): number[] {
+  const closes = bars.map((b) => b.c);
+  const e20 = ema(closes, 20);
+  const e50 = ema(closes, 50);
+  return bars.map((b, i) => {
+    const j = barHoursBefore(bars, i, hours);
+    if (j < 0 || !Number.isFinite(e50[i])) return NaN;
+    const move = mode === "relative" ? (bars[j].c > 0 ? b.c / bars[j].c - 1 : 0) : b.c - bars[j].c;
+    return clamp(0.4 * Math.sign(e20[i] - e50[i]) + 0.6 * clamp(move / fullMove));
+  });
+}
+
+export const dollarScores = (bars: Bar[]) => trendScores(bars, 24, 0.005, "relative");
+export const ratesScores = (bars: Bar[]) => trendScores(bars, 120, 0.15, "absolute");
+
+export interface IntermarketScores {
+  /** + = calm/falling VIX (bullish stocks). */
+  vix: number | null;
+  /** + = dollar rising. */
+  dollar: number | null;
+  /** + = yields rising. */
+  rates: number | null;
 }
 
 // ── Calendar agent ───────────────────────────────────────────────────────────
@@ -152,6 +235,8 @@ export interface ContextInputs {
   /** Macro regime score, roughly −4 (risk-off) … +4 (risk-on). */
   macroScore: number | null;
   news: NewsRead | null;
+  /** VIX / dollar / 10-year yield scores. */
+  intermarket: IntermarketScores | null;
   blackout: CalendarEvent | null;
 }
 
@@ -192,27 +277,41 @@ export function equityBreadth(indexScores: ContextInputs["indexScores"]): number
 export function symbolView(sym: CanonSymbol, inp: ContextInputs): SymbolView {
   const breadth = equityBreadth(inp.indexScores);
   const macro = inp.macroScore === null ? null : clamp(inp.macroScore / 4);
+  const vix = inp.intermarket?.vix ?? null;
+  const dollar = inp.intermarket?.dollar ?? null;
+  const rates = inp.intermarket?.rates ?? null;
+  const neg = (v: number | null) => (v === null ? null : -v);
   const cls = SYMBOL_SPECS[sym].assetClass;
   if (cls === "index") {
+    // Rate-sensitive growth names make the Nasdaq react most to yields.
+    const rateWeight = sym === "NAS100" ? 0.15 : 0.1;
     return blend([
-      [inp.indexScores[sym], 0.45, `${sym} trend`],
-      [breadth, 0.25, "index breadth"],
-      [macro, 0.15, "macro risk-on"],
-      [inp.news?.equities, 0.15, "news (stocks)"],
+      [inp.indexScores[sym], 0.3, `${sym} trend`],
+      [vix, 0.25, "VIX (high/rising = down)"],
+      [breadth, 0.15, "index breadth"],
+      [neg(rates), rateWeight, "yields (rising = down)"],
+      [inp.news?.equities, 0.1, "news (stocks)"],
+      [macro, 0.05, "macro risk-on"],
     ]);
   }
   if (cls === "metal") {
     return blend([
-      [inp.news?.metals, 0.45, "news (metals)"],
-      [macro === null ? null : -macro, 0.35, "macro risk-off"],
-      [breadth === null ? null : -breadth * 0.5, 0.2, "stocks weak"],
+      [neg(dollar), 0.35, "dollar (down = metals up)"],
+      [neg(rates), 0.15, "yields (rising = down)"],
+      [inp.news?.metals, 0.25, "news (metals)"],
+      [neg(vix), 0.1, "VIX fear bid"],
+      [macro === null ? null : -macro, 0.1, "macro risk-off"],
+      [breadth === null ? null : -breadth * 0.5, 0.05, "stocks weak"],
     ]);
   }
-  // GBPJPY: a risk-on carry pair — rises with stocks, falls when money runs to the yen.
+  // GBPJPY: a risk-on carry pair — rises with calm markets and higher yields,
+  // falls when fear sends money into the yen.
   return blend([
-    [breadth, 0.4, "index breadth"],
-    [macro, 0.3, "macro risk-on"],
-    [inp.news ? -inp.news.yenHaven : null, 0.3, "news (yen)"],
+    [vix, 0.25, "VIX (fear = yen bid)"],
+    [breadth, 0.25, "index breadth"],
+    [rates, 0.15, "yields (rising = carry bid)"],
+    [inp.news ? -inp.news.yenHaven : null, 0.25, "news (yen)"],
+    [macro, 0.1, "macro risk-on"],
   ]);
 }
 
@@ -234,4 +333,33 @@ export function contextVerdict(view: SymbolView, side: Side, blackout: CalendarE
   if (alignment < 0) return { ok: true, sizeMultiplier: 0.5, reason: `${tag}: half size` };
   if (alignment < 0.25) return { ok: true, sizeMultiplier: 0.75, reason: `${tag}: ¾ size` };
   return { ok: true, sizeMultiplier: 1, reason: `${tag}: full size` };
+}
+
+/** Thresholds for the owner's hard intermarket rules (scores, not raw levels). */
+export const HARD_RULES = {
+  /** VIX score at/below this = extreme or spiking fear (≈ VIX 26+ and rising). */
+  vixFear: -0.7,
+  /** VIX score at/above this = very calm and falling. */
+  vixCalm: 0.5,
+  /** Dollar score at/above (or at/below the negative) = strong dollar trend. */
+  dollarStrong: 0.7,
+} as const;
+
+/**
+ * Hard vetoes that apply even when the blended bias is favorable:
+ *   indexes: no buys in VIX fear; no sells when VIX is very calm and falling
+ *   metals:  no buys into a strong dollar rally; no sells while the dollar slides
+ */
+export function intermarketVeto(sym: CanonSymbol, side: Side, im: IntermarketScores | null): string | null {
+  if (!im) return null;
+  const cls = SYMBOL_SPECS[sym].assetClass;
+  if (cls === "index" && im.vix !== null) {
+    if (side === "buy" && im.vix <= HARD_RULES.vixFear) return "VIX rule: fear is high or spiking, no index buys";
+    if (side === "sell" && im.vix >= HARD_RULES.vixCalm) return "VIX rule: VIX is low and falling, no index sells";
+  }
+  if (cls === "metal" && im.dollar !== null) {
+    if (side === "buy" && im.dollar >= HARD_RULES.dollarStrong) return "Dollar rule: dollar rallying, no gold/silver buys";
+    if (side === "sell" && im.dollar <= -HARD_RULES.dollarStrong) return "Dollar rule: dollar falling, no gold/silver sells";
+  }
+  return null;
 }

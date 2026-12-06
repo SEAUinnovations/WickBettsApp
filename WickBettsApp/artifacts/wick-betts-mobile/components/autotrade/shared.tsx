@@ -116,6 +116,15 @@ export interface ContextSnapshot {
   agents: AgentStatus[];
   equityBreadth: number | null;
   macro: { regime: string; score: number; note: string } | null;
+  intermarket: {
+    scores: { vix: number | null; dollar: number | null; rates: number | null };
+    vix: number | null;
+    vixChange24hPct: number | null;
+    dollarIndex: number | null;
+    dollarChange24hPct: number | null;
+    yield10y: number | null;
+    yieldChange5dBps: number | null;
+  } | null;
   news: { equities: number; metals: number; yenHaven: number; summary: string; headlineCount: number } | null;
   events: Array<{ name: string; at: number; approximate: boolean }>;
   blackout: { name: string; at: number } | null;

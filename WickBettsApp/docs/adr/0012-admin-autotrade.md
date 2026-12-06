@@ -79,19 +79,38 @@ trend EMA; stop = ATR × multiple; target = stop × reward:risk.
 
 ### Market-context agents
 
-Four agents run concurrently (each failure is isolated) at most every 5
+Five agents run concurrently (each failure is isolated) at most every 5
 minutes while the bot trades, or on demand from the screen:
 
 | Agent | Input | Output | In backtests? |
 |---|---|---|---|
 | Index | 1H bars for NAS100, US30, SPX500 from TradeLocker | Trend score −1…+1 per index (EMA50/200 position + RSI) | Yes, replayed bar by bar |
-| Macro | VIX, dollar, gold, bonds (existing `macroConfluence.ts`) | Risk-on/off score | No |
+| Intermarket | Hourly `^VIX`, `DX-Y.NYB` (dollar index), `^TNX` (10-year yield) from Yahoo | VIX score (level + 24h change), dollar trend (24h), yield trend (5 days) | Yes, replayed bar by bar |
+| Macro | VIX, dollar, gold, bonds ETFs, 10-session trend (existing `macroConfluence.ts`) | Risk-on/off score | No |
 | News | Last 12h of market headlines (existing news feed) → OpenAI (`OPENAI_AUTOTRADE_MODEL`, default gpt-4o-mini) | Sentiment for stocks, metals, yen | No |
 | Calendar | NFP (first Friday 08:30 ET), CPI (~12th, approximate), FOMC (14:00 ET) | Blackout 15 min before → 30 min after | Yes |
 
-The **coordinator** blends them into a bias per symbol: indexes weight their
-own trend, breadth across the three, macro and news; metals lean on news and
-risk-off; GBPJPY is treated as a risk-on carry pair. A trade is **blocked** when
+The owner's intermarket rules drive the coordinator:
+
+- **VIX:** high (above ~18, fully bearish at 30+) or rising VIX → indexes lean
+  down; low or falling VIX → indexes lean up.
+- **Dollar:** dollar down → gold and silver lean up; dollar up → they lean down.
+- **Rates:** rising 10-year yields weigh on stocks (Nasdaq most) and metals and
+  support GBPJPY; falling yields do the reverse. FOMC days are also blacked out.
+
+The **coordinator** blends everything into a bias per symbol:
+
+| Symbol | Weights |
+|---|---|
+| NAS100 / US30 / SPX500 | own trend 30%, VIX 25%, index breadth 15%, yields 15% (Nasdaq) / 10%, news 10%, macro 5% |
+| Gold / silver | dollar (inverse) 35%, news 25%, yields (inverse) 15%, VIX fear 10%, macro risk-off 10%, weak stocks 5% |
+| GBPJPY | VIX 25%, index breadth 25%, news (yen) 25%, yields 15%, macro 10% |
+
+Missing inputs are dropped and the rest re-weighted.
+
+**Hard rules**, applied before the blend: no index buys when VIX fear is high
+or spiking; no index sells when VIX is low and falling; no metal buys into a
+strong dollar rally; no metal sells while the dollar slides hard. A trade is **blocked** when
 the bias is ≥ 0.35 against it or during a blackout. Otherwise it's sized at
 ½ (bias mildly against), ¾ (neutral) or full (bias with it). Strategies can
 opt out ("Let market-context agents block or downsize trades").

@@ -29,7 +29,7 @@ import { logger } from "../../lib/logger.js";
 import { decryptSecret } from "../../lib/secretBox.js";
 import { TradeLockerClient, type TlEnvironment, type TlPosition } from "./tradelocker.js";
 import { closedBars, timeframeMs } from "./strategy.js";
-import { blackoutAt, contextVerdict, symbolView } from "./context.js";
+import { blackoutAt, contextVerdict, intermarketVeto, symbolView } from "./context.js";
 import { ensureFreshContext, inputsAt } from "./contextAgents.js";
 import { effectiveRiskPct, evaluatorFor, resolveInstrument } from "./execution.js";
 import {
@@ -282,7 +282,13 @@ async function tickStrategy(
   let contextNote = "";
   if (strat.useMarketContext) {
     const snap = await ensureFreshContext(client, acct);
-    const cv = contextVerdict(symbolView(inst.symbol, inputsAt(snap, nowMs)), idea.side, blackoutAt(nowMs, snap.events));
+    const inputs = inputsAt(snap, nowMs);
+    const hard = intermarketVeto(inst.symbol, idea.side, inputs.intermarket);
+    if (hard) {
+      await logEvent({ ...base, kind: "risk_block", message: hard });
+      return false;
+    }
+    const cv = contextVerdict(symbolView(inst.symbol, inputs), idea.side, blackoutAt(nowMs, snap.events));
     if (!cv.ok) {
       await logEvent({ ...base, kind: "risk_block", message: cv.reason });
       return false;

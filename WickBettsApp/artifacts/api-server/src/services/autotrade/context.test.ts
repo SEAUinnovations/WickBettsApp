@@ -6,9 +6,14 @@ import {
   easternOffsetHours,
   highImpactEvents,
   indexTrendScores,
+  dollarScores,
+  intermarketVeto,
   parseNewsRead,
+  ratesScores,
   scoreAt,
   symbolView,
+  vixLevelScore,
+  vixScores,
 } from "./context.js";
 import type { Bar } from "./strategy.js";
 
@@ -66,7 +71,7 @@ test("news read is validated and clamped", () => {
 });
 
 test("coordinator: bullish indexes favor NAS100 longs, metals lean the other way", () => {
-  const inp = { indexScores: { NAS100: 0.8, US30: 0.6, SPX500: 0.7 }, macroScore: 3, news: null, blackout: null };
+  const inp = { indexScores: { NAS100: 0.8, US30: 0.6, SPX500: 0.7 }, macroScore: 3, news: null, intermarket: null, blackout: null };
   const nas = symbolView("NAS100", inp);
   assert.ok(nas.bias > 0.5);
   assert.ok(nas.confidence < 1); // news missing
@@ -81,4 +86,66 @@ test("context verdict: veto against, scale when neutral, full when aligned, bloc
   assert.equal(contextVerdict(v(0.1), "buy", null).sizeMultiplier, 0.75);
   assert.equal(contextVerdict(v(0.6), "buy", null).sizeMultiplier, 1);
   assert.equal(contextVerdict(v(0.6), "buy", { name: "NFP", at: 0, approximate: false }).ok, false);
+});
+
+// ── Intermarket rules ────────────────────────────────────────────────────────
+
+const hourly = (closes: number[]): Bar[] => closes.map((c, i) => ({ t: i * H, o: c, h: c, l: c, c }));
+const neutral = { indexScores: {}, macroScore: null, news: null, blackout: null };
+
+test("VIX level: calm is bullish for stocks, fear is bearish", () => {
+  assert.ok(vixLevelScore(13) > 0.3);
+  assert.equal(vixLevelScore(18), 0);
+  assert.ok(vixLevelScore(25) < -0.5);
+  assert.equal(vixLevelScore(40), -1);
+});
+
+test("VIX spiking 20% in a day scores strongly bearish; VIX falling at a low level scores bullish", () => {
+  const spike = vixScores(hourly([...Array(30).fill(18), ...Array(24).fill(18), 21.6])).at(-1)!;
+  assert.ok(spike < -0.6, `spike ${spike}`);
+  const calm = vixScores(hourly([...Array(30).fill(16), 15.5, 15, 14.5, ...Array(22).fill(14.2)])).at(-1)!;
+  assert.ok(calm > 0.3, `calm ${calm}`);
+});
+
+test("dollar and yield trend scores follow direction", () => {
+  const up = Array.from({ length: 200 }, (_, i) => 100 + i * 0.01);
+  const down = Array.from({ length: 200 }, (_, i) => 100 - i * 0.01);
+  assert.ok(dollarScores(hourly(up)).at(-1)! > 0.5);
+  assert.ok(dollarScores(hourly(down)).at(-1)! < -0.5);
+  const yieldsUp = Array.from({ length: 200 }, (_, i) => 4 + i * 0.002); // +24 bps over 120h
+  assert.ok(ratesScores(hourly(yieldsUp)).at(-1)! > 0.5);
+});
+
+test("rule: high/rising VIX pushes the indexes down, falling VIX pushes them up", () => {
+  const fear = symbolView("NAS100", { ...neutral, intermarket: { vix: -0.9, dollar: null, rates: null } });
+  const calm = symbolView("SPX500", { ...neutral, intermarket: { vix: 0.6, dollar: null, rates: null } });
+  assert.ok(fear.bias < -0.5);
+  assert.ok(calm.bias > 0.3);
+  assert.equal(contextVerdict(fear, "buy", null).ok, false);
+});
+
+test("rule: dollar down lifts gold and silver, dollar up weighs on them", () => {
+  const weakDollar = { ...neutral, intermarket: { vix: null, dollar: -0.8, rates: null } };
+  const strongDollar = { ...neutral, intermarket: { vix: null, dollar: 0.8, rates: null } };
+  assert.ok(symbolView("XAUUSD", weakDollar).bias > 0.5);
+  assert.ok(symbolView("XAGUSD", weakDollar).bias > 0.5);
+  assert.ok(symbolView("XAUUSD", strongDollar).bias < -0.5);
+  assert.equal(contextVerdict(symbolView("XAUUSD", strongDollar), "buy", null).ok, false);
+});
+
+test("rule: rising yields weigh on the Nasdaq more than the Dow, and on gold", () => {
+  const inp = { ...neutral, indexScores: { NAS100: 0.2, US30: 0.2, SPX500: 0.2 }, intermarket: { vix: null, dollar: null, rates: 1 } };
+  assert.ok(symbolView("NAS100", inp).bias < symbolView("US30", inp).bias);
+  assert.ok(symbolView("XAUUSD", inp).bias < 0);
+  assert.ok(symbolView("GBPJPY", inp).bias > 0);
+});
+
+test("hard rules: VIX fear blocks index buys, strong dollar blocks metal buys", () => {
+  assert.match(intermarketVeto("NAS100", "buy", { vix: -0.8, dollar: null, rates: null })!, /VIX/);
+  assert.equal(intermarketVeto("NAS100", "sell", { vix: -0.8, dollar: null, rates: null }), null);
+  assert.match(intermarketVeto("US30", "sell", { vix: 0.6, dollar: null, rates: null })!, /VIX/);
+  assert.match(intermarketVeto("XAUUSD", "buy", { vix: null, dollar: 0.8, rates: null })!, /Dollar/);
+  assert.match(intermarketVeto("XAGUSD", "sell", { vix: null, dollar: -0.8, rates: null })!, /Dollar/);
+  assert.equal(intermarketVeto("GBPJPY", "buy", { vix: -1, dollar: 1, rates: 1 }), null);
+  assert.equal(intermarketVeto("XAUUSD", "buy", null), null);
 });

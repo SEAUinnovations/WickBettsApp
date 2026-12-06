@@ -92,6 +92,15 @@ export async function fetchFuturesHourlyBars(symbol: string): Promise<DailyBar[]
 }
 
 /**
+ * Hourly bars for any Yahoo symbol over a range ("10d", "60d", "1y", "2y";
+ * Yahoo serves 60m bars for up to ~730 days). Used by the auto-trader's
+ * intermarket agent for ^VIX, DX-Y.NYB (dollar index) and ^TNX (10-year yield).
+ */
+export async function fetchYahooHourlyBars(symbol: string, range: string): Promise<DailyBar[]> {
+  return fetchYahooBars(symbol, "60m", range);
+}
+
+/**
  * Resamples 1-hour bars into 4-hour bars by grouping every 4 consecutive
  * input bars — used for the day-trade scan's higher-timeframe structure
  * read (see runDayTradeScan: "1hr to 4hr timeframe" per the trading spec).
