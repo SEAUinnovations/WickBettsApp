@@ -92,7 +92,7 @@ test("context verdict: veto against, scale when neutral, full when aligned, bloc
   assert.equal(contextVerdict(v(-0.1), "buy", null).sizeMultiplier, 0.5);
   assert.equal(contextVerdict(v(0.1), "buy", null).sizeMultiplier, 0.75);
   assert.equal(contextVerdict(v(0.6), "buy", null).sizeMultiplier, 1);
-  assert.equal(contextVerdict(v(0.6), "buy", { name: "NFP", at: 0, approximate: false }).ok, false);
+  assert.equal(contextVerdict(v(0.6), "buy", { id: "nfp-test", name: "NFP", at: 0, impact: "high", scope: "all", approximate: false, beforeMs: 0, afterMs: 0 }).ok, false);
 });
 
 // ── Intermarket rules ────────────────────────────────────────────────────────

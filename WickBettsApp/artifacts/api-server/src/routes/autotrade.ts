@@ -224,7 +224,7 @@ router.post("/accounts", async (req: Request, res: Response) => {
 // PATCH /api/admin/autotrade/accounts/:id — risk rules, label, on/off.
 // Turning a LIVE account on requires { confirm: "LIVE" }.
 router.patch("/accounts/:id", async (req: Request, res: Response) => {
-  const acct = await loadAccount(req.params.id);
+  const acct = await loadAccount(String(req.params.id));
   if (!acct) {
     res.status(404).json({ error: "Account not found" });
     return;
@@ -277,7 +277,7 @@ router.patch("/accounts/:id", async (req: Request, res: Response) => {
 // POST /api/admin/autotrade/accounts/:id/flatten — panic button: turn the
 // bot off, halt it, and close every open position on the account.
 router.post("/accounts/:id/flatten", async (req: Request, res: Response) => {
-  const acct = await loadAccount(req.params.id);
+  const acct = await loadAccount(String(req.params.id));
   if (!acct) {
     res.status(404).json({ error: "Account not found" });
     return;
@@ -297,21 +297,21 @@ router.post("/accounts/:id/resume", async (req: Request, res: Response) => {
   const result = await db
     .update(autotradeAccountsTable)
     .set({ haltedReason: null, haltedAt: null, updatedAt: new Date() })
-    .where(eq(autotradeAccountsTable.id, req.params.id))
+    .where(eq(autotradeAccountsTable.id, String(req.params.id)))
     .returning({ id: autotradeAccountsTable.id });
   if (!result.length) {
     res.status(404).json({ error: "Account not found" });
     return;
   }
-  await logEvent({ accountId: req.params.id, kind: "resume", message: "Halt cleared by admin" });
+  await logEvent({ accountId: String(req.params.id), kind: "resume", message: "Halt cleared by admin" });
   res.json({ ok: true });
 });
 
 // DELETE /api/admin/autotrade/accounts/:id — removes the saved login,
 // strategies and log. Does not close positions; flatten first if needed.
 router.delete("/accounts/:id", async (req: Request, res: Response) => {
-  forgetClient(req.params.id);
-  await db.delete(autotradeAccountsTable).where(eq(autotradeAccountsTable.id, req.params.id));
+  forgetClient(String(req.params.id));
+  await db.delete(autotradeAccountsTable).where(eq(autotradeAccountsTable.id, String(req.params.id)));
   res.json({ ok: true });
 });
 
@@ -320,7 +320,7 @@ router.delete("/accounts/:id", async (req: Request, res: Response) => {
 // and the resulting lot size / money at risk, using the live sizing code.
 // Symbols with a strategy use that strategy's risk % unless riskPct is passed.
 router.get("/accounts/:id/risk-preview", async (req: Request, res: Response) => {
-  const acct = await loadAccount(req.params.id);
+  const acct = await loadAccount(String(req.params.id));
   if (!acct) {
     res.status(404).json({ error: "Account not found" });
     return;
@@ -514,7 +514,7 @@ router.post("/strategies", async (req: Request, res: Response) => {
 });
 
 router.patch("/strategies/:id", async (req: Request, res: Response) => {
-  const cur = await loadStrategy(req.params.id);
+  const cur = await loadStrategy(String(req.params.id));
   if (!cur) {
     res.status(404).json({ error: "Strategy not found" });
     return;
@@ -532,7 +532,7 @@ router.patch("/strategies/:id", async (req: Request, res: Response) => {
 });
 
 router.delete("/strategies/:id", async (req: Request, res: Response) => {
-  await db.delete(autotradeStrategiesTable).where(eq(autotradeStrategiesTable.id, req.params.id));
+  await db.delete(autotradeStrategiesTable).where(eq(autotradeStrategiesTable.id, String(req.params.id)));
   res.json({ ok: true });
 });
 
@@ -543,7 +543,7 @@ router.delete("/strategies/:id", async (req: Request, res: Response) => {
 // rules, the live spread, the strategy's commission and — if the strategy
 // uses market context — the index and calendar agents as of each bar.
 router.post("/strategies/:id/backtest", async (req: Request, res: Response) => {
-  const strat = await loadStrategy(req.params.id);
+  const strat = await loadStrategy(String(req.params.id));
   if (!strat) {
     res.status(404).json({ error: "Strategy not found" });
     return;
@@ -683,7 +683,7 @@ router.post("/strategies/:id/backtest", async (req: Request, res: Response) => {
 
 // GET /api/admin/autotrade/backtests/:id — full result including trades.
 router.get("/backtests/:id", async (req: Request, res: Response) => {
-  const [b] = await db.select().from(autotradeBacktestsTable).where(eq(autotradeBacktestsTable.id, req.params.id));
+  const [b] = await db.select().from(autotradeBacktestsTable).where(eq(autotradeBacktestsTable.id, String(req.params.id)));
   if (!b) {
     res.status(404).json({ error: "Backtest not found" });
     return;
@@ -742,7 +742,7 @@ router.post("/sectors/scan", async (_req: Request, res: Response) => {
 // Watching options signal for normal review in the signal studio.
 router.post("/sectors/ideas/:id/publish", async (req: Request, res: Response) => {
   try {
-    const signalId = await publishIdea(req.params.id, req.dbUser?.id ?? null);
+    const signalId = await publishIdea(String(req.params.id), req.dbUser?.id ?? null);
     res.json({ signalId });
   } catch (err) {
     res.status(400).json({ error: errMsg(err) });
