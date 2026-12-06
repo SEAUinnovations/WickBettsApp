@@ -20,7 +20,8 @@ import { claudeJson, hasAnthropicKey } from "../../lib/anthropic.js";
 import { db, autotradeContextSnapshotsTable, autotradeAnalystReportsTable, type AutotradeAccount } from "../../lib/db.js";
 import { logger } from "../../lib/logger.js";
 import { getMacroConfluence } from "../macroConfluence.js";
-import { FOMC_DECISION_DATES } from "../economicCalendar.js";
+import { fetchNextEarningsDate } from "../economicCalendar.js";
+import { INDEX_MOVING_EARNINGS, earningsEvent } from "../marketEvents.js";
 import { getLatestHeadlines } from "../../routes/news.js";
 import { fetchYahooHourlyBars } from "../intradayData.js";
 import type { TradeLockerClient } from "./tradelocker.js";
@@ -211,7 +212,18 @@ async function runAgents(client: TradeLockerClient, acct: AutotradeAccount): Pro
     }),
     timed("news", () => newsAgent(now)),
     timed("calendar", async () => {
-      const events = highImpactEvents(now - HOUR, now + 7 * 24 * HOUR, [...FOMC_DECISION_DATES]);
+      const events = highImpactEvents(now - 24 * HOUR, now + 7 * 24 * HOUR);
+      // Mega-cap earnings that move the indexes (next report date from Nasdaq, cached daily).
+      const earnings = await Promise.all(
+        INDEX_MOVING_EARNINGS.map(async (t) => {
+          const d = await fetchNextEarningsDate(t).catch(() => null);
+          return d ? earningsEvent(t, d) : null;
+        }),
+      );
+      for (const e of earnings) {
+        if (e && e.at + e.afterMs >= now && e.at <= now + 7 * 24 * HOUR) events.push(e);
+      }
+      events.sort((a, b) => a.at - b.at);
       const b = blackoutAt(now, events);
       const next = events.find((e) => e.at > now);
       return {

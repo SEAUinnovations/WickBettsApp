@@ -6,7 +6,7 @@
 //   macro     VIX / dollar / gold / bonds regime (macroConfluence.ts)  (live only)
 //   news      LLM read of the latest market headlines                 (live only)
 //   intermarket VIX level/change, dollar index and 10-year yield trend (backtestable)
-//   calendar  blackout around NFP, CPI and FOMC releases              (backtestable)
+//   calendar  blackouts around Fed, CPI, jobs, PCE, GDP, PPI, retail, ISM, BoE/BoJ, mega-cap earnings (backtestable, except earnings)
 // Coordinator
 //   turns those into, per symbol: a bias from −1 (bearish) to +1 (bullish),
 //   whether longs/shorts are allowed, and a position-size multiplier.
@@ -14,6 +14,7 @@
 import { ema, rsi, type Bar, type Side } from "./strategy.js";
 import { SYMBOL_SPECS, INDEX_SYMBOLS, type CanonSymbol } from "./symbols.js";
 import type { RelId, RelationshipFactors } from "./relationships.js";
+import { easternOffsetHours, eventApplies, scheduledEvents, type MarketEvent } from "../marketEvents.js";
 
 const clamp = (v: number, lo = -1, hi = 1) => Math.max(lo, Math.min(hi, v));
 
@@ -136,66 +137,33 @@ export interface IntermarketScores {
 }
 
 // ── Calendar agent ───────────────────────────────────────────────────────────
+// Event data lives in services/marketEvents.ts (official agency schedules,
+// rule-based estimates outside them, and mega-cap earnings).
 
-/** US Eastern UTC offset in hours (4 during DST, 5 otherwise). */
-export function easternOffsetHours(y: number, m0: number, d: number): number {
-  const nthSunday = (month0: number, n: number) => {
-    const first = new Date(Date.UTC(y, month0, 1)).getUTCDay();
-    return 1 + ((7 - first) % 7) + 7 * (n - 1);
-  };
-  const dstStart = Date.UTC(y, 2, nthSunday(2, 2)); // 2nd Sunday of March
-  const dstEnd = Date.UTC(y, 10, nthSunday(10, 1)); // 1st Sunday of November
-  const t = Date.UTC(y, m0, d);
-  return t >= dstStart && t < dstEnd ? 4 : 5;
-}
+export type CalendarEvent = MarketEvent;
+export { easternOffsetHours };
 
-function etToUtcMs(y: number, m0: number, d: number, hh: number, mm: number): number {
-  return Date.UTC(y, m0, d, hh + easternOffsetHours(y, m0, d), mm);
-}
-
-export interface CalendarEvent {
-  name: string;
-  at: number;
-  approximate: boolean;
+/** Scheduled events in [fromMs, toMs]. Earnings are added separately by the agent (they need a lookup). */
+export function highImpactEvents(fromMs: number, toMs: number): CalendarEvent[] {
+  return scheduledEvents(fromMs, toMs);
 }
 
 /**
- * High-impact US releases in [fromMs, toMs]:
- *   NFP  first Friday, 08:30 ET
- *   CPI  ~12th of the month (next weekday), 08:30 ET (approximate: BLS publishes the real date)
- *   FOMC statement days, 14:00 ET (dates passed in from economicCalendar.ts)
+ * The event whose blackout window contains t, if any. With a symbol, only
+ * events that move that instrument count (e.g. a BoJ decision blocks GBPJPY
+ * but not gold; mega-cap earnings block the indexes only).
  */
-export function highImpactEvents(fromMs: number, toMs: number, fomcDates: string[]): CalendarEvent[] {
-  const out: CalendarEvent[] = [];
-  const start = new Date(fromMs);
-  const cursor = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), 1));
-  while (cursor.getTime() <= toMs) {
-    const y = cursor.getUTCFullYear();
-    const m = cursor.getUTCMonth();
-    const firstDow = new Date(Date.UTC(y, m, 1)).getUTCDay();
-    const firstFriday = 1 + ((5 - firstDow + 7) % 7);
-    out.push({ name: "US jobs report (NFP)", at: etToUtcMs(y, m, firstFriday, 8, 30), approximate: false });
-    let cpiDay = 12;
-    const dow = new Date(Date.UTC(y, m, cpiDay)).getUTCDay();
-    if (dow === 6) cpiDay += 2;
-    else if (dow === 0) cpiDay += 1;
-    out.push({ name: "US CPI (approx. date)", at: etToUtcMs(y, m, cpiDay, 8, 30), approximate: true });
-    cursor.setUTCMonth(m + 1);
-  }
-  for (const iso of fomcDates) {
-    const [y, m, d] = iso.split("-").map(Number);
-    out.push({ name: "FOMC rate decision", at: etToUtcMs(y, m - 1, d, 14, 0), approximate: false });
-  }
-  return out.filter((e) => e.at >= fromMs && e.at <= toMs).sort((a, b) => a.at - b.at);
+export function blackoutAt(t: number, events: CalendarEvent[], sym?: CanonSymbol): CalendarEvent | null {
+  const cls = sym ? SYMBOL_SPECS[sym].assetClass : null;
+  return (
+    events.find(
+      (e) => t >= e.at - (e.beforeMs ?? BLACKOUT_BEFORE_MS) && t <= e.at + (e.afterMs ?? BLACKOUT_AFTER_MS) && (!cls || eventApplies(e, cls)),
+    ) ?? null
+  );
 }
 
 export const BLACKOUT_BEFORE_MS = 15 * 60_000;
 export const BLACKOUT_AFTER_MS = 30 * 60_000;
-
-/** The event whose blackout window (15 min before → 30 min after) contains t, if any. */
-export function blackoutAt(t: number, events: CalendarEvent[]): CalendarEvent | null {
-  return events.find((e) => t >= e.at - BLACKOUT_BEFORE_MS && t <= e.at + BLACKOUT_AFTER_MS) ?? null;
-}
 
 // ── News agent output ────────────────────────────────────────────────────────
 

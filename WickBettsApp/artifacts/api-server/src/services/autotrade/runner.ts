@@ -304,7 +304,7 @@ async function tickStrategy(
       await logEvent({ ...base, kind: "risk_block", message: hard });
       return false;
     }
-    const cv = contextVerdict(symbolView(inst.symbol, inputs), idea.side, blackoutAt(nowMs, snap.events));
+    const cv = contextVerdict(symbolView(inst.symbol, inputs), idea.side, blackoutAt(nowMs, snap.events, inst.symbol));
     if (!cv.ok) {
       await logEvent({ ...base, kind: "risk_block", message: cv.reason });
       return false;

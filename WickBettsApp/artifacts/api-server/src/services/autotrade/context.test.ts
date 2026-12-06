@@ -45,23 +45,30 @@ test("US Eastern offset follows DST", () => {
   assert.equal(easternOffsetHours(2026, 10, 1), 5); // ends 1st Sunday of Nov 2026 = Nov 1
 });
 
-test("calendar: NFP first Friday 08:30 ET, FOMC 14:00 ET, CPI moved off weekends", () => {
-  const evs = highImpactEvents(Date.UTC(2026, 11, 1), Date.UTC(2026, 11, 31), ["2026-12-09"]);
-  const nfp = evs.find((e) => e.name.includes("NFP"))!;
-  assert.equal(new Date(nfp.at).toISOString(), "2026-12-04T13:30:00.000Z");
-  const fomc = evs.find((e) => e.name.includes("FOMC"))!;
-  assert.equal(new Date(fomc.at).toISOString(), "2026-12-09T19:00:00.000Z");
-  const cpi = evs.find((e) => e.name.includes("CPI"))!;
-  assert.equal(new Date(cpi.at).toISOString(), "2026-12-14T13:30:00.000Z"); // 12th is a Saturday → Monday
+test("calendar: official December 2026 dates (jobs Fri 4th, Fed Wed 9th 14:00 ET, CPI Thu 10th)", () => {
+  const evs = highImpactEvents(Date.UTC(2026, 11, 1), Date.UTC(2026, 11, 31));
+  const at = (prefix: string) => new Date(evs.find((e) => e.name.startsWith(prefix))!.at).toISOString();
+  assert.equal(at("US jobs"), "2026-12-04T13:30:00.000Z");
+  assert.equal(at("FOMC"), "2026-12-09T19:00:00.000Z");
+  assert.equal(at("US CPI"), "2026-12-10T13:30:00.000Z");
+  assert.equal(at("US retail"), "2026-12-16T13:30:00.000Z");
+  assert.equal(at("Bank of England"), "2026-12-17T12:00:00.000Z");
+  assert.equal(at("Bank of Japan"), "2026-12-18T03:00:00.000Z");
+  assert.ok(evs.every((e) => !e.name.startsWith("US CPI") || !e.approximate));
 });
 
-test("blackout window is 15 min before to 30 min after", () => {
-  const evs = highImpactEvents(Date.UTC(2026, 11, 1), Date.UTC(2026, 11, 31), []);
-  const nfp = evs[0].at;
-  assert.ok(blackoutAt(nfp - 15 * 60_000, evs));
-  assert.ok(blackoutAt(nfp + 30 * 60_000, evs));
-  assert.equal(blackoutAt(nfp - 16 * 60_000, evs), null);
-  assert.equal(blackoutAt(nfp + 31 * 60_000, evs), null);
+test("blackout windows depend on the event and the instrument", () => {
+  const evs = highImpactEvents(Date.UTC(2026, 11, 1), Date.UTC(2026, 11, 31));
+  const nfp = evs.find((e) => e.name.startsWith("US jobs"))!.at;
+  assert.ok(blackoutAt(nfp - 15 * 60_000, evs, "XAUUSD"));
+  assert.ok(blackoutAt(nfp + 30 * 60_000, evs, "NAS100"));
+  assert.equal(blackoutAt(nfp - 16 * 60_000, evs, "XAUUSD"), null);
+  assert.equal(blackoutAt(nfp + 31 * 60_000, evs, "XAUUSD"), null);
+  const fomc = evs.find((e) => e.name.startsWith("FOMC"))!.at;
+  assert.ok(blackoutAt(fomc + 80 * 60_000, evs, "SPX500")); // press conference still running
+  const boj = evs.find((e) => e.name.startsWith("Bank of Japan"))!.at;
+  assert.ok(blackoutAt(boj, evs, "GBPJPY"));
+  assert.equal(blackoutAt(boj, evs, "XAUUSD"), null); // BoJ doesn't block gold
 });
 
 test("news read is validated and clamped", () => {

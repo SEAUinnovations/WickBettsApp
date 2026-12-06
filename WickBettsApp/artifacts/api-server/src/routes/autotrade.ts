@@ -18,7 +18,6 @@ import {
 import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
 import { logger } from "../lib/logger.js";
 import { encryptSecret, hasEncryptionKey } from "../lib/secretBox.js";
-import { FOMC_DECISION_DATES } from "../services/economicCalendar.js";
 import { TradeLockerClient, type TlEnvironment } from "../services/autotrade/tradelocker.js";
 import { validateRules, riskPreview, RISK_LIMITS } from "../services/autotrade/risk.js";
 import { atr, closedBars, timeframeMs, DEFAULT_SMC_PARAMS, type Bar, type SmcParams } from "../services/autotrade/strategy.js";
@@ -566,7 +565,7 @@ router.post("/strategies/:id/backtest", async (req: Request, res: Response) => {
           }
         }),
       );
-      const events = highImpactEvents(from, to, [...FOMC_DECISION_DATES]);
+      const events = highImpactEvents(from, to);
       // VIX / dollar / 10-year yield history (Yahoo serves hourly bars for up to ~2 years).
       const spanDays = (to - from) / DAY + 15;
       const range = spanDays <= 58 ? "60d" : spanDays <= 360 ? "1y" : "2y";
@@ -585,10 +584,10 @@ router.post("/strategies/:id/backtest", async (req: Request, res: Response) => {
         const hard = intermarketVeto(inst.symbol, side, im, relationships);
         if (hard) return { ok: false, sizeMultiplier: 0, reason: hard };
         const view = symbolView(inst.symbol, { indexScores, macroScore: null, news: null, intermarket: im, relationships, blackout: null });
-        return contextVerdict(view, side, blackoutAt(t, events));
+        return contextVerdict(view, side, blackoutAt(t, events, inst.symbol));
       };
       contextNotes.push(
-        "Index, VIX/dollar/yield, relationship-monitor and calendar agents replayed bar by bar. The macro ETF read, news sentiment and AI analyst can't be replayed, so they're left out.",
+        "Index, VIX/dollar/yield, relationship-monitor and economic-calendar agents replayed bar by bar (calendar uses official dates where published, estimates before that). The macro ETF read, news sentiment, AI analyst and past earnings dates can't be replayed, so they're left out.",
       );
     }
 
