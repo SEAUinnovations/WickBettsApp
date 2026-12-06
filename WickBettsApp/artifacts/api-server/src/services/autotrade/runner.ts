@@ -1,0 +1,591 @@
+// Admin-only auto-trader runner (docs/adr/0012-admin-autotrade.md).
+//
+// Every TICK_MS it walks each enabled account:
+//   1. reads equity and open positions from TradeLocker
+//   2. rolls the day's starting equity at 00:00 UTC
+//   3. if the daily loss limit is hit → halts the account and closes everything
+//   4. otherwise, for each enabled strategy, checks the last CLOSED bar for a
+//      signal, runs it through the risk manager, sizes it, and sends one
+//      market order with an absolute stop loss and take profit attached
+// Every decision is written to autotrade_events.
+//
+// Kill switches, checked on every tick:
+//   AUTOTRADE_ENABLED=true      required for the runner to do anything
+//   AUTOTRADE_ALLOW_LIVE=true   additionally required for live accounts
+//   account.enabled             per-account toggle in the admin screen
+//   account.haltedReason        set by the daily loss limit or "Stop & flatten"
+
+import { randomUUID } from "node:crypto";
+import { and, eq, gte, sql } from "drizzle-orm";
+import {
+  db,
+  autotradeAccountsTable,
+  autotradeStrategiesTable,
+  autotradeEventsTable,
+  type AutotradeAccount,
+  type AutotradeStrategy,
+} from "../../lib/db.js";
+import { logger } from "../../lib/logger.js";
+import { notifyAdmins } from "../../utils/adminAlerts.js";
+import { alertFor } from "./alerts.js";
+import { decryptSecret } from "../../lib/secretBox.js";
+import { TradeLockerClient, type TlEnvironment, type TlPosition } from "./tradelocker.js";
+import { atr, closedBars, srZones, swingPivots, timeframeMs, type Bar } from "./strategy.js";
+import { blackoutAt, contextVerdict, intermarketVeto, symbolView, type SymbolView } from "./context.js";
+import { currentAnalystReport, ensureFreshContext, inputsAt, latestContext, maybeRunAnalyst, type ContextSnapshot } from "./contextAgents.js";
+import type { PlanContext, TradePlan } from "./tradePlan.js";
+import { maybeRunSectorScan } from "./sectorScan.js";
+import type { CanonSymbol } from "./symbols.js";
+import { effectiveRiskPct, evaluatorFor, resolveInstrument } from "./execution.js";
+import {
+  bracketPrices,
+  checkEntry,
+  dailyDrawdownPct,
+  dailyLossBreached,
+  sizePosition,
+  utcDate,
+  type RiskRules,
+} from "./risk.js";
+
+const TICK_MS = 60_000;
+
+export function autotradeEnabled(): boolean {
+  return process.env.AUTOTRADE_ENABLED === "true";
+}
+
+export function liveTradingAllowed(): boolean {
+  return process.env.AUTOTRADE_ALLOW_LIVE === "true";
+}
+
+// ── Clients ──────────────────────────────────────────────────────────────────
+
+const clients = new Map<string, { key: string; client: TradeLockerClient }>();
+
+/** Cached per account; rebuilt if the saved login changes. */
+export function clientFor(acct: AutotradeAccount): TradeLockerClient {
+  const key = `${acct.environment}|${acct.server}|${acct.email}|${acct.passwordCiphertext}`;
+  const hit = clients.get(acct.id);
+  if (hit && hit.key === key) return hit.client;
+  const client = new TradeLockerClient({
+    environment: acct.environment as TlEnvironment,
+    server: acct.server,
+    email: acct.email,
+    password: decryptSecret(acct.passwordCiphertext),
+  });
+  clients.set(acct.id, { key, client });
+  return client;
+}
+
+export function forgetClient(accountId: string): void {
+  clients.delete(accountId);
+}
+
+// ── Events ───────────────────────────────────────────────────────────────────
+
+type EventInput = Omit<typeof autotradeEventsTable.$inferInsert, "id" | "createdAt"> & { accountId: string; kind: string; message: string };
+
+export async function logEvent(e: EventInput, plan?: TradePlan | null): Promise<void> {
+  try {
+    await db.insert(autotradeEventsTable).values({ id: randomUUID(), ...e });
+  } catch (err) {
+    logger.error({ err, event: e }, "[autotrade] failed to write event");
+  }
+  // Alert admins for the events that matter (see alerts.ts). Never blocks trading.
+  try {
+    const [acct] = await db
+      .select({ id: autotradeAccountsTable.id, label: autotradeAccountsTable.label, environment: autotradeAccountsTable.environment })
+      .from(autotradeAccountsTable)
+      .where(eq(autotradeAccountsTable.id, e.accountId));
+    const alert = acct ? alertFor({ ...e, plan }, acct) : null;
+    if (alert) notifyAdmins(alert);
+  } catch (err) {
+    logger.warn({ err }, "[autotrade] alert lookup failed");
+  }
+}
+
+// ── Health monitoring ─────────────────────────────────────────────────────────
+
+/** First time each account's ticks started failing (cleared on success). */
+const failingSince = new Map<string, number>();
+
+function trackTickHealth(acct: AutotradeAccount, ok: boolean, message?: string) {
+  if (ok) {
+    if (failingSince.has(acct.id)) {
+      failingSince.delete(acct.id);
+      notifyAdmins({ level: "info", title: "Auto-trader recovered", body: `${acct.label}: trading normally again.`, dedupeKey: `recovered:${acct.id}` });
+    }
+    return;
+  }
+  const since = failingSince.get(acct.id) ?? Date.now();
+  failingSince.set(acct.id, since);
+  if (Date.now() - since >= 15 * 60_000) {
+    notifyAdmins({
+      level: "critical",
+      title: "Auto-trader can't trade",
+      body: `${acct.label}${acct.environment === "live" ? " (LIVE)" : ""} has been failing for ${Math.round((Date.now() - since) / 60_000)} min: ${message ?? "unknown error"}. Open positions still have their broker-side stop and target.`,
+      dedupeKey: `stuck:${acct.id}`,
+    });
+  }
+}
+
+/** Alerts when market-data agents the bot relies on are down or stale. */
+function checkDataHealth() {
+  const snap = latestContext();
+  if (!snap) return;
+  // During the US session (weekdays 14:00–21:00 UTC) VIX/dollar/yield bars
+  // should be under 2 hours old; older means Yahoo is serving cached data.
+  const now = new Date();
+  const usSession = now.getUTCDay() >= 1 && now.getUTCDay() <= 5 && now.getUTCHours() >= 14 && now.getUTCHours() < 21;
+  const last = snap.intermarket?.lastBarAt ?? null;
+  if (usSession && last && Date.now() - last > 2 * 3_600_000) {
+    notifyAdmins({
+      level: "warning",
+      title: "Market data is stale: VIX / dollar / yields",
+      body: `Newest bar is ${Math.round((Date.now() - last) / 60_000)} min old. Yahoo may be blocking requests; the bot is using the last good data.`,
+      dedupeKey: "data:stale-intermarket",
+    });
+  }
+  for (const a of snap.agents) {
+    if ((a.name === "index" || a.name === "intermarket") && a.status !== "ok") {
+      notifyAdmins({
+        level: "warning",
+        title: `Market data unavailable: ${a.name === "index" ? "index prices" : "VIX / dollar / yields"}`,
+        body: `${a.detail}. Trades still run, but without this agent's input.`,
+        dedupeKey: `data:${a.name}`,
+      });
+    }
+  }
+}
+
+export function rulesOf(a: AutotradeAccount): RiskRules {
+  return {
+    riskPerTradePct: a.riskPerTradePct,
+    maxDailyLossPct: a.maxDailyLossPct,
+    maxOpenPositions: a.maxOpenPositions,
+    maxTradesPerDay: a.maxTradesPerDay,
+    maxLotsPerOrder: a.maxLotsPerOrder,
+    sessionStartUtc: a.sessionStartUtc,
+    sessionEndUtc: a.sessionEndUtc,
+  };
+}
+
+// ── Flatten / halt ───────────────────────────────────────────────────────────
+
+/** Halts the account and closes every open position on it. */
+export async function haltAndFlatten(acct: AutotradeAccount, reason: string): Promise<void> {
+  await db
+    .update(autotradeAccountsTable)
+    .set({ haltedReason: reason, haltedAt: new Date(), updatedAt: new Date() })
+    .where(eq(autotradeAccountsTable.id, acct.id));
+  await logEvent({ accountId: acct.id, kind: "halt", message: reason });
+  try {
+    const res = await clientFor(acct).closeAllPositions(acct.brokerAccountId, acct.brokerAccNum);
+    await logEvent({ accountId: acct.id, kind: "flatten", message: "Closed all positions", payload: res as any });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await logEvent({
+      accountId: acct.id,
+      kind: "error",
+      message: `Close-all FAILED, check the account in TradeLocker now: ${message}`,
+    });
+    throw err;
+  }
+}
+
+/** Current coordinator bias for a CFD symbol, if the snapshot is under an hour old. */
+export function contextBiasLookup(sym: CanonSymbol): number | null {
+  const snap = latestContext();
+  if (!snap || Date.now() - snap.at > 60 * 60_000) return null;
+  return snap.symbols[sym]?.bias ?? null;
+}
+
+// ── Tick ─────────────────────────────────────────────────────────────────────
+
+let running = false;
+
+export async function runAutotradeTick(now = new Date()): Promise<void> {
+  if (!autotradeEnabled() || running) return;
+  running = true;
+  try {
+    const accounts = await db
+      .select()
+      .from(autotradeAccountsTable)
+      .where(eq(autotradeAccountsTable.enabled, true));
+    // The AI analyst runs on its own schedule (daily brief + hourly updates),
+    // using the first enabled account for prices.
+    if (accounts[0]) {
+      const first = accounts[0];
+      await maybeRunSectorScan(contextBiasLookup).catch(() => undefined);
+      await maybeRunAnalyst(clientFor(first), first).catch(() => undefined);
+    }
+    for (const acct of accounts) {
+      await tickAccount(acct, now).then(() => trackTickHealth(acct, true)).catch(async (err) => {
+        const message = err instanceof Error ? err.message : String(err);
+        trackTickHealth(acct, false, message);
+        logger.error({ err, accountId: acct.id }, "[autotrade] tick failed");
+        // Only log a new error event when the message changes, so a broker
+        // outage doesn't write one row a minute.
+        if (message !== acct.lastError) {
+          await logEvent({ accountId: acct.id, kind: "error", message });
+        }
+        await db
+          .update(autotradeAccountsTable)
+          .set({ lastError: message, lastTickAt: now })
+          .where(eq(autotradeAccountsTable.id, acct.id));
+      });
+    }
+    if (accounts.length) checkDataHealth();
+  } finally {
+    running = false;
+  }
+}
+
+async function tickAccount(acct: AutotradeAccount, now: Date): Promise<void> {
+  if (acct.environment === "live" && !liveTradingAllowed()) {
+    throw new Error("Live account skipped: set AUTOTRADE_ALLOW_LIVE=true to trade live");
+  }
+  const client = clientFor(acct);
+  const rules = rulesOf(acct);
+
+  const state = await client.getAccountState(acct.brokerAccountId, acct.brokerAccNum);
+  const equity = state.equity;
+  if (equity === null) throw new Error("Could not read account equity from TradeLocker");
+
+  // Roll the day at 00:00 UTC. A halt from the daily loss limit carries over
+  // until you resume it by hand; the new day doesn't clear it.
+  const today = utcDate(now);
+  let dayStartEquity = acct.dayStartEquity ?? equity;
+  if (acct.dayStartDate !== today) dayStartEquity = equity;
+  await db
+    .update(autotradeAccountsTable)
+    .set({ dayStartDate: today, dayStartEquity, lastEquity: equity, lastTickAt: now, lastError: null })
+    .where(eq(autotradeAccountsTable.id, acct.id));
+
+  if (!acct.haltedReason && dailyLossBreached(rules, equity, dayStartEquity)) {
+    const dd = dailyDrawdownPct(equity, dayStartEquity).toFixed(2);
+    await haltAndFlatten(acct, `Daily loss limit hit: down ${dd}% (limit ${rules.maxDailyLossPct}%)`);
+    return;
+  }
+  if (acct.haltedReason) return;
+
+  const strategies = await db
+    .select()
+    .from(autotradeStrategiesTable)
+    .where(and(eq(autotradeStrategiesTable.accountId, acct.id), eq(autotradeStrategiesTable.enabled, true)));
+  if (strategies.length === 0) return;
+
+  let positions: TlPosition[] = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum);
+  let tradesToday = await countTradesSince(acct.id, new Date(`${today}T00:00:00.000Z`));
+
+  for (const strat of strategies) {
+    const placed = await tickStrategy(acct, strat, rules, client, {
+      now,
+      equity,
+      dayStartEquity,
+      positions,
+      tradesToday,
+    });
+    if (placed) {
+      tradesToday++;
+      positions = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum);
+    }
+  }
+}
+
+async function countTradesSince(accountId: string, since: Date): Promise<number> {
+  const [row] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(autotradeEventsTable)
+    .where(
+      and(
+        eq(autotradeEventsTable.accountId, accountId),
+        eq(autotradeEventsTable.kind, "order_placed"),
+        gte(autotradeEventsTable.createdAt, since),
+      ),
+    );
+  return row?.n ?? 0;
+}
+
+/** Returns true if an order was sent. */
+async function tickStrategy(
+  acct: AutotradeAccount,
+  strat: AutotradeStrategy,
+  rules: RiskRules,
+  client: TradeLockerClient,
+  ctx: { now: Date; equity: number; dayStartEquity: number; positions: TlPosition[]; tradesToday: number },
+): Promise<boolean> {
+  const tfMs = timeframeMs(strat.timeframe);
+  if (!tfMs) throw new Error(`Unknown timeframe "${strat.timeframe}" on ${strat.symbol}`);
+
+  const inst = await resolveInstrument(client, acct, strat.symbol, strat.contractSize);
+  const ev = evaluatorFor(strat);
+  const nowMs = ctx.now.getTime();
+  const bars = await client.getBars(acct.brokerAccNum, inst.ins, strat.timeframe, nowMs - (ev.window + 20) * tfMs * 2, nowMs);
+  const closed = closedBars(bars, tfMs, nowMs).slice(-ev.window);
+  const idea = ev.evaluate(closed);
+  if (!idea) return false;
+  if (strat.lastSignalBarTime !== null && idea.barTime <= strat.lastSignalBarTime) return false;
+
+  // Record the bar first so a failure below never re-fires the same signal.
+  await db
+    .update(autotradeStrategiesTable)
+    .set({ lastSignalBarTime: idea.barTime, updatedAt: new Date() })
+    .where(eq(autotradeStrategiesTable.id, strat.id));
+
+  const base = { accountId: acct.id, strategyId: strat.id, symbol: inst.symbol, side: idea.side };
+  await logEvent({ ...base, kind: "signal", message: idea.reason, entryPrice: idea.referencePrice });
+
+  // Ignore signals from bars that closed more than one bar ago (e.g. right
+  // after a restart or a broker outage). Chasing an old signal is how bots
+  // buy tops.
+  const barClose = idea.barTime + tfMs;
+  if (nowMs - barClose > tfMs) {
+    await logEvent({ ...base, kind: "risk_block", message: "Signal is stale (bar closed over one bar ago); skipped" });
+    return false;
+  }
+
+  const onSymbol = ctx.positions.filter((p) => p.tradableInstrumentId === inst.ins.tradableInstrumentId).length;
+  const riskPct = effectiveRiskPct(acct, strat);
+  const verdict = checkEntry(
+    { ...rules, riskPerTradePct: riskPct },
+    {
+      equity: ctx.equity,
+      dayStartEquity: ctx.dayStartEquity,
+      openPositions: ctx.positions.length,
+      openPositionsOnSymbol: onSymbol,
+      tradesToday: ctx.tradesToday,
+      halted: !!acct.haltedReason,
+    },
+    ctx.now,
+  );
+  if (!verdict.ok) {
+    await logEvent({ ...base, kind: "risk_block", message: verdict.reason });
+    return false;
+  }
+
+  // Market-context agents: veto, or scale the size down.
+  let sizeMultiplier = 1;
+  let contextNote = "";
+  let planCtx: { snap: ContextSnapshot; view: SymbolView; sizeNote: string } | null = null;
+  if (strat.useMarketContext) {
+    const snap = await ensureFreshContext(client, acct);
+    const inputs = inputsAt(snap, nowMs);
+    const hard = intermarketVeto(inst.symbol, idea.side, inputs.intermarket);
+    if (hard) {
+      await logEvent({ ...base, kind: "risk_block", message: hard });
+      return false;
+    }
+    const cv = contextVerdict(symbolView(inst.symbol, inputs), idea.side, blackoutAt(nowMs, snap.events, inst.symbol));
+    if (!cv.ok) {
+      await logEvent({ ...base, kind: "risk_block", message: cv.reason });
+      return false;
+    }
+    sizeMultiplier = cv.sizeMultiplier;
+    contextNote = ` (${cv.reason})`;
+    planCtx = { snap, view: symbolView(inst.symbol, inputs), sizeNote: cv.reason };
+  }
+
+  const quote = await client.getQuote(acct.brokerAccNum, inst.ins);
+  const entry = idea.side === "buy" ? quote.ask : quote.bid;
+  const targetDistance = idea.targetDistance ?? idea.stopDistance * strat.rewardRiskRatio;
+  const { stopLoss, takeProfit } = bracketPrices(idea.side, entry, idea.stopDistance, targetDistance / idea.stopDistance);
+  const sizing = sizePosition({
+    equity: ctx.equity,
+    riskPerTradePct: riskPct * sizeMultiplier,
+    stopDistance: idea.stopDistance,
+    contractSize: inst.contractSize,
+    quoteToAccount: inst.quoteToAccount,
+    maxLotsPerOrder: rules.maxLotsPerOrder,
+    minLot: inst.minLot,
+    lotStep: inst.lotStep,
+  });
+  if (!sizing.ok) {
+    await logEvent({ ...base, kind: "risk_block", message: sizing.reason, entryPrice: entry, stopLoss, takeProfit });
+    return false;
+  }
+
+  const digits = priceDigits(entry);
+  const sl = Number(stopLoss.toFixed(digits));
+  const tp = Number(takeProfit.toFixed(digits));
+  const plan = await buildTradePlan({
+    acct,
+    strat,
+    symbol: inst.symbol,
+    side: idea.side,
+    lots: sizing.lots,
+    currency: inst.accountCurrency,
+    entry,
+    stopLoss: sl,
+    takeProfit: tp,
+    equity: ctx.equity,
+    riskAmount: sizing.riskAmount,
+    reason: idea.reason,
+    bars: closed,
+    planCtx,
+    nowMs,
+  });
+  try {
+    const { orderId, response } = await client.placeMarketBracket(
+      acct.brokerAccountId,
+      acct.brokerAccNum,
+      inst.ins,
+      idea.side,
+      sizing.lots,
+      sl,
+      tp,
+      `wick-${strat.id.slice(0, 8)}`,
+    );
+    await logEvent({
+      ...base,
+      kind: "order_placed",
+      lots: sizing.lots,
+      entryPrice: entry,
+      stopLoss: sl,
+      takeProfit: tp,
+      brokerOrderId: orderId,
+      message:
+        `${idea.side.toUpperCase()} ${sizing.lots} ${inst.symbol} @ ~${entry}, risking ~${sizing.riskAmount.toFixed(2)} ${inst.accountCurrency}` +
+        contextNote,
+      payload: { order: response, plan } as any,
+    }, plan);
+    return true;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await logEvent({ ...base, kind: "order_failed", lots: sizing.lots, entryPrice: entry, stopLoss: sl, takeProfit: tp, message, payload: { plan } as any }, plan);
+    return false;
+  }
+}
+
+const STRATEGY_LABELS: Record<string, string> = {
+  ema_cross: "EMA cross",
+  smc_confluence: "Support/resistance + fair value gap + RSI confluence",
+};
+
+/** Nearest support/resistance zones (2+ touches) around a price, from the strategy's bars. */
+function nearbyLevels(bars: Bar[], price: number): { support: number[]; resistance: number[] } {
+  const a = atr(bars, 14).at(-1);
+  if (!a || !Number.isFinite(a)) return { support: [], resistance: [] };
+  const zones = srZones(swingPivots(bars, 3), a * 0.5).filter((z) => z.touches >= 2);
+  return {
+    support: zones.filter((z) => z.mid < price).map((z) => z.mid).sort((x, y) => y - x).slice(0, 2),
+    resistance: zones.filter((z) => z.mid > price).map((z) => z.mid).sort((x, y) => x - y).slice(0, 2),
+  };
+}
+
+/** Everything the order email needs. Never throws: a missing piece just drops out. */
+async function buildTradePlan(x: {
+  acct: AutotradeAccount;
+  strat: AutotradeStrategy;
+  symbol: CanonSymbol;
+  side: "buy" | "sell";
+  lots: number;
+  currency: string;
+  entry: number;
+  stopLoss: number;
+  takeProfit: number;
+  equity: number;
+  riskAmount: number;
+  reason: string;
+  bars: Bar[];
+  planCtx: { snap: ContextSnapshot; view: SymbolView; sizeNote: string } | null;
+  nowMs: number;
+}): Promise<TradePlan> {
+  let context: PlanContext | null = null;
+  if (x.planCtx) {
+    const { snap, view, sizeNote } = x.planCtx;
+    let analyst: PlanContext["analyst"] = null;
+    try {
+      const report = await currentAnalystReport();
+      const v = report?.symbols[x.symbol];
+      if (report && v) {
+        analyst = { at: report.at, regime: report.regime, bias: v.bias, confidence: v.confidence, rationale: v.rationale, keyLevels: v.keyLevels, plan: v.plan };
+      }
+    } catch {
+      analyst = null;
+    }
+    const next = snap.events.filter((e) => e.at > x.nowMs).sort((a, b) => a.at - b.at)[0];
+    context = {
+      bias: view.bias,
+      confidence: view.confidence,
+      drivers: view.drivers,
+      sizeNote,
+      intermarket: snap.intermarket,
+      relationships: snap.relationships.map((r) => ({ label: r.label, status: r.status })),
+      analyst,
+      nextEvent: next ? { name: next.name, at: next.at } : null,
+    };
+  }
+  let levels: TradePlan["levels"];
+  try {
+    levels = nearbyLevels(x.bars, x.entry);
+  } catch {
+    levels = undefined;
+  }
+  return {
+    account: x.acct.label,
+    live: x.acct.environment === "live",
+    symbol: x.symbol,
+    side: x.side,
+    lots: x.lots,
+    currency: x.currency,
+    entry: x.entry,
+    stopLoss: x.stopLoss,
+    takeProfit: x.takeProfit,
+    equity: x.equity,
+    riskAmount: x.riskAmount,
+    strategy: { label: STRATEGY_LABELS[x.strat.type] ?? x.strat.type, timeframe: x.strat.timeframe, reason: x.reason },
+    levels,
+    context,
+  };
+}
+
+/**
+ * Decimal places for SL/TP. Based on price magnitude, NOT on how many digits
+ * the quote happened to print: a 1.08 ask must not round a 1.0782 stop to 1.08.
+ * ~1.x FX → 5, JPY pairs / oil (10–999) → 3, gold / indices (1000+) → 2.
+ */
+export function priceDigits(price: number): number {
+  if (price >= 1000) return 2;
+  if (price >= 10) return 3;
+  return 5;
+}
+
+// ── Scheduler ────────────────────────────────────────────────────────────────
+
+let started = false;
+
+export function startAutotradeRunner(): void {
+  if (started) return;
+  started = true;
+  logger.info(
+    { intervalMs: TICK_MS, enabled: autotradeEnabled(), allowLive: liveTradingAllowed() },
+    "[autotrade] runner started",
+  );
+  setInterval(() => {
+    void runAutotradeTick().catch((err) => logger.error({ err }, "[autotrade] tick crashed"));
+  }, TICK_MS);
+
+  // After a deploy or restart: resume right away (30s for migrations and the
+  // DB pool to settle) instead of waiting a full interval, and tell the admins.
+  if (autotradeEnabled()) {
+    const boot = setTimeout(async () => {
+      try {
+        const enabled = await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.enabled, true));
+        if (enabled.length) {
+          notifyAdmins({
+            level: "info",
+            title: "Auto-trader restarted",
+            body: `Server restarted and the bot resumed on ${enabled.map((a) => `${a.label}${a.environment === "live" ? " (LIVE)" : ""}${a.haltedReason ? " (halted)" : ""}`).join(", ")}.`,
+            dedupeKey: "restart",
+          });
+        }
+        await runAutotradeTick();
+      } catch (err) {
+        logger.error({ err }, "[autotrade] startup tick failed");
+      }
+    }, 30_000);
+    boot.unref?.();
+  }
+}
+
+startAutotradeRunner();

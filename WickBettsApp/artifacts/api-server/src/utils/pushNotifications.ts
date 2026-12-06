@@ -4,7 +4,98 @@ import { db, usersTable, subscriptionsTable, notificationsTable } from "../lib/d
 import { eq, and, isNotNull, or } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
 
-const expo = new Expo();
+// EXPO_ACCESS_TOKEN is required if the Expo project has "enhanced push
+// security" turned on; without it every send is rejected. Harmless if unset
+// on projects without that setting.
+const expo = new Expo({ accessToken: process.env.EXPO_ACCESS_TOKEN || undefined });
+
+export interface PushResult {
+  /** Tickets Expo accepted. */
+  sent: number;
+  /** Tickets Expo rejected, by error code. */
+  failed: Record<string, number>;
+  /** Tokens dropped because the device is no longer registered. */
+  invalidTokens: number;
+}
+
+function clearTokens(tokens: string[]) {
+  for (const token of tokens) {
+    void db
+      .update(usersTable)
+      .set({ pushToken: null, updatedAt: new Date() })
+      .where(eq(usersTable.pushToken, token))
+      .catch((err) => logger.warn({ err, token }, "Failed to clear invalid push token"));
+  }
+}
+
+/**
+ * Expo only confirms *acceptance* at send time; actual delivery problems
+ * (expired credentials, unregistered devices, message too big…) show up in
+ * receipts a few minutes later. Check them once after 15 minutes, log every
+ * error, and drop tokens for devices that are gone.
+ */
+function scheduleReceiptCheck(ticketTokens: Map<string, string>, label: string) {
+  if (ticketTokens.size === 0) return;
+  const timer = setTimeout(async () => {
+    const stale: string[] = [];
+    const errors: Record<string, number> = {};
+    for (const chunk of expo.chunkPushNotificationReceiptIds([...ticketTokens.keys()])) {
+      try {
+        const receipts = await expo.getPushNotificationReceiptsAsync(chunk);
+        for (const [id, receipt] of Object.entries(receipts)) {
+          if (receipt.status !== "error") continue;
+          const code = (receipt as { details?: { error?: string } }).details?.error ?? "Unknown";
+          errors[code] = (errors[code] ?? 0) + 1;
+          if (code === "DeviceNotRegistered") {
+            const token = ticketTokens.get(id);
+            if (token) stale.push(token);
+          }
+        }
+      } catch (err) {
+        logger.warn({ err, label }, "Expo receipt check failed");
+      }
+    }
+    if (Object.keys(errors).length) logger.error({ label, errors }, "Expo push receipts reported delivery errors");
+    clearTokens(stale);
+  }, 15 * 60_000);
+  timer.unref?.();
+}
+
+/** Sends push messages in Expo-sized chunks with full error accounting. Never throws. */
+export async function sendExpoPush(messages: ExpoPushMessage[], label: string): Promise<PushResult> {
+  const result: PushResult = { sent: 0, failed: {}, invalidTokens: 0 };
+  if (messages.length === 0) return result;
+  const invalid: string[] = [];
+  const ticketTokens = new Map<string, string>();
+  for (const chunk of expo.chunkPushNotifications(messages)) {
+    let tickets;
+    try {
+      tickets = await expo.sendPushNotificationsAsync(chunk);
+    } catch (err) {
+      logger.error({ err, label }, "Expo chunk send failed");
+      result.failed.SendFailed = (result.failed.SendFailed ?? 0) + chunk.length;
+      continue;
+    }
+    tickets.forEach((ticket, i) => {
+      const to = chunk[i]?.to;
+      const token = Array.isArray(to) ? to[0] : to;
+      if (ticket.status === "ok") {
+        result.sent++;
+        if (typeof token === "string") ticketTokens.set(ticket.id, token);
+        return;
+      }
+      const code = (ticket as { details?: { error?: string } }).details?.error ?? "Unknown";
+      result.failed[code] = (result.failed[code] ?? 0) + 1;
+      if (code === "DeviceNotRegistered" && typeof token === "string") invalid.push(token);
+    });
+  }
+  if (Object.keys(result.failed).length) logger.error({ label, failed: result.failed }, "Some push notifications were rejected");
+  logger.info({ label, sent: result.sent }, "Push notifications sent");
+  result.invalidTokens = invalid.length;
+  clearTokens(invalid);
+  scheduleReceiptCheck(ticketTokens, label);
+  return result;
+}
 
 export interface SignalSummary {
   asset: string;
@@ -92,41 +183,7 @@ export async function fanOutSignalNotification(signal: SignalSummary): Promise<v
       priority: "high" as const,
     }));
 
-    // Expo recommends sending in chunks of ≤ 100 messages
-    const chunks = expo.chunkPushNotifications(messages);
-    const invalidTokens: string[] = [];
-
-    for (const chunk of chunks) {
-      let tickets;
-      try {
-        tickets = await expo.sendPushNotificationsAsync(chunk);
-      } catch (chunkErr) {
-        logger.error({ err: chunkErr }, "Expo chunk send failed — skipping chunk");
-        continue;
-      }
-
-      for (let i = 0; i < tickets.length; i++) {
-        const ticket = tickets[i];
-        if (ticket.status === "error") {
-          const errCode = (ticket as { details?: { error?: string } }).details?.error;
-          if (errCode === "DeviceNotRegistered") {
-            const token = Array.isArray(chunk[i]?.to) ? chunk[i].to[0] : chunk[i]?.to;
-            if (typeof token === "string") invalidTokens.push(token);
-          }
-        }
-      }
-    }
-
-    logger.info({ recipientCount: validTokens.length }, "Signal push notifications sent");
-
-    // Clear stale / deregistered tokens (best-effort, non-blocking)
-    for (const token of invalidTokens) {
-      void db
-        .update(usersTable)
-        .set({ pushToken: null, updatedAt: new Date() })
-        .where(eq(usersTable.pushToken, token))
-        .catch((err) => logger.warn({ err, token }, "Failed to clear invalid push token"));
-    }
+    await sendExpoPush(messages, "signal");
   } catch (err) {
     // Non-critical path — log but never propagate so signal publish always succeeds
     logger.error({ err }, "Signal push notification fan-out failed");
@@ -216,39 +273,7 @@ export async function fanOutNewsNotification(article: NewsSummary): Promise<void
       priority: "high" as const,
     }));
 
-    const chunks = expo.chunkPushNotifications(messages);
-    const invalidTokens: string[] = [];
-
-    for (const chunk of chunks) {
-      let tickets;
-      try {
-        tickets = await expo.sendPushNotificationsAsync(chunk);
-      } catch (chunkErr) {
-        logger.error({ err: chunkErr }, "Expo chunk send failed — skipping chunk");
-        continue;
-      }
-
-      for (let i = 0; i < tickets.length; i++) {
-        const ticket = tickets[i];
-        if (ticket.status === "error") {
-          const errCode = (ticket as { details?: { error?: string } }).details?.error;
-          if (errCode === "DeviceNotRegistered") {
-            const token = Array.isArray(chunk[i]?.to) ? chunk[i].to[0] : chunk[i]?.to;
-            if (typeof token === "string") invalidTokens.push(token);
-          }
-        }
-      }
-    }
-
-    logger.info({ recipientCount: validTokens.length }, "News push notifications sent");
-
-    for (const token of invalidTokens) {
-      void db
-        .update(usersTable)
-        .set({ pushToken: null, updatedAt: new Date() })
-        .where(eq(usersTable.pushToken, token))
-        .catch((err) => logger.warn({ err, token }, "Failed to clear invalid push token"));
-    }
+    await sendExpoPush(messages, "news");
   } catch (err) {
     logger.error({ err }, "News push notification fan-out failed");
   }

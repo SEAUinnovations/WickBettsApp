@@ -11,3 +11,4 @@ export * from "./communitySignals";
 export * from "./tickets";
 export * from "./referrals";
 export * from "./notifications";
+export * from "./autotrade";

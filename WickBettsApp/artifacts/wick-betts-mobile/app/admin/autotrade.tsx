@@ -1,0 +1,470 @@
+// Admin-only auto-trader (docs/adr/0012-admin-autotrade.md).
+// Connect your own GenesisFX (TradeLocker) demo or live account, set risk
+// rules, size trades with the risk calculator, add strategies (S/R + FVG +
+// RSI confluence or EMA crossover), backtest them, and watch the
+// market-context agents and everything the bot does. Members never see this
+// screen, and the API behind it is requireAdmin.
+import React, { useCallback, useEffect, useState } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useRouter } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
+import * as Haptics from 'expo-haptics';
+import { Card, Tag } from '@/components/WickUI';
+import { useColors } from '@/hooks/useColors';
+import { useAuth } from '@/context/AuthContext';
+import { API_BASE } from '@/lib/apiUrl';
+import {
+  Btn, Field, GREEN, Metric, ORANGE, fmtMoney, fmtTime, s as ui,
+  type Account, type Api, type ConfirmTap, type Overview, type Run, type Strategy,
+} from '@/components/autotrade/shared';
+import { ContextCard } from '@/components/autotrade/ContextCard';
+import { AnalystCard } from '@/components/autotrade/AnalystCard';
+import { SectorCard } from '@/components/autotrade/SectorCard';
+import { AlertsCard } from '@/components/autotrade/AlertsCard';
+import { RiskPreviewCard } from '@/components/autotrade/RiskPreviewCard';
+import { StrategyEditor, StrategyRow } from '@/components/autotrade/StrategyCards';
+
+interface Choice { id: string; accNum: string; name: string; currency: string | null; balance: number | null }
+
+const RISK_FIELDS: Array<{ key: keyof Account; label: string; hint: string }> = [
+  { key: 'riskPerTradePct', label: 'Default risk per trade %', hint: 'symbols can override' },
+  { key: 'maxDailyLossPct', label: 'Max daily loss %', hint: 'halts and closes everything' },
+  { key: 'maxOpenPositions', label: 'Max open positions', hint: 'whole number' },
+  { key: 'maxTradesPerDay', label: 'Max trades / day', hint: 'whole number' },
+  { key: 'maxLotsPerOrder', label: 'Max lots / order', hint: 'hard cap' },
+  { key: 'sessionStartUtc', label: 'Session start (UTC)', hint: 'HH:MM' },
+  { key: 'sessionEndUtc', label: 'Session end (UTC)', hint: 'HH:MM' },
+];
+const NUMERIC_RULES = new Set(['riskPerTradePct', 'maxDailyLossPct', 'maxOpenPositions', 'maxTradesPerDay', 'maxLotsPerOrder']);
+
+function eventTone(kind: string): 'purple' | 'green' | 'orange' | 'muted' {
+  if (kind === 'order_placed' || kind === 'resume' || kind === 'connect') return 'green';
+  if (kind === 'halt' || kind === 'flatten' || kind === 'error' || kind === 'order_failed') return 'orange';
+  if (kind === 'signal') return 'purple';
+  return 'muted';
+}
+
+export default function AdminAutotradeScreen() {
+  const router = useRouter();
+  const colors = useColors();
+  const { getToken, user } = useAuth();
+  const isAdmin = user?.role === 'admin';
+
+  const [data, setData] = useState<Overview | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState<string | null>(null);
+  const [armed, setArmed] = useState<string | null>(null);
+
+  const api: Api = useCallback(
+    async <T,>(path: string, method = 'GET', body?: unknown): Promise<T> => {
+      const token = await getToken();
+      const res = await fetch(`${API_BASE}/admin/autotrade${path}`, {
+        method,
+        headers: {
+          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const json = (await res.json().catch(() => ({}))) as T & { error?: string };
+      if (!res.ok) throw Object.assign(new Error(json.error ?? `Request failed (${res.status})`), { status: res.status, json });
+      return json;
+    },
+    [getToken],
+  );
+
+  const load = useCallback(async () => {
+    try {
+      setData(await api<Overview>(''));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not load the auto-trader.');
+    } finally {
+      setLoading(false);
+    }
+  }, [api]);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    void load();
+    const t = setInterval(() => void load(), 30_000);
+    return () => clearInterval(t);
+  }, [isAdmin, load]);
+
+  const run: Run = async (key, fn) => {
+    setBusy(key);
+    setError('');
+    try {
+      await fn();
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Something went wrong.');
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    } finally {
+      setBusy(null);
+      setArmed(null);
+    }
+  };
+
+  /** First tap arms, second tap fires. */
+  const confirmTap: ConfirmTap = (key, fn) => {
+    if (armed !== key) {
+      setArmed(key);
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      return;
+    }
+    void run(key, fn);
+  };
+
+  if (!isAdmin) {
+    return (
+      <View style={[styles.root, { backgroundColor: colors.background }]}>
+        <View style={styles.gate}>
+          <Ionicons name="shield-outline" size={30} color={colors.mutedForeground} />
+          <Text style={[styles.gateTitle, { color: colors.foreground }]}>Admin only</Text>
+          <Btn label="Go back" onPress={() => router.back()} />
+        </View>
+      </View>
+    );
+  }
+
+  const r = data?.runner;
+
+  return (
+    <View style={[styles.root, { backgroundColor: colors.background }]}>
+      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+        <View style={styles.topBar}>
+          <Pressable onPress={() => router.back()} style={styles.backButton} accessibilityRole="button">
+            <Ionicons name="arrow-back" size={21} color={colors.foreground} />
+          </Pressable>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.eyebrow, { color: colors.primary }]}>WICK BETTS / ADMIN</Text>
+            <Text style={[styles.title, { color: colors.foreground }]}>Auto-trader</Text>
+          </View>
+          <Tag>ADMIN</Tag>
+        </View>
+
+        {r ? (
+          <View style={[styles.notice, { backgroundColor: colors.secondary, borderColor: colors.border }]}>
+            <Ionicons name={r.enabled ? 'flash' : 'flash-off-outline'} size={18} color={r.enabled ? GREEN : ORANGE} />
+            <Text style={[styles.noticeText, { color: colors.mutedForeground }]}>
+              {r.enabled ? 'Runner is ON (checks every minute). ' : 'Runner is OFF on the server: set AUTOTRADE_ENABLED=true in Railway. '}
+              {r.allowLive ? 'Live accounts can be armed (type LIVE to confirm).' : 'Live accounts are locked: set AUTOTRADE_ALLOW_LIVE=true in Railway to allow them.'}
+              {r.encryptionKeySet ? '' : ' AUTOTRADE_ENCRYPTION_KEY is missing, so accounts can\'t be connected yet.'}
+            </Text>
+          </View>
+        ) : null}
+
+        {error ? <Text style={[ui.error, { color: colors.destructive }]}>{error}</Text> : null}
+
+        {loading || !data ? (
+          <ActivityIndicator style={{ marginTop: 40 }} color={colors.primary} />
+        ) : (
+          <>
+            <AlertsCard status={data.alerts} api={api} busy={busy} />
+            <AnalystCard analyst={data.analyst} busy={busy} run={run} api={api} />
+            <SectorCard scan={data.sectorScan} busy={busy} run={run} api={api} />
+            <ContextCard context={data.context} symbols={data.symbols} busy={busy} run={run} api={api} />
+
+            {data.accounts.map((a) => (
+              <AccountCard
+                key={a.id}
+                account={a}
+                overview={data}
+                strategies={data.strategies.filter((st) => st.accountId === a.id)}
+                busy={busy}
+                armed={armed}
+                run={run}
+                confirmTap={confirmTap}
+                api={api}
+              />
+            ))}
+
+            <ConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} />
+
+            <Text style={[ui.section, { color: colors.mutedForeground }]}>ACTIVITY</Text>
+            {data.events.length === 0 ? (
+              <Text style={[ui.small, { color: colors.mutedForeground }]}>Nothing yet.</Text>
+            ) : (
+              data.events.map((e) => (
+                <View key={e.id} style={[styles.eventRow, { borderBottomColor: colors.border }]}>
+                  <Tag tone={eventTone(e.kind)}>{e.kind.replace('_', ' ')}</Tag>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.eventMsg, { color: colors.foreground }]}>{e.symbol ? `${e.symbol} · ` : ''}{e.message}</Text>
+                    <Text style={[ui.small, { color: colors.mutedForeground }]}>{fmtTime(e.createdAt)}</Text>
+                  </View>
+                </View>
+              ))
+            )}
+          </>
+        )}
+      </ScrollView>
+    </View>
+  );
+}
+
+function AccountCard({ account: a, overview, strategies, busy, armed, run, confirmTap, api }: {
+  account: Account; overview: Overview; strategies: Strategy[]; busy: string | null; armed: string | null;
+  run: Run; confirmTap: ConfirmTap; api: Api;
+}) {
+  const colors = useColors();
+  const [showRules, setShowRules] = useState(false);
+  const [showRisk, setShowRisk] = useState(false);
+  const [rules, setRules] = useState<Record<string, string>>({});
+  const [adding, setAdding] = useState(false);
+  const [liveConfirm, setLiveConfirm] = useState<string | null>(null);
+
+  const isLive = a.environment === 'live';
+  const dd = a.dayStartEquity && a.lastEquity !== null ? ((a.lastEquity - a.dayStartEquity) / a.dayStartEquity) * 100 : null;
+  const status = a.haltedReason ? 'HALTED' : a.enabled ? 'ON' : 'OFF';
+
+  const turnOn = () => {
+    if (isLive) {
+      setLiveConfirm('');
+      return;
+    }
+    confirmTap(`on-${a.id}`, () => api(`/accounts/${a.id}`, 'PATCH', { enabled: true }));
+  };
+
+  return (
+    <Card style={[styles.card, isLive ? { borderColor: ORANGE, borderWidth: 1 } : null]}>
+      <View style={ui.rowBetween}>
+        <Text style={[ui.cardTitle, { color: colors.foreground }]} numberOfLines={1}>{a.label}</Text>
+        <View style={{ flexDirection: 'row', gap: 6 }}>
+          <Tag tone={isLive ? 'orange' : 'green'}>{isLive ? 'LIVE · REAL MONEY' : 'DEMO'}</Tag>
+          <Tag tone={status === 'ON' ? 'green' : status === 'HALTED' ? 'orange' : 'muted'}>{status}</Tag>
+        </View>
+      </View>
+      <Text style={[ui.small, { color: colors.mutedForeground }]}>{a.email} · {a.server}</Text>
+
+      <View style={[ui.btnRow, { marginTop: 12 }]}>
+        <Metric label="Equity" value={fmtMoney(a.lastEquity, a.currency)} />
+        <Metric label="Today" value={dd === null ? '—' : `${dd >= 0 ? '+' : ''}${dd.toFixed(2)}%`} tone={dd === null ? undefined : dd >= 0 ? 'good' : 'bad'} />
+        <Metric label="Last check" value={fmtTime(a.lastTickAt)} />
+      </View>
+
+      {a.haltedReason ? <Text style={ui.warn}>Halted: {a.haltedReason}</Text> : null}
+      {a.lastError ? <Text style={[ui.error, { color: colors.destructive }]}>Last error: {a.lastError}</Text> : null}
+
+      {liveConfirm !== null ? (
+        <View style={[ui.subCard, { borderColor: ORANGE }]}>
+          <Text style={[ui.small, { color: colors.foreground, fontFamily: 'Inter_700Bold' }]}>Arm live trading on {a.label}?</Text>
+          <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>
+            The bot will place real orders with real money on this account using the strategies and risk rules below. Type LIVE to confirm.
+          </Text>
+          <TextInput
+            value={liveConfirm}
+            onChangeText={setLiveConfirm}
+            autoCapitalize="characters"
+            autoCorrect={false}
+            placeholder="LIVE"
+            placeholderTextColor={colors.mutedForeground}
+            style={[ui.input, { color: colors.foreground, borderColor: colors.border, marginTop: 8 }]}
+          />
+          <View style={ui.btnRow}>
+            <Btn
+              label={busy === `on-${a.id}` ? 'Arming…' : 'Arm live trading'}
+              icon="flash"
+              tone="danger"
+              disabled={busy !== null || liveConfirm.trim() !== 'LIVE'}
+              onPress={() => void run(`on-${a.id}`, async () => {
+                await api(`/accounts/${a.id}`, 'PATCH', { enabled: true, confirm: 'LIVE' });
+                setLiveConfirm(null);
+              })}
+            />
+            <Btn label="Cancel" onPress={() => setLiveConfirm(null)} />
+          </View>
+        </View>
+      ) : (
+        <View style={ui.btnRow}>
+          <Btn
+            label={a.enabled ? 'Turn bot off' : isLive ? 'Arm live trading…' : armed === `on-${a.id}` ? 'Tap again to start' : 'Turn bot on'}
+            icon={a.enabled ? 'pause' : 'play'}
+            tone={a.enabled ? 'default' : isLive ? 'danger' : 'go'}
+            disabled={busy !== null || (!a.enabled && isLive && !overview.runner.allowLive)}
+            onPress={() => (a.enabled ? void run(`off-${a.id}`, () => api(`/accounts/${a.id}`, 'PATCH', { enabled: false })) : turnOn())}
+          />
+          <Btn
+            label={armed === `flat-${a.id}` ? 'Tap again: close ALL' : 'Stop & flatten'}
+            icon="hand-left-outline"
+            tone="danger"
+            disabled={busy !== null}
+            onPress={() => confirmTap(`flat-${a.id}`, () => api(`/accounts/${a.id}/flatten`, 'POST'))}
+          />
+          {a.haltedReason ? (
+            <Btn label="Clear halt" icon="refresh" disabled={busy !== null} onPress={() => void run(`resume-${a.id}`, () => api(`/accounts/${a.id}/resume`, 'POST'))} />
+          ) : null}
+        </View>
+      )}
+      {!a.enabled && isLive && !overview.runner.allowLive ? (
+        <Text style={[ui.small, { color: ORANGE, marginTop: 6 }]}>Locked: set AUTOTRADE_ALLOW_LIVE=true in Railway to allow live trading.</Text>
+      ) : null}
+
+      <Disclosure label="RISK CALCULATOR · SIZE & STOP PER SYMBOL" open={showRisk} onToggle={() => setShowRisk((v) => !v)} />
+      {showRisk ? (
+        <RiskPreviewCard account={a} timeframes={overview.timeframes} maxRiskPct={overview.limits.maxRiskPerTradePct} api={api} run={run} busy={busy} />
+      ) : null}
+
+      <Disclosure
+        label="ACCOUNT RISK RULES"
+        open={showRules}
+        onToggle={() => {
+          if (!showRules) setRules(Object.fromEntries(RISK_FIELDS.map((f) => [f.key, String(a[f.key] ?? '')])));
+          setShowRules((v) => !v);
+        }}
+      />
+      {showRules ? (
+        <>
+          {RISK_FIELDS.map((f) => (
+            <Field key={f.key} label={f.label} hint={f.hint} value={rules[f.key] ?? ''} numeric={NUMERIC_RULES.has(f.key)}
+              onChange={(v) => setRules((p) => ({ ...p, [f.key]: v }))} />
+          ))}
+          <View style={ui.btnRow}>
+            <Btn
+              label={busy === `rules-${a.id}` ? 'Saving…' : 'Save rules'}
+              icon="save-outline"
+              disabled={busy !== null}
+              onPress={() => void run(`rules-${a.id}`, () =>
+                api(`/accounts/${a.id}`, 'PATCH', Object.fromEntries(Object.entries(rules).map(([k, v]) => [k, NUMERIC_RULES.has(k) ? Number(v) : v.trim()]))))}
+            />
+            <Btn label={armed === `del-${a.id}` ? 'Tap again to remove' : 'Remove account'} icon="trash-outline" tone="danger" disabled={busy !== null}
+              onPress={() => confirmTap(`del-${a.id}`, () => api(`/accounts/${a.id}`, 'DELETE'))} />
+          </View>
+        </>
+      ) : null}
+
+      <Text style={[ui.section, { color: colors.mutedForeground }]}>STRATEGIES</Text>
+      {strategies.length === 0 ? (
+        <Text style={[ui.small, { color: colors.mutedForeground }]}>No strategies yet. Add one, backtest it, then enable it.</Text>
+      ) : null}
+      {strategies.map((st) => (
+        <StrategyRow
+          key={st.id}
+          s={st}
+          overview={overview}
+          accountRiskPct={a.riskPerTradePct}
+          backtest={overview.latestBacktest[st.id]}
+          busy={busy}
+          armed={armed}
+          run={run}
+          confirmTap={confirmTap}
+          api={api}
+        />
+      ))}
+
+      {adding ? (
+        <StrategyEditor
+          overview={overview}
+          saving={busy === `add-${a.id}`}
+          onCancel={() => setAdding(false)}
+          onSave={(body) => void run(`add-${a.id}`, async () => {
+            await api('/strategies', 'POST', { accountId: a.id, ...body });
+            setAdding(false);
+          })}
+        />
+      ) : (
+        <View style={ui.btnRow}>
+          <Btn label="New strategy" icon="add" onPress={() => setAdding(true)} />
+        </View>
+      )}
+    </Card>
+  );
+}
+
+function Disclosure({ label, open, onToggle }: { label: string; open: boolean; onToggle: () => void }) {
+  const colors = useColors();
+  return (
+    <Pressable onPress={onToggle} style={styles.disclosure} accessibilityRole="button">
+      <Text style={[ui.section, { color: colors.mutedForeground, marginTop: 0, marginBottom: 0 }]}>{label}</Text>
+      <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={14} color={colors.mutedForeground} />
+    </Pressable>
+  );
+}
+
+function ConnectCard({ busy, run, api, disabled }: { busy: string | null; run: Run; api: Api; disabled: boolean }) {
+  const colors = useColors();
+  const [open, setOpen] = useState(false);
+  const [form, setForm] = useState({ label: '', environment: 'demo' as 'demo' | 'live', server: '', email: '', password: '' });
+  const [choices, setChoices] = useState<Choice[] | null>(null);
+
+  const submit = (brokerAccountId?: string) =>
+    run('connect', async () => {
+      try {
+        await api('/accounts', 'POST', { ...form, brokerAccountId });
+        setForm({ label: '', environment: 'demo', server: '', email: '', password: '' });
+        setChoices(null);
+        setOpen(false);
+      } catch (e) {
+        const err = e as Error & { status?: number; json?: { choices?: Choice[] } };
+        if (err.status === 409 && err.json?.choices) {
+          setChoices(err.json.choices);
+          return;
+        }
+        throw e;
+      }
+    });
+
+  if (!open) {
+    return (
+      <View style={ui.btnRow}>
+        <Btn label="Connect GenesisFX account" icon="link-outline" disabled={disabled} onPress={() => setOpen(true)} />
+      </View>
+    );
+  }
+
+  return (
+    <Card style={styles.card}>
+      <Text style={[ui.cardTitle, { color: colors.foreground }]}>Connect GenesisFX (TradeLocker)</Text>
+      <Text style={[ui.small, { color: colors.mutedForeground, marginBottom: 10 }]}>
+        Use the same email, password and server you sign in to TradeLocker with. Demo and live use different servers. The password is encrypted on the server and never shown again. New accounts start with the bot off.
+      </Text>
+      <View style={ui.btnRow}>
+        {(['demo', 'live'] as const).map((env) => (
+          <Pressable key={env} onPress={() => setForm((p) => ({ ...p, environment: env }))}
+            style={[styles.pill, { borderColor: form.environment === env ? (env === 'live' ? ORANGE : colors.primary) : colors.border }]}>
+            <Text style={[ui.btnText, { color: form.environment === env ? (env === 'live' ? ORANGE : colors.primary) : colors.mutedForeground }]}>
+              {env === 'demo' ? 'Demo' : 'Live (real money)'}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+      <Field label="Label" hint="optional" value={form.label} onChange={(v) => setForm((p) => ({ ...p, label: v }))} />
+      <Field label="Server" hint="shown on the TradeLocker login" value={form.server} onChange={(v) => setForm((p) => ({ ...p, server: v }))} />
+      <Field label="Email" value={form.email} onChange={(v) => setForm((p) => ({ ...p, email: v }))} />
+      <Field label="Password" value={form.password} secure onChange={(v) => setForm((p) => ({ ...p, password: v }))} />
+
+      {choices ? (
+        <>
+          <Text style={[ui.section, { color: colors.mutedForeground }]}>PICK A TRADING ACCOUNT</Text>
+          {choices.map((c) => (
+            <Btn key={c.id} label={`${c.name}${c.balance !== null ? ` · ${c.balance} ${c.currency ?? ''}` : ''}`} disabled={busy !== null} onPress={() => void submit(c.id)} />
+          ))}
+        </>
+      ) : (
+        <View style={ui.btnRow}>
+          <Btn label={busy === 'connect' ? 'Checking login…' : 'Connect'} icon="checkmark" disabled={busy !== null} onPress={() => void submit()} />
+          <Btn label="Cancel" onPress={() => { setOpen(false); setChoices(null); }} />
+        </View>
+      )}
+    </Card>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1 },
+  content: { padding: 20, paddingTop: 25, paddingBottom: 60 },
+  topBar: { minHeight: 60, flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 18 },
+  backButton: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
+  eyebrow: { fontSize: 10, fontFamily: 'Inter_700Bold', letterSpacing: 1.5, marginBottom: 6 },
+  title: { fontSize: 27, fontFamily: 'Inter_700Bold', letterSpacing: -0.7 },
+  notice: { borderWidth: 1, borderRadius: 14, padding: 12, flexDirection: 'row', alignItems: 'flex-start', gap: 9, marginBottom: 16 },
+  noticeText: { flex: 1, fontSize: 11, lineHeight: 16, fontFamily: 'Inter_400Regular' },
+  card: { marginBottom: 14 },
+  disclosure: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 16, paddingVertical: 4 },
+  pill: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 7 },
+  eventRow: { flexDirection: 'row', gap: 10, alignItems: 'flex-start', paddingVertical: 9, borderBottomWidth: 1 },
+  eventMsg: { fontSize: 12, lineHeight: 17, fontFamily: 'Inter_500Medium' },
+  gate: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, padding: 24 },
+  gateTitle: { fontSize: 18, fontFamily: 'Inter_700Bold' },
+});

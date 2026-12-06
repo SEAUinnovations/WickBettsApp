@@ -90,4 +90,15 @@ export {
   insertNotificationSchema,
   type InsertNotification,
   type Notification,
+  // Admin-only automated trading (docs/adr/0012-admin-autotrade.md)
+  autotradeAccountsTable,
+  autotradeStrategiesTable,
+  autotradeEventsTable,
+  autotradeContextSnapshotsTable,
+  autotradeBacktestsTable,
+  autotradeAnalystReportsTable,
+  type AutotradeAccount,
+  type AutotradeStrategy,
+  type AutotradeEvent,
+  type AutotradeBacktest,
 } from "@workspace/db";

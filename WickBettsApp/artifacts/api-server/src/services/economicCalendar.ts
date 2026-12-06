@@ -1,5 +1,6 @@
 import { logger } from "../lib/logger.js";
 import { NASDAQ_HEADERS } from "./httpHeaders.js";
+import { FOMC_DATES, scheduledEvents } from "./marketEvents.js";
 
 /**
  * "Big news day" awareness for the auto-signal scanner's star flag: does this
@@ -7,64 +8,18 @@ import { NASDAQ_HEADERS } from "./httpHeaders.js";
  * spot trades) cross a major macro event that could whipsaw the setup?
  *
  * Two tiers:
- *   1. Macro events (FOMC / CPI / jobs report) — same for every symbol.
+ *   1. Macro events — FOMC, CPI, jobs, PCE, GDP, PPI, retail sales — from the
+ *      official agency schedules in marketEvents.ts. Same for every symbol.
  *   2. That specific company's next earnings date — fetched best-effort from
  *      Nasdaq's calendar API; failure here is silently non-fatal, it just
  *      means the star only reflects macro events for that symbol.
  */
 
-// FOMC rate-decision days (the second day of each two-day meeting, when the
-// statement and press conference happen) — confirmed via federalreserve.gov.
-// Update this list at the start of each year.
-const FOMC_2026: string[] = [
-  "2026-01-28",
-  "2026-03-18",
-  "2026-04-29",
-  "2026-06-17",
-  "2026-07-29",
-  "2026-09-16",
-  "2026-10-28",
-  "2026-12-09",
-];
-
-function firstFridayOfMonth(year: number, monthIndex0: number): Date {
-  const d = new Date(Date.UTC(year, monthIndex0, 1));
-  const dayOfWeek = d.getUTCDay();
-  const offset = (5 - dayOfWeek + 7) % 7;
-  d.setUTCDate(1 + offset);
-  return d;
-}
-
-/** Nonfarm payrolls (jobs report) is deterministically the first Friday of each month. */
-function nfpDatesForRange(start: Date, end: Date): Date[] {
-  const dates: Date[] = [];
-  const cursor = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), 1));
-  while (cursor <= end) {
-    const nfp = firstFridayOfMonth(cursor.getUTCFullYear(), cursor.getUTCMonth());
-    if (nfp >= start && nfp <= end) dates.push(nfp);
-    cursor.setUTCMonth(cursor.getUTCMonth() + 1);
-  }
-  return dates;
-}
-
-/**
- * CPI release dates aren't on a fixed weekday like NFP — BLS publishes an
- * exact annual schedule, but absent a reliable fetchable source, this
- * approximates "around the 12th of the month" (BLS's historical pattern).
- * This is intentionally a rough heuristic, not the authoritative date.
- */
-function approximateCpiDatesForRange(start: Date, end: Date): Date[] {
-  const dates: Date[] = [];
-  const cursor = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), 12));
-  while (cursor <= end) {
-    if (cursor >= start) dates.push(new Date(cursor));
-    cursor.setUTCMonth(cursor.getUTCMonth() + 1);
-  }
-  return dates;
-}
+/** FOMC statement days (YYYY-MM-DD) — official schedule, see marketEvents.ts. */
+export const FOMC_DECISION_DATES: readonly string[] = FOMC_DATES;
 
 function fomcDatesForRange(start: Date, end: Date): Date[] {
-  return FOMC_2026.map((iso) => new Date(`${iso}T00:00:00Z`)).filter((d) => d >= start && d <= end);
+  return FOMC_DATES.map((iso) => new Date(`${iso}T00:00:00Z`)).filter((d) => d >= start && d <= end);
 }
 
 /**
@@ -86,7 +41,7 @@ const earningsCache = new Map<string, { result: EarningsLookupResult; fetchedAt:
 const EARNINGS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 /** Best-effort next-earnings-date lookup. Returns null on any failure. */
-async function fetchNextEarningsDate(symbol: string): Promise<Date | null> {
+export async function fetchNextEarningsDate(symbol: string): Promise<Date | null> {
   const cached = earningsCache.get(symbol);
   if (cached && Date.now() - cached.fetchedAt < EARNINGS_CACHE_TTL_MS) {
     return cached.result.date;
@@ -134,11 +89,11 @@ export async function getNewsAlert(
   // Macro data releases move rates/yields, which spill into crypto too, but
   // matter most for equities — only surface CPI/NFP noise for stock signals.
   if (market === "Stocks") {
-    for (const d of nfpDatesForRange(start, end)) {
-      events.push(`Jobs report ${formatShort(d)}`);
-    }
-    for (const d of approximateCpiDatesForRange(start, end)) {
-      events.push(`CPI release (approx.) ${formatShort(d)}`);
+    // Official US release schedule (CPI, jobs, PCE, GDP, PPI, retail sales),
+    // with estimates only where agencies haven't published dates yet.
+    for (const e of scheduledEvents(start.getTime(), end.getTime() + 86_400_000)) {
+      if (e.scope !== "all" || e.impact !== "high" || e.name.startsWith("FOMC")) continue;
+      events.push(`${e.name} ${formatShort(new Date(e.at))}`);
     }
     const earningsDate = await fetchNextEarningsDate(symbol);
     if (earningsDate && earningsDate >= start && earningsDate <= end) {

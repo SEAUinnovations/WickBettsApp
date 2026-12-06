@@ -2,8 +2,15 @@
 
 ## Status
 
-Accepted. Superseded an earlier same-session choice of Anthropic/Claude —
-see "History" below.
+Accepted. **Updated 2026-12-06: provider switched back to Claude (Anthropic)**
+at the owner's request, to run all AI features on one provider (the
+auto-trader's analyst and news agent use Claude too). Claude is called over
+raw `fetch` via `api-server/src/lib/anthropic.ts`, so there's still no new
+dependency or lockfile change. Model: `ANTHROPIC_TRADE_REVIEW_MODEL`
+(default `claude-sonnet-5-5`). OpenAI remains as a fallback only when
+`ANTHROPIC_API_KEY` isn't set, so the feature keeps working during the
+switch-over. Images must be JPEG/PNG/GIF/WebP and at most 5 MB. The
+OpenAI-era reasoning below is kept for history.
 
 ## Context
 

@@ -21,6 +21,10 @@ import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { SignalProvider } from '@/context/SignalContext';
 import { NotificationsProvider } from '@/context/NotificationsContext';
 import { AUTH_DOMAIN } from '@/lib/apiUrl';
+import * as Notifications from 'expo-notifications';
+import { configureNotifications, pathForNotification } from '@/lib/pushSetup';
+
+configureNotifications();
 
 // Prevent the splash screen from auto-hiding before asset loading is complete.
 SplashScreen.preventAutoHideAsync();
@@ -73,6 +77,19 @@ function AuthGate({ children }: { children: React.ReactNode }) {
     }
   }, [user, isLoading, isSignedIn, segments, router]);
 
+  // Open the right screen when a push notification is tapped (including the
+  // one that cold-started the app).
+  useEffect(() => {
+    if (Platform.OS === 'web' || !isSignedIn) return;
+    const open = (resp: Notifications.NotificationResponse | null) => {
+      const path = pathForNotification(resp?.notification.request.content.data);
+      if (path) router.push(path as never);
+    };
+    void Notifications.getLastNotificationResponseAsync().then(open).catch(() => undefined);
+    const sub = Notifications.addNotificationResponseReceivedListener(open);
+    return () => sub.remove();
+  }, [isSignedIn, router]);
+
   if (isLoading && !isSignedIn) {
     return (
       <View style={styles.loading}>
@@ -107,6 +124,7 @@ function RootLayoutNav() {
       <Stack.Screen name="admin" options={{ headerShown: false }} />
       <Stack.Screen name="admin/users" options={{ headerShown: false }} />
       <Stack.Screen name="admin/tickets" options={{ headerShown: false }} />
+      <Stack.Screen name="admin/autotrade" options={{ headerShown: false }} />
       <Stack.Screen name="admin/mentorship" options={{ headerShown: false }} />
       <Stack.Screen name="admin/referrals" options={{ headerShown: false }} />
       <Stack.Screen name="contact" options={{ headerShown: false }} />

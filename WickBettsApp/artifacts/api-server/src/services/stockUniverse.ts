@@ -88,6 +88,29 @@ async function getIndexExclusionSet(): Promise<Set<string>> {
   return augmented;
 }
 
+/** Current Nasdaq-100 constituents from Wikipedia (throws on failure or a suspiciously short list). */
+export async function fetchNasdaq100Constituents(): Promise<string[]> {
+  const list = await fetchWikiConstituents("https://en.wikipedia.org/wiki/Nasdaq-100");
+  if (list.length < 90) throw new Error(`Parsed only ${list.length} Nasdaq-100 tickers; markup may have changed`);
+  return list;
+}
+
+/** Market cap + industry for every Nasdaq-listed stock (Nasdaq screener, full download). */
+export async function fetchNasdaqMarketCaps(): Promise<Array<{ symbol: string; marketCap: number; industry: string | null }>> {
+  const url = "https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=10000&exchange=NASDAQ&download=true";
+  const res = await fetch(url, { headers: NASDAQ_HEADERS, signal: AbortSignal.timeout(20_000) });
+  if (!res.ok) throw new Error(`Nasdaq screener HTTP ${res.status}`);
+  const json = (await res.json()) as { data?: { rows?: Array<Record<string, string>>; table?: { rows?: Array<Record<string, string>> } } };
+  const rows = json?.data?.rows ?? json?.data?.table?.rows ?? [];
+  return rows
+    .map((r) => ({
+      symbol: (r.symbol ?? "").trim().toUpperCase().replace("/", "-"),
+      marketCap: parseMoney(r.marketCap),
+      industry: (r.industry ?? "").trim() || null,
+    }))
+    .filter((r) => r.symbol && r.marketCap > 0);
+}
+
 export async function isIndexMember(symbol: string): Promise<boolean> {
   if (KNOWN_INDEX_BASELINE.has(symbol)) return true;
   const augmented = await getIndexExclusionSet();

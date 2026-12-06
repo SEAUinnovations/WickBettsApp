@@ -1,0 +1,327 @@
+# 0012: Admin-only auto-trader (GenesisFX via TradeLocker)
+
+## Status
+
+Accepted, 2026-12-06. Proof of concept. Runs on demo by default; live
+GenesisFX accounts are supported behind a server switch plus a typed "LIVE"
+confirmation.
+
+## Context
+
+The owner wants WickBetts to run their own rules-based trading system against
+their own GenesisFX Markets accounts (demo and live), with adjustable risk
+management. GenesisFX runs on TradeLocker, which has a public REST API (JWT
+login with the same email, password and server used to sign in to
+TradeLocker; demo and live environments). Tradovate was considered and dropped.
+
+Scope set by the owner:
+
+- **Instruments:** NAS100, US30 (Dow), SPX500, XAUUSD (gold), XAGUSD (silver)
+  and GBPJPY only.
+- **Strategies:** support/resistance, fair value gaps and RSI, plus the
+  original EMA crossover.
+- **Market awareness:** agents that track the stock indexes and overall
+  sentiment in real time, so each trade is positioned with the market.
+- **Benchmark:** the owner's target is 90% "correct". The backtester reports
+  win rate against that target, but pass/fail is decided on profitability
+  (see Backtester), because a high win rate alone says nothing about whether
+  a system makes money.
+
+The broker handoff plan (docs/broker-handoff-plan.md) rules out auto-trading
+and copy-trading **for members**. This feature doesn't change that: it is
+admin-only and trades only the owner's own accounts.
+
+## Decision
+
+### Pieces
+
+| File | Role |
+|---|---|
+| `lib/db/src/schema/autotrade.ts`, `drizzle/0016_*.sql`, `drizzle/0017_*.sql` | Accounts (login + risk rules + runtime state), strategies, audit events, context snapshots, stored backtests |
+| `api-server/src/lib/secretBox.ts` | AES-256-GCM for the saved TradeLocker password |
+| `services/autotrade/tradelocker.ts` | TradeLocker REST client (auth, instruments + specs, bars incl. chunked history, quotes, orders, close-all) |
+| `services/autotrade/symbols.ts` | The six allowed symbols, broker aliases (US500, USTEC, …), currency conversion (pure) |
+| `services/autotrade/strategy.ts` | EMA crossover; RSI, swing pivots, S/R zones, fair value gaps and the confluence strategy (pure) |
+| `services/autotrade/risk.ts` | Risk manager, position sizing with currency conversion, risk preview (pure) |
+| `services/autotrade/context.ts` | Index trend scoring, economic calendar, news-read validation, coordinator (pure) |
+| `services/autotrade/contextAgents.ts` | Runs the four agents in parallel, caches and stores snapshots |
+| `services/autotrade/backtest.ts` | Bar-by-bar backtester and benchmark verdict (pure) |
+| `services/autotrade/execution.ts` | Shared instrument resolution, strategy dispatch and per-symbol risk |
+| `services/autotrade/runner.ts` | One-minute loop: equity → daily-loss check → signals → risk → context gate → order |
+| `api-server/src/routes/autotrade.ts` | `/api/admin/autotrade/*`, `requireAuth` + `requireAdmin` |
+| `wick-betts-mobile/app/admin/autotrade.tsx`, `components/autotrade/*` | Admin screen (Home → Admin quick actions → Auto-trader) |
+
+### Strategies
+
+Both act on **closed** bars only. Each signal bar can trigger at most one
+order (`lastSignalBarTime` is saved before the order is sent), and signals
+from a bar that closed more than one bar ago (after a restart or outage) are
+skipped.
+
+**S/R + FVG + RSI confluence (`smc_confluence`)**. For a long (shorts mirror it):
+
+1. Trend: close above the trend EMA (default 200; 0 turns it off).
+2. Imbalance: an unfilled bullish fair value gap (candle 1 high < candle 3 low)
+   formed in the last 30 bars, at least 0.25 × ATR tall.
+3. Retest: this bar trades down into the gap, then closes back above the gap's
+   bottom and above its own open.
+4. Structure: the gap sits on a support zone built from ≥ 2 swing points
+   (swing points confirmed by 3 bars each side, clustered within 0.5 × ATR).
+5. Momentum: RSI(14) dipped to ≤ 45 in the last 5 bars and is turning up.
+6. Room: the next resistance zone is ≥ 1.5 × the stop distance away and
+   becomes the target (2R if there's no zone in range).
+
+Stop: below the lower of gap and zone, minus 0.3 × ATR. Every threshold is
+editable per strategy.
+
+**EMA crossover (`ema_cross`)**. Fast/slow cross in the direction of the
+trend EMA; stop = ATR × multiple; target = stop × reward:risk.
+
+### Market-context agents
+
+Five agents run concurrently (each failure is isolated) at most every 5
+minutes while the bot trades, or on demand from the screen:
+
+| Agent | Input | Output | In backtests? |
+|---|---|---|---|
+| Index | 1H bars for NAS100, US30, SPX500 from TradeLocker | Trend score −1…+1 per index (EMA50/200 position + RSI) | Yes, replayed bar by bar |
+| Intermarket | Hourly `^VIX`, `DX-Y.NYB` (dollar index), `^TNX` (10-year yield) from Yahoo | VIX score (level + 24h change), dollar trend (24h), yield trend (5 days) | Yes, replayed bar by bar |
+| Macro | VIX, dollar, gold, bonds ETFs, 10-session trend (existing `macroConfluence.ts`) | Risk-on/off score | No |
+| News | Last 12h of market headlines (existing news feed) → Claude (`ANTHROPIC_NEWS_MODEL`, default claude-haiku-5-5) | Sentiment for stocks, metals, yen | No |
+| Calendar | NFP (first Friday 08:30 ET), CPI (~12th, approximate), FOMC (14:00 ET) | Blackout 15 min before → 30 min after | Yes |
+
+The owner's intermarket rules drive the coordinator:
+
+- **VIX:** high (above ~18, fully bearish at 30+) or rising VIX → indexes lean
+  down; low or falling VIX → indexes lean up.
+- **Dollar:** dollar down → gold and silver lean up; dollar up → they lean down.
+- **Rates:** rising 10-year yields weigh on stocks (Nasdaq most) and metals and
+  support GBPJPY; falling yields do the reverse. FOMC days are also blacked out.
+
+The **coordinator** blends everything into a bias per symbol:
+
+| Symbol | Weights |
+|---|---|
+| NAS100 / US30 / SPX500 | own trend 30%, VIX 25%, index breadth 15%, yields 15% (Nasdaq) / 10%, news 10%, macro 5% |
+| Gold / silver | dollar (inverse) 35%, news 25%, yields (inverse) 15%, VIX fear 10%, macro risk-off 10%, weak stocks 5% |
+| GBPJPY | VIX 25%, index breadth 25%, news (yen) 25%, yields 15%, macro 10% |
+
+Missing inputs are dropped and the rest re-weighted.
+
+**Relationship monitor (adaptive rules).** Textbook relationships don't always
+hold (gold and the dollar often rose together in 2022–2024). Every agent run
+measures the correlation of matched hourly moves over 20 days (regime) and 5
+days (intraday) for: VIX↔SPX500, dollar↔gold, 10-year yield↔NAS100,
+10-year yield↔gold, SPX500↔GBPJPY. Each rule gets a factor: holding (≥ 0.3
+correlation in the expected direction) → full weight; weak → reduced; broken
+(|r| < 0.1) → off; inverted → the rule is flipped to follow what the market
+is actually doing. Hard rules only fire while their relationship is holding
+(factor ≥ 0.5). Replayed in backtests.
+
+**AI financial analyst.** A daily pre-market brief (weekdays from 11:00 UTC)
+and hourly intraday updates (07:00–21:00 UTC), plus on demand. It gets a
+price-first dossier per symbol (24h/5d change, position vs hourly EMA50/200,
+RSI, ATR %, nearest support/resistance zones, open fair value gaps, today's
+range), the VIX/dollar/yield readings, the relationship monitor, index trend
+scores, macro regime, upcoming events, its previous report and recent
+headlines. It returns a regime, a written brief, risks, and a bias and
+confidence per symbol, which feeds the coordinator (20% weight × confidence)
+for up to 3 hours. Runs on Claude via `ANTHROPIC_API_KEY`: the daily brief on `ANTHROPIC_ANALYST_DAILY_MODEL` (default claude-opus-5-5), hourly updates on `ANTHROPIC_ANALYST_MODEL` (default claude-sonnet-5-5). Called over raw HTTP (`lib/anthropic.ts`), no SDK dependency. Reports
+are stored in `autotrade_analyst_reports`. It can't be replayed in backtests.
+
+**Sector leadership & options ideas** (`sectors.ts`, `sectorScan.ts`). Every
+2 hours on weekdays (11:00–21:00 UTC) and on demand, daily bars (Yahoo, 6
+months) for the top 25 Nasdaq-100 names (grouped: semiconductors, software &
+internet, mega-cap hardware & consumer, other) and the SMH, XLF, VOO, GLD, DIA
+and QQQ ETFs. Per group: relative strength vs VOO over 1/5/20 days, breadth
+(% of members up today and above their 20-day average) and cohesion (average
+pairwise correlation of members' daily returns over 20 sessions, i.e. whether
+the sector is moving as a group). A group is Leading/Lagging at a score of
+±0.35; cohesion amplifies the score. Semiconductor leadership feeds the
+coordinator (NAS100 15%, US30/SPX500 8%) and the AI analyst's dossier.
+
+Options ideas: call setups need price above rising EMA20/50, RSI 45–70 and
+outperformance vs VOO; puts mirror (RSI 30–55). Ranked by sector leadership,
+relative strength and trend, then gated by the market-context coordinator
+through the CFD each ticker tracks (stocks/SMH/QQQ → NAS100, VOO/XLF → SPX500,
+DIA → US30, GLD → XAUUSD). For the top 3 calls and 2 puts, a live contract
+21–45 days out, about 2% out of the money, at most $15/share, is picked from
+the Yahoo options chain. Underlying target = 20-day high/low if ≥ 1.5 ATR
+away (else 2 ATR); stop = the 20-day extreme or 1.5 ATR, capped at 2.5 ATR.
+Option values at target and stop are modeled (Black-Scholes, ~1 week
+elapsed). Ideas are never published automatically: "Send to Signals as
+Watching" files one as a `source: auto`, `status: Watching` options signal
+for the normal signal-studio review. Scans are stored in
+`autotrade_analyst_reports` with kind `sector_scan`. The top-25 list is
+hard-coded in `sectors.ts`; review it quarterly as index weights shift.
+
+**Hard rules**, applied before the blend: no index buys when VIX fear is high
+or spiking; no index sells when VIX is low and falling; no metal buys into a
+strong dollar rally; no metal sells while the dollar slides hard. A trade is **blocked** when
+the bias is ≥ 0.35 against it or during a blackout. Otherwise it's sized at
+½ (bias mildly against), ¾ (neutral) or full (bias with it). Strategies can
+opt out ("Let market-context agents block or downsize trades").
+
+### Risk rules
+
+Per account (defaults), with each symbol able to set its own risk %:
+
+| Rule | Default | Hard ceiling |
+|---|---|---|
+| Risk per trade (% of equity, entry to stop) | 1% (per-symbol override allowed) | 5% |
+| Max daily loss: **halts the bot and closes all positions** | 3% | 20% |
+| Max open positions | 1 | 10 |
+| Max trades per day | 3 | 50 |
+| Max lots per order | 0.10 | 100 |
+| Trading session (UTC) | 07:00–20:00 | n/a |
+
+Also: one position per symbol, no new entries over the weekend, and every
+order carries an absolute stop loss and take profit. Lots round **down**, and
+the broker's minimum lot and lot step are respected. If the minimum lot would
+risk more than the budget, the trade is skipped. GBPJPY P&L is converted from
+yen with the live USDJPY price. Contract size comes from TradeLocker's
+instrument specs when reported; otherwise the strategy's value, then a
+default per symbol. The screen says which one was used.
+
+The **risk calculator** in the screen shows, for every symbol at current
+prices: stop distance (ATR × multiple) in price and as % of price, lot size,
+money lost at the stop, money made at the target, spread cost, and value per
+point per lot. Risk %, stop multiple, target multiple and timeframe are
+adjustable.
+
+### Backtester
+
+Replays a strategy over TradeLocker history (up to 1 year, fetched in chunks
+under the 20,000-bar limit) with the same strategy code, risk rules, sizing
+and context gate as live. Fill model is pessimistic: entry at the next bar's
+open plus the live spread, stop assumed first when a bar touches both, gaps
+through the stop fill at the open, and per-lot commission is charged. The
+last 30% of the period is reported separately as out-of-sample.
+
+**Pass** requires all of: ≥ 20 out-of-sample trades, out-of-sample profit
+factor ≥ 1.5, positive out-of-sample expectancy, and max drawdown ≤ 10%.
+Win rate is shown against the 90% target alongside, but doesn't decide pass/fail.
+
+Differences from live: the daily-loss halt resets each UTC day in the backtest,
+and the macro and news agents can't be replayed.
+
+### Kill switches and live trading
+
+1. `AUTOTRADE_ENABLED=true` on the server, or nothing runs.
+2. `AUTOTRADE_ALLOW_LIVE=true`, or live accounts can't be armed.
+3. Live accounts are armed per account by typing **LIVE** in the screen (the
+   API checks `confirm: "LIVE"`). Demo accounts use a two-tap confirm.
+4. New accounts and strategies start off. Enabling a strategy that hasn't
+   passed a backtest takes an extra tap with a warning.
+5. **Stop & flatten** turns the bot off, halts it, and closes every position.
+
+### Credentials
+
+The password is entered once, verified with a real login, encrypted with
+`AUTOTRADE_ENCRYPTION_KEY`, and never returned by the API. Rotating the key
+means reconnecting.
+
+### Big news days
+
+`services/marketEvents.ts` holds the official release dates, typed in from the
+publishers. FOMC comes from the Federal Reserve (2026, the revised 2027
+schedule, and Jan 2028). CPI, NFP and PPI come from the BLS. PCE and GDP come
+from the BEA, and retail sales from the Census Bureau. Bank of England and
+Bank of Japan decisions come from those central banks.
+
+- **Outside the tables:** dates past the published tables use rule-based
+  estimates, flagged `approximate`.
+- **Mega-cap earnings:** these block indexes only, from the 15:45 ET close
+  until 10:00 ET the next trading day.
+- **Scope:** each event has an impact level and a scope. BoE and BoJ block
+  GBPJPY only; US data blocks everything.
+- **Windows:** high impact runs 15 minutes before to 30 after. FOMC runs 30
+  before to 90 after. Medium impact (ISM) runs 5 before to 15 after.
+
+The same calendar drives the live runner, the backtester and the app's
+"Big news days" list.
+
+### Alerts
+
+- **Event mapping:** `alerts.ts` maps each activity event to critical,
+  warning or info.
+- **Delivery:** `utils/adminAlerts.ts` sends each alert to every admin as an
+  Expo push and an email through Resend. Recipients are users with the admin
+  role plus `ADMIN_ALERT_EMAILS`. Each send has a cooldown, so a flapping
+  error can't flood the phone.
+- **Phone side:** the app sets a foreground notification handler and an
+  Android channel, and taps open the right screen.
+- **Server side:**
+  - Push uses `EXPO_ACCESS_TOKEN` when set, clears dead tokens, and checks
+    receipts.
+  - Resend calls have a timeout and one retry.
+- **Trade-plan emails:** these go out by email even at info level
+  (`ADMIN_ALERT_EMAIL_PLANS=false` turns them off). Each email lays the plan
+  out in tables (`tradePlan.ts`):
+  - **Order placed:** entry, stop and target with distances and %, a 1R
+    checkpoint, reward-to-risk, dollar risk and reward, and the strategy's
+    reason. It also includes nearby support and resistance, the
+    market-context bias and its drivers, VIX, the dollar and yields, which
+    relationships hold, the AI analyst's bias and plan, and the next big news
+    event. Demo orders are included unless `AUTOTRADE_ALERT_DEMO_ORDERS=false`.
+  - **Order failed:** the plan that wasn't placed.
+  - **Daily brief:** the regime, a bias table for all six symbols, and for
+    each symbol the analyst's plan (entry zone, stop, target 1 and 2) with
+    computed support and resistance. It also lists risks, upcoming news, and
+    the top options ideas with underlying and option targets.
+  - **New options ideas:** sent once a day per ticker and direction.
+- **AI plan checks:** the analyst's plan prices are checked before they're
+  used. Each must be within 8% of the live price, in the right order, and
+  otherwise the plan is dropped, so a made-up price never reaches an email.
+- **Admin screen:** "Register this phone" and "Send test alert" check the
+  whole path end to end. The test email includes a sample trade plan.
+- **Health alerts:** the runner alerts when ticks keep failing (critical
+  after 15 minutes, with a recovery notice), when a market-data agent goes
+  down, and when intermarket data goes stale during US hours. It also sends
+  a notice after a restart.
+
+### Resilience
+
+- **Yahoo data:** requests fail over from query1 to query2 and fall back to
+  the last good series for up to 6 hours.
+- **Nasdaq top 25:** rebuilt weekly from Nasdaq-100 membership and market
+  caps, stored as an analyst report (`nasdaq_top25`). A built-in list is the
+  fallback.
+
+### CI
+
+The `Typecheck` workflow runs `tsc` over the shared libs, the API server and
+the mobile/web app on every PR. The esbuild build only strips types, so before
+this nothing checked them.
+
+## Known limits
+
+- TradeLocker returns positions, account state and instrument specs without a
+  published schema. The client maps them by field id. If GenesisFX's names
+  differ, equity reads fail loudly (`lastError`), and contract size falls back
+  to the configured value (shown in the risk calculator).
+- Index CFD contract sizes vary by broker (often 1 or 10 per point). Confirm
+  them in the risk calculator before trading indexes.
+- Release dates are hand-entered from the official calendars. Extend
+  `marketEvents.ts` each year; until then later dates are estimates flagged
+  `approximate`. Unscheduled events (emergency Fed moves, surprise
+  interventions) are caught only by the news agent.
+- The confluence strategy is selective by design. Backtest each symbol and
+  timeframe, and loosen thresholds only if out-of-sample results hold up.
+- Runs inside the API process. A Railway restart pauses it for the restart;
+  open trades keep their broker-side stop and take profit.
+
+## Rollout
+
+1. Railway: set `AUTOTRADE_ENCRYPTION_KEY` (`openssl rand -base64 32`) and
+   `AUTOTRADE_ENABLED=true`. `ANTHROPIC_API_KEY` enables the AI analyst, news agent and Review My Trade.
+   `RESEND_API_KEY` enables alert emails; `EXPO_ACCESS_TOKEN` is needed only if
+   push security is on in your Expo project.
+2. In the app's admin screen, tap "Register this phone", then "Send test alert".
+3. Connect a GenesisFX **demo** login. Open the risk calculator and confirm
+   contract sizes and dollar risk look right for each symbol.
+4. Add strategies, run 90-day and 1-year backtests, and enable only those that pass.
+5. Run on demo and compare the activity log with what the backtest predicted.
+6. For live: set `AUTOTRADE_ALLOW_LIVE=true`, connect the live login, and arm it by typing LIVE.
+
+*Not financial advice.*

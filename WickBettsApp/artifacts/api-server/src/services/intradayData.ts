@@ -30,43 +30,74 @@ interface YahooChartResult {
   };
 }
 
-async function fetchYahooBars(symbol: string, interval: string, range: string): Promise<DailyBar[]> {
-  try {
-    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=${range}&interval=${interval}&includePrePost=false`;
-    const res = await fetch(url, { headers: YAHOO_HEADERS, signal: AbortSignal.timeout(10_000) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const json = (await res.json()) as { chart?: { result?: YahooChartResult[]; error?: unknown } };
-    if (json?.chart?.error) throw new Error(JSON.stringify(json.chart.error));
-    const result = json?.chart?.result?.[0];
-    const timestamps = result?.timestamp ?? [];
-    const quote = result?.indicators?.quote?.[0];
-    if (!quote || timestamps.length === 0) return [];
+/** Yahoo serves the same chart API from two hosts; if one is blocked or down, try the other. */
+export const YAHOO_HOSTS = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"] as const;
 
-    const bars: DailyBar[] = [];
-    for (let i = 0; i < timestamps.length; i++) {
-      const close = quote.close?.[i];
-      const open = quote.open?.[i];
-      const high = quote.high?.[i];
-      const low = quote.low?.[i];
-      const volume = quote.volume?.[i];
-      // Yahoo returns null for bars still forming (the current in-progress
-      // interval) or for gaps around halts/thin pre/post windows — skip
-      // rather than coercing to 0, which would corrupt RSI/volume math.
-      if (close == null || open == null || high == null || low == null) continue;
-      bars.push({
-        date: new Date(timestamps[i] * 1000).toISOString(),
-        open,
-        high,
-        low,
-        close,
-        volume: volume ?? 0,
-      });
-    }
-    return bars;
-  } catch (err) {
-    logger.debug({ err, symbol, interval, range }, "Yahoo intraday bars fetch failed");
-    return [];
+/** Per-feed health, read by the auto-trader's data-health alerts. */
+export const yahooHealth = { lastOkAt: 0, lastErrorAt: 0, lastError: "" as string, servedFromCache: 0 };
+
+/** Last good response per (symbol, interval, range), served if Yahoo is unreachable. */
+const lastGood = new Map<string, { at: number; bars: DailyBar[] }>();
+const LAST_GOOD_MAX_AGE_MS = 6 * 3_600_000;
+
+function parseChart(json: { chart?: { result?: YahooChartResult[]; error?: unknown } }): DailyBar[] {
+  if (json?.chart?.error) throw new Error(JSON.stringify(json.chart.error));
+  const result = json?.chart?.result?.[0];
+  const timestamps = result?.timestamp ?? [];
+  const quote = result?.indicators?.quote?.[0];
+  if (!quote || timestamps.length === 0) return [];
+
+  const bars: DailyBar[] = [];
+  for (let i = 0; i < timestamps.length; i++) {
+    const close = quote.close?.[i];
+    const open = quote.open?.[i];
+    const high = quote.high?.[i];
+    const low = quote.low?.[i];
+    const volume = quote.volume?.[i];
+    // Yahoo returns null for bars still forming (the current in-progress
+    // interval) or for gaps around halts/thin pre/post windows — skip
+    // rather than coercing to 0, which would corrupt RSI/volume math.
+    if (close == null || open == null || high == null || low == null) continue;
+    bars.push({
+      date: new Date(timestamps[i] * 1000).toISOString(),
+      open,
+      high,
+      low,
+      close,
+      volume: volume ?? 0,
+    });
   }
+  return bars;
+}
+
+async function fetchYahooBars(symbol: string, interval: string, range: string): Promise<DailyBar[]> {
+  const key = `${symbol}|${interval}|${range}`;
+  let lastErr: unknown = null;
+  for (const host of YAHOO_HOSTS) {
+    try {
+      const url = `https://${host}/v8/finance/chart/${encodeURIComponent(symbol)}?range=${range}&interval=${interval}&includePrePost=false`;
+      const res = await fetch(url, { headers: YAHOO_HEADERS, signal: AbortSignal.timeout(10_000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status} from ${host}`);
+      const bars = parseChart((await res.json()) as { chart?: { result?: YahooChartResult[]; error?: unknown } });
+      if (bars.length) {
+        lastGood.set(key, { at: Date.now(), bars });
+        yahooHealth.lastOkAt = Date.now();
+      }
+      return bars;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  yahooHealth.lastErrorAt = Date.now();
+  yahooHealth.lastError = lastErr instanceof Error ? lastErr.message : String(lastErr);
+  const cached = lastGood.get(key);
+  if (cached && Date.now() - cached.at < LAST_GOOD_MAX_AGE_MS) {
+    yahooHealth.servedFromCache++;
+    logger.warn({ symbol, interval, range, ageMin: Math.round((Date.now() - cached.at) / 60_000) }, "Yahoo unreachable on both hosts; serving last good bars");
+    return cached.bars;
+  }
+  logger.debug({ err: lastErr, symbol, interval, range }, "Yahoo bars fetch failed on both hosts");
+  return [];
 }
 
 /**
@@ -89,6 +120,20 @@ export async function fetchStockIntradayBars(symbol: string): Promise<DailyBar[]
  */
 export async function fetchFuturesHourlyBars(symbol: string): Promise<DailyBar[]> {
   return fetchYahooBars(symbol, "60m", "10d");
+}
+
+/**
+ * Hourly bars for any Yahoo symbol over a range ("10d", "60d", "1y", "2y";
+ * Yahoo serves 60m bars for up to ~730 days). Used by the auto-trader's
+ * intermarket agent for ^VIX, DX-Y.NYB (dollar index) and ^TNX (10-year yield).
+ */
+export async function fetchYahooHourlyBars(symbol: string, range: string): Promise<DailyBar[]> {
+  return fetchYahooBars(symbol, "60m", range);
+}
+
+/** Daily bars for any Yahoo symbol (stocks and ETFs), e.g. range "6mo". Includes today's bar while the session is open. */
+export async function fetchYahooDailyBars(symbol: string, range: string): Promise<DailyBar[]> {
+  return fetchYahooBars(symbol, "1d", range);
 }
 
 /**

@@ -1,0 +1,442 @@
+// Minimal TradeLocker REST client (GenesisFX Markets runs on TradeLocker).
+// Docs: https://public-api.tradelocker.com
+//
+// Endpoints used (all under {env}.tradelocker.com/backend-api):
+//   POST   /auth/jwt/token                    { email, password, server }
+//   POST   /auth/jwt/refresh                  { refreshToken }
+//   GET    /auth/jwt/all-accounts             → accounts[]
+//   GET    /trade/config                      → column ids for positions/state arrays
+//   GET    /trade/accounts/{id}/instruments   → d.instruments[] with routes
+//   GET    /trade/accounts/{id}/state         → d.accountDetailsData (array)
+//   GET    /trade/accounts/{id}/positions     → d.positions (arrays)
+//   GET    /trade/history                     → d.barDetails[{t,o,h,l,c,v}]
+//   GET    /trade/quotes                      → d.{ap,bp}
+//   POST   /trade/accounts/{id}/orders        market order with absolute SL/TP
+//   DELETE /trade/accounts/{id}/positions     close all
+// Trade endpoints need the `accNum` header. Positions and account state come
+// back as positional arrays whose column order is defined by /trade/config,
+// so this client maps them by column id rather than by index.
+
+import type { Bar, Side } from "./strategy.js";
+import { matchBrokerName, type CanonSymbol } from "./symbols.js";
+
+export type TlEnvironment = "demo" | "live";
+
+export interface TlCredentials {
+  environment: TlEnvironment;
+  server: string;
+  email: string;
+  password: string;
+}
+
+export interface TlAccount {
+  id: string;
+  accNum: string;
+  name: string;
+  currency: string | null;
+  balance: number | null;
+}
+
+export interface TlInstrument {
+  tradableInstrumentId: number;
+  name: string;
+  infoRouteId: number;
+  tradeRouteId: number;
+}
+
+export interface TlInstrumentSpecs {
+  /** Units per 1.00 lot, if the broker reported it. */
+  contractSize: number | null;
+  minLot: number | null;
+  lotStep: number | null;
+  quoteCurrency: string | null;
+  /** Raw response, so the admin screen can show what was detected. */
+  raw: Record<string, unknown>;
+}
+
+export interface TlPosition {
+  id: string;
+  tradableInstrumentId: number;
+  side: string;
+  qty: number;
+  avgPrice: number;
+  unrealizedPl: number | null;
+  raw: Record<string, unknown>;
+}
+
+export class TradeLockerError extends Error {
+  constructor(message: string, readonly status?: number) {
+    super(message);
+    this.name = "TradeLockerError";
+  }
+}
+
+const REQUEST_TIMEOUT_MS = 15_000;
+
+export function baseUrl(env: TlEnvironment): string {
+  return `https://${env === "live" ? "live" : "demo"}.tradelocker.com/backend-api`;
+}
+
+export class TradeLockerClient {
+  private accessToken: string | null = null;
+  private refreshToken: string | null = null;
+  private tokenFetchedAt = 0;
+  private config: Record<string, unknown> | null = null;
+  private instrumentCache = new Map<string, TlInstrument[]>();
+
+  constructor(private readonly creds: TlCredentials) {}
+
+  get environment(): TlEnvironment {
+    return this.creds.environment;
+  }
+
+  // ── Auth ─────────────────────────────────────────────────────────────────
+
+  async login(): Promise<void> {
+    const json = await this.raw("POST", "/auth/jwt/token", {
+      body: { email: this.creds.email, password: this.creds.password, server: this.creds.server },
+      auth: false,
+    });
+    this.setTokens(json);
+  }
+
+  private setTokens(json: any) {
+    if (!json?.accessToken) throw new TradeLockerError("TradeLocker login returned no access token");
+    this.accessToken = json.accessToken;
+    this.refreshToken = json.refreshToken ?? null;
+    this.tokenFetchedAt = Date.now();
+  }
+
+  /** Refresh every ~20 minutes; fall back to a full login if refresh fails. */
+  private async ensureToken(): Promise<void> {
+    if (!this.accessToken) return this.login();
+    if (Date.now() - this.tokenFetchedAt < 20 * 60_000) return;
+    if (this.refreshToken) {
+      try {
+        const json = await this.raw("POST", "/auth/jwt/refresh", {
+          body: { refreshToken: this.refreshToken },
+          auth: false,
+        });
+        this.setTokens(json);
+        return;
+      } catch {
+        /* fall through to full login */
+      }
+    }
+    await this.login();
+  }
+
+  async listAccounts(): Promise<TlAccount[]> {
+    const json = await this.call("GET", "/auth/jwt/all-accounts");
+    const accounts: any[] = json?.accounts ?? [];
+    return accounts.map((a) => ({
+      id: String(a.id),
+      accNum: String(a.accNum),
+      name: String(a.name ?? a.id),
+      currency: a.currency ?? null,
+      balance: toNum(a.accountBalance),
+    }));
+  }
+
+  // ── Account data ─────────────────────────────────────────────────────────
+
+  private async getConfig(accNum: string): Promise<Record<string, unknown>> {
+    if (!this.config) {
+      const json = await this.call("GET", "/trade/config", { accNum });
+      this.config = (json?.d ?? json) as Record<string, unknown>;
+    }
+    return this.config;
+  }
+
+  private async columns(accNum: string, key: string): Promise<string[]> {
+    const cfg = (await this.getConfig(accNum)) as any;
+    const cols: any[] = cfg?.[key]?.columns ?? [];
+    return cols.map((c) => String(c.id));
+  }
+
+  async getInstruments(accountId: string, accNum: string): Promise<TlInstrument[]> {
+    const cached = this.instrumentCache.get(accountId);
+    if (cached) return cached;
+    const json = await this.call("GET", `/trade/accounts/${accountId}/instruments`, { accNum });
+    const list: any[] = json?.d?.instruments ?? [];
+    const out: TlInstrument[] = [];
+    for (const ins of list) {
+      const routes: any[] = ins.routes ?? [];
+      const info = routes.find((r) => r.type === "INFO");
+      const trade = routes.find((r) => r.type === "TRADE");
+      if (!info || !trade) continue;
+      out.push({
+        tradableInstrumentId: Number(ins.tradableInstrumentId),
+        name: String(ins.name),
+        infoRouteId: Number(info.id),
+        tradeRouteId: Number(trade.id),
+      });
+    }
+    this.instrumentCache.set(accountId, out);
+    return out;
+  }
+
+  async findInstrument(accountId: string, accNum: string, symbol: string): Promise<TlInstrument | null> {
+    const list = await this.getInstruments(accountId, accNum);
+    const want = symbol.toUpperCase().replace(/[^A-Z0-9]/g, "");
+    return (
+      list.find((i) => i.name.toUpperCase() === symbol.toUpperCase()) ??
+      list.find((i) => i.name.toUpperCase().replace(/[^A-Z0-9]/g, "") === want) ??
+      null
+    );
+  }
+
+  /** Finds a canonical symbol (NAS100, XAUUSD…) under whatever name this broker uses. */
+  async findCanonical(accountId: string, accNum: string, sym: CanonSymbol): Promise<TlInstrument | null> {
+    const list = await this.getInstruments(accountId, accNum);
+    const name = matchBrokerName(sym, list.map((i) => i.name));
+    return name ? (list.find((i) => i.name === name) ?? null) : null;
+  }
+
+  private specCache = new Map<number, TlInstrumentSpecs>();
+
+  /**
+   * Lot size, lot step, minimum order and quote currency from
+   * /trade/instruments/{id}. TradeLocker doesn't publish the field names,
+   * so this tries the common ones and returns nulls for anything missing;
+   * callers fall back to the configured values.
+   */
+  async getInstrumentSpecs(accNum: string, ins: TlInstrument): Promise<TlInstrumentSpecs> {
+    const hit = this.specCache.get(ins.tradableInstrumentId);
+    if (hit) return hit;
+    const json = await this.call("GET", `/trade/instruments/${ins.tradableInstrumentId}`, {
+      accNum,
+      query: { routeId: ins.tradeRouteId },
+    });
+    const raw = (json?.d ?? json ?? {}) as Record<string, unknown>;
+    const n = (keys: string[]) => {
+      const v = toNum(pick(raw, keys));
+      return v !== null && v > 0 ? v : null;
+    };
+    const ccy = pick(raw, ["quotingCurrency", "quoteCurrency", "currency"]);
+    const specs: TlInstrumentSpecs = {
+      contractSize: n(["contractSize", "lotSize", "contractMultiplier"]),
+      minLot: n(["minOrderSize", "minQty", "minLot"]),
+      lotStep: n(["lotStep", "qtyStep", "stepSize"]),
+      quoteCurrency: typeof ccy === "string" && /^[A-Za-z]{3}$/.test(ccy) ? ccy.toUpperCase() : null,
+      raw,
+    };
+    this.specCache.set(ins.tradableInstrumentId, specs);
+    return specs;
+  }
+
+  /**
+   * Account state mapped by the config's column ids. Equity is
+   * `projectedBalance` (balance + open P&L) when present, else `balance`.
+   */
+  async getAccountState(accountId: string, accNum: string): Promise<{
+    balance: number | null;
+    equity: number | null;
+    raw: Record<string, unknown>;
+  }> {
+    const [json, cols] = await Promise.all([
+      this.call("GET", `/trade/accounts/${accountId}/state`, { accNum }),
+      this.columns(accNum, "accountDetailsConfig"),
+    ]);
+    const values: unknown[] = json?.d?.accountDetailsData ?? [];
+    const raw = zip(cols, values);
+    const balance = toNum(pick(raw, ["balance"]));
+    const equity = toNum(pick(raw, ["projectedBalance", "equity"])) ?? balance;
+    return { balance, equity, raw };
+  }
+
+  async getPositions(accountId: string, accNum: string): Promise<TlPosition[]> {
+    const [json, cols] = await Promise.all([
+      this.call("GET", `/trade/accounts/${accountId}/positions`, { accNum }),
+      this.columns(accNum, "positionsConfig"),
+    ]);
+    const rows: unknown[][] = json?.d?.positions ?? [];
+    return rows.map((row) => {
+      const r = zip(cols, row);
+      return {
+        id: String(pick(r, ["id"]) ?? ""),
+        tradableInstrumentId: Number(pick(r, ["tradableInstrumentId"])),
+        side: String(pick(r, ["side"]) ?? ""),
+        qty: toNum(pick(r, ["qty"])) ?? 0,
+        avgPrice: toNum(pick(r, ["avgPrice"])) ?? 0,
+        unrealizedPl: toNum(pick(r, ["unrealizedPl"])),
+        raw: r,
+      };
+    });
+  }
+
+  // ── Market data ──────────────────────────────────────────────────────────
+
+  async getBars(
+    accNum: string,
+    ins: TlInstrument,
+    resolution: string,
+    fromMs: number,
+    toMs: number,
+  ): Promise<Bar[]> {
+    const json = await this.call("GET", "/trade/history", {
+      accNum,
+      query: {
+        tradableInstrumentId: ins.tradableInstrumentId,
+        routeId: ins.infoRouteId,
+        resolution,
+        from: fromMs,
+        to: toMs,
+      },
+    });
+    const bars: any[] = json?.d?.barDetails ?? [];
+    return bars
+      .map((b) => ({ t: Number(b.t), o: Number(b.o), h: Number(b.h), l: Number(b.l), c: Number(b.c) }))
+      .filter((b) => [b.t, b.o, b.h, b.l, b.c].every(Number.isFinite));
+  }
+
+  /**
+   * Bars over a long range, fetched in chunks so no single request exceeds
+   * TradeLocker's 20,000-bar limit.
+   */
+  async getBarsRange(
+    accNum: string,
+    ins: TlInstrument,
+    resolution: string,
+    barMs: number,
+    fromMs: number,
+    toMs: number,
+  ): Promise<Bar[]> {
+    const chunk = barMs * 15_000;
+    const seen = new Map<number, Bar>();
+    for (let start = fromMs; start < toMs; start += chunk) {
+      const end = Math.min(toMs, start + chunk - 1);
+      const part = await this.getBars(accNum, ins, resolution, start, end);
+      for (const b of part) seen.set(b.t, b);
+    }
+    return [...seen.values()].sort((a, b) => a.t - b.t);
+  }
+
+  async getQuote(accNum: string, ins: TlInstrument): Promise<{ ask: number; bid: number }> {
+    const json = await this.call("GET", "/trade/quotes", {
+      accNum,
+      query: { tradableInstrumentId: ins.tradableInstrumentId, routeId: ins.infoRouteId },
+    });
+    const ask = toNum(json?.d?.ap);
+    const bid = toNum(json?.d?.bp);
+    if (ask === null || bid === null) throw new TradeLockerError("Quote unavailable");
+    return { ask, bid };
+  }
+
+  // ── Trading ──────────────────────────────────────────────────────────────
+
+  /** Market order with absolute stop loss and take profit attached. */
+  async placeMarketBracket(
+    accountId: string,
+    accNum: string,
+    ins: TlInstrument,
+    side: Side,
+    lots: number,
+    stopLoss: number,
+    takeProfit: number,
+    strategyTag: string,
+  ): Promise<{ orderId: string | null; response: unknown }> {
+    const json = await this.call("POST", `/trade/accounts/${accountId}/orders`, {
+      accNum,
+      body: {
+        tradableInstrumentId: ins.tradableInstrumentId,
+        routeId: ins.tradeRouteId,
+        side,
+        qty: lots,
+        type: "market",
+        validity: "IOC",
+        price: 0,
+        stopLoss,
+        stopLossType: "absolute",
+        takeProfit,
+        takeProfitType: "absolute",
+        strategyId: strategyTag.slice(0, 31),
+      },
+    });
+    const orderId = json?.d?.orderId ?? json?.orderId ?? null;
+    return { orderId: orderId === null ? null : String(orderId), response: json };
+  }
+
+  async closeAllPositions(accountId: string, accNum: string): Promise<unknown> {
+    return this.call("DELETE", `/trade/accounts/${accountId}/positions`, { accNum });
+  }
+
+  // ── HTTP ─────────────────────────────────────────────────────────────────
+
+  private async call(
+    method: string,
+    path: string,
+    opts: { accNum?: string; query?: Record<string, string | number>; body?: unknown } = {},
+  ): Promise<any> {
+    await this.ensureToken();
+    try {
+      return await this.raw(method, path, { ...opts, auth: true });
+    } catch (err) {
+      // One retry with a fresh login on 401 (token revoked or expired early).
+      if (err instanceof TradeLockerError && err.status === 401) {
+        await this.login();
+        return this.raw(method, path, { ...opts, auth: true });
+      }
+      throw err;
+    }
+  }
+
+  private async raw(
+    method: string,
+    path: string,
+    opts: { accNum?: string; query?: Record<string, string | number>; body?: unknown; auth: boolean },
+  ): Promise<any> {
+    const url = new URL(baseUrl(this.creds.environment) + path);
+    for (const [k, v] of Object.entries(opts.query ?? {})) url.searchParams.set(k, String(v));
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+    if (opts.auth && this.accessToken) headers.Authorization = `Bearer ${this.accessToken}`;
+    if (opts.accNum) headers.accNum = opts.accNum;
+    if (process.env.TRADELOCKER_DEVELOPER_API_KEY) {
+      headers["developer-api-key"] = process.env.TRADELOCKER_DEVELOPER_API_KEY;
+    }
+
+    const res = await fetch(url, {
+      method,
+      headers,
+      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    const text = await res.text();
+    let json: any = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      /* non-JSON body */
+    }
+    if (!res.ok) {
+      const msg = json?.errmsg ?? json?.message ?? json?.error ?? text.slice(0, 200) ?? res.statusText;
+      throw new TradeLockerError(`TradeLocker ${method} ${path} failed (${res.status}): ${msg}`, res.status);
+    }
+    // Trade endpoints wrap results as { s: "ok" | "error", d, errmsg }.
+    if (json && json.s && json.s !== "ok") {
+      throw new TradeLockerError(`TradeLocker ${method} ${path} rejected: ${json.errmsg ?? json.s}`);
+    }
+    return json;
+  }
+}
+
+function zip(cols: string[], values: unknown[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  cols.forEach((c, i) => (out[c] = values[i]));
+  return out;
+}
+
+function pick(r: Record<string, unknown>, keys: string[]): unknown {
+  const lower = new Map(Object.keys(r).map((k) => [k.toLowerCase(), k]));
+  for (const k of keys) {
+    const hit = lower.get(k.toLowerCase());
+    if (hit !== undefined && r[hit] !== undefined && r[hit] !== null) return r[hit];
+  }
+  return undefined;
+}
+
+function toNum(v: unknown): number | null {
+  const n = typeof v === "number" ? v : typeof v === "string" ? Number(v) : NaN;
+  return Number.isFinite(n) ? n : null;
+}

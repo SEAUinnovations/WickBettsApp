@@ -1,0 +1,88 @@
+// Which auto-trader events alert the admins, and how loudly.
+// Pure mapping; delivery is utils/adminAlerts.ts (push + email, de-duplicated),
+// called from runner.ts's logEvent.
+//
+//   critical  daily loss limit hit, close-all failed, bot unable to trade for 15+ min
+//   warning   order rejected/failed, new error, live trading armed, market data down
+//   info      order placed, positions flattened, bot on/off, restart, daily brief
+// Orders carry the full trade plan (entry, stop, targets, R:R, risk, biases,
+// analyst view) and are always emailed. Demo orders alert too unless
+// AUTOTRADE_ALERT_DEMO_ORDERS=false.
+
+import type { AdminAlert } from "../../utils/adminAlerts.js";
+import type { AutotradeAccount } from "../../lib/db.js";
+import { orderPlanSections, orderPushBody, type TradePlan } from "./tradePlan.js";
+
+export interface AlertableEvent {
+  kind: string;
+  symbol?: string | null;
+  side?: string | null;
+  lots?: number | null;
+  entryPrice?: number | null;
+  stopLoss?: number | null;
+  takeProfit?: number | null;
+  message: string;
+  /** Full plan for order events (built by the runner). */
+  plan?: TradePlan | null;
+}
+
+/** Pure mapping from an event to an alert (or null). Exported for tests. */
+export function alertFor(e: AlertableEvent, acct: Pick<AutotradeAccount, "id" | "label" | "environment">): AdminAlert | null {
+  const live = acct.environment === "live";
+  const where = `${acct.label}${live ? " (LIVE)" : " (demo)"}`;
+  const sym = e.symbol ? `${e.symbol} ` : "";
+  switch (e.kind) {
+    case "order_placed": {
+      if (!live && process.env.AUTOTRADE_ALERT_DEMO_ORDERS === "false") return null;
+      return {
+        level: "info",
+        title: `${live ? "LIVE " : "Demo "}${(e.side ?? "").toUpperCase()} ${e.lots ?? ""} ${e.symbol ?? ""}`.replace(/\s+/g, " ").trim(),
+        body: e.plan
+          ? `${where}: ${orderPushBody(e.plan)}`
+          : `${where}: entry ~${e.entryPrice ?? "?"}, stop ${e.stopLoss ?? "?"}, target ${e.takeProfit ?? "?"}`,
+        details: [e.message],
+        sections: e.plan ? orderPlanSections(e.plan) : undefined,
+        email: true,
+        dedupeKey: `order:${acct.id}:${e.symbol}:${e.entryPrice}`,
+      };
+    }
+    case "order_failed":
+      return {
+        level: "warning",
+        title: `Order failed: ${sym}${e.side ?? ""}`.trim(),
+        body: `${where}: ${e.message}`,
+        details: e.plan ? ["The order was not placed. This was the plan:"] : undefined,
+        sections: e.plan ? orderPlanSections(e.plan) : undefined,
+        dedupeKey: `order_failed:${acct.id}:${e.symbol}:${e.message}`,
+      };
+    case "halt":
+      if (/daily loss/i.test(e.message)) {
+        return {
+          level: "critical",
+          title: "Daily loss limit hit: bot halted",
+          body: `${where}: ${e.message}. All positions are being closed. The bot stays halted until you clear it.`,
+          dedupeKey: `halt:${acct.id}`,
+        };
+      }
+      return { level: "info", title: "Bot stopped", body: `${where}: ${e.message}`, dedupeKey: `halt:${acct.id}:${e.message}` };
+    case "flatten":
+      return { level: "info", title: "Positions closed", body: `${where}: ${e.message}`, dedupeKey: `flatten:${acct.id}` };
+    case "resume":
+      if (/LIVE/.test(e.message)) {
+        return { level: "warning", title: "Live trading armed", body: `${where}: the bot is now placing real-money orders.`, dedupeKey: `live:${acct.id}` };
+      }
+      return { level: "info", title: "Bot resumed", body: `${where}: ${e.message}`, dedupeKey: `resume:${acct.id}:${e.message}` };
+    case "error":
+      if (/close-all failed/i.test(e.message)) {
+        return {
+          level: "critical",
+          title: "Close-all FAILED: check positions now",
+          body: `${where}: ${e.message}`,
+          dedupeKey: `closeall:${acct.id}`,
+        };
+      }
+      return { level: "warning", title: "Auto-trader error", body: `${where}: ${e.message}`, dedupeKey: `error:${acct.id}:${e.message}` };
+    default:
+      return null;
+  }
+}

@@ -18,6 +18,20 @@ const outDir = path.resolve(artifactDir, "dist/test");
 const testEntries = {
   "clerk.test": path.resolve(artifactDir, "src/routes/clerk.test.ts"),
   "stripe.test": path.resolve(artifactDir, "src/routes/stripe.test.ts"),
+  // Pure unit tests (no DB) for the admin auto-trader's risk manager + strategy
+  "autotrade-risk.test": path.resolve(artifactDir, "src/services/autotrade/risk.test.ts"),
+  "autotrade-strategy.test": path.resolve(artifactDir, "src/services/autotrade/strategy.test.ts"),
+  "autotrade-smc.test": path.resolve(artifactDir, "src/services/autotrade/smc.test.ts"),
+  "autotrade-symbols.test": path.resolve(artifactDir, "src/services/autotrade/symbols.test.ts"),
+  "autotrade-context.test": path.resolve(artifactDir, "src/services/autotrade/context.test.ts"),
+  "autotrade-backtest.test": path.resolve(artifactDir, "src/services/autotrade/backtest.test.ts"),
+  "autotrade-relationships.test": path.resolve(artifactDir, "src/services/autotrade/relationships.test.ts"),
+  "autotrade-analyst.test": path.resolve(artifactDir, "src/services/autotrade/analyst.test.ts"),
+  "autotrade-sectors.test": path.resolve(artifactDir, "src/services/autotrade/sectors.test.ts"),
+  "anthropic.test": path.resolve(artifactDir, "src/lib/anthropic.test.ts"),
+  "market-events.test": path.resolve(artifactDir, "src/services/marketEvents.test.ts"),
+  "autotrade-alerts.test": path.resolve(artifactDir, "src/services/autotrade/alerts.test.ts"),
+  "autotrade-tradeplan.test": path.resolve(artifactDir, "src/services/autotrade/tradePlan.test.ts"),
 };
 
 await esbuild({

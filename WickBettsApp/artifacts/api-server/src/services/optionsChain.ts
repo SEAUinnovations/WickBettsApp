@@ -56,20 +56,24 @@ export interface OptionsChainResult {
 }
 
 async function fetchRaw(symbol: string, dateParam?: number): Promise<RawChainResult | null> {
-  try {
-    const url = `https://query1.finance.yahoo.com/v7/finance/options/${encodeURIComponent(symbol)}${
-      dateParam ? `?date=${dateParam}` : ""
-    }`;
-    const res = await fetch(url, {
-      headers: { "User-Agent": "Mozilla/5.0 (compatible; WickBettsSignalScanner/1.0)" },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!res.ok) return null;
-    const json = (await res.json()) as { optionChain?: { result?: RawChainResult[] } };
-    return json?.optionChain?.result?.[0] ?? null;
-  } catch {
-    return null;
+  // Same chain API on two Yahoo hosts; fall back to the second if the first
+  // is blocked or down. Option quotes go stale fast, so no cached fallback.
+  for (const host of ["query1.finance.yahoo.com", "query2.finance.yahoo.com"]) {
+    try {
+      const url = `https://${host}/v7/finance/options/${encodeURIComponent(symbol)}${dateParam ? `?date=${dateParam}` : ""}`;
+      const res = await fetch(url, {
+        headers: { "User-Agent": "Mozilla/5.0 (compatible; WickBettsSignalScanner/1.0)" },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) continue;
+      const json = (await res.json()) as { optionChain?: { result?: RawChainResult[] } };
+      const result = json?.optionChain?.result?.[0] ?? null;
+      if (result) return result;
+    } catch {
+      /* try the next host */
+    }
   }
+  return null;
 }
 
 function mapContract(c: RawContract): ChainContract | null {

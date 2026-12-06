@@ -14,6 +14,7 @@ import supportRouter from "./support.js";
 import referralsRouter from "./referrals.js";
 import notificationsRouter from "./notifications.js";
 import mcpRouter from "./mcp.js";
+import autotradeRouter from "./autotrade.js"; // admin-only auto-trading; also starts its runner (off unless AUTOTRADE_ENABLED=true)
 import "../services/signalScanner.js"; // self-starting scheduler(s), side-effect import only — swing/LEAPS (2-day) + day-trade (daily)
 import "../services/emailDigestScheduler.js"; // self-starting weekly ops digest, side-effect import only
 import "../services/referralRewardScheduler.js"; // self-starting referral credit issuance, side-effect import only
@@ -26,6 +27,7 @@ router.use("/stripe", stripeRouter);
 router.use("/signals", signalsRouter);
 router.use("/news", newsRouter);
 router.use("/market", marketRouter);
+router.use("/admin/autotrade", autotradeRouter); // before /admin so it isn't shadowed
 router.use("/admin", adminRouter);
 router.use("/community", communityRouter);
 router.use("/watchlist", watchlistRouter);
