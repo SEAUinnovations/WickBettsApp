@@ -44,10 +44,12 @@ import {
   seriesMapOf,
 } from "../services/autotrade/contextAgents.js";
 import { factorsOf, readRelationships } from "../services/autotrade/relationships.js";
+import { latestSectorScan, publishIdea, runSectorScan } from "../services/autotrade/sectorScan.js";
 import {
   autotradeEnabled,
   liveTradingAllowed,
   clientFor,
+  contextBiasLookup,
   forgetClient,
   haltAndFlatten,
   logEvent,
@@ -113,6 +115,7 @@ router.get("/", async (_req: Request, res: Response) => {
     latestBacktest,
     context: latestContext(),
     analyst: await latestAnalystReports(),
+    sectorScan: await latestSectorScan(),
     events: events.map(({ payload: _p, ...e }) => e),
   });
 });
@@ -688,6 +691,29 @@ router.post("/analyst/run", async (req: Request, res: Response) => {
     res.json({ report: await runAnalyst(kind, clientFor(acct), acct) });
   } catch (err) {
     res.status(502).json({ error: `Analyst run failed: ${errMsg(err)}` });
+  }
+});
+
+// ── Sector leadership & options ideas ────────────────────────────────────────
+
+// POST /api/admin/autotrade/sectors/scan — run the sector scan now (~30s:
+// 31 tickers of daily bars plus a few options chains).
+router.post("/sectors/scan", async (_req: Request, res: Response) => {
+  try {
+    res.json({ scan: await runSectorScan(contextBiasLookup) });
+  } catch (err) {
+    res.status(502).json({ error: `Sector scan failed: ${errMsg(err)}` });
+  }
+});
+
+// POST /api/admin/autotrade/sectors/ideas/:id/publish — file an idea as a
+// Watching options signal for normal review in the signal studio.
+router.post("/sectors/ideas/:id/publish", async (req: Request, res: Response) => {
+  try {
+    const signalId = await publishIdea(req.params.id, req.dbUser?.id ?? null);
+    res.json({ signalId });
+  } catch (err) {
+    res.status(400).json({ error: errMsg(err) });
   }
 });
 

@@ -30,7 +30,9 @@ import { decryptSecret } from "../../lib/secretBox.js";
 import { TradeLockerClient, type TlEnvironment, type TlPosition } from "./tradelocker.js";
 import { closedBars, timeframeMs } from "./strategy.js";
 import { blackoutAt, contextVerdict, intermarketVeto, symbolView } from "./context.js";
-import { ensureFreshContext, inputsAt, maybeRunAnalyst } from "./contextAgents.js";
+import { ensureFreshContext, inputsAt, latestContext, maybeRunAnalyst } from "./contextAgents.js";
+import { maybeRunSectorScan } from "./sectorScan.js";
+import type { CanonSymbol } from "./symbols.js";
 import { effectiveRiskPct, evaluatorFor, resolveInstrument } from "./execution.js";
 import {
   bracketPrices,
@@ -122,6 +124,13 @@ export async function haltAndFlatten(acct: AutotradeAccount, reason: string): Pr
   }
 }
 
+/** Current coordinator bias for a CFD symbol, if the snapshot is under an hour old. */
+export function contextBiasLookup(sym: CanonSymbol): number | null {
+  const snap = latestContext();
+  if (!snap || Date.now() - snap.at > 60 * 60_000) return null;
+  return snap.symbols[sym]?.bias ?? null;
+}
+
 // ── Tick ─────────────────────────────────────────────────────────────────────
 
 let running = false;
@@ -138,6 +147,7 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
     // using the first enabled account for prices.
     if (accounts[0]) {
       const first = accounts[0];
+      await maybeRunSectorScan(contextBiasLookup).catch(() => undefined);
       await maybeRunAnalyst(clientFor(first), first).catch(() => undefined);
     }
     for (const acct of accounts) {

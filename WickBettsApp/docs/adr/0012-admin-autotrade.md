@@ -129,6 +129,32 @@ confidence per symbol, which feeds the coordinator (20% weight × confidence)
 for up to 3 hours. Model: `OPENAI_ANALYST_MODEL` (default gpt-4o). Reports
 are stored in `autotrade_analyst_reports`. It can't be replayed in backtests.
 
+**Sector leadership & options ideas** (`sectors.ts`, `sectorScan.ts`). Every
+2 hours on weekdays (11:00–21:00 UTC) and on demand, daily bars (Yahoo, 6
+months) for the top 25 Nasdaq-100 names (grouped: semiconductors, software &
+internet, mega-cap hardware & consumer, other) and the SMH, XLF, VOO, GLD, DIA
+and QQQ ETFs. Per group: relative strength vs VOO over 1/5/20 days, breadth
+(% of members up today and above their 20-day average) and cohesion (average
+pairwise correlation of members' daily returns over 20 sessions, i.e. whether
+the sector is moving as a group). A group is Leading/Lagging at a score of
+±0.35; cohesion amplifies the score. Semiconductor leadership feeds the
+coordinator (NAS100 15%, US30/SPX500 8%) and the AI analyst's dossier.
+
+Options ideas: call setups need price above rising EMA20/50, RSI 45–70 and
+outperformance vs VOO; puts mirror (RSI 30–55). Ranked by sector leadership,
+relative strength and trend, then gated by the market-context coordinator
+through the CFD each ticker tracks (stocks/SMH/QQQ → NAS100, VOO/XLF → SPX500,
+DIA → US30, GLD → XAUUSD). For the top 3 calls and 2 puts, a live contract
+21–45 days out, about 2% out of the money, at most $15/share, is picked from
+the Yahoo options chain. Underlying target = 20-day high/low if ≥ 1.5 ATR
+away (else 2 ATR); stop = the 20-day extreme or 1.5 ATR, capped at 2.5 ATR.
+Option values at target and stop are modeled (Black-Scholes, ~1 week
+elapsed). Ideas are never published automatically: "Send to Signals as
+Watching" files one as a `source: auto`, `status: Watching` options signal
+for the normal signal-studio review. Scans are stored in
+`autotrade_analyst_reports` with kind `sector_scan`. The top-25 list is
+hard-coded in `sectors.ts`; review it quarterly as index weights shift.
+
 **Hard rules**, applied before the blend: no index buys when VIX fear is high
 or spiking; no index sells when VIX is low and falling; no metal buys into a
 strong dollar rally; no metal sells while the dollar slides hard. A trade is **blocked** when

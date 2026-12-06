@@ -25,6 +25,7 @@ import { getLatestHeadlines } from "../../routes/news.js";
 import { fetchYahooHourlyBars } from "../intradayData.js";
 import type { TradeLockerClient } from "./tradelocker.js";
 import type { Bar } from "./strategy.js";
+import { latestSectorScan, semisLeadership } from "./sectorScan.js";
 import { factorsOf, readRelationships, type RelationshipReading, type SeriesMap } from "./relationships.js";
 import {
   ANALYST_SYSTEM_PROMPT,
@@ -137,6 +138,7 @@ export function inputsAt(snap: ContextSnapshot, now: number): ContextInputs {
     news: snap.news,
     intermarket: snap.intermarket?.scores ?? null,
     relationships: factorsOf(snap.relationships ?? []),
+    semisLead: semisLeadership(),
     analyst: analystViewsAt(analystCache.latest, now, ANALYST_MAX_AGE_MS),
     blackout: blackoutAt(now, snap.events),
   };
@@ -250,6 +252,7 @@ async function runAgents(client: TradeLockerClient, acct: AutotradeAccount): Pro
     news: news.value,
     intermarket: intermarket.value?.scores ?? null,
     relationships: relationships.value ? factorsOf(relationships.value) : null,
+    semisLead: semisLeadership(),
     analyst: analystViewsAt(report, now, ANALYST_MAX_AGE_MS),
     blackout: blackoutAt(now, events),
   };
@@ -492,6 +495,15 @@ async function doRunAnalyst(kind: AnalystReport["kind"], client: TradeLockerClie
       : null,
     relationships: snap.relationships.map((r) => ({ rule: r.label, corr20d: r.r20d, corr5d: r.r5d, status: r.status })),
     indexTrendScores: snap.indexScores,
+    sectorLeadership: await (async () => {
+      const scan = await latestSectorScan();
+      if (!scan || now - scan.at > 26 * HOUR) return null;
+      return {
+        asOfUtc: new Date(scan.at).toISOString(),
+        headline: scan.headline,
+        groups: scan.groups.map((g) => ({ group: g.label, status: g.status, score: Number(g.score.toFixed(2)), note: g.note })),
+      };
+    })(),
     macroRegime: snap.macro,
     upcomingEvents: snap.events.filter((e) => e.at > now).slice(0, 5).map((e) => ({ name: e.name, timeUtc: new Date(e.at).toISOString(), approximate: e.approximate })),
     previousReport:

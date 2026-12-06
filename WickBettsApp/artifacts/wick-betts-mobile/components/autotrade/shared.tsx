@@ -143,6 +143,55 @@ export interface AnalystReport {
   symbols: Record<string, { bias: number; confidence: number; rationale: string; keyLevels: string }>;
 }
 
+export interface SectorGroupStats {
+  id: string;
+  label: string;
+  etf: string | null;
+  rs1d: number | null;
+  rs5d: number | null;
+  rs20d: number | null;
+  breadthUpToday: number | null;
+  breadthAbove20d: number | null;
+  cohesion: number | null;
+  score: number;
+  status: 'Leading' | 'Lagging' | 'In line';
+  note: string;
+}
+
+export interface OptionIdea {
+  id: string;
+  ticker: string;
+  group: string | null;
+  direction: 'Long' | 'Short';
+  optionType: 'Call' | 'Put';
+  contract: string;
+  expiration: string;
+  dte: number;
+  strike: number;
+  premium: number;
+  bid: number;
+  ask: number;
+  iv: number;
+  delta: number;
+  theta: number;
+  openInterest: number;
+  underlying: { price: number; target: number; stop: number };
+  option: { target: number; stop: number };
+  score: number;
+  reasons: string[];
+  contextNote: string | null;
+  publishedSignalId: string | null;
+}
+
+export interface SectorScan {
+  at: number;
+  groups: SectorGroupStats[];
+  headline: string;
+  ideas: OptionIdea[];
+  skipped: string[];
+  missingData: string[];
+}
+
 export interface Overview {
   runner: { enabled: boolean; allowLive: boolean; encryptionKeySet: boolean };
   limits: { maxRiskPerTradePct: number };
@@ -156,6 +205,7 @@ export interface Overview {
   latestBacktest: Record<string, BacktestSummary>;
   context: ContextSnapshot | null;
   analyst: { latest: AnalystReport | null; daily: AnalystReport | null };
+  sectorScan: SectorScan | null;
   events: BotEvent[];
 }
 

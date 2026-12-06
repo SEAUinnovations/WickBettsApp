@@ -243,6 +243,8 @@ export interface ContextInputs {
    * the rule holds. Scales or flips the matching component below.
    */
   relationships?: RelationshipFactors | null;
+  /** Semiconductor leadership vs the S&P (−1 lagging … +1 leading), from the sector scan. */
+  semisLead?: number | null;
   /** AI analyst's per-symbol view, if a recent report exists (live only). */
   analyst?: Partial<Record<CanonSymbol, { bias: number; confidence: number }>> | null;
   blackout: CalendarEvent | null;
@@ -320,6 +322,8 @@ export function symbolView(sym: CanonSymbol, inp: ContextInputs): SymbolView {
       rule(neg(rates), rateWeight, "yields (rising = down)", "yields_nasdaq"),
       [inp.news?.equities, 0.1, "news (stocks)"],
       [macro, 0.05, "macro risk-on"],
+      // Semis leading tends to carry the Nasdaq (and the broad market) with it.
+      [inp.semisLead, sym === "NAS100" ? 0.15 : 0.08, "semis leadership"],
       analystPart,
     ]);
   }

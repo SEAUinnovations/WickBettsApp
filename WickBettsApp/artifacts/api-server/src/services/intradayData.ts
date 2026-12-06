@@ -100,6 +100,11 @@ export async function fetchYahooHourlyBars(symbol: string, range: string): Promi
   return fetchYahooBars(symbol, "60m", range);
 }
 
+/** Daily bars for any Yahoo symbol (stocks and ETFs), e.g. range "6mo". Includes today's bar while the session is open. */
+export async function fetchYahooDailyBars(symbol: string, range: string): Promise<DailyBar[]> {
+  return fetchYahooBars(symbol, "1d", range);
+}
+
 /**
  * Resamples 1-hour bars into 4-hour bars by grouping every 4 consecutive
  * input bars — used for the day-trade scan's higher-timeframe structure
