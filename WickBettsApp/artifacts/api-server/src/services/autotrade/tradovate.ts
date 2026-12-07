@@ -17,11 +17,50 @@ export type TvEnvironment = "demo" | "live";
 
 export interface TvCreds {
   environment: TvEnvironment;
+  /** API-key sign-in (username + password + cid + sec)… */
   username: string;
   password: string;
   cid: number;
   sec: string;
   deviceId?: string;
+  /** …or an OAuth token from "Sign in with Tradovate" (no password stored). */
+  token?: { accessToken: string; expiresAt: number } | null;
+  /** Called whenever the token is renewed, to persist it. */
+  onToken?: (t: { accessToken: string; expiresAt: number }) => void;
+}
+
+export function tvOauthConfig() {
+  const clientId = process.env.TRADOVATE_OAUTH_CLIENT_ID?.trim() || null;
+  const clientSecret = process.env.TRADOVATE_OAUTH_CLIENT_SECRET?.trim() || null;
+  const domain = process.env.RAILWAY_PUBLIC_DOMAIN?.trim();
+  const redirectUri =
+    process.env.TRADOVATE_OAUTH_REDIRECT_URI?.trim() || (domain ? `https://${domain}/api/admin/autotrade/tradovate/oauth/callback` : null);
+  return { configured: Boolean(clientId && clientSecret && redirectUri), clientId, clientSecret, redirectUri };
+}
+
+/** Tradovate's sign-in page for our OAuth app. */
+export function tvAuthorizeUrl(clientId: string, redirectUri: string, state: string): string {
+  return `https://trader.tradovate.com/oauth?response_type=code&client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&state=${encodeURIComponent(state)}`;
+}
+
+/** Exchanges the one-time code for an access token. */
+export async function tvExchangeCode(env: TvEnvironment, code: string): Promise<{ accessToken: string; expiresAt: number }> {
+  const cfg = tvOauthConfig();
+  if (!cfg.configured) throw new TradovateError("Tradovate sign-in isn't set up on the server (TRADOVATE_OAUTH_CLIENT_ID / _SECRET).");
+  const host = env === "live" ? "https://live.tradovateapi.com" : "https://demo.tradovateapi.com";
+  const form = new URLSearchParams({ grant_type: "authorization_code", client_id: cfg.clientId!, client_secret: cfg.clientSecret!, redirect_uri: cfg.redirectUri!, code });
+  let last = "";
+  for (const path of ["/auth/oauthtoken", "/v1/auth/oauthtoken"]) {
+    const res = await fetch(`${host}${path}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: form, signal: AbortSignal.timeout(20_000) });
+    const json: any = await res.json().catch(() => null);
+    if (json?.access_token || json?.accessToken) {
+      const ttl = Number(json.expires_in) || 80 * 60;
+      return { accessToken: json.access_token ?? json.accessToken, expiresAt: Date.now() + ttl * 1000 };
+    }
+    last = json?.error_description ?? json?.error ?? `HTTP ${res.status}`;
+    if (res.status !== 404) break;
+  }
+  throw new TradovateError(`Tradovate sign-in failed: ${last}`);
 }
 
 export interface TvAccount {
@@ -70,6 +109,15 @@ export class TradovateClient {
   constructor(creds: TvCreds) {
     this.creds = creds;
     this.deviceId = creds.deviceId ?? randomUUID();
+    if (creds.token) {
+      this.token = creds.token.accessToken;
+      this.expiresAt = creds.token.expiresAt;
+    }
+  }
+
+  /** Signed in with OAuth (no password to sign in again with). */
+  get isOauth(): boolean {
+    return !this.creds.password && !!this.creds.token;
   }
 
   get environment(): TvEnvironment {
@@ -114,11 +162,16 @@ export class TradovateClient {
         if (json?.accessToken) {
           this.token = json.accessToken;
           this.expiresAt = Date.parse(json.expirationTime) || Date.now() + 80 * 60_000;
+          this.creds.onToken?.({ accessToken: this.token!, expiresAt: this.expiresAt });
           return this.token!;
         }
       } catch {
         /* fall through to a fresh sign-in */
       }
+    }
+    if (this.isOauth || !this.creds.password) {
+      if (this.token && Date.now() < this.expiresAt) return this.token;
+      throw new TradovateError("Tradovate sign-in expired: tap Sign in with Tradovate again on this account.", 401);
     }
     await this.login();
     return this.token!;

@@ -54,7 +54,8 @@ import {
 import { factorsOf, readRelationships } from "../services/autotrade/relationships.js";
 import { latestSectorScan, publishIdea, runSectorScan } from "../services/autotrade/sectorScan.js";
 import { tradeLockerStreamStatus } from "../services/autotrade/streams.js";
-import { TradovateClient } from "../services/autotrade/tradovate.js";
+import { TradovateClient, tvAuthorizeUrl, tvExchangeCode, tvOauthConfig, type TvEnvironment } from "../services/autotrade/tradovate.js";
+import { forgetTradovateClient } from "../services/autotrade/tradovateRunner.js";
 import { databentoStatus } from "../services/autotrade/databento.js";
 import { oandaStatus } from "../services/autotrade/oanda.js";
 import { OFF_SESSION_MIN_WINRATE, activeSession } from "../services/autotrade/sessions.js";
@@ -79,7 +80,123 @@ import {
 } from "../services/autotrade/runner.js";
 
 const router = Router();
+
+// ── "Sign in with Tradovate" (OAuth) ────────────────────────────────────────
+// start (admin) → Tradovate's sign-in page → this callback (public: Tradovate
+// redirects the browser here; the one-time `state` ties it to the admin who
+// started it) → accounts connected, token stored encrypted. Needs an OAuth app
+// registered in Tradovate (Application Settings → API Access → OAuth
+// Registration) and TRADOVATE_OAUTH_CLIENT_ID / _SECRET in Railway.
+const oauthStates = new Map<string, { env: TvEnvironment; reconnect: string | null; label: string | null; at: number }>();
+
+function oauthPage(title: string, body: string, ok: boolean): string {
+  const app = process.env.APP_ORIGIN || "https://wickbetts.app";
+  const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+  return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title></head>
+<body style="font-family:system-ui;background:#070B14;color:#E2E8F0;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0">
+<div style="max-width:420px;padding:24px;border:1px solid ${ok ? "#22C55E" : "#EF4444"};border-radius:14px;text-align:center">
+<h2 style="margin-top:0">${esc(title)}</h2><p>${esc(body)}</p>
+<p><a style="color:#38BDF8" href="${esc(app)}/admin/autotrade">Back to the auto-trader</a></p><p style="color:#64748B;font-size:12px">You can close this tab.</p></div></body></html>`;
+}
+
+router.get("/tradovate/oauth/callback", async (req: Request, res: Response) => {
+  const state = String(req.query.state ?? "");
+  const code = String(req.query.code ?? "");
+  const st = oauthStates.get(state);
+  oauthStates.delete(state);
+  if (!st || Date.now() - st.at > 15 * 60_000) {
+    res.status(400).type("html").send(oauthPage("Sign-in link expired", "Start Sign in with Tradovate again from the app.", false));
+    return;
+  }
+  if (!code) {
+    res.status(400).type("html").send(oauthPage("Tradovate sign-in cancelled", String(req.query.error_description ?? req.query.error ?? "No code came back from Tradovate."), false));
+    return;
+  }
+  try {
+    const token = await tvExchangeCode(st.env, code);
+    const session = encryptSecret(JSON.stringify(token));
+    if (st.reconnect) {
+      await db.update(autotradeAccountsTable).set({ sessionCiphertext: session, lastError: null, updatedAt: new Date() }).where(eq(autotradeAccountsTable.id, st.reconnect));
+      forgetTradovateClient(st.reconnect);
+      await logEvent({ accountId: st.reconnect, kind: "connect", message: "Signed in to Tradovate again" });
+      res.type("html").send(oauthPage("Signed in to Tradovate", "Your account is connected again. The bot keeps its settings.", true));
+      return;
+    }
+    const tv = new TradovateClient({ environment: st.env, username: "", password: "", cid: 0, sec: "", token });
+    const accounts = (await tv.listAccounts()).filter((a) => a.active !== false);
+    const existing = (await db.select().from(autotradeAccountsTable)).filter((a: any) => a.provider === "tradovate" && a.environment === st.env);
+    const added: string[] = [];
+    for (const a of accounts) {
+      const prev = existing.find((r: any) => r.brokerAccountId === String(a.id));
+      if (prev) {
+        await db.update(autotradeAccountsTable).set({ sessionCiphertext: session, lastError: null, updatedAt: new Date() }).where(eq(autotradeAccountsTable.id, prev.id));
+        forgetTradovateClient(prev.id);
+        continue;
+      }
+      const id = randomUUID();
+      await db.insert(autotradeAccountsTable).values({
+        id,
+        provider: "tradovate",
+        label: st.label || `Tradovate ${st.env} ${a.name}`,
+        environment: st.env,
+        server: "tradovate",
+        email: "oauth",
+        passwordCiphertext: encryptSecret(""),
+        sessionCiphertext: session,
+        brokerAccountId: String(a.id),
+        brokerAccNum: a.name,
+        currency: "USD",
+        enabled: false,
+        maxLotsPerOrder: 20,
+      } as any);
+      await logEvent({ accountId: id, kind: "connect", message: `Signed in with Tradovate: ${st.env} account ${a.name} connected (bot off)` });
+      added.push(a.name);
+    }
+    res.type("html").send(oauthPage("Connected to Tradovate", added.length ? `Connected ${added.join(", ")}. Turn the bot on in its card when you're ready.` : "Your Tradovate accounts were already connected; the sign-in is refreshed.", true));
+  } catch (err) {
+    res.status(400).type("html").send(oauthPage("Tradovate sign-in failed", errMsg(err), false));
+  }
+});
+
 router.use(requireAuth, requireAdmin);
+
+// GET /api/admin/autotrade/tradovate/oauth/config — is "Sign in with Tradovate" set up?
+router.get("/tradovate/oauth/config", (_req: Request, res: Response) => {
+  const c = tvOauthConfig();
+  res.json({ configured: c.configured, redirectUri: c.redirectUri, clientIdSet: Boolean(c.clientId), secretSet: Boolean(c.clientSecret) });
+});
+
+// POST /api/admin/autotrade/tradovate/oauth/start — { environment, accountId?, label? } → { url }
+router.post("/tradovate/oauth/start", (req: Request, res: Response) => {
+  const c = tvOauthConfig();
+  if (!c.configured) {
+    res.status(400).json({ error: "Sign in with Tradovate isn't set up yet: register an OAuth app in Tradovate (Application Settings → API Access → OAuth Registration) with the redirect URI shown, then add TRADOVATE_OAUTH_CLIENT_ID and TRADOVATE_OAUTH_CLIENT_SECRET in Railway.", redirectUri: c.redirectUri });
+    return;
+  }
+  if (!hasEncryptionKey()) {
+    res.status(503).json({ error: "The server has no encryption key: set AUTOTRADE_ENCRYPTION_KEY (or CLERK_SECRET_KEY) in Railway." });
+    return;
+  }
+  const env: TvEnvironment = req.body?.environment === "live" ? "live" : "demo";
+  const state = randomUUID();
+  for (const [k, v] of oauthStates) if (Date.now() - v.at > 15 * 60_000) oauthStates.delete(k);
+  oauthStates.set(state, { env, reconnect: typeof req.body?.accountId === "string" ? req.body.accountId : null, label: typeof req.body?.label === "string" && req.body.label.trim() ? req.body.label.trim() : null, at: Date.now() });
+  res.json({ url: tvAuthorizeUrl(c.clientId!, c.redirectUri!, state) });
+});
+
+// POST /api/admin/autotrade/accounts/:id/tradovate/signout — bot off, sign-in forgotten. Positions stay as they are.
+router.post("/accounts/:id/tradovate/signout", async (req: Request, res: Response) => {
+  const id = String(req.params.id);
+  const [acct] = await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.id, id));
+  if (!acct || acct.provider !== "tradovate") {
+    res.status(404).json({ error: "Tradovate account not found" });
+    return;
+  }
+  await db.update(autotradeAccountsTable).set({ enabled: false, sessionCiphertext: null, lastError: "Signed out of Tradovate", updatedAt: new Date() }).where(eq(autotradeAccountsTable.id, id));
+  forgetTradovateClient(id);
+  await logEvent({ accountId: id, kind: "halt", message: "Signed out of Tradovate: bot off. Open positions keep their broker-side stop and target." });
+  res.json({ ok: true });
+});
 
 const TIMEFRAMES = ["1m", "5m", "15m", "30m", "1H", "4H", "1D"] as const;
 const DAY = 86_400_000;

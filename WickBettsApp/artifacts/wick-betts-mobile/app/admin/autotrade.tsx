@@ -9,6 +9,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View, useWi
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import * as WebBrowser from 'expo-web-browser';
 import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
@@ -335,7 +336,20 @@ function AccountCard({ account: a, overview, mode, busy, armed, run, confirmTap,
           <Tag tone={status === 'ON' ? 'green' : status === 'HALTED' ? 'orange' : 'muted'}>{status}</Tag>
         </View>
       </View>
-      <Text style={[ui.small, { color: colors.mutedForeground }]}>{a.email} · {a.server}</Text>
+      <Text style={[ui.small, { color: colors.mutedForeground }]}>
+        {(a as { provider?: string }).provider === 'tradovate' ? `Tradovate · ${(a as { brokerAccNum?: string }).brokerAccNum ?? ''} · CME micro futures` : `${a.email} · ${a.server}`}
+      </Text>
+      {(a as { provider?: string }).provider === 'tradovate' ? (
+        <View style={[ui.btnRow, { marginTop: 6 }]}>
+          <Btn label="Sign in with Tradovate" icon="log-in-outline" disabled={busy !== null}
+            onPress={() => void run(`tv-in-${a.id}`, async () => {
+              const r = await api<{ url: string }>('/tradovate/oauth/start', 'POST', { environment: a.environment, accountId: a.id });
+              await WebBrowser.openBrowserAsync(r.url);
+            })} />
+          <Btn label="Sign out" icon="log-out-outline" tone="danger" disabled={busy !== null}
+            onPress={() => confirmTap(`tv-out-${a.id}`, () => api(`/accounts/${a.id}/tradovate/signout`, 'POST'))} />
+        </View>
+      ) : null}
       <Text style={[ui.small, { color: colors.mutedForeground }]}>
         Risk per trade: {a.riskPerTradeAmount ? `${fmtMoney(a.riskPerTradeAmount, a.currency)} fixed` : `${a.riskPerTradePct}%`}
         {a.lastEquity ? ` ≈ ${fmtMoney(a.riskPerTradeAmount ?? (a.lastEquity * a.riskPerTradePct) / 100, a.currency)} now` : ''} · daily loss limit {a.maxDailyLossPct}%
@@ -674,6 +688,25 @@ function TradovateConnectCard({ busy, run, api, disabled }: { busy: string | nul
     setFormError('');
   };
   const ready = form.username.trim().length > 0 && form.password.length > 0 && /^\d+$/.test(form.cid.trim()) && form.sec.trim().length > 0;
+  const [useKey, setUseKey] = useState(false);
+  const [oauth, setOauth] = useState<{ configured: boolean; redirectUri: string | null } | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    api<{ configured: boolean; redirectUri: string | null }>('/tradovate/oauth/config').then(setOauth).catch(() => setOauth(null));
+  }, [open, api]);
+  const signIn = () =>
+    run('connect-tradovate', async () => {
+      setFormError('');
+      try {
+        const r = await api<{ url: string }>('/tradovate/oauth/start', 'POST', { environment: form.environment, label: form.label.trim() || undefined });
+        await WebBrowser.openBrowserAsync(r.url);
+        setDone('Finish signing in on the Tradovate page. When it says Connected, come back and pull to refresh: your accounts appear below with the bot off.');
+        setOpen(false);
+      } catch (e) {
+        setFormError((e as Error).message);
+        throw e;
+      }
+    });
 
   const submit = () =>
     run('connect-tradovate', async () => {
@@ -728,6 +761,26 @@ function TradovateConnectCard({ busy, run, api, disabled }: { busy: string | nul
           </Pressable>
         ))}
       </View>
+      {!useKey ? (
+        <>
+          <Btn label={busy === 'connect-tradovate' ? 'Opening Tradovate…' : 'Sign in with Tradovate'} icon="log-in-outline" tone="go"
+            disabled={busy !== null || (oauth !== null && !oauth.configured)} onPress={() => void signIn()} />
+          <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 6 }]}>
+            Opens Tradovate's own sign-in page; your password never touches this site. Sign out any time from the account card.
+          </Text>
+          {oauth && !oauth.configured ? (
+            <Text style={[ui.small, { color: ORANGE, marginTop: 6 }]}>
+              One-time setup: in Tradovate open Application Settings → API Access → OAuth Registration, set the Redirect URI to {oauth.redirectUri ?? 'https://<your API domain>/api/admin/autotrade/tradovate/oauth/callback'}, then put the client ID and secret in Railway as TRADOVATE_OAUTH_CLIENT_ID and TRADOVATE_OAUTH_CLIENT_SECRET.
+            </Text>
+          ) : null}
+          {formError ? <Text style={[ui.small, { color: colors.destructive, marginTop: 6 }]}>{formError}</Text> : null}
+          <Pressable onPress={() => setUseKey(true)} style={{ marginTop: 10 }} accessibilityRole="button">
+            <Text style={[ui.small, { color: colors.primary }]}>Use an API key instead</Text>
+          </Pressable>
+        </>
+      ) : null}
+      {useKey ? (
+      <>
       <Field label="Tradovate username" placeholder="Your Tradovate login" value={form.username} onChange={(v) => set({ username: v })} />
       <Field label="Password" kind="password" placeholder="Tradovate password" value={form.password} onChange={(v) => set({ password: v })} />
       <Field label="API key ID (cid)" placeholder="e.g. 9658" value={form.cid} onChange={(v) => set({ cid: v.replace(/[^0-9]/g, '') })} />
@@ -741,8 +794,13 @@ function TradovateConnectCard({ busy, run, api, disabled }: { busy: string | nul
         </View>
       ) : null}
       <View style={[ui.btnRow, { marginTop: 8 }]}>
-        <Btn label={busy === 'connect-tradovate' ? 'Signing in to Tradovate…' : 'Sign in & connect'} icon="log-in-outline" disabled={busy !== null || !ready} onPress={() => void submit()} />
-        <Btn label="Cancel" onPress={() => { setOpen(false); setFormError(''); }} />
+        <Btn label={busy === 'connect-tradovate' ? 'Signing in to Tradovate…' : 'Connect with API key'} icon="key-outline" disabled={busy !== null || !ready} onPress={() => void submit()} />
+        <Btn label="Back" onPress={() => setUseKey(false)} />
+      </View>
+      </>
+      ) : null}
+      <View style={[ui.btnRow, { marginTop: 8 }]}>
+        <Btn label="Cancel" onPress={() => { setOpen(false); setFormError(''); setUseKey(false); }} />
       </View>
     </Card>
   );

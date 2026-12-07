@@ -618,3 +618,15 @@ API Access add-on to issue them). The bot starts off.
   multiplier, risk checks, daily loss limit and trailing. Size = floor(risk $ ÷ (stop points ×
   $/point)), capped by max lots (20 by default); a trade is skipped if one contract is over budget.
 - Live Tradovate trading needs `AUTOTRADE_ALLOW_LIVE=true`, like GenesisFX.
+
+Sign in with Tradovate (OAuth): `POST /tradovate/oauth/start` returns Tradovate's sign-in URL
+(`https://trader.tradovate.com/oauth`) with a one-time state; Tradovate redirects to the public
+`GET /api/admin/autotrade/tradovate/oauth/callback`, which exchanges the code
+(`/auth/oauthtoken`) and connects every active account on that login (bot off), storing only the
+encrypted token in `session_ciphertext`. The bot renews the token while it's valid; Tradovate issues
+no refresh token, so once it lapses the account shows "sign in again". Sign out
+(`POST /accounts/:id/tradovate/signout`) turns the bot off and forgets the token; positions keep
+their broker-side stop and target. Setup: register an OAuth app in Tradovate (Application Settings →
+API Access → OAuth Registration) with the redirect URI above, then set TRADOVATE_OAUTH_CLIENT_ID and
+TRADOVATE_OAUTH_CLIENT_SECRET (optional TRADOVATE_OAUTH_REDIRECT_URI). The API-key form stays as a
+fallback.

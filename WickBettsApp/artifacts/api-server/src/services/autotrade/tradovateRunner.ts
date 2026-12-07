@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
 import { db, autotradeAccountsTable, autotradeStrategiesTable, autotradeTradesTable, type AutotradeAccount, type AutotradeStrategy } from "../../lib/db.js";
 import { logger } from "../../lib/logger.js";
-import { decryptSecret } from "../../lib/secretBox.js";
+import { decryptSecret, encryptSecret } from "../../lib/secretBox.js";
 import { closedBars, timeframeMs, type Bar } from "./strategy.js";
 import { detectThesis } from "./patterns.js";
 import { evaluateOrbRetest } from "./orb.js";
@@ -36,16 +36,33 @@ import { logEvent, rulesOf } from "./runner.js";
 const clients = new Map<string, { key: string; client: TradovateClient }>();
 
 export function tradovateClientFor(acct: AutotradeAccount): TradovateClient {
-  const key = `${acct.environment}|${acct.email}|${acct.passwordCiphertext}|${acct.apiKeyId}|${acct.apiSecretCiphertext}`;
+  const oauth = !acct.apiKeyId;
+  const key = `${acct.environment}|${acct.email}|${acct.passwordCiphertext}|${acct.apiKeyId}|${acct.apiSecretCiphertext}|${oauth ? acct.sessionCiphertext : ""}`;
   const hit = clients.get(acct.id);
   if (hit && hit.key === key) return hit.client;
+  let token: { accessToken: string; expiresAt: number } | null = null;
+  if (oauth) {
+    if (!acct.sessionCiphertext) throw new Error("Signed out of Tradovate: tap Sign in with Tradovate on this account");
+    try {
+      token = JSON.parse(decryptSecret(acct.sessionCiphertext));
+    } catch {
+      throw new Error("Tradovate sign-in is unreadable: sign in again");
+    }
+  }
   const client = new TradovateClient({
     environment: acct.environment as TvEnvironment,
     username: acct.email,
-    password: decryptSecret(acct.passwordCiphertext),
-    cid: Number(acct.apiKeyId),
+    password: oauth ? "" : decryptSecret(acct.passwordCiphertext),
+    cid: Number(acct.apiKeyId ?? 0),
     sec: acct.apiSecretCiphertext ? decryptSecret(acct.apiSecretCiphertext) : "",
     deviceId: `wickbetts-${acct.id}`,
+    token,
+    // Keep renewed OAuth tokens across restarts (without changing the cache key mid-session).
+    onToken: oauth
+      ? (t) => {
+          void db.update(autotradeAccountsTable).set({ sessionCiphertext: encryptSecret(JSON.stringify(t)), updatedAt: new Date() }).where(eq(autotradeAccountsTable.id, acct.id));
+        }
+      : undefined,
   });
   clients.set(acct.id, { key, client });
   return client;
