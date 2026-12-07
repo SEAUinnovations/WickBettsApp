@@ -25,7 +25,7 @@ import { fetchNextEarningsDate } from "../economicCalendar.js";
 import { INDEX_MOVING_EARNINGS, earningsEvent } from "../marketEvents.js";
 import { getLatestHeadlines } from "../../routes/news.js";
 import { hourlyBars } from "../marketData.js";
-import type { TradeLockerClient } from "./tradelocker.js";
+import { tradeLockerCooldown, type TradeLockerClient } from "./tradelocker.js";
 import type { Bar } from "./strategy.js";
 import { latestSectorScan, semisLeadership } from "./sectorScan.js";
 import { factorsOf, readRelationships, type RelationshipReading, type SeriesMap } from "./relationships.js";
@@ -213,9 +213,10 @@ async function freePrices(sym: CanonSymbol, now: number): Promise<{ bars: Bar[];
 }
 
 /**
- * Hourly prices for every traded symbol, ~35 days: from the broker when an
- * account is connected (exact CFD prices), otherwise from free market data, so
- * the agents run whether or not anything is connected.
+ * Hourly prices for every traded symbol, ~35 days: from free market data
+ * first, so the agents don't spend TradeLocker requests (Cloudflare bans the
+ * IP when it sees too many). The broker is only a fallback for a symbol the
+ * free chain can't price, and is skipped while TradeLocker is paused.
  */
 async function fetchPriceSeries(src: BrokerSource | null, now: number) {
   const out: Partial<Record<CanonSymbol, Bar[]>> = {};
@@ -223,7 +224,17 @@ async function fetchPriceSeries(src: BrokerSource | null, now: number) {
   const missing: string[] = [];
   await Promise.all(
     ALLOWED_SYMBOLS.map(async (sym) => {
-      if (src) {
+      try {
+        const { bars, source } = await freePrices(sym, now);
+        if (bars.length > 30) {
+          out[sym] = bars;
+          sources[sym] = source;
+          return;
+        }
+      } catch {
+        // try the broker below
+      }
+      if (src && !tradeLockerCooldown(src.client.environment)) {
         try {
           const ins = await src.client.findCanonical(src.acct.brokerAccountId, src.acct.brokerAccNum, sym);
           if (ins) {
@@ -235,18 +246,8 @@ async function fetchPriceSeries(src: BrokerSource | null, now: number) {
             }
           }
         } catch {
-          // fall through to free market data
+          // missing below
         }
-      }
-      try {
-        const { bars, source } = await freePrices(sym, now);
-        if (bars.length > 30) {
-          out[sym] = bars;
-          sources[sym] = source;
-          return;
-        }
-      } catch {
-        // missing below
       }
       missing.push(sym);
     }),
