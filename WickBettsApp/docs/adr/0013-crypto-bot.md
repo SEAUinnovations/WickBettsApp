@@ -315,3 +315,30 @@ encrypted. The app shows the address with Copy and Solscan buttons.
   - "Fund from my wallet" opens a Solana Pay link (`solana:<bot address>`) in whichever wallet app handles it.
 - **Paper wallet:** it has a name, and +5 / +10 / +50 / custom buttons add fake SOL (they raise `paperStartSol`).
 - **Migration:** 0025.
+
+## Addendum: smart money and the research analyst (Dec 2026)
+
+**What the research says**
+- Wallet profitability is partly predictable. One study (arXiv 2601.08641) found about +14% per trade for identified smart-money trades, but only about +3% per trade for copiers under realistic frictions.
+- It also found bundle bots in about a quarter of launches, linked to lower returns.
+- Leaderboard winners are often uncopyable: insiders, snipers, bundles, wash trading.
+- Copiers always fill after the leader, at a worse price.
+
+**Smart money**
+- *Wallet tracking* (`walletTracker.ts`):
+  - Tracked wallets are polled on chain every 90 s, with a history backfill when a wallet is added.
+  - Their swaps are stored and scored on the round trips we actually observed (`smartMoney.ts`).
+  - Verified: 8+ round trips, positive average, t-statistic > 1.645.
+  - Rejected: median hold under 2 minutes (too fast to copy), or 15+ round trips that don't pay.
+- *Copy signals:* a token becomes a candidate when one verified wallet buys it, or two watched wallets agree. Exclusions:
+  - buys within 15 s of launch (sniper fills we can't match);
+  - tokens already more than 30% above the copied wallets' entry;
+  - tokens without basic liquidity.
+  These candidates go through the same specialist, rumor check, risk gates and exits as every other trade.
+
+**Research analyst** (`research.ts`, Claude with web search, needs `ANTHROPIC_API_KEY`)
+- *Daily edge digest:* keeps a claim as "supported" only with two or more independent sources, and turns each into a bot rule.
+- *Per-candidate rumor checks:* a budgeted, cached search that labels each claim verified, unverified or false and lists red flags.
+- Rumors can only block a buy, never trigger one. The specialist is told how to weigh smart money and fact-checks.
+
+**Migration:** 0027.

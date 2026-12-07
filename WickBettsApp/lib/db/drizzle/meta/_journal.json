@@ -190,6 +190,13 @@
       "when": 1796670000000,
       "tag": "0026_tradelocker_session",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1796680000000,
+      "tag": "0027_smart_money_research",
+      "breakpoints": true
     }
   ]
 }

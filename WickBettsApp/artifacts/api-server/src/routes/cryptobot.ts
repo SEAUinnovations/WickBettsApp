@@ -3,7 +3,10 @@
 
 import { Router, type Request, type Response } from "express";
 import { and, desc, eq } from "drizzle-orm";
-import { db, cryptoBotSettingsTable, cryptoPositionsTable, type CryptoPosition } from "../lib/db.js";
+import { db, cryptoBotSettingsTable, cryptoPositionsTable, cryptoResearchTable, cryptoTrackedWalletsTable, cryptoWalletSwapsTable, type CryptoPosition } from "../lib/db.js";
+import { backfillWallet, currentCopySignals, trackerStatus, walletLabels } from "../services/crypto/walletTracker.js";
+import { runDigest } from "../services/crypto/research.js";
+import { base58Decode } from "../services/crypto/solana.js";
 import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
 import { encryptSecret, hasEncryptionKey } from "../lib/secretBox.js";
 import { hasAnthropicKey } from "../lib/anthropic.js";
@@ -521,6 +524,85 @@ router.post("/paper/topup", async (req: Request, res: Response) => {
   await db.update(cryptoBotSettingsTable).set({ paperStartSol, updatedAt: new Date() }).where(eq(cryptoBotSettingsTable.id, cur.id));
   await logCryptoEvent("settings", `Added ${amount} paper SOL${cur.paperLabel ? ` to "${cur.paperLabel}"` : ""}`);
   res.json({ ok: true, paperStartSol });
+});
+
+// ── Smart money (copy-trading research) ─────────────────────────────────────
+
+// GET /smart-money — tracked wallets with their measured record, recent swaps, live copy signals.
+router.get("/smart-money", async (_req: Request, res: Response) => {
+  const [wallets, swaps, signals] = await Promise.all([
+    db.select().from(cryptoTrackedWalletsTable).orderBy(desc(cryptoTrackedWalletsTable.addedAt)),
+    db.select().from(cryptoWalletSwapsTable).orderBy(desc(cryptoWalletSwapsTable.at)).limit(40),
+    currentCopySignals(new Map()).catch(() => []),
+  ]);
+  const labels = await walletLabels([...new Set(swaps.map((x: any) => x.wallet))]);
+  res.json({
+    status: trackerStatus,
+    wallets,
+    swaps: swaps.map((x: any) => ({ ...x, label: labels.get(x.wallet) ?? x.wallet.slice(0, 6) })),
+    signals,
+    rules: "A wallet is VERIFIED only by the round trips we watched it make: positive average return with t-statistic > 1.645 over 8+ round trips. Only verified wallets (or two watched wallets agreeing) can trigger a copy, never if the price already ran 30% past their entry.",
+  });
+});
+
+// POST /smart-money/wallets { address, label?, source? }
+router.post("/smart-money/wallets", async (req: Request, res: Response) => {
+  const address = String(req.body?.address ?? "").trim();
+  let ok = false;
+  try {
+    ok = base58Decode(address).length === 32;
+  } catch {
+    ok = false;
+  }
+  if (!ok) {
+    res.status(400).json({ error: "That isn't a Solana wallet address." });
+    return;
+  }
+  const count = (await db.select({ a: cryptoTrackedWalletsTable.address }).from(cryptoTrackedWalletsTable)).length;
+  if (count >= 30) {
+    res.status(400).json({ error: "Tracking 30 wallets already; remove one first." });
+    return;
+  }
+  await db
+    .insert(cryptoTrackedWalletsTable)
+    .values({ address, label: label(req.body?.label), source: label(req.body?.source) ?? "added by admin", enabled: true })
+    .onConflictDoNothing();
+  await logCryptoEvent("wallet", `Now tracking ${label(req.body?.label) ?? address} (unverified until its own trades prove it)`);
+  // Backfill its recent history in the background so it can be scored sooner.
+  void backfillWallet(address).catch(() => undefined);
+  res.status(201).json({ ok: true });
+});
+
+router.patch("/smart-money/wallets/:address", async (req: Request, res: Response) => {
+  const set: Record<string, unknown> = {};
+  if (typeof req.body?.enabled === "boolean") set.enabled = req.body.enabled;
+  if (req.body?.label !== undefined) set.label = label(req.body.label);
+  if (Object.keys(set).length) await db.update(cryptoTrackedWalletsTable).set(set).where(eq(cryptoTrackedWalletsTable.address, String(req.params.address)));
+  res.json({ ok: true });
+});
+
+router.delete("/smart-money/wallets/:address", async (req: Request, res: Response) => {
+  await db.delete(cryptoTrackedWalletsTable).where(eq(cryptoTrackedWalletsTable.address, String(req.params.address)));
+  res.json({ ok: true });
+});
+
+// ── Research analyst ─────────────────────────────────────────────────────────
+
+// GET /research — latest edge digest and recent token fact-checks.
+router.get("/research", async (_req: Request, res: Response) => {
+  const [digest] = await db.select().from(cryptoResearchTable).where(eq(cryptoResearchTable.kind, "digest")).orderBy(desc(cryptoResearchTable.createdAt)).limit(1);
+  const rumors = await db.select().from(cryptoResearchTable).where(eq(cryptoResearchTable.kind, "rumor")).orderBy(desc(cryptoResearchTable.createdAt)).limit(15);
+  res.json({ enabled: hasAnthropicKey(), digest: digest ?? null, rumors });
+});
+
+// POST /research/digest — research the edge again now (takes a minute or two).
+router.post("/research/digest", async (_req: Request, res: Response) => {
+  if (!hasAnthropicKey()) {
+    res.status(503).json({ error: "Set ANTHROPIC_API_KEY in Railway to turn on the research analyst." });
+    return;
+  }
+  void runDigest();
+  res.json({ ok: true, message: "Researching; results in a minute or two." });
 });
 
 // POST /api/admin/cryptobot/paper/reset — wipe paper positions and start over.

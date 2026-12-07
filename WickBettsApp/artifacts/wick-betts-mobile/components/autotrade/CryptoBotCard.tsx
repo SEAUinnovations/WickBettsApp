@@ -9,6 +9,7 @@ import { useColors } from '@/hooks/useColors';
 import { Btn, Field, GREEN, ORANGE, fmtTime, s, type Api, type ConfirmTap, type Run } from './shared';
 import { PaperWalletPanel, WalletPanel, type WalletInfo } from './WalletPanel';
 import { Collapsible } from './Collapsible';
+import { SmartMoneyPanel } from './SmartMoneyPanel';
 
 export interface CryptoPositionView {
   id: string;
@@ -178,6 +179,9 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap }: {
         armed={armed}
         confirmTap={confirmTap}
       />
+      </Collapsible>
+      <Collapsible id="smart-money" title="Smart money & research" defaultOpen={false}>
+        <SmartMoneyPanel api={api} />
       </Collapsible>
 
       <View style={[s.btnRow, { marginTop: 6 }]}>

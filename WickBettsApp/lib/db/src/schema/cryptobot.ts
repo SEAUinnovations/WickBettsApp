@@ -109,3 +109,43 @@ export const botControlTable = pgTable("bot_control", {
   mode: text("mode").notNull().default("demo"),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
+
+/** Wallets the crypto bot watches; trusted only once their observed round trips verify (0027). */
+export const cryptoTrackedWalletsTable = pgTable("crypto_tracked_wallets", {
+  address: text("address").primaryKey(),
+  label: text("label"),
+  /** Where the address came from (e.g. "GMGN leaderboard", "KOL list"): a claim, not proof. */
+  source: text("source"),
+  enabled: boolean("enabled").notNull().default(true),
+  lastSignature: text("last_signature"),
+  /** WalletScore from services/crypto/smartMoney.ts. */
+  stats: jsonb("stats"),
+  addedAt: timestamp("added_at").notNull().defaultNow(),
+  checkedAt: timestamp("checked_at"),
+});
+
+export const cryptoWalletSwapsTable = pgTable("crypto_wallet_swaps", {
+  signature: text("signature").primaryKey(),
+  wallet: text("wallet").notNull(),
+  mint: text("mint").notNull(),
+  side: text("side").notNull(),
+  sol: real("sol").notNull(),
+  tokens: real("tokens").notNull(),
+  at: timestamp("at").notNull(),
+});
+
+/** Research analyst output: "digest" (what the edge is) and "rumor" (token claim checks). */
+export const cryptoResearchTable = pgTable("crypto_research", {
+  id: text("id").primaryKey(),
+  kind: text("kind").notNull(),
+  subject: text("subject"),
+  /** rumor: verified | unverified | false | mixed */
+  verdict: text("verdict"),
+  summary: text("summary").notNull(),
+  findings: jsonb("findings"),
+  sources: jsonb("sources"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+export type CryptoTrackedWallet = typeof cryptoTrackedWalletsTable.$inferSelect;
+export type CryptoResearch = typeof cryptoResearchTable.$inferSelect;
