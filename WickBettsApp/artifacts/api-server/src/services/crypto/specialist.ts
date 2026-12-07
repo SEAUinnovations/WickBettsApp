@@ -67,9 +67,9 @@ export async function reviewCandidate(input: {
       model: process.env.ANTHROPIC_CRYPTO_MODEL || "claude-haiku-5-5",
       system: SPECIALIST_SYSTEM,
       user: `Candidate:\n${JSON.stringify(data)}`,
-      maxTokens: 200,
-      temperature: 0,
-      timeoutMs: 12_000,
+      // Room for the JSON even when the model writes a sentence first (200 cut replies off).
+      maxTokens: 700,
+      timeoutMs: 20_000,
     })) as Record<string, unknown> | null;
     return parseSpecialist(raw);
   } catch (err) {
