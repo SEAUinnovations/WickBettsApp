@@ -204,6 +204,13 @@
       "when": 1796690000000,
       "tag": "0028_weekly_goals",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1796700000000,
+      "tag": "0029_demo_lot_cap",
+      "breakpoints": true
     }
   ]
 }
