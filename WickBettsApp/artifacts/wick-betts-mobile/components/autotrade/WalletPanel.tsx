@@ -35,6 +35,19 @@ export function WalletPanel({ wallet, balanceSol, rpc, api, run, busy, armed, co
   const [secret, setSecret] = useState('');
   const [backup, setBackup] = useState<string | null>(null);
   const [note, setNote] = useState('');
+  const [walletError, setWalletError] = useState('');
+
+  /** Runs a wallet action and shows any failure right here, not at the top of the screen. */
+  const act = (key: string, fn: () => Promise<unknown>) =>
+    run(key, async () => {
+      setWalletError('');
+      try {
+        await fn();
+      } catch (e) {
+        setWalletError(e instanceof Error ? e.message : 'Something went wrong');
+        throw e;
+      }
+    });
 
   if (!wallet.connected) {
     return (
@@ -54,10 +67,11 @@ export function WalletPanel({ wallet, balanceSol, rpc, api, run, busy, armed, co
             icon="add-circle-outline"
             tone="go"
             disabled={busy !== null}
-            onPress={() => void run('wallet-create', () => api('/cryptobot/wallet/create', 'POST'))}
+            onPress={() => void act('wallet-create', () => api('/cryptobot/wallet/create', 'POST'))}
           />
           {!compact ? <Btn label={showImport ? 'Hide import' : 'Use my own key'} icon="key-outline" onPress={() => setShowImport((v) => !v)} /> : null}
         </View>
+        {walletError ? <Text style={[s.small, { color: colors.destructive, marginTop: 4 }]}>{walletError}</Text> : null}
         {showImport ? (
           <>
             <Text style={[s.small, { color: colors.mutedForeground }]}>
@@ -66,7 +80,7 @@ export function WalletPanel({ wallet, balanceSol, rpc, api, run, busy, armed, co
             <Field label="Private key" hint="base58 or [..] array" value={secret} secure onChange={setSecret} />
             <View style={s.btnRow}>
               <Btn label={busy === 'wallet-import' ? 'Checking…' : 'Import wallet'} icon="download-outline" disabled={busy !== null || secret.trim().length < 40}
-                onPress={() => void run('wallet-import', async () => { await api('/cryptobot/wallet', 'POST', { secret }); setSecret(''); setShowImport(false); })} />
+                onPress={() => void act('wallet-import', async () => { await api('/cryptobot/wallet', 'POST', { secret }); setSecret(''); setShowImport(false); })} />
             </View>
           </>
         ) : null}
@@ -86,6 +100,7 @@ export function WalletPanel({ wallet, balanceSol, rpc, api, run, busy, armed, co
         <Text style={{ color: funded ? GREEN : ORANGE, fontFamily: 'Inter_700Bold' }}>{balanceSol === null ? '—' : `${balanceSol.toFixed(4)} SOL`}</Text>
       </View>
       <Text style={[s.small, { color: colors.foreground, marginTop: 4 }]} selectable numberOfLines={1}>{addr}</Text>
+      <Text style={[s.small, { color: GREEN }]}>Wallet connected. Paper trading doesn't use it; LIVE trades spend from it.</Text>
       {!funded ? <Text style={[s.small, { color: ORANGE }]}>Send SOL to this address to fund it (keep at least 0.05 SOL for fees).</Text> : null}
       <View style={s.btnRow}>
         <Btn label="Copy address" icon="copy-outline" onPress={() => void copyText(addr, 'Bot wallet address').then((r) => setNote(r === 'copied' ? 'Address copied' : ''))} />

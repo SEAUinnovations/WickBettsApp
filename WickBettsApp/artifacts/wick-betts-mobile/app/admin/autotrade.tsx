@@ -193,11 +193,11 @@ export default function AdminAutotradeScreen() {
           api={adminApi}
           onChanged={() => void load()}
           fixes={
-            crypto && !crypto.settings.walletConnected ? (
+            crypto ? (
               <WalletPanel
                 compact
-                wallet={{ connected: false, publicKey: null }}
-                balanceSol={null}
+                wallet={{ connected: crypto.settings.walletConnected, publicKey: crypto.settings.walletPublicKey }}
+                balanceSol={crypto.balances.liveSol}
                 api={adminApi}
                 run={run}
                 busy={busy}
