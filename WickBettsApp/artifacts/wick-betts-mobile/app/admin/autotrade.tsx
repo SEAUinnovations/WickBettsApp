@@ -591,10 +591,11 @@ function ConnectCard({ busy, run, api, disabled }: { busy: string | null; run: R
           label: form.label.trim() || `GenesisFX ${form.environment}`,
           brokerAccountId,
         });
+        const env = form.environment;
         setForm(empty);
         setChoices(null);
         setOpen(false);
-        setDone(`Connected.${r?.note ? ` ${r.note}.` : ''} The bot is off for this account until you turn it on.`);
+        setDone(`Connected.${r?.note ? ` ${r.note}.` : ''} ${env === 'demo' ? 'The demo bot is on, trading Gold, Nasdaq 100 and BTC on 15m. Change or pause it below.' : 'The LIVE bot stays off until you turn it on.'}`);
       } catch (e) {
         const err = e as Error & { status?: number; json?: { choices?: Choice[] } };
         if (err.status === 409 && err.json?.choices) {

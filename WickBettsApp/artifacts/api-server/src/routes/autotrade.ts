@@ -56,6 +56,7 @@ import {
   clientFor,
   contextBiasLookup,
   forgetClient,
+  ensureDemoStarters,
   haltAndFlatten,
   logEvent,
   rulesOf,
@@ -282,7 +283,9 @@ router.post("/accounts", async (req: Request, res: Response) => {
     currency: chosen.currency,
     enabled: false,
   });
-  await logEvent({ accountId: id, kind: "connect", message: `Connected ${environment} account ${chosen.name} (bot off)${used.note ? `; ${used.note}` : ""}` });
+  await logEvent({ accountId: id, kind: "connect", message: `Connected ${environment} account ${chosen.name}${environment === "live" ? " (bot off)" : ""}${used.note ? `; ${used.note}` : ""}` });
+  // Demo accounts start trading right away with the starter strategies.
+  if (environment === "demo") await ensureDemoStarters().catch((err) => logger.warn(`[autotrade] demo starter failed: ${errMsg(err)}`));
   const row = await loadAccount(id);
   res.status(201).json({ account: row && publicAccount(row), note: used.note });
 });

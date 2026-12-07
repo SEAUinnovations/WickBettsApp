@@ -46,7 +46,7 @@ import {
 } from "./contextAgents.js";
 import type { PlanContext, TradePlan } from "./tradePlan.js";
 import { maybeRunSectorScan } from "./sectorScan.js";
-import { trades247, type CanonSymbol } from "./symbols.js";
+import { SYMBOL_SPECS, trades247, type CanonSymbol } from "./symbols.js";
 import { effectiveRiskPct, evaluatorFor, resolveInstrument } from "./execution.js";
 import {
   bracketPrices,
@@ -101,6 +101,8 @@ export function forgetClient(accountId: string): void {
 type EventInput = Omit<typeof autotradeEventsTable.$inferInsert, "id" | "createdAt"> & { accountId: string; kind: string; message: string };
 
 export async function logEvent(e: EventInput, plan?: TradePlan | null): Promise<void> {
+  // Mirror to the server log so trading activity is visible in Railway.
+  logger.info(`[autotrade] ${e.kind}${e.symbol ? ` ${e.symbol}` : ""}: ${e.message}`);
   try {
     await db.insert(autotradeEventsTable).values({ id: randomUUID(), ...e });
   } catch (err) {
@@ -256,6 +258,22 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
     if (!autotradeEnabled()) return;
     // The DEMO ↔ LIVE switch: only accounts matching the current mode trade.
     const mode = await getBotMode().catch(() => "demo" as const);
+    if (Date.now() - lastStatusLogAt > 10 * 60_000) {
+      lastStatusLogAt = Date.now();
+      const strats = await db.select({ accountId: autotradeStrategiesTable.accountId, enabled: autotradeStrategiesTable.enabled }).from(autotradeStrategiesTable);
+      logger.info(
+        `[autotrade] status: mode ${mode}; ` +
+          (all.length
+            ? all
+                .map((a: AutotradeAccount) => {
+                  const on = strats.filter((x: { accountId: string; enabled: boolean }) => x.accountId === a.id && x.enabled).length;
+                  const why = !a.enabled ? "bot off" : !accountTradesIn(a.environment, mode) ? `waiting for ${a.environment} mode` : a.haltedReason ? `halted: ${a.haltedReason}` : on === 0 ? "no enabled strategies" : a.lastError ? `error: ${a.lastError}` : "trading";
+                  return `${a.label} (${a.environment}): ${why}, ${on} strategies on, equity ${a.lastEquity ?? "?"}`;
+                })
+                .join(" | ")
+            : "no GenesisFX accounts connected"),
+      );
+    }
     for (const acct of enabled.filter((a: AutotradeAccount) => accountTradesIn(a.environment, mode))) {
       await tickAccount(acct, now).then(() => trackTickHealth(acct, true)).catch(async (err) => {
         const message = err instanceof Error ? err.message : String(err);
@@ -588,9 +606,63 @@ export function priceDigits(price: number): number {
   return 5;
 }
 
+
+// ── Demo starter ─────────────────────────────────────────────────────────────
+
+/** Symbols a fresh demo account starts trading (BTC trades 24/7, so there's activity on weekends). */
+export const STARTER_SYMBOLS: CanonSymbol[] = ["XAUUSD", "NAS100", "BTCUSD"];
+
+/**
+ * Once per demo account: turn the bot on and, if the account has no
+ * strategies, add the S/R + FVG + RSI (+ SMA) strategy on the starter
+ * symbols, enabled. Marked with a "starter" event so turning things off
+ * later sticks. Never touches live accounts.
+ */
+export async function ensureDemoStarters(): Promise<void> {
+  const demos = (await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.environment, "demo"))) as AutotradeAccount[];
+  for (const acct of demos) {
+    const [done] = await db
+      .select({ id: autotradeEventsTable.id })
+      .from(autotradeEventsTable)
+      .where(and(eq(autotradeEventsTable.accountId, acct.id), eq(autotradeEventsTable.kind, "starter")))
+      .limit(1);
+    if (done) continue;
+    const existing = await db.select({ id: autotradeStrategiesTable.id }).from(autotradeStrategiesTable).where(eq(autotradeStrategiesTable.accountId, acct.id));
+    const added: string[] = [];
+    if (existing.length === 0) {
+      for (const sym of STARTER_SYMBOLS) {
+        await db.insert(autotradeStrategiesTable).values({
+          id: randomUUID(),
+          accountId: acct.id,
+          symbol: sym,
+          enabled: true,
+          type: "smc_confluence",
+          timeframe: "15m",
+          contractSize: SYMBOL_SPECS[sym].defaultContractSize,
+          useMarketContext: true,
+          params: {},
+        } as any);
+        added.push(sym);
+      }
+    } else {
+      await db
+        .update(autotradeStrategiesTable)
+        .set({ enabled: true, updatedAt: new Date() })
+        .where(eq(autotradeStrategiesTable.accountId, acct.id));
+    }
+    await db.update(autotradeAccountsTable).set({ enabled: true, updatedAt: new Date() }).where(eq(autotradeAccountsTable.id, acct.id));
+    const msg = added.length
+      ? `Demo started: bot on with S/R + FVG + RSI strategies on ${added.join(", ")} (15m)`
+      : `Demo started: bot on with its ${existing.length} existing strateg${existing.length === 1 ? "y" : "ies"} enabled`;
+    await logEvent({ accountId: acct.id, kind: "starter", message: msg });
+    logger.info(`[autotrade] ${acct.label}: ${msg}`);
+  }
+}
+
 // ── Scheduler ────────────────────────────────────────────────────────────────
 
 let started = false;
+let lastStatusLogAt = 0;
 
 export function startAutotradeRunner(): void {
   if (started) return;
@@ -608,6 +680,7 @@ export function startAutotradeRunner(): void {
   {
     const boot = setTimeout(async () => {
       try {
+        await ensureDemoStarters().catch((err) => logger.warn(`[autotrade] demo starter failed: ${err instanceof Error ? err.message : String(err)}`));
         const enabled = await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.enabled, true));
         if (enabled.length) {
           notifyAdmins({
