@@ -29,6 +29,9 @@ import {
   type AutotradeStrategy,
 } from "../../lib/db.js";
 import { logger } from "../../lib/logger.js";
+import { tradeLockerStreamStatus } from "./streams.js";
+import { isBackup, oandaStatus } from "./oanda.js";
+import { OFF_SESSION_MIN_WINRATE, SESSION_LABEL, activeSession, type SessionName } from "./sessions.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { accountTradesIn, getBotMode } from "../botMode.js";
 import { alertFor } from "./alerts.js";
@@ -111,6 +114,7 @@ export function clientFor(acct: AutotradeAccount): TradeLockerClient {
       .catch(() => undefined);
   });
   clients.set(acct.id, { key, client });
+  client.enableStream();
   return client;
 }
 
@@ -265,15 +269,20 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
     const priceAcct = enabled[0] ?? all[0] ?? null;
     const src: BrokerSource | null = priceAcct ? { client: clientFor(priceAcct), acct: priceAcct } : null;
 
-    try {
-      await ensureFreshContext(src);
-      agentSchedule.lastMarketError = null;
-    } catch (err) {
-      agentSchedule.lastMarketError = err instanceof Error ? err.message : String(err);
-      logger.warn({ err: agentSchedule.lastMarketError }, "[autotrade] context agents failed");
+    // Outside the New York and Asia sessions the agents and AI analyst rest
+    // (inference and paid data calls); the last snapshot stays in use.
+    const session = activeSession(now);
+    if (session) {
+      try {
+        await ensureFreshContext(src);
+        agentSchedule.lastMarketError = null;
+      } catch (err) {
+        agentSchedule.lastMarketError = err instanceof Error ? err.message : String(err);
+        logger.warn({ err: agentSchedule.lastMarketError }, "[autotrade] context agents failed");
+      }
+      await maybeRunSectorScan(contextBiasLookup).catch(() => undefined);
+      await maybeRunAnalyst(src).catch(() => undefined);
     }
-    await maybeRunSectorScan(contextBiasLookup).catch(() => undefined);
-    await maybeRunAnalyst(src).catch(() => undefined);
     agentSchedule.lastMarketTickAt = Date.now();
     checkDataHealth();
 
@@ -287,7 +296,7 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
       lastStatusLogAt = Date.now();
       const strats = await db.select({ accountId: autotradeStrategiesTable.accountId, enabled: autotradeStrategiesTable.enabled }).from(autotradeStrategiesTable).where(eq(autotradeStrategiesTable.managed, true));
       logger.info(
-        `[autotrade] status: mode ${mode}; ` +
+        `[autotrade] status: mode ${mode}; ${session ? SESSION_LABEL[session] : `off-session (suggestions only; lanes with ${OFF_SESSION_MIN_WINRATE * 100}%+ backtest wins still trade)`}; ` +
           (all.length
             ? all
                 .map((a: AutotradeAccount) => {
@@ -296,11 +305,23 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
                   return `${a.label} (${a.environment}): ${why}, ${on} strategies on, equity ${a.lastEquity ?? "?"}`;
                 })
                 .join(" | ")
-            : "no GenesisFX accounts connected"),
+            : "no GenesisFX accounts connected") +
+          (() => {
+            const st = tradeLockerStreamStatus();
+            if (!st.enabled) return "; stream: off (no developer key)";
+            if (st.fatal) return `; stream: ${st.fatal}`;
+            const live = st.accounts.filter((x) => x.subscribed).length;
+            return st.connected ? `; stream: connected, ${live} account(s) live` : `; stream: down (${st.lastError ?? "connecting"}), polling REST`;
+          })() +
+          (() => {
+            const o = oandaStatus();
+            if (!o.configured) return "; backup prices: off";
+            return o.lastUsedAt && Date.now() - o.lastUsedAt < 10 * 60_000 ? `; backup prices: OANDA used ${o.uses}x (TradeLocker history failing)` : "; backup prices: OANDA standing by";
+          })(),
       );
     }
     for (const acct of enabled.filter((a: AutotradeAccount) => accountTradesIn(a.environment, mode))) {
-      await tickAccount(acct, now).then(() => trackTickHealth(acct, true)).catch(async (err) => {
+      await tickAccount(acct, now, session).then(() => trackTickHealth(acct, true)).catch(async (err) => {
         const message = err instanceof Error ? err.message : String(err);
         trackTickHealth(acct, false, message);
         logger.error({ err, accountId: acct.id }, "[autotrade] tick failed");
@@ -320,7 +341,11 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
   }
 }
 
-async function tickAccount(acct: AutotradeAccount, now: Date): Promise<void> {
+/** Off-session, lanes are scanned every 5 minutes instead of every minute. */
+const OFF_SESSION_SCAN_MS = 5 * 60_000;
+const lastOffSessionScan = new Map<string, number>();
+
+async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionName | null = activeSession(now)): Promise<void> {
   if (acct.environment === "live" && !liveTradingAllowed()) {
     throw new Error("Live account skipped: set AUTOTRADE_ALLOW_LIVE=true to trade live");
   }
@@ -363,6 +388,11 @@ async function tickAccount(acct: AutotradeAccount, now: Date): Promise<void> {
       ),
     );
   if (strategies.length === 0) return;
+  if (!session) {
+    const last = lastOffSessionScan.get(acct.id) ?? 0;
+    if (now.getTime() - last < OFF_SESSION_SCAN_MS) return;
+    lastOffSessionScan.set(acct.id, now.getTime());
+  }
 
   let positions: TlPosition[] = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum);
   let tradesToday = await countTradesSince(acct.id, new Date(`${today}T00:00:00.000Z`));
@@ -374,10 +404,11 @@ async function tickAccount(acct: AutotradeAccount, now: Date): Promise<void> {
       dayStartEquity,
       positions,
       tradesToday,
+      session,
     });
     if (placed) {
       tradesToday++;
-      positions = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum);
+      positions = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum, { fresh: true });
     }
   }
 }
@@ -411,12 +442,13 @@ export const mtfTheses = new Map<string, string>();
 async function mtfEvaluator(client: TradeLockerClient, acct: AutotradeAccount, ins: TlInstrument, strat: AutotradeStrategy, nowMs: number) {
   const thesisTf = String((strat.params as Record<string, unknown> | null)?.thesisTf ?? "1H");
   const htfMs = timeframeMs(thesisTf) ?? 3_600_000;
-  const htf = closedBars(await client.getBars(acct.brokerAccNum, ins, thesisTf, nowMs - 320 * htfMs, nowMs), htfMs, nowMs);
+  const htfRaw = await client.getBars(acct.brokerAccNum, ins, thesisTf, nowMs - 320 * htfMs, nowMs);
+  const htf = closedBars(htfRaw, htfMs, nowMs);
   const entry = (strat.params as Record<string, unknown> | null)?.entry === "orb" ? "orb" : "bos";
   const thesis = detectThesis(htf.slice(-300), htfMs);
   const orbMinutes = Number((strat.params as Record<string, unknown> | null)?.orbMinutes) || undefined;
   mtfTheses.set(strat.id, thesis ? `${thesis.kind.replace(/_/g, " ")} ${thesis.side === "buy" ? "long" : "short"} thesis, target ${thesis.target.toFixed(2)}` : "no live pattern");
-  return { evaluate: (ltf: Bar[]) => (thesis ? mtfEntry(thesis, ltf, entry, strat.symbol, orbMinutes) : null), warmup: 60, window: 200 };
+  return { evaluate: (ltf: Bar[]) => (thesis ? mtfEntry(thesis, ltf, entry, strat.symbol, orbMinutes) : null), warmup: 60, window: 200, backup: isBackup(htfRaw) };
 }
 
 
@@ -604,7 +636,7 @@ async function tickStrategy(
   strat: AutotradeStrategy,
   rules: RiskRules,
   client: TradeLockerClient,
-  ctx: { now: Date; equity: number; dayStartEquity: number; positions: TlPosition[]; tradesToday: number },
+  ctx: { now: Date; equity: number; dayStartEquity: number; positions: TlPosition[]; tradesToday: number; session?: SessionName | null },
 ): Promise<boolean> {
   const tfMs = timeframeMs(strat.timeframe);
   if (!tfMs) throw new Error(`Unknown timeframe "${strat.timeframe}" on ${strat.symbol}`);
@@ -629,6 +661,11 @@ async function tickStrategy(
     note: idea ? `setup: ${idea.side} (${idea.reason.slice(0, 120)})` : closed.length < ev.warmup ? `not enough bars (${closed.length}/${ev.warmup})` : "no setup on the latest closed bar",
   });
   if (!idea) return false;
+  // Entries only on TradeLocker's own prices; OANDA backup bars can sit a few points off.
+  if (isBackup(bars) || (ev as { backup?: boolean }).backup) {
+    laneChecks.set(strat.id, { ...laneChecks.get(strat.id)!, note: `setup seen on OANDA backup data while TradeLocker is paused; waiting for TradeLocker prices before entering (${idea.side})` });
+    return false;
+  }
   // Pattern lanes: one trade per HTF pattern, like the grading replay.
   if (strat.type === "mtf_pattern") {
     const key = `${strat.id}:${idea.reason.slice(0, 80)}`;
@@ -654,6 +691,27 @@ async function tickStrategy(
   if (nowMs - barClose > tfMs) {
     await logEvent({ ...base, kind: "risk_block", message: "Signal is stale (bar closed over one bar ago); skipped" });
     return false;
+  }
+
+  // Outside the New York / Asia sessions: suggest, don't trade, unless this
+  // lane's backtest wins at least 90% of the time.
+  if (ctx.session === null) {
+    const winRate = Number((strat.stats as { winRate?: number } | null)?.winRate ?? 0);
+    if (!(winRate >= OFF_SESSION_MIN_WINRATE)) {
+      const stop = idea.side === "buy" ? idea.referencePrice - idea.stopDistance : idea.referencePrice + idea.stopDistance;
+      const tgtDist = idea.targetDistance ?? idea.stopDistance * strat.rewardRiskRatio;
+      const target = idea.side === "buy" ? idea.referencePrice + tgtDist : idea.referencePrice - tgtDist;
+      const d = (n: number) => Number(n.toPrecision(7));
+      await logEvent({
+        ...base,
+        kind: "suggestion",
+        message: `Off-session suggestion (${strat.playbook ?? strat.type} ${strat.timeframe}, backtest ${Math.round(winRate * 100)}% wins; needs ${OFF_SESSION_MIN_WINRATE * 100}% to auto-trade outside NY/Asia): ${idea.side.toUpperCase()} ~${d(idea.referencePrice)}, stop ${d(stop)}, target ${d(target)}. ${idea.reason}`,
+        entryPrice: idea.referencePrice,
+        stopLoss: d(stop),
+        takeProfit: d(target),
+      });
+      return false;
+    }
   }
 
   const onSymbol = ctx.positions.filter((p) => p.tradableInstrumentId === inst.ins.tradableInstrumentId).length;

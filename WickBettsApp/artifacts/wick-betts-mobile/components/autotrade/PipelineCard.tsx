@@ -40,6 +40,9 @@ interface Lane {
 }
 
 interface PipelineResponse {
+  session?: { active: 'ny' | 'asia' | null; offSessionMinWinRate: number };
+  backupPrices?: { configured: boolean; host: string | null; lastUsedAt: number | null; uses: number; lastError: string | null };
+  stream?: { enabled: boolean; connected: boolean; fatal: string | null; lastError: string | null; accounts: Array<{ account: string; subscribed: boolean }> };
   playbooks: Array<{ key: string; name: string; timeframe: string; backtestDays?: number }>;
   accounts: Array<{
     id: string;
@@ -125,6 +128,30 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
         Re-graded every 6 hours. Every lane with a backtest win rate of 30% or more (and not losing over 0.2R per trade after costs) trades on demo at half risk; only one position per symbol at a time.
       </Text>
 
+      {data?.session ? (
+        <Text style={[s.small, { color: data.session.active ? colors.primary : colors.mutedForeground, marginTop: 6 }]}>
+          {data.session.active
+            ? `SESSION: ${data.session.active === 'ny' ? 'New York' : 'Asia'} open, trading normally.`
+            : `SESSION: closed (trades in New York 8:00–17:00 and Asia 19:00–04:00 NY time). Setups are sent as suggestions; only lanes with ${Math.round(data.session.offSessionMinWinRate * 100)}%+ backtest wins trade. AI analyst paused to save cost.`}
+        </Text>
+      ) : null}
+      {data?.stream ? (
+        <Text style={[s.small, { color: data.stream.connected ? colors.primary : colors.mutedForeground, marginTop: 6 }]}>
+          {!data.stream.enabled
+            ? 'LIVE STREAM: off (no TradeLocker developer key); the bot polls account state.'
+            : data.stream.fatal
+              ? `LIVE STREAM: ${data.stream.fatal}`
+              : data.stream.connected
+                ? `LIVE STREAM: on, ${data.stream.accounts.filter((a) => a.subscribed).length} account(s) pushing balance and positions in real time.`
+                : `LIVE STREAM: reconnecting (${data.stream.lastError ?? 'starting'}); polling until it is back.`}
+          {' '}Prices: TradeLocker (primary)
+          {data.backupPrices?.configured
+            ? data.backupPrices.lastUsedAt && Date.now() - data.backupPrices.lastUsedAt < 10 * 60_000
+              ? '; OANDA backup in use right now: open trades are managed, no new entries until TradeLocker prices return.'
+              : '; OANDA backup standing by.'
+            : '.'}
+        </Text>
+      ) : null}
       {error ? <Text style={[s.small, { color: colors.destructive, marginTop: 6 }]}>{error}</Text> : null}
       {!data ? <ActivityIndicator style={{ marginTop: 10 }} color={colors.primary} /> : null}
 

@@ -46,6 +46,13 @@ export function alertFor(e: AlertableEvent, acct: Pick<AutotradeAccount, "id" | 
         dedupeKey: `order:${acct.id}:${e.symbol}:${e.entryPrice}`,
       };
     }
+    case "suggestion":
+      return {
+        level: "info",
+        title: `Trade suggestion: ${(e.side ?? "").toUpperCase()} ${e.symbol ?? ""}`.replace(/\s+/g, " ").trim(),
+        body: `${where}: ${e.message}`,
+        dedupeKey: `suggestion:${acct.id}:${e.symbol}:${e.side}:${e.entryPrice}`,
+      };
     case "order_failed":
       return {
         level: "warning",
