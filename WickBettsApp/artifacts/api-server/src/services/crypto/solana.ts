@@ -2,7 +2,7 @@
 // built-in crypto) and signing the transactions PumpPortal builds.
 // Pure except for the crypto calls; tested in solana.test.ts.
 
-import { createPrivateKey, createPublicKey, generateKeyPairSync, sign as edSign, type KeyObject } from "node:crypto";
+import { createPrivateKey, createPublicKey, generateKeyPairSync, sign as edSign, verify as edVerify, type KeyObject } from "node:crypto";
 
 const ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const INDEX = new Map([...ALPHABET].map((c, i) => [c, i]));
@@ -155,3 +155,38 @@ export function signTransaction(tx: Uint8Array, kp: SolanaKeypair): { signed: Ui
 }
 
 export const LAMPORTS_PER_SOL = 1_000_000_000;
+
+const SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+
+/**
+ * True when `signature` (base58 or base64, 64 bytes) is `address`'s ed25519
+ * signature of `message`. Used to prove an admin owns a Phantom / MetaMask /
+ * Solflare wallet (signMessage) without ever seeing its key.
+ */
+export function verifySolanaSignature(address: string, message: string, signature: string): boolean {
+  try {
+    const pub = base58Decode(address);
+    if (pub.length !== 32) return false;
+    let sig: Uint8Array;
+    try {
+      sig = base58Decode(signature);
+    } catch {
+      sig = new Uint8Array(Buffer.from(signature, "base64"));
+    }
+    if (sig.length !== 64) sig = new Uint8Array(Buffer.from(signature, "base64"));
+    if (sig.length !== 64) return false;
+    const key = createPublicKey({ key: Buffer.concat([SPKI_PREFIX, Buffer.from(pub)]), format: "der", type: "spki" });
+    return edVerify(null, Buffer.from(message, "utf8"), key, Buffer.from(sig));
+  } catch {
+    return false;
+  }
+}
+
+/** A Solana Pay transfer link (opens Phantom / Solflare / MetaMask to send SOL to `to`). */
+export function solanaPayUrl(to: string, amountSol?: number, label = "Wick Betts bot wallet"): string {
+  const q = new URLSearchParams();
+  if (amountSol && amountSol > 0) q.set("amount", String(amountSol));
+  q.set("label", label);
+  q.set("message", "Fund the pump.fun bot");
+  return `solana:${to}?${q.toString()}`;
+}

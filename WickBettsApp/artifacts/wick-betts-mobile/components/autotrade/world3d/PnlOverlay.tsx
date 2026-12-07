@@ -1,0 +1,143 @@
+// Overall P&L over the bot world, split futures vs crypto and profits vs
+// losses: green is money made, red is money lost. Collapses to one pill.
+//   Open   = unrealized on trades still running (winners | losers)
+//   Today  = GenesisFX equity change today + pump.fun realized today
+//   Month  = closed trades this month, from the trade journal
+import React, { useCallback, useEffect, useState } from 'react';
+import { Pressable, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import type { Api } from '../shared';
+
+const G = '#22C55E';
+const R = '#EF4444';
+const MUTED = '#94A3B8';
+
+export interface DashRow {
+  category: 'futures' | 'crypto';
+  pnlUsd: number | null;
+}
+export interface DashToday {
+  genesisfx: Array<{ todayPnl: number | null; currency: string | null }>;
+  pumpfun: { realizedUsd: number | null };
+}
+
+interface Split {
+  win: number;
+  loss: number;
+}
+
+const usd = (n: number) => `${n >= 0 ? '+' : '−'}$${Math.abs(n).toLocaleString('en-US', { maximumFractionDigits: Math.abs(n) >= 1000 ? 0 : 2 })}`;
+const tone = (n: number) => (n > 0 ? G : n < 0 ? R : MUTED);
+
+export function PnlOverlay({ api, rows, today }: { api: Api; rows: DashRow[]; today: DashToday | null }) {
+  const [open, setOpen] = useState(true);
+  const [month, setMonth] = useState<{ futures: Split; crypto: Split } | null>(null);
+
+  const loadMonth = useCallback(async () => {
+    try {
+      const d = new Date();
+      const from = new Date(d.getFullYear(), d.getMonth(), 1).toISOString();
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const j = await api<{ entries: Array<{ source: 'genesisfx' | 'pumpfun'; pnlUsd: number | null }> }>(`/journal?from=${from}&tz=${encodeURIComponent(tz)}`);
+      const m = { futures: { win: 0, loss: 0 }, crypto: { win: 0, loss: 0 } };
+      for (const e of j.entries) {
+        const k = e.source === 'genesisfx' ? 'futures' : 'crypto';
+        const v = e.pnlUsd ?? 0;
+        if (v >= 0) m[k].win += v;
+        else m[k].loss += v;
+      }
+      setMonth(m);
+    } catch {
+      /* keep last */
+    }
+  }, [api]);
+  useEffect(() => {
+    void loadMonth();
+    const id = setInterval(() => void loadMonth(), 60_000);
+    return () => clearInterval(id);
+  }, [loadMonth]);
+
+  const openSplit = (cat: 'futures' | 'crypto'): Split => {
+    const s = { win: 0, loss: 0 };
+    for (const r of rows) {
+      if (r.category !== cat || r.pnlUsd === null) continue;
+      if (r.pnlUsd >= 0) s.win += r.pnlUsd;
+      else s.loss += r.pnlUsd;
+    }
+    return s;
+  };
+  const oF = openSplit('futures');
+  const oC = openSplit('crypto');
+  const tF = (today?.genesisfx ?? []).reduce((a, g) => a + (g.todayPnl ?? 0), 0);
+  const tC = today?.pumpfun.realizedUsd ?? 0;
+  const mF = month ? month.futures.win + month.futures.loss : 0;
+  const mC = month ? month.crypto.win + month.crypto.loss : 0;
+  const totalToday = tF + tC + oC.win + oC.loss;
+
+  if (!open) {
+    return (
+      <Pressable onPress={() => setOpen(true)} accessibilityRole="button" accessibilityLabel="Show P&L"
+        style={{ position: 'absolute', left: 10, top: 10, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: 'rgba(7,11,20,0.88)', borderWidth: 1, borderColor: tone(totalToday) }}>
+        <Ionicons name="stats-chart" size={12} color={tone(totalToday)} />
+        <Text style={{ color: tone(totalToday), fontFamily: 'Inter_700Bold', fontSize: 12 }}>Today {usd(totalToday)}</Text>
+        <Ionicons name="chevron-down" size={12} color={MUTED} />
+      </Pressable>
+    );
+  }
+
+  return (
+    <View style={{ position: 'absolute', left: 10, top: 10, width: 236, borderRadius: 14, padding: 10, backgroundColor: 'rgba(7,11,20,0.9)', borderWidth: 1, borderColor: '#1E293B' }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+        <Text style={{ color: '#F8FAFC', fontFamily: 'Inter_700Bold', fontSize: 12 }}>P&L</Text>
+        <Text style={{ color: tone(totalToday), fontFamily: 'Inter_700Bold', fontSize: 12 }}>Today {usd(totalToday)}</Text>
+        <Pressable onPress={() => setOpen(false)} hitSlop={10} accessibilityRole="button" accessibilityLabel="Minimize P&L">
+          <Ionicons name="chevron-up" size={14} color={MUTED} />
+        </Pressable>
+      </View>
+      <Section title="FUTURES · GenesisFX" open={oF} today={tF} month={month ? month.futures : null} />
+      <Section title="CRYPTO · pump.fun" open={oC} today={tC} month={month ? month.crypto : null} todayLabel="Today closed" />
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 6, borderTopWidth: 1, borderTopColor: '#1E293B', paddingTop: 6 }}>
+        <Text style={{ color: MUTED, fontSize: 10 }}>Month (closed)</Text>
+        <Text style={{ color: tone(mF + mC), fontFamily: 'Inter_700Bold', fontSize: 11 }}>{month ? usd(mF + mC) : '…'}</Text>
+      </View>
+    </View>
+  );
+}
+
+function Section({ title, open, today, month, todayLabel = 'Today' }: { title: string; open: Split; today: number; month: Split | null; todayLabel?: string }) {
+  const openNet = open.win + open.loss;
+  return (
+    <View style={{ marginTop: 8 }}>
+      <Text style={{ color: MUTED, fontSize: 9, fontFamily: 'Inter_700Bold', letterSpacing: 0.8 }}>{title}</Text>
+      <Row label="Open" value={openNet} split={open} />
+      <Row label={todayLabel} value={today} />
+      {month ? <Row label="Month" value={month.win + month.loss} split={month} /> : null}
+    </View>
+  );
+}
+
+/** Label, net value, and a green/red bar of profits vs losses when given. */
+function Row({ label, value, split }: { label: string; value: number; split?: Split }) {
+  const total = split ? split.win - split.loss : 0;
+  const winPct = split && total > 0 ? (split.win / total) * 100 : 0;
+  return (
+    <View style={{ marginTop: 3 }}>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ color: '#CBD5E1', fontSize: 11 }}>{label}</Text>
+        <Text style={{ color: tone(value), fontFamily: 'Inter_700Bold', fontSize: 11 }}>{usd(value)}</Text>
+      </View>
+      {split && total > 0 ? (
+        <>
+          <View style={{ flexDirection: 'row', height: 4, borderRadius: 2, overflow: 'hidden', marginTop: 2, backgroundColor: '#1E293B' }}>
+            <View style={{ width: `${winPct}%`, backgroundColor: G }} />
+            <View style={{ flex: 1, backgroundColor: R }} />
+          </View>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+            <Text style={{ color: G, fontSize: 9 }}>{usd(split.win)}</Text>
+            <Text style={{ color: R, fontSize: 9 }}>{usd(split.loss)}</Text>
+          </View>
+        </>
+      ) : null}
+    </View>
+  );
+}

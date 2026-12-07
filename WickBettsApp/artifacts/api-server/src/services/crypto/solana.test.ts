@@ -79,3 +79,16 @@ test("generated wallets round-trip through import and can sign", async () => {
   assert.ok(signature.length > 80);
   assert.notEqual(generateKeypair().publicKey, w.publicKey);
 });
+
+test("verifySolanaSignature accepts a real signature and rejects a forged one", async () => {
+  const { generateKeyPairSync, sign } = await import("node:crypto");
+  const { verifySolanaSignature, base58Encode } = await import("./solana.js");
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const pub = publicKey.export({ format: "der", type: "spki" }).subarray(12);
+  const address = base58Encode(new Uint8Array(pub));
+  const msg = "Wick Betts: link this wallet (nonce 123)";
+  const sig = sign(null, Buffer.from(msg), privateKey);
+  assert.ok(verifySolanaSignature(address, msg, base58Encode(new Uint8Array(sig))));
+  assert.ok(verifySolanaSignature(address, msg, Buffer.from(sig).toString("base64")));
+  assert.ok(!verifySolanaSignature(address, msg + "x", base58Encode(new Uint8Array(sig))));
+});

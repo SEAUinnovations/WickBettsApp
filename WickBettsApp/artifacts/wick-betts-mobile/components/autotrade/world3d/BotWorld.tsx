@@ -3,6 +3,7 @@
 // +/− to zoom, tap anything to see what it is doing.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useClock } from './useClock';
+import { PnlOverlay, type DashToday } from './PnlOverlay';
 import { Image, PanResponder, Platform, Pressable, Text, View, type LayoutChangeEvent } from 'react-native';
 import { useRouter } from 'expo-router';
 import Svg, { Circle, Defs, Line, LinearGradient, Polygon, Rect, Stop, Text as SvgText } from 'react-native-svg';
@@ -28,6 +29,7 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
   const [open, setOpen] = useState(true);
   const [width, setWidth] = useState(340);
   const [trades, setTrades] = useState<WorldTrade[]>([]);
+  const [today, setToday] = useState<DashToday | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const cam = useRef({ yaw: 0.35, pitch: 0.62, dist: 30 });
   const lastTouch = useRef(0);
@@ -37,8 +39,9 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
   // Live trades for the orbs and coins.
   const loadTrades = useCallback(async () => {
     try {
-      const r = await api<{ rows: WorldTrade[] }>('/trades?filter=all');
+      const r = await api<{ rows: WorldTrade[]; today?: DashToday }>('/trades?filter=all');
       setTrades(r.rows);
+      if (r.today) setToday(r.today);
     } catch {
       // keep the last good set
     }
@@ -156,6 +159,8 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
               );
             })}
           </Svg>
+
+          <PnlOverlay api={api} rows={trades} today={today} />
 
           <View style={{ position: 'absolute', right: 10, top: 10, gap: 6 }}>
             <RoundBtn icon="add" onPress={() => zoom(0.85)} />

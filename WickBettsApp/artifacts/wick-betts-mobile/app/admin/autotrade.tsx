@@ -24,7 +24,7 @@ import { AlertsCard } from '@/components/autotrade/AlertsCard';
 import { RiskPreviewCard } from '@/components/autotrade/RiskPreviewCard';
 import { RiskSimulatorCard } from '@/components/autotrade/RiskSimulatorCard';
 import { TradesDashboardCard } from '@/components/autotrade/TradesDashboardCard';
-import { CryptoBotCard, type CryptoOverview } from '@/components/autotrade/CryptoBotCard';
+import { CryptoBotCard, walletInfo, type CryptoOverview } from '@/components/autotrade/CryptoBotCard';
 import { ModeSwitch, type ModeStatus } from '@/components/autotrade/ModeSwitch';
 import { WalletPanel } from '@/components/autotrade/WalletPanel';
 import { BotWorld } from '@/components/autotrade/world3d/BotWorld';
@@ -193,11 +193,12 @@ export default function AdminAutotradeScreen() {
           api={adminApi}
           onChanged={() => void load()}
           fixes={
-            crypto && !crypto.settings.walletConnected ? (
+            crypto ? (
               <WalletPanel
                 compact
-                wallet={{ connected: false, publicKey: null }}
-                balanceSol={null}
+                wallet={{ connected: crypto.settings.walletConnected, publicKey: crypto.settings.walletPublicKey }}
+                info={walletInfo(crypto.settings)}
+                balanceSol={crypto.balances.liveSol}
                 api={adminApi}
                 run={run}
                 busy={busy}
