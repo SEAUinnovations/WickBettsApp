@@ -59,7 +59,7 @@ export async function seedLanes(acct: AutotradeAccount): Promise<number> {
           ...(pb.ema ?? {}),
           rewardRiskRatio: pb.rewardRiskRatio,
           contractSize: SYMBOL_SPECS[sym].defaultContractSize,
-          params: pb.thesisTf ? { thesisTf: pb.thesisTf } : {},
+          params: pb.thesisTf ? { thesisTf: pb.thesisTf, entry: pb.entry ?? "bos" } : {},
           useMarketContext: true,
           managed: true,
           playbook: pb.key,
@@ -132,7 +132,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
         }
         for (const lane of tfLanes) {
           const pb = playbookByKey(lane.playbook ?? "")!;
-          const trades = pb.type === "mtf_pattern" ? await simulateMtfLane(bars, pb, { spread }) : await simulateLane(bars, pb, { spread });
+          const trades = pb.type === "mtf_pattern" ? await simulateMtfLane(bars, pb, { spread, symbol: sym }) : await simulateLane(bars, pb, { spread, symbol: sym });
           const stats = gradeLane(trades, now);
           const { stage, why } = stageFor(stats);
           graded.push({ lane, stats, stage, why });

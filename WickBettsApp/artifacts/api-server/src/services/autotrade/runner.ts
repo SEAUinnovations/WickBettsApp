@@ -18,12 +18,13 @@
 //   account.haltedReason        set by the daily loss limit or "Stop & flatten"
 
 import { randomUUID } from "node:crypto";
-import { and, eq, gte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, sql } from "drizzle-orm";
 import {
   db,
   autotradeAccountsTable,
   autotradeStrategiesTable,
   autotradeEventsTable,
+  autotradeTradesTable,
   type AutotradeAccount,
   type AutotradeStrategy,
 } from "../../lib/db.js";
@@ -33,8 +34,11 @@ import { accountTradesIn, getBotMode } from "../botMode.js";
 import { alertFor } from "./alerts.js";
 import { decryptSecret } from "../../lib/secretBox.js";
 import { TradeLockerClient, type TlEnvironment, type TlInstrument, type TlPosition } from "./tradelocker.js";
-import { atr, closedBars, srZones, swingPivots, timeframeMs, type Bar } from "./strategy.js";
-import { evaluateMtf } from "./patterns.js";
+import { atr, closedBars, srZones, swingPivots, timeframeMs, type Bar, type Side } from "./strategy.js";
+import { detectThesis } from "./patterns.js";
+import { evaluateOrbRetest } from "./orb.js";
+import { trailStop } from "./trailing.js";
+import { mtfEntry } from "./pipeline.js";
 import { blackoutAt, contextVerdict, intermarketVeto, symbolView, type SymbolView } from "./context.js";
 import {
   currentAnalystReport,
@@ -328,6 +332,9 @@ async function tickAccount(acct: AutotradeAccount, now: Date): Promise<void> {
   }
   if (acct.haltedReason) return;
 
+  // Trail the stop on every open trade that's in profit.
+  await trailOpenPositions(acct, client).catch((err) => logger.warn(`[autotrade] trailing stops for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`));
+
   const strategies = await db
     .select()
     .from(autotradeStrategiesTable)
@@ -384,7 +391,189 @@ async function mtfEvaluator(client: TradeLockerClient, acct: AutotradeAccount, i
   const thesisTf = String((strat.params as Record<string, unknown> | null)?.thesisTf ?? "1H");
   const htfMs = timeframeMs(thesisTf) ?? 3_600_000;
   const htf = closedBars(await client.getBars(acct.brokerAccNum, ins, thesisTf, nowMs - 320 * htfMs, nowMs), htfMs, nowMs);
-  return { evaluate: (ltf: Bar[]) => evaluateMtf(htf, htfMs, ltf), warmup: 60, window: 200 };
+  const entry = (strat.params as Record<string, unknown> | null)?.entry === "orb" ? "orb" : "bos";
+  const thesis = detectThesis(htf.slice(-300), htfMs);
+  return { evaluate: (ltf: Bar[]) => (thesis ? mtfEntry(thesis, ltf, entry, strat.symbol) : null), warmup: 60, window: 200 };
+}
+
+
+// ── Trailing stops ───────────────────────────────────────────────────────────
+
+interface TrackedTrade {
+  entry: number;
+  risk: number;
+  /** Stop as first placed, for the journal. */
+  initialStop: number;
+  stop: number;
+  target: number | null;
+  best: number;
+  side: Side;
+  symbol: string | null;
+  strategyId: string | null;
+  lots: number | null;
+  openedAt: Date;
+  why: string;
+  lastPrice: number | null;
+  lastPl: number | null;
+  trailed: boolean;
+}
+const trailState = new Map<string, TrackedTrade>();
+
+function roundPrice(p: number): number {
+  const a = Math.abs(p);
+  return Number(p.toFixed(a >= 1000 ? 2 : a >= 10 ? 3 : 5));
+}
+
+/**
+ * For each open position the bot opened: track the best price since entry
+ * and move the broker stop with trailStop() (trailing.ts). The initial risk
+ * comes from the bot's own order_placed event for that entry.
+ */
+async function trailOpenPositions(acct: AutotradeAccount, client: TradeLockerClient): Promise<void> {
+  const positions = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum);
+  const liveKeys = new Set(positions.map((p) => `${acct.id}:${p.id}`));
+  for (const [k, st] of trailState) {
+    if (!k.startsWith(`${acct.id}:`) || liveKeys.has(k)) continue;
+    trailState.delete(k);
+    await journalClosedTrade(acct, k.slice(acct.id.length + 1), st).catch((err) =>
+      logger.warn(`[autotrade] journal write failed: ${err instanceof Error ? err.message : String(err)}`),
+    );
+  }
+  if (!positions.length) return;
+
+  const orders = await db
+    .select()
+    .from(autotradeEventsTable)
+    .where(and(eq(autotradeEventsTable.accountId, acct.id), eq(autotradeEventsTable.kind, "order_placed")))
+    .orderBy(desc(autotradeEventsTable.createdAt))
+    .limit(100);
+  const instruments = await client.getInstruments(acct.brokerAccountId, acct.brokerAccNum);
+
+  for (const p of positions) {
+    const key = `${acct.id}:${p.id}`;
+    const side: Side = /sell|short/i.test(p.side) ? "sell" : "buy";
+    let st = trailState.get(key);
+    if (!st) {
+      // Match the bot's order by side and fill price (within 0.5%).
+      const ev = orders.find(
+        (e: { side: string | null; entryPrice: number | null; stopLoss: number | null }) =>
+          e.entryPrice !== null &&
+          e.stopLoss !== null &&
+          (/sell|short/i.test(e.side ?? "") ? "sell" : "buy") === side &&
+          Math.abs(e.entryPrice - p.avgPrice) <= Math.abs(p.avgPrice) * 0.005,
+      );
+      if (!ev || ev.stopLoss === null) continue; // not one of the bot's trades
+      const risk = Math.abs(p.avgPrice - ev.stopLoss);
+      if (!(risk > 0)) continue;
+      // The signal that led to the order, for the journal's "why".
+      const [sig] = ev.strategyId
+        ? await db
+            .select({ message: autotradeEventsTable.message })
+            .from(autotradeEventsTable)
+            .where(and(eq(autotradeEventsTable.strategyId, ev.strategyId), eq(autotradeEventsTable.kind, "signal")))
+            .orderBy(desc(autotradeEventsTable.createdAt))
+            .limit(1)
+        : [];
+      st = {
+        entry: p.avgPrice,
+        risk,
+        initialStop: ev.stopLoss,
+        stop: ev.stopLoss,
+        target: ev.takeProfit ?? null,
+        best: p.avgPrice,
+        side,
+        symbol: ev.symbol ?? null,
+        strategyId: ev.strategyId ?? null,
+        lots: ev.lots ?? p.qty,
+        openedAt: ev.createdAt,
+        why: [sig?.message, ev.message].filter(Boolean).join(" | "),
+        lastPrice: null,
+        lastPl: null,
+        trailed: false,
+      };
+      trailState.set(key, st);
+    }
+    const ins = instruments.find((i) => i.tradableInstrumentId === p.tradableInstrumentId);
+    if (!ins) continue;
+    const q = await client.getQuote(acct.brokerAccNum, ins);
+    const price = side === "buy" ? q.bid : q.ask;
+    st.lastPrice = price;
+    st.lastPl = p.unrealizedPl;
+    st.best = side === "buy" ? Math.max(st.best, price) : Math.min(st.best, price);
+    const next = trailStop(side, st.entry, st.risk, st.best, st.stop);
+    if (next === null) continue;
+    const stopLoss = roundPrice(next);
+    await client.modifyPosition(acct.brokerAccNum, p.id, { stopLoss });
+    const lockedR = ((side === "buy" ? 1 : -1) * (stopLoss - st.entry)) / st.risk;
+    st.stop = stopLoss;
+    st.trailed = true;
+    await logEvent({
+      accountId: acct.id,
+      kind: "trail",
+      symbol: st.symbol,
+      side,
+      stopLoss,
+      message: `Trailing stop moved to ${stopLoss} (${lockedR >= 0 ? `locks +${lockedR.toFixed(2)}R` : `risk cut to ${(-lockedR).toFixed(2)}R`}; best ${roundPrice(st.best)})`,
+    });
+  }
+}
+
+/**
+ * A tracked position is gone: write it to the journal. Exit is inferred: at
+ * the stop or target when the last quote was at/through it, else the last
+ * quote. P&L scales the last unrealized P&L to that exit price.
+ */
+async function journalClosedTrade(acct: AutotradeAccount, positionId: string, st: TrackedTrade): Promise<void> {
+  const dir = st.side === "buy" ? 1 : -1;
+  const last = st.lastPrice ?? st.entry;
+  let exit = last;
+  let reason = "closed";
+  const near = st.risk * 0.25;
+  if (dir * (st.stop - last) >= -near) {
+    exit = st.stop;
+    reason = st.trailed ? (dir * (st.stop - st.entry) > 0 ? "trailing stop (profit)" : "trailing stop") : "stop";
+  } else if (st.target !== null && dir * (last - st.target) >= -near) {
+    exit = st.target;
+    reason = "target";
+  }
+  let pnl: number | null = null;
+  if (st.lastPl !== null && st.lastPrice !== null && Math.abs(st.lastPrice - st.entry) > st.risk * 0.02) {
+    pnl = (st.lastPl * (exit - st.entry)) / (st.lastPrice - st.entry);
+  } else if (st.lastPl !== null) pnl = st.lastPl;
+  await db
+    .insert(autotradeTradesTable)
+    .values({
+      id: randomUUID(),
+      accountId: acct.id,
+      strategyId: st.strategyId,
+      positionId,
+      symbol: st.symbol,
+      side: st.side,
+      lots: st.lots,
+      entryPrice: st.entry,
+      stopLoss: st.initialStop,
+      takeProfit: st.target,
+      exitPrice: exit,
+      risk: st.risk,
+      pnl: pnl === null ? null : Number(pnl.toFixed(2)),
+      currency: acct.currency,
+      exitReason: reason,
+      estimated: true,
+      why: st.why.slice(0, 2000),
+      meta: { mfeR: (dir * (st.best - st.entry)) / st.risk, finalStop: st.stop, trailed: st.trailed },
+      openedAt: st.openedAt,
+      closedAt: new Date(),
+    })
+    .onConflictDoNothing();
+  const r = (dir * (exit - st.entry)) / st.risk;
+  await logEvent({
+    accountId: acct.id,
+    strategyId: st.strategyId,
+    kind: "position_closed",
+    symbol: st.symbol,
+    side: st.side,
+    message: `Closed ${st.side === "buy" ? "long" : "short"} ${st.symbol ?? ""} at ≈${roundPrice(exit)} (${reason}): ${r >= 0 ? "+" : ""}${r.toFixed(2)}R${pnl !== null ? `, ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} ${acct.currency ?? ""}` : ""}`,
+  });
 }
 
 async function tickStrategy(
@@ -399,7 +588,12 @@ async function tickStrategy(
 
   const inst = await resolveInstrument(client, acct, strat.symbol, strat.contractSize);
   const nowMs = ctx.now.getTime();
-  const ev = strat.type === "mtf_pattern" ? await mtfEvaluator(client, acct, inst.ins, strat, nowMs) : evaluatorFor(strat);
+  const ev =
+    strat.type === "mtf_pattern"
+      ? await mtfEvaluator(client, acct, inst.ins, strat, nowMs)
+      : strat.type === "orb_retest"
+        ? { evaluate: (b: Bar[]) => evaluateOrbRetest(b, strat.symbol), warmup: 60, window: 150 }
+        : evaluatorFor(strat);
   const bars = await client.getBars(acct.brokerAccNum, inst.ins, strat.timeframe, nowMs - (ev.window + 20) * tfMs * 2, nowMs);
   const closed = closedBars(bars, tfMs, nowMs).slice(-ev.window);
   const idea = ev.evaluate(closed);

@@ -97,6 +97,8 @@ export {
   autotradeContextSnapshotsTable,
   autotradeBacktestsTable,
   autotradeAnalystReportsTable,
+  autotradeTradesTable,
+  type AutotradeTrade,
   // Admin-only crypto bot (docs/adr/0013-crypto-bot.md)
   cryptoBotSettingsTable,
   cryptoPositionsTable,

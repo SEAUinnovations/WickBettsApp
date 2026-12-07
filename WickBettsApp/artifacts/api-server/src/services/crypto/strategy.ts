@@ -165,6 +165,11 @@ export function exitDecision(
   if (gain >= r.tp2Pct) return { action: "sell", fraction: 1, reason: `target 2: +${gain.toFixed(0)}%` };
   if (!pos.tp1Done && gain >= r.tp1Pct) return { action: "sell", fraction: r.tp1SellPct / 100, reason: `target 1: +${gain.toFixed(0)}%, selling ${r.tp1SellPct}%` };
   if (pos.tp1Done && fromHigh >= r.trailPct) return { action: "sell", fraction: 1, reason: `trailing stop: ${fromHigh.toFixed(0)}% off the high` };
+  // Trail whenever in profit: once the high is a full trail-distance above
+  // entry, give back at most trailPct from the high and never let it go red.
+  const highGain = (pos.highPriceSol / pos.entryPriceSol - 1) * 100;
+  if (highGain >= r.trailPct && (fromHigh >= r.trailPct || gain <= 2))
+    return { action: "sell", fraction: 1, reason: `trailing stop in profit: ${fromHigh.toFixed(0)}% off the high (+${gain.toFixed(0)}% overall)` };
   if (heldMin >= r.maxHoldMin) return { action: "sell", fraction: 1, reason: `max hold ${r.maxHoldMin} min` };
   if (heldMin >= r.timeStopMin && gain < r.timeStopMinGainPct && !pos.tp1Done)
     return { action: "sell", fraction: 1, reason: `time stop: ${gain.toFixed(1)}% after ${Math.round(heldMin)} min` };

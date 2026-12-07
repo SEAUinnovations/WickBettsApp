@@ -3,6 +3,8 @@
 // Crypto = BTC/ETH/SOL CFDs plus pump.fun positions.
 import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Linking, Pressable, Text, View } from 'react-native';
+import { useRouter } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { Chips, GREEN, ORANGE, fmtPrice, s, type Api } from './shared';
@@ -52,6 +54,7 @@ const smallPrice = (n: number | null) => (n === null ? '—' : n < 0.001 ? n.toE
 
 export function TradesDashboardCard({ api }: { api: Api }) {
   const colors = useColors();
+  const router = useRouter();
   const [filter, setFilter] = useState<Filter>('all');
   const [data, setData] = useState<Dashboard | null>(null);
   const [error, setError] = useState('');
@@ -84,6 +87,11 @@ export function TradesDashboardCard({ api }: { api: Api }) {
       <View style={s.rowBetween}>
         <Text style={[s.cardTitle, { color: colors.foreground }]}>Trades & P&L</Text>
         {loading ? <ActivityIndicator size="small" color={colors.primary} /> : null}
+        <Pressable onPress={() => router.push('/admin/journal' as never)} accessibilityRole="button" hitSlop={6}
+          style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderColor: colors.primary, borderRadius: 10, paddingHorizontal: 8, paddingVertical: 4, opacity: pressed ? 0.6 : 1 })}>
+          <Ionicons name="calendar-outline" size={13} color={colors.primary} />
+          <Text style={{ color: colors.primary, fontSize: 12, fontFamily: 'Inter_600SemiBold' }}>Journal</Text>
+        </Pressable>
       </View>
 
       <Chips options={['all', 'futures', 'crypto'] as const} value={filter} onChange={setFilter}
