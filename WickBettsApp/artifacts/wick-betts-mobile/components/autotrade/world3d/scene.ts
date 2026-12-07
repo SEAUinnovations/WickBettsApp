@@ -84,13 +84,14 @@ export function buildScene(d: WorldData, t: number): { shapes: Shape[]; info: Re
   const pulse = 0.5 + 0.5 * Math.sin(t * (live ? 4 : 1.6));
 
   // ── Island ────────────────────────────────────────────────────────────────
-  shapes.push(...frustum([0, -2.2, 0], 6.5, 9.2, 2.2, 14, '#1E293B'));
-  shapes.push(
-    ...groundDisk([0, 0, 0], 9.2, 28, (a) => {
+  const ground = [
+    ...frustum([0, -2.2, 0], 6.5, 9.2, 2.2, 20, '#1E293B', undefined, false),
+    ...groundDisk([0, 0, 0], 9.2, 36, (a) => {
       const x = Math.cos(a);
-      return x < -0.15 ? mix('#16233A', FUTURES, 0.18) : x > 0.15 ? mix('#1E1733', CRYPTO, 0.2) : '#1A2132';
+      return x < -0.15 ? mix('#16233A', FUTURES, 0.22) : x > 0.15 ? mix('#1E1733', CRYPTO, 0.25) : '#1A2132';
     }),
-  );
+  ];
+  for (const f of ground) shapes.push({ ...f, layer: 0 });
   // Mode ring: glowing posts around the rim.
   for (let i = 0; i < 28; i++) {
     const a = (i / 28) * Math.PI * 2;
@@ -106,8 +107,8 @@ export function buildScene(d: WorldData, t: number): { shapes: Shape[]; info: Re
   const avg = biases.length ? biases.reduce((s, v) => s + v.bias, 0) / biases.length : 0;
   const core: V3 = [0, 2.6 + Math.sin(t * 1.2) * 0.25, 0];
   shapes.push(...prism([0, 0, 0], 0.9, 0.35, 8, '#334155', 'core'));
-  shapes.push(...crystal(core, 0.85, biasColor(avg), 'core', 1.6, t * 0.6));
-  shapes.push({ kind: 'sphere', c: core, r: 1.3, color: biasColor(avg), glow: 0.25 + 0.2 * pulse });
+  shapes.push(...crystal(core, 1.1, biasColor(avg), 'core', 1.6, t * 0.6));
+  shapes.push({ kind: 'sphere', c: core, r: 1.5 + 0.15 * pulse, color: biasColor(avg), opacity: 0.14 });
   info.core = {
     title: `Coordinator · ${d.regime ?? 'market'}`,
     lines: [
@@ -130,7 +131,7 @@ export function buildScene(d: WorldData, t: number): { shapes: Shape[]; info: Re
     const top: V3 = [base[0], 2.05 + 0.12 * Math.sin(t * 2 + i), base[2]];
     shapes.push({ kind: 'sphere', c: top, r: 0.32, color: col, glow: 0.6 + 0.4 * Math.sin(t * 2.5 + i), id });
     shapes.push({ kind: 'beam', a: top, b: core, color: col, width: 1.2, opacity: ag.status === 'ok' ? 0.35 + 0.3 * Math.sin(t * 3 - i) ** 2 : 0.12 });
-    shapes.push({ kind: 'label', p: [top[0], top[1] + 0.7, top[2]], text: AGENT_LABEL[ag.name] ?? ag.name, color: '#CBD5E1', size: 34, id, minScale: 14 });
+    shapes.push({ kind: 'label', p: [top[0], top[1] + 0.7, top[2]], text: AGENT_LABEL[ag.name] ?? ag.name, color: '#CBD5E1', size: 34, id, minScale: 21 });
     info[id] = { title: AGENT_LABEL[ag.name] ?? ag.name, lines: [`Status: ${ag.status}`, ag.detail], tone: ag.status === 'ok' ? 'good' : 'bad' };
   });
 
@@ -153,7 +154,7 @@ export function buildScene(d: WorldData, t: number): { shapes: Shape[]; info: Re
     shapes.push(...box(spot, 1.3, h, 1.3, activeNow ? body : mix(body, '#334155', 0.6), id));
     const beacon = a.haltedReason ? '#F59E0B' : activeNow ? glow : '#64748B';
     shapes.push({ kind: 'sphere', c: [spot[0], h + 0.35, spot[2]], r: 0.28, color: beacon, glow: activeNow ? 0.5 + 0.5 * pulse : 0.1, id });
-    shapes.push({ kind: 'label', p: [spot[0], h + 0.95, spot[2]], text: a.label.slice(0, 18), color: '#E2E8F0', size: 32, id, minScale: 12 });
+    shapes.push({ kind: 'label', p: [spot[0], 0.25, spot[2] + 1.1], text: a.label.slice(0, 18), color: '#E2E8F0', size: 32, id, minScale: 12 });
     const today = a.lastEquity !== null && a.dayStartEquity !== null ? a.lastEquity - a.dayStartEquity : null;
     info[id] = {
       title: `${a.label} · ${a.environment.toUpperCase()}`,
@@ -176,7 +177,7 @@ export function buildScene(d: WorldData, t: number): { shapes: Shape[]; info: Re
   shapes.push(...prism(pad, 1.6, 0.35, 12, '#4C1D95', padId, '#6D28D9'));
   shapes.push(...prism([pad[0], 0.35, pad[2]], 1.0, 0.15, 12, '#7C3AED', padId, c?.enabled ? mix('#7C3AED', glow, 0.4 + 0.3 * pulse) : '#5B21B6'));
   shapes.push(...frustum([pad[0], 0.5, pad[2]], 0.28, 0.0, 1.6 + (c?.enabled ? 0.15 * pulse : 0), 6, '#E9D5FF', padId));
-  shapes.push({ kind: 'label', p: [pad[0], 2.6, pad[2]], text: 'pump.fun bot', color: '#E9D5FF', size: 34, id: padId, minScale: 12 });
+  shapes.push({ kind: 'label', p: [pad[0], 0.2, pad[2] + 2.1], text: 'pump.fun bot', color: '#E9D5FF', size: 32, id: padId, minScale: 12 });
   info[padId] = {
     title: `pump.fun bot · ${live ? 'real SOL' : 'paper'}`,
     lines: c
@@ -214,7 +215,7 @@ export function buildScene(d: WorldData, t: number): { shapes: Shape[]; info: Re
     const col = pct >= 0 ? '#FACC15' : '#F87171';
     shapes.push({ kind: 'beam', a: [p[0], 0.4, p[2]], b: p, color: col, width: 0.6, opacity: 0.25 });
     shapes.push({ kind: 'sphere', c: p, r: 0.3 + Math.min(0.3, Math.abs(pct) / 150), color: col, glow: 0.5 + 0.4 * Math.sin(t * 3 + k), id });
-    shapes.push({ kind: 'label', p: [p[0], p[1] + 0.55, p[2]], text: `${tr.symbol} ${pct >= 0 ? '+' : ''}${pct.toFixed(0)}%`, color: col, size: 28, id, minScale: 13 });
+    shapes.push({ kind: 'label', p: [p[0], p[1] + 0.55, p[2]], text: `${pct >= 0 ? '+' : ''}${pct.toFixed(0)}%`, color: col, size: 28, id, minScale: 15 });
     info[id] = tradeInfo(tr);
   });
   // GenesisFX crypto CFDs: their own small tower.
@@ -250,6 +251,6 @@ function addOrb(shapes: Shape[], info: Record<string, Info>, tr: WorldTrade, cen
   const col = up ? '#4ADE80' : '#F87171';
   const id = `trade:${tr.id}`;
   shapes.push({ kind: 'sphere', c: p, r: 0.22 + Math.min(0.3, Math.abs(pct) / 10), color: col, glow: 0.5 + 0.5 * Math.sin(t * 3 + k), id });
-  shapes.push({ kind: 'label', p: [p[0], p[1] + 0.5, p[2]], text: `${tr.symbol} ${money(tr.pnlUsd)}`, color: col, size: 26, id, minScale: 14 });
+  shapes.push({ kind: 'label', p: [p[0], p[1] + 0.5, p[2]], text: tr.symbol, color: col, size: 26, id, minScale: 18 });
   info[id] = tradeInfo(tr);
 }

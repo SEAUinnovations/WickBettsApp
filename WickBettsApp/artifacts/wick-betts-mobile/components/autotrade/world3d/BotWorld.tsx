@@ -21,7 +21,7 @@ export function BotWorld({ data, api }: { data: Omit<WorldData, 'trades'> | null
   const [t, setT] = useState(0);
   const [trades, setTrades] = useState<WorldTrade[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
-  const cam = useRef({ yaw: 0.35, pitch: 0.62, dist: 24 });
+  const cam = useRef({ yaw: 0.35, pitch: 0.62, dist: 28 });
   const lastTouch = useRef(0);
   const drag = useRef({ dx: 0, dy: 0 });
   const [, force] = useState(0);
@@ -81,7 +81,7 @@ export function BotWorld({ data, api }: { data: Omit<WorldData, 'trades'> | null
 
   const world = data ? { ...data, trades } : null;
   const scene = useMemo(() => (world ? buildScene(world, t) : null), [world, t]);
-  const camera: Camera = { ...cam.current, cx: width / 2, cy: HEIGHT * 0.56, f: Math.min(width, 520) * 1.25, target: [0, 0.6, 0] };
+  const camera: Camera = { ...cam.current, cx: width / 2, cy: HEIGHT * 0.54, f: Math.min(width, 520) * 1.25, target: [0, 0.6, 0] };
   const items = scene ? buildDrawList(scene.shapes, camera) : [];
   const info: Info | null = selected && scene ? scene.info[selected] ?? null : null;
 
@@ -93,7 +93,7 @@ export function BotWorld({ data, api }: { data: Omit<WorldData, 'trades'> | null
   };
   const zoom = (k: number) => {
     lastTouch.current = Date.now();
-    cam.current.dist = Math.max(13, Math.min(40, cam.current.dist * k));
+    cam.current.dist = Math.max(14, Math.min(48, cam.current.dist * k));
     force((n) => n + 1);
   };
 
@@ -137,8 +137,8 @@ export function BotWorld({ data, api }: { data: Omit<WorldData, 'trades'> | null
                 return (
                   <React.Fragment key={i}>
                     {it.glow > 0 ? <Circle cx={it.x} cy={it.y} r={it.r * 2.4} fill={it.fill} opacity={0.12 * it.glow} /> : null}
-                    <Circle cx={it.x} cy={it.y} r={it.r} fill={it.fill} stroke={hot ? '#ffffff' : undefined} strokeWidth={hot ? 1.5 : 0} onPress={it.id ? () => select(it.id) : undefined} />
-                    {it.r > 3 ? <Circle cx={it.x - it.r * 0.3} cy={it.y - it.r * 0.35} r={it.r * 0.28} fill="#ffffff" opacity={0.35} /> : null}
+                    <Circle cx={it.x} cy={it.y} r={it.r} fill={it.fill} opacity={it.opacity} stroke={hot ? '#ffffff' : undefined} strokeWidth={hot ? 1.5 : 0} onPress={it.id ? () => select(it.id) : undefined} />
+                    {it.r > 3 && it.opacity === 1 ? <Circle cx={it.x - it.r * 0.3} cy={it.y - it.r * 0.35} r={it.r * 0.28} fill="#ffffff" opacity={0.35} /> : null}
                   </React.Fragment>
                 );
               }
@@ -156,7 +156,7 @@ export function BotWorld({ data, api }: { data: Omit<WorldData, 'trades'> | null
           <View style={{ position: 'absolute', right: 10, top: 10, gap: 6 }}>
             <RoundBtn icon="add" onPress={() => zoom(0.85)} />
             <RoundBtn icon="remove" onPress={() => zoom(1.18)} />
-            <RoundBtn icon="refresh" onPress={() => { cam.current = { yaw: 0.35, pitch: 0.62, dist: 24 }; setSelected(null); force((n) => n + 1); }} />
+            <RoundBtn icon="refresh" onPress={() => { cam.current = { yaw: 0.35, pitch: 0.62, dist: 28 }; setSelected(null); force((n) => n + 1); }} />
           </View>
 
           {info ? (

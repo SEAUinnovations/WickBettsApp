@@ -83,6 +83,8 @@ export interface Face {
   opacity?: number;
   /** Skip lighting (emissive). */
   flat?: boolean;
+  /** Draw order layer: 0 = ground (always first), 1 = everything else. */
+  layer?: number;
 }
 export interface Sphere {
   kind: "sphere";
@@ -91,6 +93,8 @@ export interface Sphere {
   color: string;
   id?: string;
   glow?: number;
+  /** < 1 for see-through auras. */
+  opacity?: number;
 }
 export interface Beam {
   kind: "beam";
@@ -155,7 +159,7 @@ export function prism(c: V3, r: number, h: number, sides: number, color: string,
 }
 
 /** Tapered prism (r0 at the bottom, r1 at the top) — towers, spires. */
-export function frustum(c: V3, r0: number, r1: number, h: number, sides: number, color: string, id?: string): Face[] {
+export function frustum(c: V3, r0: number, r1: number, h: number, sides: number, color: string, id?: string, capTop = true): Face[] {
   const bot = ring(c, r0, c[1], sides, Math.PI / sides);
   const top = ring(c, r1, c[1] + h, sides, Math.PI / sides);
   const faces: Face[] = [];
@@ -163,7 +167,7 @@ export function frustum(c: V3, r0: number, r1: number, h: number, sides: number,
     const j = (i + 1) % sides;
     faces.push({ kind: "face", pts: [bot[i]!, bot[j]!, top[j]!, top[i]!], color, id });
   }
-  if (r1 > 0.001) faces.push({ kind: "face", pts: top, color, id });
+  if (capTop && r1 > 0.001) faces.push({ kind: "face", pts: top, color, id });
   return faces;
 }
 
@@ -208,12 +212,12 @@ export function groundDisk(c: V3, r: number, sides: number, colorAt: (angle: num
 // ── Render list ─────────────────────────────────────────────────────────────
 
 export type DrawItem =
-  | { kind: "poly"; z: number; points: string; fill: string; opacity: number; id?: string }
-  | { kind: "circle"; z: number; x: number; y: number; r: number; fill: string; glow: number; id?: string }
-  | { kind: "line"; z: number; x1: number; y1: number; x2: number; y2: number; stroke: string; width: number; opacity: number }
-  | { kind: "text"; z: number; x: number; y: number; text: string; fill: string; size: number; id?: string };
+  | { kind: "poly"; z: number; layer: number; points: string; fill: string; opacity: number; id?: string }
+  | { kind: "circle"; z: number; layer: number; x: number; y: number; r: number; fill: string; glow: number; opacity: number; id?: string }
+  | { kind: "line"; z: number; layer: number; x1: number; y1: number; x2: number; y2: number; stroke: string; width: number; opacity: number }
+  | { kind: "text"; z: number; layer: number; x: number; y: number; text: string; fill: string; size: number; id?: string };
 
-/** Projects, lights and depth-sorts shapes (farthest first). */
+/** Projects, lights and depth-sorts shapes (by layer, then farthest first). */
 export function buildDrawList(shapes: Shape[], cam: Camera): DrawItem[] {
   const out: DrawItem[] = [];
   for (const sh of shapes) {
@@ -222,22 +226,23 @@ export function buildDrawList(shapes: Shape[], cam: Camera): DrawItem[] {
       if (pr.some((p) => p.z < 0.5)) continue;
       const z = pr.reduce((s, p) => s + p.z, 0) / pr.length;
       const fill = sh.flat ? sh.color : sh.color.startsWith("#") ? shade(sh.color, brightness(sh.pts)) : sh.color;
-      out.push({ kind: "poly", z, points: pr.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" "), fill, opacity: sh.opacity ?? 1, id: sh.id });
+      out.push({ kind: "poly", z, layer: sh.layer ?? 1, points: pr.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" "), fill, opacity: sh.opacity ?? 1, id: sh.id });
     } else if (sh.kind === "sphere") {
       const p = project(sh.c, cam);
       if (p.z < 0.5) continue;
-      out.push({ kind: "circle", z: p.z - sh.r * 0.5, x: p.x, y: p.y, r: Math.max(1.5, sh.r * p.s), fill: sh.color, glow: sh.glow ?? 0, id: sh.id });
+      out.push({ kind: "circle", layer: 1, z: p.z - sh.r * 0.5, x: p.x, y: p.y, r: Math.max(1.5, sh.r * p.s), fill: sh.color, glow: sh.glow ?? 0, opacity: sh.opacity ?? 1, id: sh.id });
     } else if (sh.kind === "beam") {
       const a = project(sh.a, cam);
       const b = project(sh.b, cam);
       if (a.z < 0.5 || b.z < 0.5) continue;
-      out.push({ kind: "line", z: Math.max(a.z, b.z), x1: a.x, y1: a.y, x2: b.x, y2: b.y, stroke: sh.color, width: sh.width * ((a.s + b.s) / 2) * 0.05, opacity: sh.opacity ?? 0.7 });
+      out.push({ kind: "line", layer: 1, z: Math.max(a.z, b.z), x1: a.x, y1: a.y, x2: b.x, y2: b.y, stroke: sh.color, width: sh.width * ((a.s + b.s) / 2) * 0.05, opacity: sh.opacity ?? 0.7 });
     } else {
       const p = project(sh.p, cam);
       if (p.z < 0.5 || (sh.minScale !== undefined && p.s < sh.minScale)) continue;
       // Labels always draw on top of what's behind them at the same spot.
-      out.push({ kind: "text", z: p.z - 3, x: p.x, y: p.y, text: sh.text, fill: sh.color, size: Math.max(8, Math.min(14, sh.size * p.s * 0.05)), id: sh.id });
+      out.push({ kind: "text", layer: 2, z: p.z, x: p.x, y: p.y, text: sh.text, fill: sh.color, size: Math.max(7, Math.min(12, sh.size * p.s * 0.04)), id: sh.id });
     }
   }
-  return out.sort((a, b) => b.z - a.z);
+  // Ground first, then objects back-to-front, then labels on top.
+  return out.sort((a, b) => a.layer - b.layer || b.z - a.z);
 }
