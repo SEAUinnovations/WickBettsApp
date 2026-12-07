@@ -45,9 +45,9 @@ test("stageFor walks learning → probation/active → benched", () => {
   assert.equal(stageFor(gradeLane(mk(Array.from({ length: 40 }, (_, i) => (i % 3 === 0 ? -1 : 1))), NOW)).stage, "active");
   assert.equal(stageFor(gradeLane(mk(Array.from({ length: 20 }, (_, i) => (i % 2 === 0 ? -1 : 1.3))), NOW)).stage, "probation");
   assert.equal(stageFor(gradeLane(mk(Array.from({ length: 30 }, (_, i) => (i % 3 === 0 ? 1 : -1))), NOW)).stage, "benched");
-  // Good history but losing lately → benched.
+  // Good history but losing lately → can't be active; still trades on probation (win rate ≥ 30%).
   const decay = [...mk(Array.from({ length: 30 }, () => 1), 120).map((t) => ({ ...t, t: t.t - 40 * DAY })), ...mk([-1, -1, -1, -1, -1, -1], 20)];
-  assert.equal(stageFor(gradeLane(decay, NOW)).stage, "benched");
+  assert.equal(stageFor(gradeLane(decay, NOW)).stage, "probation");
 });
 
 test("riskScaleFor and pickPerSymbol", () => {
@@ -76,4 +76,16 @@ test("real trades: summary, and they bench a lane the backtest liked", async () 
   assert.equal(applyRealResults({ stage: "probation", why: "x" }, losing).stage, "benched");
   // Too few real trades: the backtest decides.
   assert.equal(applyRealResults({ stage: "probation", why: "x" }, realStats([{ pnl: -40, r: -1 }], 1)).stage, "probation");
+});
+
+test("30% backtest win rate unlocks demo trading unless it bleeds after costs", () => {
+  // 1 win of +2.2R for every 2 losses of −1R: 33% wins, +0.07R avg → probation.
+  const ok = gradeLane(mk(Array.from({ length: 30 }, (_, i) => (i % 3 === 0 ? 2.2 : -1))), NOW);
+  assert.equal(stageFor(ok).stage, "probation");
+  // 29% wins → benched.
+  const low = gradeLane(mk(Array.from({ length: 31 }, (_, i) => (i < 9 ? 3 : -1))), NOW);
+  assert.equal(stageFor(low).stage, "benched");
+  // 33% wins but −0.33R avg → benched (floor −0.2R).
+  const bleed = gradeLane(mk(Array.from({ length: 30 }, (_, i) => (i % 3 === 0 ? 1 : -1))), NOW);
+  assert.equal(stageFor(bleed).stage, "benched");
 });

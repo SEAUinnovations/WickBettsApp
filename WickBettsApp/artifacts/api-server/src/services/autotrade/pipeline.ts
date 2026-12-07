@@ -245,8 +245,14 @@ export const GRADING = {
   activeScore: 0.15,
   activeMinTrades: 30,
   activeMinProfitFactor: 1.3,
-  /** Bench if the last 30 days lost more than this per trade (with ≥ 5 trades). */
+  /** Active needs the last 30 days no worse than this per trade (with ≥ 5 trades). */
   benchRecentAvgR: -0.25,
+  /** Demo trading (probation) unlocks at this backtest win rate… */
+  minWinRate: 0.3,
+  /** …unless the backtest still loses more than this per trade after costs. */
+  floorAvgR: -0.2,
+  /** Bump when the rules change so every account is re-graded on the next tick. */
+  version: 2,
 } as const;
 
 export function gradeLane(trades: SimTrade[], now: number): LaneStats {
@@ -290,17 +296,16 @@ export function gradeLane(trades: SimTrade[], now: number): LaneStats {
 export type Stage = "learning" | "probation" | "active" | "benched";
 
 export function stageFor(s: LaneStats): { stage: Stage; why: string } {
+  const win = `${Math.round(s.winRate * 100)}% wins`;
   if (s.trades < GRADING.minTrades) return { stage: "learning", why: `backtest has ${s.trades}/${GRADING.minTrades} trades; not enough to judge` };
-  if (s.recentTrades >= 5 && s.recentAvgR !== null && s.recentAvgR < GRADING.benchRecentAvgR) {
-    return { stage: "benched", why: `backtest: last 30 days ${s.recentAvgR.toFixed(2)}R per trade` };
-  }
-  if (s.avgR <= 0) return { stage: "benched", why: `backtest loses on average (${s.avgR.toFixed(2)}R per trade)` };
-  if (s.score < GRADING.probationScore) return { stage: "benched", why: `backtest edge ${s.score.toFixed(2)}R per trade (needs ${GRADING.probationScore})` };
+  if (s.winRate < GRADING.minWinRate) return { stage: "benched", why: `backtest ${win} (needs ${GRADING.minWinRate * 100}%)` };
+  if (s.avgR < GRADING.floorAvgR) return { stage: "benched", why: `backtest ${win} but loses ${s.avgR.toFixed(2)}R per trade after costs` };
   const pfOk = s.profitFactor === null || s.profitFactor >= GRADING.activeMinProfitFactor;
-  if (s.score >= GRADING.activeScore && s.trades >= GRADING.activeMinTrades && pfOk) {
-    return { stage: "active", why: `backtest edge ${s.score.toFixed(2)}R per trade over ${s.trades} simulated trades` };
+  const recentOk = !(s.recentTrades >= 5 && s.recentAvgR !== null && s.recentAvgR < GRADING.benchRecentAvgR);
+  if (s.score >= GRADING.activeScore && s.trades >= GRADING.activeMinTrades && pfOk && recentOk) {
+    return { stage: "active", why: `backtest ${win}, edge ${s.score.toFixed(2)}R per trade over ${s.trades} simulated trades` };
   }
-  return { stage: "probation", why: `backtest edge ${s.score.toFixed(2)}R per trade; now trading at half risk to prove it with real trades` };
+  return { stage: "probation", why: `backtest ${win}, ${s.avgR >= 0 ? "+" : ""}${s.avgR.toFixed(2)}R avg; trading at half risk to prove it with real trades` };
 }
 
 /** Risk multiplier per stage; live accounts only trade active lanes. */

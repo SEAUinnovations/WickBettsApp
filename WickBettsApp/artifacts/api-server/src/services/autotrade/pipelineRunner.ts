@@ -11,6 +11,7 @@ import { ALLOWED_SYMBOLS, SYMBOL_SPECS, type CanonSymbol } from "./symbols.js";
 import { effectiveRiskPct } from "./execution.js";
 import { clientFor, logEvent } from "./runner.js";
 import {
+  GRADING,
   applyRealResults,
   realStats,
   simulateMtfLane,
@@ -159,8 +160,9 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
 
     // Best qualified lane per symbol trades; everything else is switched off.
     const env = acct.environment === "live" ? "live" : "demo";
-    const picked = pickPerSymbol(graded.map((g) => ({ ...g, symbol: g.lane.symbol, score: g.stats?.score ?? -1, environment: env as "demo" | "live" })));
-    const pickedIds = new Set([...picked].map((p) => p.lane.id));
+    // Every qualifying lane is switched on; the risk rules still allow only
+    // one open position per symbol, so the first setup to fire takes it.
+    const pickedIds = new Set(graded.filter((g) => riskScaleFor(g.stage, env as "demo" | "live") > 0).map((g) => g.lane.id));
     const baseRisk = effectiveRiskPct(acct, null, acct.lastEquity);
     let trading = 0;
     const changes: string[] = [];
@@ -174,7 +176,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
         .set({
           stage: g.stage,
           stageReason: why,
-          stats: g.stats ? ({ ...g.stats, realOrders: realOrders.get(g.lane.id) ?? 0 } as any) : g.lane.stats,
+          stats: g.stats ? ({ ...g.stats, realOrders: realOrders.get(g.lane.id) ?? 0, version: GRADING.version } as any) : g.lane.stats,
           gradedAt: new Date(),
           enabled: on,
           riskPerTradePct: on && scale < 1 ? Number((baseRisk * scale).toFixed(3)) : null,
@@ -209,11 +211,16 @@ export async function maybeRunPipeline(accounts: AutotradeAccount[]): Promise<vo
   if (running.size) return;
   for (const acct of accounts) {
     if (!lastGraded.has(acct.id)) {
-      const [row] = await db
-        .select({ at: sql<Date | null>`max(${autotradeStrategiesTable.gradedAt})` })
+      const rows = await db
+        .select({ gradedAt: autotradeStrategiesTable.gradedAt, stats: autotradeStrategiesTable.stats })
         .from(autotradeStrategiesTable)
         .where(and(eq(autotradeStrategiesTable.accountId, acct.id), eq(autotradeStrategiesTable.managed, true)));
-      lastGraded.set(acct.id, row?.at ? new Date(row.at).getTime() : 0);
+      const last = Math.max(0, ...rows.map((r: { gradedAt: Date | null }) => (r.gradedAt ? new Date(r.gradedAt).getTime() : 0)));
+      // New playbooks or new grading rules since the last run: grade now.
+      const stale =
+        rows.length < PLAYBOOKS.length * ALLOWED_SYMBOLS.length ||
+        rows.some((r: { stats: unknown }) => (r.stats as { version?: number } | null)?.version !== GRADING.version && r.stats !== null);
+      lastGraded.set(acct.id, stale ? 0 : last);
     }
     if (Date.now() - (lastGraded.get(acct.id) ?? 0) >= REGRADE_MS) {
       // Fire and forget: grading takes a while and the tick shouldn't wait.

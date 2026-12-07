@@ -119,8 +119,8 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
         Two kinds of evidence, labelled on every lane: BACKTEST = the playbook replayed on past market data (no money involved), REAL = trades the bot actually placed on this account. Stages come from the backtest until a lane has 8 closed real trades; after that, losing real trades bench it even if the backtest looks good.
         Pattern playbooks take their thesis from 30m, 1H or 4H chart patterns (head & shoulders, double tops/bottoms, cup & handle) and enter on a 5m break of structure.
         All playbooks are replayed on every symbol over recent history and scored in R (profit ÷ risk), with recent trades counting more.
-        A lane needs {15} trades to be judged. Probation trades at half risk (demo only), active at full risk, benched lanes stop until they earn it back.
-        Re-graded every 6 hours. One playbook per symbol trades at a time.
+        A lane needs 15 backtest trades to be judged. Probation trades at half risk (demo only), active at full risk, benched lanes stop until they earn it back.
+        Re-graded every 6 hours. Every lane with a backtest win rate of 30% or more (and not losing over 0.2R per trade after costs) trades on demo at half risk; only one position per symbol at a time.
       </Text>
 
       {error ? <Text style={[s.small, { color: colors.destructive, marginTop: 6 }]}>{error}</Text> : null}
