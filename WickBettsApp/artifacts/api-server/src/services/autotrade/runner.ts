@@ -58,7 +58,6 @@ import {
   type ContextSnapshot,
 } from "./contextAgents.js";
 import type { PlanContext, TradePlan } from "./tradePlan.js";
-import { maybeRunSectorScan } from "./sectorScan.js";
 import { trades247, type CanonSymbol } from "./symbols.js";
 import { maybeRunPipeline, regradeSoon } from "./pipelineRunner.js";
 import { effectiveRiskPct, evaluatorFor, resolveInstrument } from "./execution.js";
@@ -188,7 +187,7 @@ function checkDataHealth() {
     notifyAdmins({
       level: "warning",
       title: "Market data is stale: VIX / dollar / yields",
-      body: `Newest bar is ${Math.round((Date.now() - last) / 60_000)} min old. Yahoo may be blocking requests; the bot is using the last good data.`,
+      body: `Newest bar is ${Math.round((Date.now() - last) / 60_000)} min old. The real-time source (OANDA) may be failing; the bot is using the last good data. Check that OANDA_API_TOKEN is valid.`,
       dedupeKey: "data:stale-intermarket",
     });
   }
@@ -283,7 +282,6 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
         agentSchedule.lastMarketError = err instanceof Error ? err.message : String(err);
         logger.warn({ err: agentSchedule.lastMarketError }, "[autotrade] context agents failed");
       }
-      await maybeRunSectorScan(contextBiasLookup).catch(() => undefined);
       await maybeRunAnalyst(src).catch(() => undefined);
     }
     agentSchedule.lastMarketTickAt = Date.now();

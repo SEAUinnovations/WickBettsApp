@@ -27,11 +27,14 @@ import { getLatestHeadlines } from "../../routes/news.js";
 import { hourlyBars } from "../marketData.js";
 import { tradeLockerCooldown, type TradeLockerClient } from "./tradelocker.js";
 import type { Bar } from "./strategy.js";
-import { latestSectorScan, semisLeadership } from "./sectorScan.js";
+import { latestSectorScan, runSectorScan, semisLeadership } from "./sectorScan.js";
 import { factorsOf, readRelationships, type RelationshipReading, type SeriesMap } from "./relationships.js";
 import {
+  ANALYST_SLOTS,
   ANALYST_SYSTEM_PROMPT,
-  analystDue,
+  analystSlotDue,
+  nyDateOf,
+  type AnalystSlot,
   analystViewsAt,
   buildDossier,
   parseAnalystReport,
@@ -468,10 +471,11 @@ async function newsAgent(now: number): Promise<{ value: NewsRead | null; detail:
 // open) and intraday updates hourly 07:00–21:00 UTC after it. Also on demand
 // from the admin screen. Reports are stored in autotrade_analyst_reports.
 
-const analystCache: { latest: AnalystReport | null; lastDaily: AnalystReport | null; loaded: boolean } = {
+const analystCache: { latest: AnalystReport | null; lastDaily: AnalystReport | null; loaded: boolean; slotsDone: Map<AnalystSlot, string> } = {
   latest: null,
   lastDaily: null,
   loaded: false,
+  slotsDone: new Map(),
 };
 let analystInflight: Promise<AnalystReport> | null = null;
 
@@ -483,6 +487,7 @@ async function loadAnalystCache() {
     const reports: AnalystReport[] = rows.map((r: { data: unknown }) => r.data as AnalystReport);
     analystCache.latest = reports[0] ?? null;
     analystCache.lastDaily = reports.find((r) => r.kind === "daily") ?? null;
+    for (const r of [...reports].reverse()) if (r.slot) analystCache.slotsDone.set(r.slot, nyDateOf(r.at));
   } catch (err) {
     logger.warn({ err }, "[autotrade] could not load analyst reports");
   }
@@ -499,30 +504,44 @@ export async function latestAnalystReports(): Promise<{ latest: AnalystReport | 
 }
 
 /** Runs the analyst if a scheduled report is due. Called from the runner each tick. */
+/**
+ * The analyst reports three times a day (New York time): at the New York
+ * session open, at end of day, and at the Asia session open. The sector scan
+ * runs right before the New York and end-of-day reports and is part of them.
+ */
 export async function maybeRunAnalyst(src: BrokerSource | null): Promise<void> {
   if (!hasAnthropicKey()) return;
   await loadAnalystCache();
-  const lastIntraday = analystCache.latest?.kind === "intraday" ? analystCache.latest.at : null;
-  const due = analystDue(new Date(), analystCache.lastDaily?.at ?? null, lastIntraday);
+  const due = analystSlotDue(new Date(), (slot, nyDate) => analystCache.slotsDone.get(slot) === nyDate);
   if (!due) return;
+  analystCache.slotsDone.set(due, nyDateOf(Date.now())); // once per slot per day, even if it fails
   try {
-    await runAnalyst(due, src);
+    await runAnalyst(ANALYST_SLOTS[due].kind, src, due);
   } catch (err) {
     logger.warn({ err: err instanceof Error ? err.message : String(err) }, "[autotrade] analyst run failed");
   }
 }
 
-export function runAnalyst(kind: AnalystReport["kind"], src: BrokerSource | null): Promise<AnalystReport> {
+export function runAnalyst(kind: AnalystReport["kind"], src: BrokerSource | null, slot?: AnalystSlot): Promise<AnalystReport> {
   if (!analystInflight) {
-    analystInflight = doRunAnalyst(kind, src).finally(() => {
+    analystInflight = doRunAnalyst(kind, src, slot).finally(() => {
       analystInflight = null;
     });
   }
   return analystInflight;
 }
 
-async function doRunAnalyst(kind: AnalystReport["kind"], src: BrokerSource | null): Promise<AnalystReport> {
+async function doRunAnalyst(kind: AnalystReport["kind"], src: BrokerSource | null, slot?: AnalystSlot): Promise<AnalystReport> {
   if (!hasAnthropicKey()) throw new Error("ANTHROPIC_API_KEY is not set");
+  // The sector scan is part of the New York open and end-of-day reports.
+  if (slot === "ny_open" || slot === "eod") {
+    try {
+      const prev = await latestSectorScan();
+      if (!prev || Date.now() - prev.at > 2 * HOUR) await runSectorScan((sym) => (latest && Date.now() - latest.at <= 60 * 60_000 ? latest.symbols[sym]?.bias ?? null : null));
+    } catch (err) {
+      logger.warn({ err: err instanceof Error ? err.message : String(err) }, "[autotrade] sector scan for the analyst failed");
+    }
+  }
   // Fresh market data first: the analyst works from the same snapshot the bot uses.
   const snap = await refreshContext(src);
   const now = Date.now();
@@ -544,7 +563,7 @@ async function doRunAnalyst(kind: AnalystReport["kind"], src: BrokerSource | nul
   }
 
   const payload = {
-    reportType: kind === "daily" ? "Daily pre-market brief" : "Intraday update",
+    reportType: slot ? ANALYST_SLOTS[slot].brief : kind === "daily" ? "Daily pre-market brief" : "Intraday update",
     timeUtc: new Date(now).toISOString(),
     symbols: dossiers,
     intermarket: snap.intermarket
@@ -591,8 +610,9 @@ async function doRunAnalyst(kind: AnalystReport["kind"], src: BrokerSource | nul
     system: ANALYST_SYSTEM_PROMPT,
     user: `Market data (JSON):\n${JSON.stringify(payload)}`,
   });
-  const report = parseAnalystReport(parsed, kind, now, model, dossiers as SymbolDossier[]);
-  if (!report) throw new Error("The analyst model returned an unusable report");
+  const parsedReport = parseAnalystReport(parsed, kind, now, model, dossiers as SymbolDossier[]);
+  if (!parsedReport) throw new Error("The analyst model returned an unusable report");
+  const report: AnalystReport = slot ? { ...parsedReport, slot } : parsedReport;
 
   analystCache.latest = report;
   if (kind === "daily") analystCache.lastDaily = report;
@@ -604,7 +624,7 @@ async function doRunAnalyst(kind: AnalystReport["kind"], src: BrokerSource | nul
   } catch (err) {
     logger.warn({ err }, "[autotrade] could not store analyst report");
   }
-  if (kind === "daily" && process.env.AUTOTRADE_ALERT_DAILY_BRIEF !== "false") {
+  if ((slot || kind === "daily") && process.env.AUTOTRADE_ALERT_DAILY_BRIEF !== "false") {
     const first = report.summary.split(/(?<=[.!?])\s/)[0] ?? report.summary;
     let scan: Awaited<ReturnType<typeof latestSectorScan>> = null;
     try {
@@ -615,7 +635,7 @@ async function doRunAnalyst(kind: AnalystReport["kind"], src: BrokerSource | nul
     const freshScan = scan && now - scan.at < 26 * HOUR ? scan : null;
     notifyAdmins({
       level: "info",
-      title: `Daily brief: ${report.regime}`,
+      title: `${slot ? ANALYST_SLOTS[slot].label : "Daily brief"}: ${report.regime}`,
       body: first.slice(0, 180),
       details: Object.values(snap.priceSources ?? {}).some((v) => v !== "broker")
         ? ["Prices come from free market data (Twelve Data, Coinbase, CBOE) until a GenesisFX account is connected, so levels can sit a few points off GenesisFX's CFD quotes."]
@@ -629,7 +649,7 @@ async function doRunAnalyst(kind: AnalystReport["kind"], src: BrokerSource | nul
         sectorHeadline: freshScan?.headline ?? null,
       }),
       email: true,
-      dedupeKey: `brief:${new Date(now).toISOString().slice(0, 10)}`,
+      dedupeKey: `brief:${slot ?? "daily"}:${new Date(now).toISOString().slice(0, 10)}`,
     });
   }
   // Re-run the coordinator so the new views take effect right away.

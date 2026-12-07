@@ -14,7 +14,7 @@ export function SectorCard({ scan, busy, run, api }: { scan: SectorScan | null; 
   return (
     <Card style={{ marginBottom: 14 }}>
       <View style={s.rowBetween}>
-        <Text style={[s.cardTitle, { color: colors.foreground }]}>Sector leadership & options ideas</Text>
+        <Text style={[s.cardTitle, { color: colors.foreground }]}>AI analyst · sector leadership & options ideas</Text>
         {scan ? <Tag tone="muted">{fmtTime(scan.at)}</Tag> : <Tag tone="muted">NOT RUN</Tag>}
       </View>
       <Text style={[s.small, { color: colors.mutedForeground }]}>

@@ -15,6 +15,7 @@
 
 import { logger } from "../lib/logger.js";
 import { fetchYahooHourlyBars } from "./intradayData.js";
+import { oandaConfigured, oandaHourly, yieldFromNotePrice } from "./autotrade/oanda.js";
 import {
   CreditBudget,
   DXY_PAIRS,
@@ -159,6 +160,15 @@ async function liveLevel(which: "NDX" | "SPX" | "DJI" | "VIX"): Promise<{ v: num
 
 let treasuryCache: { at: number; days: Array<{ t: number; y10: number }> } | null = null;
 
+/** Latest official 10-year yield (daily), for anchoring the intraday series. */
+async function treasuryAnchor(): Promise<{ t: number; y10: number }> {
+  await treasury10y(10);
+  const last = treasuryCache?.days.at(-1);
+  if (!last) throw new Error("Treasury: no rows");
+  // Treasury rates are end-of-day: anchor at 17:00 New York (~21:00 UTC) of that date.
+  return { t: last.t + 21 * HOUR, y10: last.y10 };
+}
+
 async function treasury10y(days: number): Promise<HBar[]> {
   if (!treasuryCache || Date.now() - treasuryCache.at > 3 * HOUR) {
     const now = new Date();
@@ -208,17 +218,25 @@ const etfScaled = (etf: string, idx: "NDX" | "SPX" | "DJI", approxRatio: number)
 });
 
 const td = (symbol: string): Step => ({ name: `Twelve Data ${symbol}`, run: (hours) => twelve(symbol, hours) });
+/** OANDA first: real-time candles without Twelve Data's 8-a-minute budget. */
+const oa = (instrument: string): Step => ({
+  name: `OANDA ${instrument}`,
+  run: async (hours) => {
+    if (!oandaConfigured()) throw new Error("OANDA_API_TOKEN not set");
+    return { bars: await oandaHourly(instrument, hours), source: `OANDA ${instrument} (real time)` };
+  },
+});
 const cb = (product: string): Step => ({ name: `Coinbase ${product}`, run: (hours) => coinbase(product, hours) });
 const yh = (symbol: string): Step => ({ name: `Yahoo ${symbol}`, run: (_h, days) => yahoo(symbol, days) });
 
 const CHAINS: Record<SeriesKey, Step[]> = {
-  XAUUSD: [td("XAU/USD"), yh("GC=F")],
-  XAGUSD: [td("XAG/USD"), yh("SI=F")],
-  GBPJPY: [td("GBP/JPY"), yh("GBPJPY=X")],
-  USDJPY: [td("USD/JPY"), yh("JPY=X")],
-  NAS100: [etfScaled("QQQ", "NDX", 41.0), yh("NQ=F")],
-  SPX500: [etfScaled("SPY", "SPX", 10.03), yh("ES=F")],
-  US30: [etfScaled("DIA", "DJI", 100.2), yh("YM=F")],
+  XAUUSD: [oa("XAU_USD"), td("XAU/USD"), yh("GC=F")],
+  XAGUSD: [oa("XAG_USD"), td("XAG/USD"), yh("SI=F")],
+  GBPJPY: [oa("GBP_JPY"), td("GBP/JPY"), yh("GBPJPY=X")],
+  USDJPY: [oa("USD_JPY"), td("USD/JPY"), yh("JPY=X")],
+  NAS100: [oa("NAS100_USD"), etfScaled("QQQ", "NDX", 41.0), yh("NQ=F")],
+  SPX500: [oa("SPX500_USD"), etfScaled("SPY", "SPX", 10.03), yh("ES=F")],
+  US30: [oa("US30_USD"), etfScaled("DIA", "DJI", 100.2), yh("YM=F")],
   BTCUSD: [cb("BTC-USD"), td("BTC/USD"), yh("BTC-USD")],
   ETHUSD: [cb("ETH-USD"), td("ETH/USD"), yh("ETH-USD")],
   SOLUSD: [cb("SOL-USD"), td("SOL/USD"), yh("SOL-USD")],
@@ -228,13 +246,29 @@ const CHAINS: Record<SeriesKey, Step[]> = {
       run: async (hours) => {
         const lvl = await liveLevel("VIX");
         if (!lvl) throw new Error("no live VIX level");
-        const bars = await twelve("VIXY", hours);
-        return { bars: scaleBars(bars, lvl.v), source: `Twelve Data VIXY scaled to VIX (${lvl.src})` };
+        const bars = scaleBars(await twelve("VIXY", hours), lvl.v);
+        // Twelve Data's hourly cache can lag; the CBOE level (15-min delayed) is the current bar.
+        const hourStart = Math.floor(Date.now() / HOUR) * HOUR;
+        const last = bars.at(-1);
+        if (last && last.t < hourStart) bars.push({ t: hourStart, o: last.c, h: Math.max(last.c, lvl.v), l: Math.min(last.c, lvl.v), c: lvl.v });
+        else if (last) bars[bars.length - 1] = { ...last, c: lvl.v, h: Math.max(last.h, lvl.v), l: Math.min(last.l, lvl.v) };
+        return { bars, source: `Twelve Data VIXY scaled to VIX, live level from ${lvl.src}` };
       },
     },
     yh("^VIX"),
   ],
   DXY: [
+    {
+      name: "DXY from 6 FX pairs (OANDA)",
+      run: async (hours) => {
+        if (!oandaConfigured()) throw new Error("OANDA_API_TOKEN not set");
+        const ins = { EURUSD: "EUR_USD", USDJPY: "USD_JPY", GBPUSD: "GBP_USD", USDCAD: "USD_CAD", USDSEK: "USD_SEK", USDCHF: "USD_CHF" } as const;
+        const entries = await Promise.all((Object.keys(DXY_PAIRS) as Array<keyof typeof DXY_PAIRS>).map(async (k) => [k, await oandaHourly(ins[k], hours)] as const));
+        const bars = dxyFromPairs(Object.fromEntries(entries) as Record<keyof typeof DXY_PAIRS, HBar[]>);
+        if (bars.length < 5) throw new Error("DXY: pairs didn't line up");
+        return { bars, source: "DXY from 6 FX pairs (OANDA, real time)" };
+      },
+    },
     {
       name: "DXY from 6 FX pairs (Twelve Data)",
       run: async (hours) => {
@@ -247,7 +281,18 @@ const CHAINS: Record<SeriesKey, Step[]> = {
     },
     yh("DX-Y.NYB"),
   ],
-  US10Y: [{ name: "US Treasury 10-year (daily)", run: (_h, days) => treasury10y(days) }, yh("^TNX")],
+  US10Y: [
+    {
+      name: "10-year yield (Treasury anchor + OANDA T-note, real time)",
+      run: async (hours) => {
+        if (!oandaConfigured()) throw new Error("OANDA_API_TOKEN not set");
+        const [note, anchor] = await Promise.all([oandaHourly("USB10Y_USD", hours), treasuryAnchor()]);
+        return { bars: yieldFromNotePrice(note, anchor), source: "10-year yield: Treasury close + OANDA 10Y T-note intraday" };
+      },
+    },
+    { name: "US Treasury 10-year (daily)", run: (_h, days) => treasury10y(days) },
+    yh("^TNX"),
+  ],
 };
 
 const status = new Map<SeriesKey, SourceStatus>();
@@ -260,7 +305,8 @@ const seriesCache = new Map<string, { at: number; result: SeriesResult }>();
 export async function hourlyBars(key: SeriesKey, days: number): Promise<SeriesResult> {
   const cacheKey = `${key}:${days}`;
   const hit = seriesCache.get(cacheKey);
-  if (hit && Date.now() - hit.at < 10 * 60_000) return hit.result;
+  // Real-time sources (OANDA) refresh every 2 minutes; the rest every 10 (Twelve Data's free budget).
+  if (hit && Date.now() - hit.at < (hit.result.source.includes("OANDA") ? 2 : 10) * 60_000) return hit.result;
   const hours = Math.ceil(days * 24);
   const errors: string[] = [];
   for (const step of CHAINS[key]) {

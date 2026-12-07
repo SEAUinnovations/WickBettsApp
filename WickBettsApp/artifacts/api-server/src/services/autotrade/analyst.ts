@@ -144,8 +144,38 @@ export function parsePlan(raw: unknown, price: number | undefined): AnalystPlan 
   return { direction: dir, entryLow: lo, entryHigh: hi, stop, target1: t1, target2: t2 };
 }
 
+/** When the analyst reports: each session open and end of day (New York time). */
+export type AnalystSlot = "ny_open" | "asia_open" | "eod";
+
+export const ANALYST_SLOTS: Record<AnalystSlot, { label: string; startMin: number; endMin: number; days: number[]; kind: "daily" | "intraday"; brief: string }> = {
+  // Weekdays in New York time (0 = Sunday).
+  ny_open: { label: "New York session open", startMin: 8 * 60, endMin: 10 * 60, days: [1, 2, 3, 4, 5], kind: "daily", brief: "New York session open brief: set the view for the session, the setups worth taking and the levels." },
+  eod: { label: "End of day", startMin: 17 * 60, endMin: 19 * 60, days: [1, 2, 3, 4, 5], kind: "intraday", brief: "End-of-day recap: what price did today versus the morning view, what worked and what didn't, and the levels and risks for the next session." },
+  asia_open: { label: "Asia session open", startMin: 19 * 60, endMin: 21 * 60, days: [0, 1, 2, 3, 4], kind: "intraday", brief: "Asia session open brief: overnight view for indices, gold, silver and GBPJPY, the levels and what could move them in Asian hours." },
+};
+
+/** The slot that's due now (once per New York date per slot), or null. */
+export function analystSlotDue(now: Date, doneToday: (slot: AnalystSlot, nyDate: string) => boolean): AnalystSlot | null {
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", weekday: "short", hourCycle: "h23" }).formatToParts(now);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
+  const nyDate = `${get("year")}-${get("month")}-${get("day")}`;
+  const min = Number(get("hour")) * 60 + Number(get("minute"));
+  const wd = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(get("weekday"));
+  for (const slot of Object.keys(ANALYST_SLOTS) as AnalystSlot[]) {
+    const s = ANALYST_SLOTS[slot];
+    if (s.days.includes(wd) && min >= s.startMin && min < s.endMin && !doneToday(slot, nyDate)) return slot;
+  }
+  return null;
+}
+
+export function nyDateOf(ms: number): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ms));
+}
+
 export interface AnalystReport {
   kind: "daily" | "intraday";
+  /** Which scheduled report this was (session open / end of day). */
+  slot?: AnalystSlot;
   at: number;
   model: string;
   regime: string;

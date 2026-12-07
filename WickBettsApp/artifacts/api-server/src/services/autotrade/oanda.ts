@@ -121,3 +121,35 @@ export async function oandaBars(sym: CanonSymbol, resolution: string, fromMs: nu
   uses++;
   return tagBackup([...seen.values()].sort((a, b) => a.t - b.t));
 }
+
+// ── Hourly series for the market-context agents (DXY, yields, CFDs) ─────────
+// OANDA's free v20 API: real-time candles, no per-minute credit budget like
+// Twelve Data's free plan, so these refresh every couple of minutes.
+
+const hourlyCache = new Map<string, { at: number; bars: Bar[] }>();
+const HOURLY_TTL_MS = 2 * 60_000;
+
+/** Last `hours` H1 mid candles for an OANDA instrument (incl. the forming bar). */
+export async function oandaHourly(instrument: string, hours: number): Promise<Bar[]> {
+  if (!oandaConfigured()) throw new Error("OANDA_API_TOKEN not set");
+  const c = hourlyCache.get(instrument);
+  if (c && Date.now() - c.at < HOURLY_TTL_MS && c.bars.length >= Math.min(hours, 4_900)) return c.bars;
+  const count = Math.max(10, Math.min(5_000, Math.ceil(hours)));
+  const bars = parseCandles(await get(`/v3/instruments/${instrument}/candles?price=M&granularity=H1&count=${count}`));
+  if (bars.length < 5) throw new Error(`OANDA ${instrument}: only ${bars.length} candles`);
+  hourlyCache.set(instrument, { at: Date.now(), bars });
+  return bars;
+}
+
+/**
+ * 10-year yield, hourly: the official Treasury daily yield as the anchor,
+ * moved intraday by OANDA's 10-year T-note price (yield falls when the price
+ * rises; ~7.8 years of modified duration).
+ */
+export function yieldFromNotePrice(note: Bar[], anchor: { t: number; y10: number }): Bar[] {
+  if (!note.length) return [];
+  const ref = note.reduce((best, b) => (Math.abs(b.t - anchor.t) < Math.abs(best.t - anchor.t) ? b : best), note[0]);
+  const y = (p: number) => anchor.y10 - ((p / ref.c - 1) * 100) / 7.8;
+  // Prices up = yields down, so the high/low swap.
+  return note.map((b) => ({ t: b.t, o: y(b.o), h: y(b.l), l: y(b.h), c: y(b.c) }));
+}
