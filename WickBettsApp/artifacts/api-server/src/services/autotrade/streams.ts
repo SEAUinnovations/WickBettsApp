@@ -16,6 +16,14 @@
 // Prices are NOT in this stream; quotes and bars still come from REST.
 
 import { logger } from "../../lib/logger.js";
+import { openWs } from "./wsClient.js";
+
+type WsFactory = (url: string, headers: Record<string, string>) => WsLike;
+let wsFactory: WsFactory = (url, headers) => openWs(url, headers);
+/** Tests swap in a fake socket. */
+export function setWsFactory(f: WsFactory): void {
+  wsFactory = f;
+}
 
 export const STREAMS_URL = process.env.TRADELOCKER_STREAMS_URL ?? "https://api.tradelocker.com";
 const NS = "/streams-api";
@@ -242,6 +250,7 @@ class StreamsHub {
   private lastFrameAt = 0;
   private generation = 0;
   private connectedAt: number | null = null;
+  private lastFailLogAt = 0;
 
   /** Adds a login (idempotent by key) and makes sure the connection is up. */
   register(key: string, source: TokenSource): void {
@@ -286,9 +295,7 @@ class StreamsHub {
     url.searchParams.set("transport", "websocket");
     let ws: WsLike;
     try {
-      // Node's WebSocket (undici) accepts headers as an init option.
-      const Ctor = (globalThis as any).WebSocket;
-      ws = new Ctor(url.toString(), { headers: { "developer-api-key": developerKey()!, "User-Agent": "WickBetts-AutoTrader/1.0" } });
+      ws = wsFactory(url.toString(), { "developer-api-key": developerKey()!, "User-Agent": "WickBetts-AutoTrader/1.0" });
     } catch (err) {
       this.connecting = false;
       this.fail(`could not open the stream: ${err instanceof Error ? err.message : String(err)}`);
@@ -304,7 +311,7 @@ class StreamsHub {
     };
     ws.onclose = (ev) => {
       this.connecting = false;
-      this.dropConnection(`socket closed${ev?.code ? ` (${ev.code})` : ""}`);
+      this.dropConnection(`socket closed${ev?.code ? ` (${ev.code}${ev.reason ? `: ${ev.reason}` : ""})` : ""}`);
     };
   }
 
@@ -530,7 +537,11 @@ class StreamsHub {
       a.synced = false;
     }
     if (was) logger.warn(`[tradelocker-stream] disconnected: ${reason}; polling REST until it is back`);
-    if (!this.lastError) this.lastError = reason;
+    else if (Date.now() - this.lastFailLogAt > 5 * 60_000) {
+      this.lastFailLogAt = Date.now();
+      logger.warn(`[tradelocker-stream] could not connect: ${reason}`);
+    }
+    this.lastError = reason;
     this.scheduleReconnect();
   }
 
