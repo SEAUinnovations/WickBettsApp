@@ -62,7 +62,7 @@ export async function seedLanes(acct: AutotradeAccount): Promise<number> {
           ...(pb.ema ?? {}),
           rewardRiskRatio: pb.rewardRiskRatio,
           contractSize: SYMBOL_SPECS[sym].defaultContractSize,
-          params: pb.thesisTf ? { thesisTf: pb.thesisTf, entry: pb.entry ?? "bos" } : {},
+          params: pb.thesisTf ? { thesisTf: pb.thesisTf, entry: pb.entry ?? "bos", ...(pb.orbMinutes ? { orbMinutes: pb.orbMinutes } : {}) } : pb.orbMinutes ? { orbMinutes: pb.orbMinutes } : {},
           useMarketContext: true,
           managed: true,
           playbook: pb.key,
@@ -118,6 +118,16 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
         }));
       return realStats(rows, realOrders.get(laneId) ?? 0);
     };
+
+    // Lanes whose playbook was retired (e.g. the old 30-minute ORB) are switched off.
+    for (const l of lanes.filter((x) => !playbookByKey(x.playbook ?? ""))) {
+      if (l.enabled || l.stage !== "benched") {
+        await db
+          .update(autotradeStrategiesTable)
+          .set({ enabled: false, stage: "benched", stageReason: "Retired playbook", updatedAt: new Date() })
+          .where(eq(autotradeStrategiesTable.id, l.id));
+      }
+    }
 
     const graded: Array<{ lane: AutotradeStrategy; stats: LaneStats | null; stage: Stage; why: string }> = [];
     for (const sym of ALLOWED_SYMBOLS as readonly CanonSymbol[]) {
@@ -212,13 +222,13 @@ export async function maybeRunPipeline(accounts: AutotradeAccount[]): Promise<vo
   for (const acct of accounts) {
     if (!lastGraded.has(acct.id)) {
       const rows = await db
-        .select({ gradedAt: autotradeStrategiesTable.gradedAt, stats: autotradeStrategiesTable.stats })
+        .select({ gradedAt: autotradeStrategiesTable.gradedAt, stats: autotradeStrategiesTable.stats, playbook: autotradeStrategiesTable.playbook })
         .from(autotradeStrategiesTable)
         .where(and(eq(autotradeStrategiesTable.accountId, acct.id), eq(autotradeStrategiesTable.managed, true)));
       const last = Math.max(0, ...rows.map((r: { gradedAt: Date | null }) => (r.gradedAt ? new Date(r.gradedAt).getTime() : 0)));
       // New playbooks or new grading rules since the last run: grade now.
       const stale =
-        rows.length < PLAYBOOKS.length * ALLOWED_SYMBOLS.length ||
+        PLAYBOOKS.some((p) => !rows.some((r: { playbook: string | null }) => r.playbook === p.key)) ||
         rows.some((r: { stats: unknown }) => (r.stats as { version?: number } | null)?.version !== GRADING.version && r.stats !== null);
       lastGraded.set(acct.id, stale ? 0 : last);
     }

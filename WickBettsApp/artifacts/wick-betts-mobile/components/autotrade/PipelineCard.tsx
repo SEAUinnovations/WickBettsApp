@@ -34,6 +34,8 @@ interface Lane {
   } | null;
   /** Trades the bot actually placed on this account for this lane. */
   real: { taken: number; closed: number; wins: number; pnl: number; avgR: number | null } | null;
+  /** What the bot saw the last time it checked this lane (trading lanes only). */
+  check: { at: number; bars: number; newestBarAt: number | null; note: string } | null;
   gradedAt: string | null;
 }
 
@@ -224,6 +226,14 @@ function LaneRow({ lane: l, name, days, onChart }: { lane: Lane; name: string; d
             : 'none'
           : `${l.real.taken} taken · ${l.real.closed} closed${l.real.closed ? ` · ${l.real.wins} won · ${l.real.pnl >= 0 ? '+' : '−'}$${Math.abs(l.real.pnl).toFixed(2)}${l.real.avgR !== null ? ` · avg ${l.real.avgR >= 0 ? '+' : ''}${l.real.avgR.toFixed(2)}R` : ''}` : ''}`}
       </Text>
+      {l.trading ? (
+        <Text style={[s.small, { color: colors.mutedForeground, marginTop: 2 }]} numberOfLines={3}>
+          <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold' }}>LAST CHECK: </Text>
+          {l.check
+            ? `${new Date(l.check.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · newest closed bar ${l.check.newestBarAt ? new Date(l.check.newestBarAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '—'} · ${l.check.note}`
+            : 'not checked yet since the last restart'}
+        </Text>
+      ) : null}
       <View style={[s.rowBetween, { marginTop: 2 }]}>
         <Text style={[s.small, { color: colors.mutedForeground, flex: 1 }]} numberOfLines={2}>
           {l.reason ?? ''}{l.trading && l.riskPct ? ` · risk ${l.riskPct}%` : ''}

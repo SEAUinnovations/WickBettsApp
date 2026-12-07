@@ -55,6 +55,8 @@ import { factorsOf, readRelationships } from "../services/autotrade/relationship
 import { latestSectorScan, publishIdea, runSectorScan } from "../services/autotrade/sectorScan.js";
 import {
   agentSchedule,
+  laneChecks,
+  mtfTheses,
   autotradeEnabled,
   liveTradingAllowed,
   clientFor,
@@ -690,6 +692,12 @@ router.get("/pipeline", async (_req: Request, res: Response) => {
           riskPct: l.riskPerTradePct,
           stats: l.stats,
           real: realFor(l.id),
+          check: (() => {
+            const c = laneChecks.get(l.id);
+            if (!c) return null;
+            const thesis = mtfTheses.get(l.id);
+            return { ...c, note: thesis && !c.note.startsWith("setup") ? `${thesis}; ${c.note}` : c.note };
+          })(),
           gradedAt: l.gradedAt,
         })),
     })),

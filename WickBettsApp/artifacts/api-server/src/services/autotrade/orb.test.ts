@@ -54,3 +54,13 @@ test("no signal outside the session window", () => {
   const bars = day(102.05, 1.8).map((b) => ({ ...b, t: b.t + 6 * 3_600_000 }));
   assert.equal(evaluateOrbRetest(bars, "NAS100"), null);
 });
+
+test("1-hour opening range uses the first 60 minutes", async () => {
+  const { orbParams } = await import("./pipeline.js");
+  const p = orbParams(60);
+  assert.equal(p.rangeMinutes, 60);
+  assert.equal(orbParams(15).rangeMinutes, 15);
+  const bars = day(102.05, 1.8);
+  // With a 60-minute range the 30-minute test day hasn't finished its range: no signal.
+  assert.equal(evaluateOrbRetest(bars, "NAS100", p), null);
+});
