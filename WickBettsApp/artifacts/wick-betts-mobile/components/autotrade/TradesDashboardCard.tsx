@@ -73,11 +73,13 @@ export function TradesDashboardCard({ api }: { api: Api }) {
     }
   }, [api, filter]);
 
+  // With the TradeLocker stream on, positions come from memory: refresh every 3s.
+  const streaming = (data as { streaming?: boolean } | null)?.streaming === true;
   useEffect(() => {
     void load();
-    const t = setInterval(() => void load(), 15_000);
+    const t = setInterval(() => void load(), streaming ? 3_000 : 15_000);
     return () => clearInterval(t);
-  }, [load]);
+  }, [load, streaming]);
 
   const tone = (n: number | null | undefined) => (n === null || n === undefined || n === 0 ? colors.mutedForeground : n > 0 ? GREEN : colors.destructive);
   const fxToday = (data?.today.genesisfx ?? []).reduce((s, a) => s + (a.todayPnl ?? 0), 0);
