@@ -16,6 +16,8 @@ export interface Account {
   currency: string | null;
   enabled: boolean;
   riskPerTradePct: number;
+  /** Fixed money risk per trade; replaces the % when set. */
+  riskPerTradeAmount: number | null;
   maxDailyLossPct: number;
   maxOpenPositions: number;
   maxTradesPerDay: number;
@@ -113,6 +115,7 @@ export interface AgentStatus {
 
 export interface ContextSnapshot {
   at: number;
+  priceSources?: Record<string, 'broker' | 'yahoo'>;
   agents: AgentStatus[];
   equityBreadth: number | null;
   macro: { regime: string; score: number; note: string } | null;
@@ -194,7 +197,15 @@ export interface SectorScan {
 }
 
 export interface Overview {
-  runner: { enabled: boolean; allowLive: boolean; encryptionKeySet: boolean };
+  runner: {
+    enabled: boolean;
+    allowLive: boolean;
+    encryptionKeySet: boolean;
+    encryptionKeySource?: 'explicit' | 'derived' | 'none';
+    anthropicKeySet?: boolean;
+    lastMarketTickAt?: number | null;
+    lastMarketError?: string | null;
+  };
   limits: { maxRiskPerTradePct: number };
   benchmark: { minOosTrades: number; minProfitFactor: number; maxDrawdownPct: number; targetWinRate: number };
   timeframes: string[];

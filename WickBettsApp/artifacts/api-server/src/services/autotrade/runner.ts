@@ -1,6 +1,8 @@
 // Admin-only auto-trader runner (docs/adr/0012-admin-autotrade.md).
 //
-// Every TICK_MS it walks each enabled account:
+// Every TICK_MS it first runs the market side (context agents, AI analyst,
+// sector scan) on their own schedules, with or without a connected account.
+// Then it walks each enabled account:
 //   1. reads equity and open positions from TradeLocker
 //   2. rolls the day's starting equity at 00:00 UTC
 //   3. if the daily loss limit is hit → halts the account and closes everything
@@ -10,9 +12,9 @@
 // Every decision is written to autotrade_events.
 //
 // Kill switches, checked on every tick:
-//   AUTOTRADE_ENABLED=true      required for the runner to do anything
-//   AUTOTRADE_ALLOW_LIVE=true   additionally required for live accounts
-//   account.enabled             per-account toggle in the admin screen
+//   AUTOTRADE_ENABLED=false     server-wide stop for all trading (agents keep running)
+//   AUTOTRADE_ALLOW_LIVE=true   required for live accounts
+//   account.enabled             per-account on/off in the admin screen ("Pause all" turns every one off)
 //   account.haltedReason        set by the daily loss limit or "Stop & flatten"
 
 import { randomUUID } from "node:crypto";
@@ -27,15 +29,24 @@ import {
 } from "../../lib/db.js";
 import { logger } from "../../lib/logger.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
+import { accountTradesIn, getBotMode } from "../botMode.js";
 import { alertFor } from "./alerts.js";
 import { decryptSecret } from "../../lib/secretBox.js";
 import { TradeLockerClient, type TlEnvironment, type TlPosition } from "./tradelocker.js";
 import { atr, closedBars, srZones, swingPivots, timeframeMs, type Bar } from "./strategy.js";
 import { blackoutAt, contextVerdict, intermarketVeto, symbolView, type SymbolView } from "./context.js";
-import { currentAnalystReport, ensureFreshContext, inputsAt, latestContext, maybeRunAnalyst, type ContextSnapshot } from "./contextAgents.js";
+import {
+  currentAnalystReport,
+  ensureFreshContext,
+  inputsAt,
+  latestContext,
+  maybeRunAnalyst,
+  type BrokerSource,
+  type ContextSnapshot,
+} from "./contextAgents.js";
 import type { PlanContext, TradePlan } from "./tradePlan.js";
 import { maybeRunSectorScan } from "./sectorScan.js";
-import type { CanonSymbol } from "./symbols.js";
+import { trades247, type CanonSymbol } from "./symbols.js";
 import { effectiveRiskPct, evaluatorFor, resolveInstrument } from "./execution.js";
 import {
   bracketPrices,
@@ -49,8 +60,13 @@ import {
 
 const TICK_MS = 60_000;
 
+/**
+ * Server-wide kill switch. On by default: trading is controlled per account
+ * from the app (Turn bot on/off, Pause all). Set AUTOTRADE_ENABLED=false in
+ * Railway to stop all trading regardless of what the app says.
+ */
 export function autotradeEnabled(): boolean {
-  return process.env.AUTOTRADE_ENABLED === "true";
+  return process.env.AUTOTRADE_ENABLED !== "false";
 }
 
 export function liveTradingAllowed(): boolean {
@@ -203,22 +219,44 @@ export function contextBiasLookup(sym: CanonSymbol): number | null {
 
 let running = false;
 
+/** Last time each automatic job ran, for the admin screen. */
+export const agentSchedule = {
+  lastMarketTickAt: null as number | null,
+  lastMarketError: null as string | null,
+};
+
+/**
+ * The market side runs every minute no matter what: context agents (indexes,
+ * VIX, dollar, rates, relationships, news, calendar) refresh every few
+ * minutes, the AI analyst on its daily/hourly schedule, the sector scan every
+ * 2 hours in US hours. Prices come from a connected account when there is
+ * one, otherwise Yahoo. Trading then runs on each account that's turned on.
+ */
 export async function runAutotradeTick(now = new Date()): Promise<void> {
-  if (!autotradeEnabled() || running) return;
+  if (running) return;
   running = true;
   try {
-    const accounts = await db
-      .select()
-      .from(autotradeAccountsTable)
-      .where(eq(autotradeAccountsTable.enabled, true));
-    // The AI analyst runs on its own schedule (daily brief + hourly updates),
-    // using the first enabled account for prices.
-    if (accounts[0]) {
-      const first = accounts[0];
-      await maybeRunSectorScan(contextBiasLookup).catch(() => undefined);
-      await maybeRunAnalyst(clientFor(first), first).catch(() => undefined);
+    const all = await db.select().from(autotradeAccountsTable).orderBy(autotradeAccountsTable.createdAt);
+    const enabled = all.filter((a: AutotradeAccount) => a.enabled);
+    const priceAcct = enabled[0] ?? all[0] ?? null;
+    const src: BrokerSource | null = priceAcct ? { client: clientFor(priceAcct), acct: priceAcct } : null;
+
+    try {
+      await ensureFreshContext(src);
+      agentSchedule.lastMarketError = null;
+    } catch (err) {
+      agentSchedule.lastMarketError = err instanceof Error ? err.message : String(err);
+      logger.warn({ err: agentSchedule.lastMarketError }, "[autotrade] context agents failed");
     }
-    for (const acct of accounts) {
+    await maybeRunSectorScan(contextBiasLookup).catch(() => undefined);
+    await maybeRunAnalyst(src).catch(() => undefined);
+    agentSchedule.lastMarketTickAt = Date.now();
+    checkDataHealth();
+
+    if (!autotradeEnabled()) return;
+    // The DEMO ↔ LIVE switch: only accounts matching the current mode trade.
+    const mode = await getBotMode().catch(() => "demo" as const);
+    for (const acct of enabled.filter((a: AutotradeAccount) => accountTradesIn(a.environment, mode))) {
       await tickAccount(acct, now).then(() => trackTickHealth(acct, true)).catch(async (err) => {
         const message = err instanceof Error ? err.message : String(err);
         trackTickHealth(acct, false, message);
@@ -234,7 +272,6 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
           .where(eq(autotradeAccountsTable.id, acct.id));
       });
     }
-    if (accounts.length) checkDataHealth();
   } finally {
     running = false;
   }
@@ -345,7 +382,7 @@ async function tickStrategy(
   }
 
   const onSymbol = ctx.positions.filter((p) => p.tradableInstrumentId === inst.ins.tradableInstrumentId).length;
-  const riskPct = effectiveRiskPct(acct, strat);
+  const riskPct = effectiveRiskPct(acct, strat, ctx.equity);
   const verdict = checkEntry(
     { ...rules, riskPerTradePct: riskPct },
     {
@@ -357,6 +394,7 @@ async function tickStrategy(
       halted: !!acct.haltedReason,
     },
     ctx.now,
+    { trades247: trades247(inst.symbol) },
   );
   if (!verdict.ok) {
     await logEvent({ ...base, kind: "risk_block", message: verdict.reason });
@@ -368,7 +406,7 @@ async function tickStrategy(
   let contextNote = "";
   let planCtx: { snap: ContextSnapshot; view: SymbolView; sizeNote: string } | null = null;
   if (strat.useMarketContext) {
-    const snap = await ensureFreshContext(client, acct);
+    const snap = await ensureFreshContext({ client, acct });
     const inputs = inputsAt(snap, nowMs);
     const hard = intermarketVeto(inst.symbol, idea.side, inputs.intermarket);
     if (hard) {
@@ -567,7 +605,7 @@ export function startAutotradeRunner(): void {
 
   // After a deploy or restart: resume right away (30s for migrations and the
   // DB pool to settle) instead of waiting a full interval, and tell the admins.
-  if (autotradeEnabled()) {
+  {
     const boot = setTimeout(async () => {
       try {
         const enabled = await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.enabled, true));

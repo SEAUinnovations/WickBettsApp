@@ -29,6 +29,8 @@ export interface BacktestConfig {
   /** Used when the idea has no targetDistance. */
   rewardRiskRatio: number;
   rules: RiskRules;
+  /** Crypto: no weekend block. */
+  trades247?: boolean;
   startEquity: number;
   contractSize: number;
   quoteToAccount: number;
@@ -211,6 +213,7 @@ export function runBacktest(cfg: BacktestConfig): BacktestResult {
       cfg.rules,
       { equity, dayStartEquity, openPositions: 0, openPositionsOnSymbol: 0, tradesToday, halted: false },
       now,
+      { trades247: cfg.trades247 },
     );
     if (!verdict.ok) {
       block(verdict.reason);

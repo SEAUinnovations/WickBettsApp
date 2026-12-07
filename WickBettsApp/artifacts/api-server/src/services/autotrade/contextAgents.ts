@@ -39,7 +39,7 @@ import {
   type SymbolDossier,
 } from "./analyst.js";
 import { briefSections } from "./tradePlan.js";
-import { ALLOWED_SYMBOLS, INDEX_SYMBOLS, type CanonSymbol } from "./symbols.js";
+import { ALLOWED_SYMBOLS, CRYPTO_SYMBOLS, INDEX_SYMBOLS, type CanonSymbol } from "./symbols.js";
 import {
   blackoutAt,
   dollarScores,
@@ -71,8 +71,33 @@ export interface AgentStatus {
   ms: number;
 }
 
+/** A connected broker account to read prices from (optional: Yahoo is the fallback). */
+export interface BrokerSource {
+  client: TradeLockerClient;
+  acct: AutotradeAccount;
+}
+
+/**
+ * Yahoo symbols standing in for the CFDs when no account is connected
+ * (or the broker doesn't list one). Futures trade nearly 24h like the CFDs,
+ * but sit a little off the broker's price, so levels are approximate.
+ */
+export const YAHOO_PROXIES: Record<CanonSymbol, string> = {
+  NAS100: "NQ=F",
+  US30: "YM=F",
+  SPX500: "ES=F",
+  XAUUSD: "GC=F",
+  XAGUSD: "SI=F",
+  GBPJPY: "GBPJPY=X",
+  BTCUSD: "BTC-USD",
+  ETHUSD: "ETH-USD",
+  SOLUSD: "SOL-USD",
+};
+
 export interface ContextSnapshot {
   at: number;
+  /** Where each symbol's prices came from this run. */
+  priceSources?: Partial<Record<CanonSymbol, "broker" | "yahoo">>;
   agents: AgentStatus[];
   indexScores: Partial<Record<CanonSymbol, number | null>>;
   equityBreadth: number | null;
@@ -151,14 +176,14 @@ export function inputsAt(snap: ContextSnapshot, now: number): ContextInputs {
 }
 
 /** Returns the cached snapshot if it's fresh, otherwise runs the agents (deduped). */
-export async function ensureFreshContext(client: TradeLockerClient, acct: AutotradeAccount): Promise<ContextSnapshot> {
+export async function ensureFreshContext(src: BrokerSource | null): Promise<ContextSnapshot> {
   if (latest && Date.now() - latest.at < CONTEXT_MAX_AGE_MS) return latest;
-  return refreshContext(client, acct);
+  return refreshContext(src);
 }
 
-export function refreshContext(client: TradeLockerClient, acct: AutotradeAccount): Promise<ContextSnapshot> {
+export function refreshContext(src: BrokerSource | null): Promise<ContextSnapshot> {
   if (!inflight) {
-    inflight = runAgents(client, acct).finally(() => {
+    inflight = runAgents(src).finally(() => {
       inflight = null;
     });
   }
@@ -180,36 +205,68 @@ async function timed<T>(
   }
 }
 
-/** Hourly prices for the six traded symbols, ~35 days, from TradeLocker. */
-async function fetchPriceSeries(client: TradeLockerClient, acct: AutotradeAccount, now: number) {
+/** Hourly Yahoo bars for a CFD's stand-in, ~35 days. */
+async function yahooPrices(sym: CanonSymbol, now: number): Promise<Bar[]> {
+  const raw = await fetchYahooHourlyBars(YAHOO_PROXIES[sym], "60d");
+  return raw
+    .map((b) => ({ t: Date.parse(b.date), o: b.open, h: b.high, l: b.low, c: b.close }))
+    .filter((b) => Number.isFinite(b.t) && b.t >= now - 35 * 24 * HOUR && b.t + HOUR <= now);
+}
+
+/**
+ * Hourly prices for every traded symbol, ~35 days: from the broker when an
+ * account is connected (exact CFD prices), otherwise from Yahoo stand-ins, so
+ * the agents run whether or not anything is connected.
+ */
+async function fetchPriceSeries(src: BrokerSource | null, now: number) {
   const out: Partial<Record<CanonSymbol, Bar[]>> = {};
+  const sources: Partial<Record<CanonSymbol, "broker" | "yahoo">> = {};
   const missing: string[] = [];
   await Promise.all(
     ALLOWED_SYMBOLS.map(async (sym) => {
+      if (src) {
+        try {
+          const ins = await src.client.findCanonical(src.acct.brokerAccountId, src.acct.brokerAccNum, sym);
+          if (ins) {
+            const bars = (await src.client.getBars(src.acct.brokerAccNum, ins, "1H", now - 35 * 24 * HOUR, now)).filter((b) => b.t + HOUR <= now);
+            if (bars.length > 30) {
+              out[sym] = bars;
+              sources[sym] = "broker";
+              return;
+            }
+          }
+        } catch {
+          // fall through to Yahoo
+        }
+      }
       try {
-        const ins = await client.findCanonical(acct.brokerAccountId, acct.brokerAccNum, sym);
-        if (!ins) {
-          missing.push(sym);
+        const bars = await yahooPrices(sym, now);
+        if (bars.length > 30) {
+          out[sym] = bars;
+          sources[sym] = "yahoo";
           return;
         }
-        const bars = await client.getBars(acct.brokerAccNum, ins, "1H", now - 35 * 24 * HOUR, now);
-        out[sym] = bars.filter((b) => b.t + HOUR <= now);
       } catch {
-        missing.push(sym);
+        // missing below
       }
+      missing.push(sym);
     }),
   );
-  return { prices: out, missing };
+  return { prices: out, sources, missing };
 }
 
 /** Price + intermarket series from the last agent run, for the analyst. */
 let latestSeries: { at: number; prices: Partial<Record<CanonSymbol, Bar[]>>; inter: IntermarketSeries } | null = null;
 
-async function runAgents(client: TradeLockerClient, acct: AutotradeAccount): Promise<ContextSnapshot> {
+async function runAgents(src: BrokerSource | null): Promise<ContextSnapshot> {
   const now = Date.now();
 
   const [priceData, interSeries, macro, news, calendar] = await Promise.all([
-    fetchPriceSeries(client, acct, now).catch(() => ({ prices: {} as Partial<Record<CanonSymbol, Bar[]>>, missing: [...ALLOWED_SYMBOLS] as string[] })),
+    fetchPriceSeries(src, now).catch(() => ({
+      prices: {} as Partial<Record<CanonSymbol, Bar[]>>,
+      sources: {} as Partial<Record<CanonSymbol, "broker" | "yahoo">>,
+      missing: [...ALLOWED_SYMBOLS] as string[],
+    })),
     fetchIntermarketSeries("60d").catch(() => ({ vix: null, dollar: null, rates: null }) as IntermarketSeries),
     timed("macro", async () => {
       const m = await getMacroConfluence();
@@ -277,6 +334,7 @@ async function runAgents(client: TradeLockerClient, acct: AutotradeAccount): Pro
 
   const snap: ContextSnapshot = {
     at: now,
+    priceSources: priceData.sources,
     agents: [index.status, intermarket.status, relationships.status, analystStatus, macro.status, news.status, calendar.status],
     indexScores,
     equityBreadth: equityBreadth(indexScores),
@@ -314,11 +372,11 @@ export function seriesMapOf(prices: Partial<Record<CanonSymbol, Bar[]>>, inter: 
 function indexAgent(prices: Partial<Record<CanonSymbol, Bar[]>>, missing: string[]) {
   const scores: Partial<Record<CanonSymbol, number | null>> = {};
   const parts: string[] = [];
-  for (const sym of INDEX_SYMBOLS) {
+  for (const sym of [...INDEX_SYMBOLS, ...CRYPTO_SYMBOLS]) {
     const bars = prices[sym];
     if (!bars?.length) {
       scores[sym] = null;
-      parts.push(`${sym} ${missing.includes(sym) ? "not on account" : "no data"}`);
+      parts.push(`${sym} ${missing.includes(sym) ? "no prices" : "no data"}`);
       continue;
     }
     const s = indexTrendScores(bars).at(-1);
@@ -441,32 +499,32 @@ export async function latestAnalystReports(): Promise<{ latest: AnalystReport | 
 }
 
 /** Runs the analyst if a scheduled report is due. Called from the runner each tick. */
-export async function maybeRunAnalyst(client: TradeLockerClient, acct: AutotradeAccount): Promise<void> {
+export async function maybeRunAnalyst(src: BrokerSource | null): Promise<void> {
   if (!hasAnthropicKey()) return;
   await loadAnalystCache();
   const lastIntraday = analystCache.latest?.kind === "intraday" ? analystCache.latest.at : null;
   const due = analystDue(new Date(), analystCache.lastDaily?.at ?? null, lastIntraday);
   if (!due) return;
   try {
-    await runAnalyst(due, client, acct);
+    await runAnalyst(due, src);
   } catch (err) {
     logger.warn({ err: err instanceof Error ? err.message : String(err) }, "[autotrade] analyst run failed");
   }
 }
 
-export function runAnalyst(kind: AnalystReport["kind"], client: TradeLockerClient, acct: AutotradeAccount): Promise<AnalystReport> {
+export function runAnalyst(kind: AnalystReport["kind"], src: BrokerSource | null): Promise<AnalystReport> {
   if (!analystInflight) {
-    analystInflight = doRunAnalyst(kind, client, acct).finally(() => {
+    analystInflight = doRunAnalyst(kind, src).finally(() => {
       analystInflight = null;
     });
   }
   return analystInflight;
 }
 
-async function doRunAnalyst(kind: AnalystReport["kind"], client: TradeLockerClient, acct: AutotradeAccount): Promise<AnalystReport> {
+async function doRunAnalyst(kind: AnalystReport["kind"], src: BrokerSource | null): Promise<AnalystReport> {
   if (!hasAnthropicKey()) throw new Error("ANTHROPIC_API_KEY is not set");
   // Fresh market data first: the analyst works from the same snapshot the bot uses.
-  const snap = await refreshContext(client, acct);
+  const snap = await refreshContext(src);
   const now = Date.now();
   const series = latestSeries;
   const dossiers = ALLOWED_SYMBOLS.map((sym) => (series?.prices[sym] ? buildDossier(sym, series.prices[sym]!, now) : null)).filter(Boolean);
@@ -527,7 +585,7 @@ async function doRunAnalyst(kind: AnalystReport["kind"], client: TradeLockerClie
       : process.env.ANTHROPIC_ANALYST_MODEL || "claude-sonnet-5-5";
   const parsed = await claudeJson({
     model,
-    maxTokens: 4000,
+    maxTokens: 6000,
     temperature: 0.2,
     timeoutMs: 120_000,
     system: ANALYST_SYSTEM_PROMPT,
@@ -559,6 +617,9 @@ async function doRunAnalyst(kind: AnalystReport["kind"], client: TradeLockerClie
       level: "info",
       title: `Daily brief: ${report.regime}`,
       body: first.slice(0, 180),
+      details: Object.values(snap.priceSources ?? {}).includes("yahoo")
+        ? ["Some prices are from Yahoo futures/FX (no broker prices yet), so levels can sit a few points off GenesisFX's CFD quotes."]
+        : undefined,
       sections: briefSections(report, {
         coordinator: Object.fromEntries(
           Object.entries(snap.symbols).map(([sym, v]) => [sym, { bias: v.bias, confidence: v.confidence }]),
@@ -573,6 +634,6 @@ async function doRunAnalyst(kind: AnalystReport["kind"], client: TradeLockerClie
   }
   // Re-run the coordinator so the new views take effect right away.
   latest = null;
-  await refreshContext(client, acct);
+  await refreshContext(src);
   return report;
 }

@@ -1,0 +1,210 @@
+// "Bot world": a small interactive 3D island where the bots live and work,
+// drawn live from the same data as the rest of the screen. Drag to orbit,
+// +/− to zoom, tap anything to see what it is doing.
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { PanResponder, Platform, Pressable, Text, View, type LayoutChangeEvent } from 'react-native';
+import Svg, { Circle, Defs, Line, LinearGradient, Polygon, Rect, Stop, Text as SvgText } from 'react-native-svg';
+import { Ionicons } from '@expo/vector-icons';
+import { Card, Tag } from '@/components/WickUI';
+import { useColors } from '@/hooks/useColors';
+import { GREEN, s, type Api } from '../shared';
+import { buildDrawList, type Camera } from './engine';
+import { MODE_COLOR, buildScene, type Info, type WorldData, type WorldTrade } from './scene';
+
+const HEIGHT = 360;
+const FPS = Platform.OS === 'web' ? 30 : 20;
+
+export function BotWorld({ data, api }: { data: Omit<WorldData, 'trades'> | null; api: Api }) {
+  const colors = useColors();
+  const [open, setOpen] = useState(true);
+  const [width, setWidth] = useState(340);
+  const [t, setT] = useState(0);
+  const [trades, setTrades] = useState<WorldTrade[]>([]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const cam = useRef({ yaw: 0.35, pitch: 0.62, dist: 28 });
+  const lastTouch = useRef(0);
+  const drag = useRef({ dx: 0, dy: 0 });
+  const [, force] = useState(0);
+
+  // Live trades for the orbs and coins.
+  const loadTrades = useCallback(async () => {
+    try {
+      const r = await api<{ rows: WorldTrade[] }>('/trades?filter=all');
+      setTrades(r.rows);
+    } catch {
+      // keep the last good set
+    }
+  }, [api]);
+  useEffect(() => {
+    if (!open) return;
+    void loadTrades();
+    const id = setInterval(() => void loadTrades(), 15_000);
+    return () => clearInterval(id);
+  }, [open, loadTrades]);
+
+  // Clock + gentle auto-orbit when nobody is touching it.
+  useEffect(() => {
+    if (!open) return;
+    let prev = Date.now();
+    const id = setInterval(() => {
+      const now = Date.now();
+      const dt = (now - prev) / 1000;
+      prev = now;
+      if (now - lastTouch.current > 4000) cam.current.yaw += dt * 0.12;
+      setT((v) => v + dt);
+    }, 1000 / FPS);
+    return () => clearInterval(id);
+  }, [open]);
+
+  const pan = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => false,
+        onMoveShouldSetPanResponder: (_e, g) => Math.abs(g.dx) + Math.abs(g.dy) > 4,
+        onPanResponderGrant: () => {
+          lastTouch.current = Date.now();
+          drag.current = { dx: 0, dy: 0 };
+        },
+        onPanResponderMove: (_e, g) => {
+          lastTouch.current = Date.now();
+          const ddx = g.dx - drag.current.dx;
+          const ddy = g.dy - drag.current.dy;
+          drag.current = { dx: g.dx, dy: g.dy };
+          cam.current.yaw -= ddx * 0.01;
+          cam.current.pitch = Math.max(0.18, Math.min(1.25, cam.current.pitch + ddy * 0.006));
+          force((n) => n + 1);
+        },
+        onPanResponderTerminationRequest: () => false,
+      }),
+    [],
+  );
+
+  const world = data ? { ...data, trades } : null;
+  const scene = useMemo(() => (world ? buildScene(world, t) : null), [world, t]);
+  const camera: Camera = { ...cam.current, cx: width / 2, cy: HEIGHT * 0.54, f: Math.min(width, 520) * 1.25, target: [0, 0.6, 0] };
+  const items = scene ? buildDrawList(scene.shapes, camera) : [];
+  const info: Info | null = selected && scene ? scene.info[selected] ?? null : null;
+
+  const mode = data?.mode ?? 'demo';
+  const glow = MODE_COLOR[mode];
+  const select = (id?: string) => {
+    lastTouch.current = Date.now();
+    if (id) setSelected((cur) => (cur === id ? null : id));
+  };
+  const zoom = (k: number) => {
+    lastTouch.current = Date.now();
+    cam.current.dist = Math.max(14, Math.min(48, cam.current.dist * k));
+    force((n) => n + 1);
+  };
+
+  return (
+    <Card style={{ marginBottom: 14, padding: 0, overflow: 'hidden', borderColor: glow, borderWidth: 1 }}>
+      <Pressable onPress={() => setOpen((v) => !v)} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 14, paddingBottom: open ? 6 : 14 }}>
+        <View>
+          <Text style={[s.cardTitle, { color: colors.foreground, marginBottom: 0 }]}>Bot world</Text>
+          <Text style={[s.small, { color: colors.mutedForeground }]}>Drag to orbit · tap anything</Text>
+        </View>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <Tag tone={mode === 'live' ? 'orange' : 'green'}>{mode === 'live' ? 'LIVE' : 'DEMO'}</Tag>
+          <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={16} color={colors.mutedForeground} />
+        </View>
+      </Pressable>
+
+      {open ? (
+        <View onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)} {...pan.panHandlers} style={{ height: HEIGHT }}>
+          <Svg width={width} height={HEIGHT}>
+            <Defs>
+              <LinearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+                <Stop offset="0" stopColor={mode === 'live' ? '#2A0A06' : '#04161A'} />
+                <Stop offset="0.65" stopColor="#070B14" />
+                <Stop offset="1" stopColor={mode === 'live' ? '#1A0705' : '#061210'} />
+              </LinearGradient>
+            </Defs>
+            <Rect x={0} y={0} width={width} height={HEIGHT} fill="url(#sky)" onPress={() => setSelected(null)} />
+            {/* stars */}
+            {STARS.map(([x, y, r], i) => (
+              <Circle key={`s${i}`} cx={x * width} cy={y * HEIGHT * 0.5} r={r} fill="#ffffff" opacity={0.25 + 0.25 * Math.sin(t * 1.5 + i)} />
+            ))}
+            {items.map((it, i) => {
+              const hot = 'id' in it && it.id !== undefined && it.id === selected;
+              if (it.kind === 'poly') {
+                return (
+                  <Polygon key={i} points={it.points} fill={it.fill} opacity={it.opacity} stroke={hot ? '#ffffff' : 'rgba(0,0,0,0.25)'} strokeWidth={hot ? 1.2 : 0.4}
+                    onPress={it.id ? () => select(it.id) : undefined} />
+                );
+              }
+              if (it.kind === 'circle') {
+                return (
+                  <React.Fragment key={i}>
+                    {it.glow > 0 ? <Circle cx={it.x} cy={it.y} r={it.r * 2.4} fill={it.fill} opacity={0.12 * it.glow} /> : null}
+                    <Circle cx={it.x} cy={it.y} r={it.r} fill={it.fill} opacity={it.opacity} stroke={hot ? '#ffffff' : undefined} strokeWidth={hot ? 1.5 : 0} onPress={it.id ? () => select(it.id) : undefined} />
+                    {it.r > 3 && it.opacity === 1 ? <Circle cx={it.x - it.r * 0.3} cy={it.y - it.r * 0.35} r={it.r * 0.28} fill="#ffffff" opacity={0.35} /> : null}
+                  </React.Fragment>
+                );
+              }
+              if (it.kind === 'line') {
+                return <Line key={i} x1={it.x1} y1={it.y1} x2={it.x2} y2={it.y2} stroke={it.stroke} strokeWidth={Math.max(0.6, it.width)} opacity={it.opacity} />;
+              }
+              return (
+                <SvgText key={i} x={it.x} y={it.y} fill={it.fill} fontSize={it.size} fontWeight="700" textAnchor="middle" onPress={it.id ? () => select(it.id) : undefined}>
+                  {it.text}
+                </SvgText>
+              );
+            })}
+          </Svg>
+
+          <View style={{ position: 'absolute', right: 10, top: 10, gap: 6 }}>
+            <RoundBtn icon="add" onPress={() => zoom(0.85)} />
+            <RoundBtn icon="remove" onPress={() => zoom(1.18)} />
+            <RoundBtn icon="refresh" onPress={() => { cam.current = { yaw: 0.35, pitch: 0.62, dist: 28 }; setSelected(null); force((n) => n + 1); }} />
+          </View>
+
+          {info ? (
+            <View style={{ position: 'absolute', left: 10, right: 10, bottom: 10, borderRadius: 14, padding: 12, backgroundColor: 'rgba(7,11,20,0.9)', borderWidth: 1, borderColor: info.tone === 'live' ? MODE_COLOR.live : info.tone === 'good' ? GREEN : info.tone === 'bad' ? '#F87171' : '#334155' }}>
+              <View style={[s.rowBetween, { marginBottom: 4 }]}>
+                <Text style={{ color: '#F8FAFC', fontFamily: 'Inter_700Bold', fontSize: 13, flex: 1 }} numberOfLines={1}>{info.title}</Text>
+                <Pressable onPress={() => setSelected(null)} accessibilityRole="button" accessibilityLabel="Close">
+                  <Ionicons name="close" size={16} color="#94A3B8" />
+                </Pressable>
+              </View>
+              {info.lines.slice(0, 7).map((l, i) => (
+                <Text key={i} style={{ color: '#CBD5E1', fontSize: 11, lineHeight: 15 }} numberOfLines={2}>{l}</Text>
+              ))}
+            </View>
+          ) : (
+            <View style={{ position: 'absolute', left: 12, bottom: 10, flexDirection: 'row', gap: 10, flexWrap: 'wrap' }}>
+              <Legend color="#22D3EE" text="agent online" />
+              <Legend color="#4ADE80" text="trade up" />
+              <Legend color="#F87171" text="trade down" />
+              <Legend color="#FACC15" text="pump.fun coin" />
+            </View>
+          )}
+        </View>
+      ) : null}
+    </Card>
+  );
+}
+
+function RoundBtn({ icon, onPress }: { icon: React.ComponentProps<typeof Ionicons>['name']; onPress: () => void }) {
+  return (
+    <Pressable onPress={onPress} style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: 'rgba(15,23,42,0.85)', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#334155' }} accessibilityRole="button">
+      <Ionicons name={icon} size={16} color="#E2E8F0" />
+    </Pressable>
+  );
+}
+
+function Legend({ color, text }: { color: string; text: string }) {
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+      <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color }} />
+      <Text style={{ color: '#94A3B8', fontSize: 10 }}>{text}</Text>
+    </View>
+  );
+}
+
+// Fixed star field (x, y as fractions; radius px).
+const STARS: Array<[number, number, number]> = Array.from({ length: 28 }, (_, i) => [
+  ((i * 37) % 100) / 100,
+  ((i * 53) % 100) / 100,
+  0.6 + ((i * 7) % 3) * 0.35,
+]);

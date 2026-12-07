@@ -207,7 +207,9 @@ and the macro and news agents can't be replayed.
 
 ### Kill switches and live trading
 
-1. `AUTOTRADE_ENABLED=true` on the server, or nothing runs.
+1. Trading is on/off per account in the app. **Pause all trading** turns
+   every account off at once. `AUTOTRADE_ENABLED=false` on the server stops
+   all trading regardless; the market agents keep running.
 2. `AUTOTRADE_ALLOW_LIVE=true`, or live accounts can't be armed.
 3. Live accounts are armed per account by typing **LIVE** in the screen (the
    API checks `confirm: "LIVE"`). Demo accounts use a two-tap confirm.
@@ -217,9 +219,47 @@ and the macro and news agents can't be replayed.
 
 ### Credentials
 
-The password is entered once, verified with a real login, encrypted with
-`AUTOTRADE_ENCRYPTION_KEY`, and never returned by the API. Rotating the key
-means reconnecting.
+The password is entered once, verified with a real login, encrypted, and
+never returned by the API. The key is `AUTOTRADE_ENCRYPTION_KEY` if set,
+otherwise one derived (HKDF) from `CLERK_SECRET_KEY`, so connecting needs no
+extra setup. Each ciphertext records which key it used (`v1` / `v1d`), so
+adding an explicit key later doesn't break saved accounts. Rotating the key in
+use means reconnecting.
+
+### Agents run on their own
+
+Each minute the runner first does the market side, with or without a
+connected account:
+
+| Job | How often |
+| --- | --- |
+| Context agents (indexes, VIX, dollar, rates, relationships, news, calendar) | every 5 minutes |
+| AI analyst (needs `ANTHROPIC_API_KEY`) | daily brief and hourly updates |
+| Sector scan | every 2 hours in US hours |
+
+Prices come from the first connected account, or from Yahoo stand-ins with
+none: NQ=F, YM=F, ES=F, GC=F, SI=F and GBPJPY=X. Only after that does it
+trade, on the accounts that are turned on. Every trade checks all of the
+agents together through the coordinator.
+
+### Risk in money as well as %
+
+An account can risk a fixed amount per trade (`risk_per_trade_amount`,
+migration 0019) instead of a %. It's converted to a % at current equity and
+still capped at 5%. A symbol's own % (set on its strategy) still wins.
+
+The **Risk simulator** (`GET /risk-sim`) works with no account connected. It
+uses a live Yahoo price and 1h ATR, the symbol's standard contract size and
+the bot's sizing code. It shows:
+
+- Entry, stop and target on a price ladder, long or short
+- The loss at the stop and the win at the target, in $ and % of the account
+- Money per point and per typical hourly move
+- The break-even win rate
+- 20 trades at a chosen win rate
+- A five-loss streak
+
+The account's risk rules show the same examples in money as you edit them.
 
 ### Big news days
 
@@ -313,8 +353,9 @@ this nothing checked them.
 
 ## Rollout
 
-1. Railway: set `AUTOTRADE_ENCRYPTION_KEY` (`openssl rand -base64 32`) and
-   `AUTOTRADE_ENABLED=true`. `ANTHROPIC_API_KEY` enables the AI analyst, news agent and Review My Trade.
+1. Railway: `ANTHROPIC_API_KEY` enables the AI analyst, news agent and
+   Review My Trade. Nothing else is required to connect accounts or run the
+   agents.
    `RESEND_API_KEY` enables alert emails; `EXPO_ACCESS_TOKEN` is needed only if
    push security is on in your Expo project.
 2. In the app's admin screen, tap "Register this phone", then "Send test alert".

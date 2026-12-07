@@ -245,5 +245,5 @@ export const ANALYST_SYSTEM_PROMPT =
   '"stop": number, "target1": number, "target2": number} (a concrete trade plan for the session; ' +
   'build entries, stops and targets from the support, resistance, open gaps, day range and ATR in the data; ' +
   'long needs stop < entryLow <= entryHigh < target1 <= target2, short the mirror; all within ' +
-  `${PLAN_MAX_DISTANCE_PCT}% of price; use "stand aside" with no numbers when there is no clear edge)}} for all six symbols}. ` +
+  `${PLAN_MAX_DISTANCE_PCT}% of price; use "stand aside" with no numbers when there is no clear edge)}} for every symbol in the data}. ` +
   "Be calibrated: use bias near 0 and low confidence when evidence is mixed. Never invent prices not in the data.";

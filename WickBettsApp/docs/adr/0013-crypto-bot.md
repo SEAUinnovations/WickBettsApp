@@ -1,0 +1,223 @@
+# ADR 0013: Admin crypto bot (pump.fun) and trades dashboard
+
+## Status
+
+Accepted. Proof of concept for the owner's own funds; admin-only. Starts in
+paper mode.
+
+## Context
+
+The owner wants a crypto specialist that trades:
+
+- **pump.fun new launches:** minutes-old tokens on the bonding curve.
+- **pump.fun graduated/trending tokens:** tokens on PumpSwap/Raydium.
+- **BTC, ETH and SOL CFDs** on the existing GenesisFX account.
+
+They also want one dashboard of active trades and P&L, filterable between
+Futures and Crypto. Their choices:
+
+- A dedicated bot wallet whose key is held on the server.
+- Paper trading first.
+- At most 1 SOL per pump.fun trade.
+
+## Decisions
+
+### Venue and execution
+
+pump.fun has no official API. The bot uses PumpPortal, the third-party API
+most pump.fun bots use:
+
+- **Data:** the free WebSocket streams `subscribeNewToken` and
+  `subscribeMigration`, on one connection with backoff (PumpPortal times out
+  clients that open many). The per-token trade streams are paid, so the bot
+  doesn't use them. Prices, volume, buy/sell counts and liquidity come from
+  DexScreener's free API, polled about every 15s for open positions and
+  candidates.
+- **Trades:** the Local Transaction API (`POST /api/trade-local`, 0.5% fee)
+  returns an unsigned transaction. The server signs it with the bot wallet
+  and sends it through `SOLANA_RPC_URL`, then reads the real fill (SOL and
+  token deltas) from the confirmed transaction.
+- **No new packages:** base58 and Ed25519 signing use Node's built-in crypto
+  (`services/crypto/solana.ts`).
+- **Signing check:** the signer refuses any transaction where the bot wallet
+  isn't the fee payer and only signer.
+
+### Wallet
+
+The secret key is pasted once in the admin screen and checked: the public
+half must match the seed. It's encrypted with `secretBox` and never
+returned. The screen tells the owner to use a new wallet that holds only bot
+funds. Paper mode needs no wallet.
+
+### The specialist (`services/crypto/strategy.ts`, `specialist.ts`)
+
+**Rules first.** They're pure and unit-tested.
+
+| | New launch | Trending |
+| --- | --- | --- |
+| Age | 3–25 min | pool at least 30 min old |
+| Market cap | $6k–$70k | $80k–$25M |
+| Curve / liquidity | curve 10–80% filled | at least $25k liquidity |
+| Buying | at least 20 buys in 5m, buys/sells at least 1.3 | 1h volume at least $40k, 5m buys/sells at least 1.15 |
+| Momentum | 5m change +5% to +150% (not chasing) | 1h change +5% to +120%, still rising in the last 5m |
+| Other | creator bought at most 3 SOL at launch | not down 40% over 6h |
+
+**Then the AI.** Claude (Haiku) reviews the top candidates, about 40 calls an
+hour at most:
+
+- It sees the numbers, the market context, and the token name/symbol, which
+  is passed as untrusted, quoted data.
+- It must return `take` with confidence of at least 0.55.
+- If the AI is configured but errors, the trade is skipped (fail closed).
+- With no key, the bot trades on the rules alone.
+
+**Market context.** Memecoins are the highest-beta assets, so their size
+follows the tape: BTC and SOL 24h change, the BTC hourly trend, and the
+futures agents' Nasdaq bias and VIX score.
+
+| Tape | New launches | Trending |
+| --- | --- | --- |
+| Risk-off | paused | paused |
+| Cautious | paused | ½ size |
+| Neutral | ¾ size | full size |
+| Risk-on | full size | full size |
+
+**Exits.** Every position has all of these.
+
+| | New launch | Trending |
+| --- | --- | --- |
+| Hard stop | −25% | −15% |
+| Target 1 (sell half) | +50% | +35% |
+| Target 2 (sell rest) | +120% | +80% |
+| Trailing stop after target 1 | 30% | 20% |
+| Time stop | 20 min unless up 10% | 4h unless up 5% |
+| Max hold | 2h | 24h |
+
+Exits run every tick for every open position, even with the bot off.
+
+**Risk caps.**
+
+- 1 SOL per trade (hard-coded, the owner's ceiling).
+- Max open positions, max trades a day, and a daily loss limit in SOL. The
+  limit counts realized plus open losses; it halts new entries and alerts.
+- One entry per token per 24h.
+- 0.02 SOL is kept for fees.
+
+### Paper mode
+
+Fills are simulated against the pool math (`curve.ts`):
+
+- **On the curve:** constant-product against the bonding-curve reserves
+  implied by the price.
+- **After graduating:** constant-product against the pool's SOL liquidity.
+- **Fees:** curve about 1.25%, AMM about 0.3%, PumpPortal 0.5%, plus the
+  priority fee.
+
+Paper trades go through the same rules, specialist, exits and alerts. The
+results are a fair rehearsal, not a promise: real fills on fast launches can
+be worse.
+
+### Live mode
+
+Live mode requires all of these:
+
+- `CRYPTO_ALLOW_LIVE=true` on the server
+- A connected wallet
+- Typing LIVE in the app
+
+`CRYPTO_BOT_ENABLED=false` stops the runner server-wide. **Stop & sell all**
+turns the bot off and sells everything.
+
+### GenesisFX crypto CFDs
+
+BTCUSD, ETHUSD and SOLUSD join the whitelist as a new `crypto` asset class:
+
+- **Aliases:** BTCUSD/BTCUSDT/BITCOIN and the like.
+- **Contract size:** 1 by default; the broker's value wins.
+- **Hours:** they trade 24/7, so there's no weekend block. The account's
+  session window still applies.
+- **Context:** they get their own trend score from the index agent's scorer,
+  and a context blend: own trend 0.35, VIX 0.15, index breadth 0.15, a
+  softer dollar 0.1, yields 0.05, news 0.05, macro 0.05, plus the AI analyst.
+- **Existing tools:** the existing strategies, backtester, risk calculator
+  and simulator all work on them.
+
+### Trades dashboard
+
+`GET /api/admin/trades?filter=all|futures|crypto` returns:
+
+- GenesisFX open positions from TradeLocker, classed by symbol: crypto CFDs
+  go under Crypto, everything else under Futures.
+- pump.fun open positions, marked to market.
+- Totals per category.
+- Today's P&L: GenesisFX equity change, and pump.fun realized SOL and USD.
+
+The app card refreshes every 15s.
+
+### One DEMO ↔ LIVE switch
+
+A single switch at the top of the screen (`bot_control` table, migration
+0021, `POST /api/admin/mode`) drives both bots:
+
+- **DEMO:** only GenesisFX demo accounts trade, and the crypto bot
+  paper-trades. Live accounts are turned off.
+- **LIVE:** only GenesisFX live accounts trade, and they're turned on if live
+  futures is ready. The crypto bot uses real SOL if it's ready.
+- **Readiness:** a side that isn't ready stays idle, and the switch says why.
+  Futures needs a live account and `AUTOTRADE_ALLOW_LIVE`. Crypto needs a
+  wallet and `CRYPTO_ALLOW_LIVE`. LIVE is refused if neither side is ready.
+- **Controls:** going LIVE is press-and-hold (about 1.2s); back to DEMO is
+  one tap. The typed "LIVE" prompts are gone. Turning on a live account
+  directly is a two-tap.
+- **Alerts:** a mode change pushes an alert to the admins.
+- **Look:** the switch glows green in DEMO and pulses red-orange in LIVE.
+
+### Bot world
+
+`components/autotrade/world3d/` is a small interactive 3D island drawn
+live from the same data as the rest of the screen:
+
+- **Center:** the coordinator crystal, colored by the average bias across
+  symbols.
+- **Rim:** a beacon for each market agent, beamed to the crystal and colored
+  by its status.
+- **Futures side:** a tower per GenesisFX account, with its open trades as
+  orbs (green up, red down).
+- **Crypto side:** the pump.fun launchpad, with open positions as coins
+  whose height follows P&L, sparks while launches stream in, and a tower for
+  GenesisFX crypto CFDs.
+- **Mode:** a glowing ring around the island in the mode's color.
+- **Controls:** drag to orbit, +/− to zoom, tap anything for its live
+  details. It auto-orbits when idle.
+
+It's a hand-written engine (perspective projection, Lambert shading, painter
+sort) on `react-native-svg`. There's no WebGL and no new packages, so it
+runs on iOS, Android and web.
+
+## Configuration
+
+| Variable | Purpose |
+| --- | --- |
+| `SOLANA_RPC_URL` | Paid RPC (Helius, QuickNode, Chainstack…). The public one rate-limits; fine for paper |
+| `CRYPTO_ALLOW_LIVE` | `true` to allow live mode |
+| `CRYPTO_BOT_ENABLED` | `false` stops the crypto runner server-wide |
+| `PUMPPORTAL_API_KEY` | Optional; only needed for PumpPortal's paid data streams |
+| `ANTHROPIC_CRYPTO_MODEL` | Specialist model, default `claude-haiku-5-5` |
+| `CRYPTO_ALERT_PAPER` | `false` silences paper-trade pushes |
+| `CRYPTO_ALERT_PAPER_EMAIL` | `true` also emails paper trades; live trades always email |
+
+## Known limits
+
+- Polling DexScreener every ~15s is slower than the paid trade streams.
+  Launch exits can slip past their stop in a fast dump, and paper results
+  will look better than live on the fastest tokens.
+- PumpPortal's event fields aren't formally documented. The parser is
+  defensive and drops anything it can't read.
+- Bonding-curve constants (30 SOL / 1.073B virtual) and fees are pump.fun's
+  current values. If pump.fun changes them, paper fills drift until
+  `curve.ts` is updated.
+- Nothing here can make memecoin trading reliably profitable. The design
+  goal is small, capped, quickly cut losses and a log good enough to judge
+  the playbooks on paper before any real SOL is used.
+
+*Not financial advice.*

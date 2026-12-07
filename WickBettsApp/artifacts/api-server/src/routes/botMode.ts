@@ -1,0 +1,99 @@
+// The DEMO ↔ LIVE switch at the top of the admin bots screen.
+// Mounted at /api/admin/mode behind requireAuth + requireAdmin.
+
+import { Router, type Request, type Response } from "express";
+import { eq } from "drizzle-orm";
+import { db, autotradeAccountsTable, cryptoBotSettingsTable, type AutotradeAccount } from "../lib/db.js";
+import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
+import { notifyAdmins } from "../utils/adminAlerts.js";
+import { getBotMode, liveReadiness, writeBotMode } from "../services/botMode.js";
+import { liveTradingAllowed, logEvent } from "../services/autotrade/runner.js";
+import { cryptoLiveAllowed, loadCryptoSettings, logCryptoEvent } from "../services/crypto/cryptoRunner.js";
+
+const router = Router();
+router.use(requireAuth, requireAdmin);
+
+async function status() {
+  const [mode, accounts, crypto] = await Promise.all([getBotMode(), db.select().from(autotradeAccountsTable), loadCryptoSettings()]);
+  const live = (accounts as AutotradeAccount[]).filter((a) => a.environment === "live");
+  const demo = (accounts as AutotradeAccount[]).filter((a) => a.environment === "demo");
+  const readiness = liveReadiness({
+    futuresAllowLive: liveTradingAllowed(),
+    liveAccounts: live.length,
+    cryptoAllowLive: cryptoLiveAllowed(),
+    walletConnected: Boolean(crypto.walletSecretCiphertext),
+  });
+  return {
+    mode,
+    ...readiness,
+    accounts: { live: live.length, demo: demo.length, liveOn: live.filter((a) => a.enabled).length, demoOn: demo.filter((a) => a.enabled).length },
+    cryptoOn: crypto.enabled,
+  };
+}
+
+// GET /api/admin/mode
+router.get("/", async (_req: Request, res: Response) => {
+  res.json(await status());
+});
+
+// POST /api/admin/mode — { mode: "demo" | "live", confirm?: "LIVE" }
+// LIVE: live GenesisFX accounts are turned on (if live futures is ready),
+// demo accounts stop trading, the crypto bot uses real SOL (if ready).
+// DEMO: live accounts are turned off; demo accounts and paper crypto resume.
+router.post("/", async (req: Request, res: Response) => {
+  const want = req.body?.mode === "live" ? "live" : req.body?.mode === "demo" ? "demo" : null;
+  if (!want) {
+    res.status(400).json({ error: "mode must be demo or live" });
+    return;
+  }
+  const before = await status();
+  if (want === "live") {
+    if (req.body?.confirm !== "LIVE") {
+      res.status(400).json({ error: "Confirm going live (real money)." });
+      return;
+    }
+    if (!before.anyReady) {
+      res.status(400).json({
+        error: `Nothing can trade live yet. Futures: ${before.futures.reason}. Crypto: ${before.crypto.reason}.`,
+        ...before,
+      });
+      return;
+    }
+  }
+  await writeBotMode(want);
+  const crypto = await loadCryptoSettings();
+  await db
+    .update(cryptoBotSettingsTable)
+    .set({ mode: want === "live" ? "live" : "paper", updatedAt: new Date() })
+    .where(eq(cryptoBotSettingsTable.id, crypto.id));
+
+  const accounts = (await db.select().from(autotradeAccountsTable)) as AutotradeAccount[];
+  for (const a of accounts.filter((x) => x.environment === "live")) {
+    const enabled = want === "live" && before.futures.ready;
+    if (a.enabled !== enabled) {
+      await db.update(autotradeAccountsTable).set({ enabled, updatedAt: new Date() }).where(eq(autotradeAccountsTable.id, a.id));
+      await logEvent({
+        accountId: a.id,
+        kind: enabled ? "resume" : "halt",
+        message: enabled ? "Bot turned on by the LIVE switch (real money)" : "Bot turned off by the DEMO switch",
+      });
+    }
+  }
+  await logCryptoEvent("settings", want === "live" ? (before.crypto.ready ? "LIVE switch: real SOL" : `LIVE switch: crypto stays idle (${before.crypto.reason})`) : "DEMO switch: paper trading");
+
+  const after = await status();
+  if (want !== before.mode) {
+    notifyAdmins({
+      level: want === "live" ? "warning" : "info",
+      title: want === "live" ? "Bots switched to LIVE" : "Bots switched to DEMO",
+      body:
+        want === "live"
+          ? `Real money. Futures: ${after.futures.ready ? `${after.accounts.liveOn} live account(s) on` : `idle (${after.futures.reason})`}. Crypto: ${after.crypto.ready ? (after.cryptoOn ? "real SOL" : "ready, bot off") : `idle (${after.crypto.reason})`}.`
+          : "Demo accounts and paper crypto only. Live accounts are off.",
+      dedupeKey: `mode:${want}`,
+    });
+  }
+  res.json(after);
+});
+
+export default router;

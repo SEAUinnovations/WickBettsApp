@@ -1,10 +1,10 @@
 // The only instruments the auto-trader may trade, with the aliases brokers
 // commonly use for them on TradeLocker. Pure, no imports.
 
-export const ALLOWED_SYMBOLS = ["NAS100", "US30", "SPX500", "XAUUSD", "XAGUSD", "GBPJPY"] as const;
+export const ALLOWED_SYMBOLS = ["NAS100", "US30", "SPX500", "XAUUSD", "XAGUSD", "GBPJPY", "BTCUSD", "ETHUSD", "SOLUSD"] as const;
 export type CanonSymbol = (typeof ALLOWED_SYMBOLS)[number];
 
-export type AssetClass = "index" | "metal" | "fx";
+export type AssetClass = "index" | "metal" | "fx" | "crypto";
 
 export interface SymbolSpec {
   label: string;
@@ -28,9 +28,17 @@ export const SYMBOL_SPECS: Record<CanonSymbol, SymbolSpec> = {
   XAUUSD: { label: "Gold", assetClass: "metal", quoteCurrency: "USD", aliases: ["XAUUSD", "GOLD"], defaultContractSize: 100 },
   XAGUSD: { label: "Silver", assetClass: "metal", quoteCurrency: "USD", aliases: ["XAGUSD", "SILVER"], defaultContractSize: 5000 },
   GBPJPY: { label: "GBP/JPY", assetClass: "fx", quoteCurrency: "JPY", aliases: ["GBPJPY"], defaultContractSize: 100000 },
+  // Crypto CFDs: usually 1 coin per lot and open 24/7; check GenesisFX's specs.
+  BTCUSD: { label: "Bitcoin", assetClass: "crypto", quoteCurrency: "USD", aliases: ["BTCUSD", "BTCUSDT", "BITCOIN", "BTC"], defaultContractSize: 1 },
+  ETHUSD: { label: "Ethereum", assetClass: "crypto", quoteCurrency: "USD", aliases: ["ETHUSD", "ETHUSDT", "ETHEREUM", "ETH"], defaultContractSize: 1 },
+  SOLUSD: { label: "Solana", assetClass: "crypto", quoteCurrency: "USD", aliases: ["SOLUSD", "SOLUSDT", "SOLANA", "SOL"], defaultContractSize: 1 },
 };
 
 export const INDEX_SYMBOLS: CanonSymbol[] = ["NAS100", "US30", "SPX500"];
+export const CRYPTO_SYMBOLS: CanonSymbol[] = ["BTCUSD", "ETHUSD", "SOLUSD"];
+
+/** Crypto trades around the clock, weekends included. */
+export const trades247 = (sym: CanonSymbol) => SYMBOL_SPECS[sym].assetClass === "crypto";
 
 export function normalizeName(s: string): string {
   return s.toUpperCase().replace(/[^A-Z0-9]/g, "");

@@ -39,6 +39,11 @@ export const autotradeAccountsTable = pgTable("autotrade_accounts", {
   enabled: boolean("enabled").notNull().default(false),
   /** % of current equity risked between entry and stop on each trade. */
   riskPerTradePct: real("risk_per_trade_pct").notNull().default(1),
+  /**
+   * Fixed money risked per trade (account currency). When set, it replaces
+   * riskPerTradePct for the account default, still capped at the 5% hard limit.
+   */
+  riskPerTradeAmount: real("risk_per_trade_amount"),
   /** Halts and flattens once equity is this % below the day's starting equity. */
   maxDailyLossPct: real("max_daily_loss_pct").notNull().default(3),
   maxOpenPositions: integer("max_open_positions").notNull().default(1),

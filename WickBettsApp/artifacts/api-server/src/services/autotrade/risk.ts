@@ -35,6 +35,16 @@ export const RISK_LIMITS = {
   maxLotsPerOrder: 100,
 } as const;
 
+/**
+ * The account's default risk % for a trade: a fixed money amount (if set)
+ * converted at current equity, else the % setting. Capped at the hard limit,
+ * so $500 on a $5,000 account risks 5%, not 10%.
+ */
+export function accountRiskPct(pct: number, amount: number | null | undefined, equity: number | null | undefined): number {
+  const fromAmount = amount && amount > 0 && equity && equity > 0 ? (amount / equity) * 100 : null;
+  return Math.min(fromAmount ?? pct, RISK_LIMITS.maxRiskPerTradePct);
+}
+
 /** Rejects settings outside sane bounds. Returns a list of problems. */
 export function validateRules(r: RiskRules): string[] {
   const errs: string[] = [];
@@ -95,12 +105,12 @@ export function dailyLossBreached(rules: RiskRules, equity: number, dayStartEqui
 }
 
 /** Gate checked before every new entry. */
-export function checkEntry(rules: RiskRules, acct: AccountSnapshot, now: Date): Verdict {
+export function checkEntry(rules: RiskRules, acct: AccountSnapshot, now: Date, opts: { trades247?: boolean } = {}): Verdict {
   if (acct.halted) return { ok: false, reason: "Bot is halted until you resume it" };
   if (!(acct.equity > 0)) return { ok: false, reason: "Account equity unavailable" };
   if (dailyLossBreached(rules, acct.equity, acct.dayStartEquity))
     return { ok: false, reason: `Daily loss limit (${rules.maxDailyLossPct}%) reached` };
-  if (!fxWeekOpen(now)) return { ok: false, reason: "Market closed for the weekend" };
+  if (!opts.trades247 && !fxWeekOpen(now)) return { ok: false, reason: "Market closed for the weekend" };
   if (!inSession(now, rules.sessionStartUtc, rules.sessionEndUtc))
     return { ok: false, reason: `Outside trading session ${rules.sessionStartUtc}–${rules.sessionEndUtc} UTC` };
   if (acct.openPositionsOnSymbol > 0) return { ok: false, reason: "Already in a position on this symbol" };
@@ -225,5 +235,81 @@ export function riskPreview(i: RiskPreviewInput): RiskPreview {
     valuePerPointPerLot,
     spreadCost: i.spread * s.lots * valuePerPointPerLot,
     rawLots,
+  };
+}
+
+export interface RiskSimInput extends SizingInput {
+  price: number;
+  atr: number;
+  rewardRisk: number;
+  /** Assumed win rate for the 20-trade example, 0–100. */
+  winRatePct: number;
+}
+
+export interface RiskSimulation {
+  ok: boolean;
+  reason: string | null;
+  price: number;
+  atr: number;
+  stopDistance: number;
+  stopPct: number;
+  targetDistance: number;
+  targetPct: number;
+  /** Stop as a multiple of the 1h ATR, so you can see if it's tight or wide. */
+  stopInAtr: number;
+  long: { entry: number; stop: number; target: number };
+  short: { entry: number; stop: number; target: number };
+  lots: number;
+  riskAmount: number;
+  rewardAmount: number;
+  riskPctOfEquity: number;
+  rewardPctOfEquity: number;
+  /** Money per 1.00 price move at this size. */
+  moneyPerPoint: number;
+  /** Money for one typical hourly move (1 ATR) at this size. */
+  moneyPerAtr: number;
+  /** Win rate needed to break even at this reward:risk. */
+  breakevenWinRatePct: number;
+  /** 20 trades at the assumed win rate, fixed size each trade. */
+  example: { trades: number; wins: number; losses: number; net: number; netPct: number; endEquity: number };
+  /** Five losses in a row at this size. */
+  fiveLossStreak: { amount: number; pct: number };
+}
+
+/** What a trade at these settings would move, lose and win. Pure; uses the live sizing code. */
+export function riskSimulation(i: RiskSimInput): RiskSimulation {
+  const targetDistance = i.stopDistance * i.rewardRisk;
+  const s = sizePosition(i);
+  const fx = i.quoteToAccount ?? 1;
+  const lots = s.ok ? s.lots : 0;
+  const riskAmount = s.ok ? s.riskAmount : 0;
+  const rewardAmount = riskAmount * i.rewardRisk;
+  const moneyPerPoint = lots * i.contractSize * fx;
+  const trades = 20;
+  const wins = Math.round((trades * i.winRatePct) / 100);
+  const losses = trades - wins;
+  const net = wins * rewardAmount - losses * riskAmount;
+  return {
+    ok: s.ok,
+    reason: s.ok ? null : s.reason,
+    price: i.price,
+    atr: i.atr,
+    stopDistance: i.stopDistance,
+    stopPct: (i.stopDistance / i.price) * 100,
+    targetDistance,
+    targetPct: (targetDistance / i.price) * 100,
+    stopInAtr: i.atr > 0 ? i.stopDistance / i.atr : 0,
+    long: { entry: i.price, stop: i.price - i.stopDistance, target: i.price + targetDistance },
+    short: { entry: i.price, stop: i.price + i.stopDistance, target: i.price - targetDistance },
+    lots,
+    riskAmount,
+    rewardAmount,
+    riskPctOfEquity: (riskAmount / i.equity) * 100,
+    rewardPctOfEquity: (rewardAmount / i.equity) * 100,
+    moneyPerPoint,
+    moneyPerAtr: moneyPerPoint * i.atr,
+    breakevenWinRatePct: 100 / (1 + i.rewardRisk),
+    example: { trades, wins, losses, net, netPct: (net / i.equity) * 100, endEquity: i.equity + net },
+    fiveLossStreak: { amount: 5 * riskAmount, pct: ((5 * riskAmount) / i.equity) * 100 },
   };
 }

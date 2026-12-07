@@ -6,7 +6,7 @@ import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
-import { Btn, Chips, Meter, ORANGE, Stepper, fmtMoney, fmtPct, fmtPrice, s, type Account, type Api, type Run } from './shared';
+import { Btn, Chips, Field, Meter, ORANGE, Stepper, fmtMoney, fmtPct, fmtPrice, s, type Account, type Api, type Run } from './shared';
 
 interface PreviewRow {
   symbol: string;
@@ -47,6 +47,8 @@ export function RiskPreviewCard({ account, timeframes, maxRiskPct, api, run, bus
 }) {
   const colors = useColors();
   const [riskPct, setRiskPct] = useState(account.riskPerTradePct);
+  const [mode, setMode] = useState<'pct' | 'money'>(account.riskPerTradeAmount ? 'money' : 'pct');
+  const [amount, setAmount] = useState(account.riskPerTradeAmount ? String(account.riskPerTradeAmount) : '');
   const [perSymbol, setPerSymbol] = useState(true);
   const [stopAtr, setStopAtr] = useState(1.5);
   const [rr, setRr] = useState(2);
@@ -55,19 +57,27 @@ export function RiskPreviewCard({ account, timeframes, maxRiskPct, api, run, bus
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
+  const equityNow = account.lastEquity ?? 0;
+  const amountNum = Number(amount) || 0;
+  // Money risk is sent as the % it equals on today's equity (same as the bot does).
+  const effectivePct =
+    mode === 'money' && amountNum > 0 && equityNow > 0
+      ? Math.min(maxRiskPct, Math.max(0.01, Number(((amountNum / equityNow) * 100).toFixed(3))))
+      : riskPct;
+
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
       const qs = new URLSearchParams({ stopAtr: String(stopAtr), rr: String(rr), timeframe });
-      if (!perSymbol) qs.set('riskPct', String(riskPct));
+      if (!perSymbol) qs.set('riskPct', String(effectivePct));
       setData(await api<Preview>(`/accounts/${account.id}/risk-preview?${qs.toString()}`));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load estimates.');
     } finally {
       setLoading(false);
     }
-  }, [api, account.id, stopAtr, rr, timeframe, perSymbol, riskPct]);
+  }, [api, account.id, stopAtr, rr, timeframe, perSymbol, effectivePct]);
 
   const ccy = data?.currency ?? account.currency ?? 'USD';
 
@@ -78,9 +88,22 @@ export function RiskPreviewCard({ account, timeframes, maxRiskPct, api, run, bus
         Stop = ATR(14) × multiple on the chosen timeframe, which is how the EMA strategy sets stops. The confluence strategy uses structure, so its real stops vary per trade.
       </Text>
 
+      <Chips options={['pct', 'money'] as const} value={mode} onChange={(m) => { setMode(m); setPerSymbol(false); }} labels={{ pct: 'Risk as %', money: 'Risk as money' }} />
+      {mode === 'money' ? (
+        <Field
+          label={`Risk per trade (${account.currency ?? 'USD'})`}
+          hint={equityNow > 0 && amountNum > 0 ? `= ${((amountNum / equityNow) * 100).toFixed(2)}% of ${fmtMoney(equityNow, account.currency)}${(amountNum / equityNow) * 100 > maxRiskPct ? `, capped at ${maxRiskPct}%` : ''}` : undefined}
+          value={amount}
+          numeric
+          onChange={(v) => { setAmount(v); setPerSymbol(false); }}
+        />
+      ) : null}
       <View style={[s.btnRow, { marginTop: 8 }]}>
-        <Stepper label="Risk per trade" value={riskPct} step={0.25} min={0.25} max={maxRiskPct} format={(v) => `${v.toFixed(2)}%`}
-          onChange={(v) => { setRiskPct(v); setPerSymbol(false); }} />
+        {mode === 'pct' ? (
+          <Stepper label="Risk per trade" value={riskPct} step={0.25} min={0.25} max={maxRiskPct}
+            format={(v) => `${v.toFixed(2)}%${equityNow > 0 ? ` = ${fmtMoney((equityNow * v) / 100, account.currency)}` : ''}`}
+            onChange={(v) => { setRiskPct(v); setPerSymbol(false); }} />
+        ) : null}
         <Stepper label="Stop = ATR ×" value={stopAtr} step={0.25} min={0.5} max={5} format={(v) => v.toFixed(2)} onChange={setStopAtr} />
         <Stepper label="Target = stop ×" value={rr} step={0.25} min={0.5} max={6} format={(v) => `${v.toFixed(2)}R`} onChange={setRr} />
       </View>
@@ -92,12 +115,20 @@ export function RiskPreviewCard({ account, timeframes, maxRiskPct, api, run, bus
 
       <View style={s.btnRow}>
         <Btn label={loading ? 'Calculating…' : data ? 'Update estimates' : 'Show estimates'} icon="calculator-outline" disabled={loading} onPress={() => void load()} />
-        {!perSymbol && riskPct !== account.riskPerTradePct ? (
+        {!perSymbol && mode === 'pct' && (riskPct !== account.riskPerTradePct || account.riskPerTradeAmount) ? (
           <Btn
             label={busy === `riskdef-${account.id}` ? 'Saving…' : `Save ${riskPct.toFixed(2)}% as account default`}
             icon="save-outline"
             disabled={busy !== null}
-            onPress={() => void run(`riskdef-${account.id}`, () => api(`/accounts/${account.id}`, 'PATCH', { riskPerTradePct: riskPct }))}
+            onPress={() => void run(`riskdef-${account.id}`, () => api(`/accounts/${account.id}`, 'PATCH', { riskPerTradePct: riskPct, riskPerTradeAmount: null }))}
+          />
+        ) : null}
+        {!perSymbol && mode === 'money' && amountNum > 0 && amountNum !== account.riskPerTradeAmount ? (
+          <Btn
+            label={busy === `riskdef-${account.id}` ? 'Saving…' : `Save ${fmtMoney(amountNum, account.currency)} per trade as default`}
+            icon="save-outline"
+            disabled={busy !== null}
+            onPress={() => void run(`riskdef-${account.id}`, () => api(`/accounts/${account.id}`, 'PATCH', { riskPerTradeAmount: amountNum }))}
           />
         ) : null}
       </View>

@@ -32,6 +32,11 @@ const testEntries = {
   "market-events.test": path.resolve(artifactDir, "src/services/marketEvents.test.ts"),
   "autotrade-alerts.test": path.resolve(artifactDir, "src/services/autotrade/alerts.test.ts"),
   "autotrade-tradeplan.test": path.resolve(artifactDir, "src/services/autotrade/tradePlan.test.ts"),
+  "secretbox.test": path.resolve(artifactDir, "src/lib/secretBox.test.ts"),
+  "crypto-solana.test": path.resolve(artifactDir, "src/services/crypto/solana.test.ts"),
+  "crypto-strategy.test": path.resolve(artifactDir, "src/services/crypto/strategy.test.ts"),
+  "trades-summary.test": path.resolve(artifactDir, "src/services/tradesSummary.test.ts"),
+  "bot-mode.test": path.resolve(artifactDir, "src/services/botMode.test.ts"),
 };
 
 await esbuild({
