@@ -31,6 +31,9 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
   const [width, setWidth] = useState(340);
   const [trades, setTrades] = useState<WorldTrade[]>([]);
   const [recent, setRecent] = useState<WorldTrade[]>([]);
+  const [armedClose, setArmedClose] = useState<string | null>(null);
+  const [closing, setClosing] = useState(false);
+  const [closeMsg, setCloseMsg] = useState('');
   // Live stream on: positions come from memory, so refresh fast.
   const [streaming, setStreaming] = useState(false);
   const [today, setToday] = useState<DashToday | null>(null);
@@ -189,12 +192,48 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
                   {info.lines.slice(0, 7).map((l, i) => (
                     <Text key={i} style={{ color: '#CBD5E1', fontSize: 11, lineHeight: 15 }} numberOfLines={2}>{l}</Text>
                   ))}
-                  {info.chart ? (
-                    <Pressable onPress={() => router.push(info.chart as never)} accessibilityRole="button" style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 6 }}>
-                      <Ionicons name="stats-chart" size={13} color="#FACC15" />
-                      <Text style={{ color: '#FACC15', fontSize: 12, fontFamily: 'Inter_700Bold' }}>Watch on chart</Text>
-                    </Pressable>
-                  ) : null}
+                  <View style={{ flexDirection: 'row', gap: 14, alignItems: 'center', marginTop: 6 }}>
+                    {info.chart ? (
+                      <Pressable onPress={() => router.push(info.chart as never)} accessibilityRole="button" style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                        <Ionicons name="stats-chart" size={13} color="#FACC15" />
+                        <Text style={{ color: '#FACC15', fontSize: 12, fontFamily: 'Inter_700Bold' }}>Watch on chart</Text>
+                      </Pressable>
+                    ) : null}
+                    {info.tradeId ? (
+                      <Pressable
+                        disabled={closing}
+                        accessibilityRole="button"
+                        accessibilityLabel={armedClose === info.tradeId ? 'Confirm force close' : 'Force close this trade'}
+                        onPress={async () => {
+                          const id = info.tradeId!;
+                          if (armedClose !== id) {
+                            setArmedClose(id);
+                            setTimeout(() => setArmedClose((cur) => (cur === id ? null : cur)), 4_000);
+                            return;
+                          }
+                          setArmedClose(null);
+                          setClosing(true);
+                          setCloseMsg('');
+                          try {
+                            await api(`/trades/${encodeURIComponent(id)}/close`, 'POST');
+                            setCloseMsg('Closed at market.');
+                            setSelected(null);
+                            await loadTrades();
+                          } catch (e) {
+                            setCloseMsg(e instanceof Error ? e.message : 'Close failed');
+                          } finally {
+                            setClosing(false);
+                          }
+                        }}
+                        style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, borderWidth: 1, borderColor: '#F87171', backgroundColor: armedClose === info.tradeId ? '#F87171' : 'transparent' }}>
+                        <Ionicons name="close-circle-outline" size={13} color={armedClose === info.tradeId ? '#0B1220' : '#F87171'} />
+                        <Text style={{ color: armedClose === info.tradeId ? '#0B1220' : '#F87171', fontSize: 12, fontFamily: 'Inter_700Bold' }}>
+                          {closing ? 'Closing…' : armedClose === info.tradeId ? `Tap again${info.live ? ' (LIVE)' : ''}` : 'Force close'}
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                  {closeMsg ? <Text style={{ color: /fail|didn't|not found/i.test(closeMsg) ? '#F87171' : '#4ADE80', fontSize: 11, marginTop: 4 }}>{closeMsg}</Text> : null}
                 </View>
               </View>
             </View>

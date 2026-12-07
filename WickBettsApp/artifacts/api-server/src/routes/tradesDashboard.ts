@@ -8,10 +8,10 @@ import { Router, type Request, type Response } from "express";
 import { and, desc, eq, gte, inArray } from "drizzle-orm";
 import { db, autotradeAccountsTable, autotradeTradesTable, cryptoPositionsTable, type AutotradeAccount, type CryptoPosition } from "../lib/db.js";
 import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
-import { clientFor } from "../services/autotrade/runner.js";
+import { clientFor, logEvent } from "../services/autotrade/runner.js";
 import { SYMBOL_SPECS, canonicalSymbol } from "../services/autotrade/symbols.js";
 import { currentCryptoContext, loadCryptoSettings } from "../services/crypto/cryptoRunner.js";
-import { positionView } from "./cryptobot.js";
+import { closeOne, positionView } from "./cryptobot.js";
 import { getBotMode } from "../services/botMode.js";
 import { streamsHub } from "../services/autotrade/streams.js";
 import { categoryOf, summarize, type DashboardTrade } from "../services/tradesSummary.js";
@@ -188,6 +188,41 @@ router.get("/", async (req: Request, res: Response) => {
     solUsd,
     errors,
   });
+});
+
+// POST /api/admin/trades/:id/close — force-close one active trade at market.
+// GenesisFX ids are "<accountId>:<positionId>"; pump.fun ids are the position id.
+router.post("/:id/close", async (req: Request, res: Response) => {
+  const id = String(req.params.id);
+  const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+  if (id.includes(":")) {
+    const [accountId, positionId] = id.split(":");
+    const [acct] = await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.id, accountId));
+    if (!acct || !positionId) {
+      res.status(404).json({ error: "Trade not found" });
+      return;
+    }
+    try {
+      const client = clientFor(acct);
+      await client.closePosition(acct.brokerAccNum, positionId);
+      await logEvent({ accountId: acct.id, kind: "manual_close", message: `Position ${positionId} force-closed by admin${acct.environment === "live" ? " (LIVE)" : ""}` });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(502).json({ error: `TradeLocker didn't close it: ${errMsg(err)}. Close it in TradeLocker if it's still open.` });
+    }
+    return;
+  }
+  const [p] = await db.select().from(cryptoPositionsTable).where(eq(cryptoPositionsTable.id, id));
+  if (!p || p.status !== "open") {
+    res.status(404).json({ error: "Open position not found" });
+    return;
+  }
+  try {
+    await closeOne(p as CryptoPosition, "force-closed by admin");
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(502).json({ error: `Sell failed: ${errMsg(err)}` });
+  }
 });
 
 export default router;

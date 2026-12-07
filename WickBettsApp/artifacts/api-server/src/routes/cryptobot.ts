@@ -469,7 +469,7 @@ router.delete("/wallet", async (req: Request, res: Response) => {
   res.json({ ok: true });
 });
 
-async function closeOne(p: CryptoPosition, reason: string) {
+export async function closeOne(p: CryptoPosition, reason: string) {
   const settings = await loadCryptoSettings();
   const pair = (await pairsForMints([p.mint])).get(p.mint) ?? null;
   if (pair) p = { ...p, lastPriceSol: pair.priceNative };

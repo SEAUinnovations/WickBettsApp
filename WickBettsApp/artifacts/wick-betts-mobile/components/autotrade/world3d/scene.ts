@@ -39,6 +39,8 @@ export interface WorldTrade {
   pnlSol?: number;
   /** Closed today: drawn as a settled bubble. */
   closed?: boolean;
+  /** Real money (live account or real SOL). */
+  live?: boolean;
   exitReason?: string | null;
 }
 
@@ -69,6 +71,9 @@ export interface Info {
   image?: 'ashhead-2' | 'ashhead-7';
   /** Chart-mode route for a trade. */
   chart?: string;
+  /** Open trade id, for the Force close button (POST /trades/:id/close). */
+  tradeId?: string;
+  live?: boolean;
 }
 
 /** Where the camera is (set each frame); working characters turn toward it. */
@@ -287,6 +292,8 @@ function tradeInfo(tr: WorldTrade): Info {
     ],
     tone: up ? 'good' : 'bad',
     chart: chartHref(tr),
+    tradeId: tr.closed ? undefined : tr.id,
+    live: tr.live === true || undefined,
   };
 }
 

@@ -551,6 +551,11 @@ export class TradeLockerClient {
     return this.call("PATCH", `/trade/positions/${positionId}`, { accNum, body: levels });
   }
 
+  /** Close one position at market (DELETE /trade/positions/{id}; qty 0 = all of it). */
+  async closePosition(accNum: string, positionId: string): Promise<unknown> {
+    return this.call("DELETE", `/trade/positions/${positionId}`, { accNum, body: { qty: 0 } });
+  }
+
   async closeAllPositions(accountId: string, accNum: string): Promise<unknown> {
     return this.call("DELETE", `/trade/accounts/${accountId}/positions`, { accNum });
   }
