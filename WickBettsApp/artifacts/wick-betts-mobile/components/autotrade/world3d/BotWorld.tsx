@@ -31,6 +31,8 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
   const [width, setWidth] = useState(340);
   const [trades, setTrades] = useState<WorldTrade[]>([]);
   const [recent, setRecent] = useState<WorldTrade[]>([]);
+  // Live stream on: positions come from memory, so refresh fast.
+  const [streaming, setStreaming] = useState(false);
   const [today, setToday] = useState<DashToday | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const cam = useRef({ yaw: 0.35, pitch: 0.62, dist: 30 });
@@ -41,7 +43,8 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
   // Live trades for the orbs and coins.
   const loadTrades = useCallback(async () => {
     try {
-      const r = await api<{ rows: WorldTrade[]; recent?: WorldTrade[]; today?: DashToday }>('/trades?filter=all');
+      const r = await api<{ rows: WorldTrade[]; recent?: WorldTrade[]; today?: DashToday; streaming?: boolean }>('/trades?filter=all');
+      setStreaming(r.streaming === true);
       setTrades(r.rows);
       setRecent(r.recent ?? []);
       if (r.today) setToday(r.today);
@@ -52,9 +55,9 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
   useEffect(() => {
     if (!open) return;
     void loadTrades();
-    const id = setInterval(() => void loadTrades(), 15_000);
+    const id = setInterval(() => void loadTrades(), streaming ? 3_000 : 15_000);
     return () => clearInterval(id);
-  }, [open, loadTrades]);
+  }, [open, loadTrades, streaming]);
 
   // Clock + gentle auto-orbit when nobody is touching it. Pauses off screen,
   // with the keyboard up, or in the background (see useClock).

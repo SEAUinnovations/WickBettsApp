@@ -13,6 +13,7 @@ import { SYMBOL_SPECS, canonicalSymbol } from "../services/autotrade/symbols.js"
 import { currentCryptoContext, loadCryptoSettings } from "../services/crypto/cryptoRunner.js";
 import { positionView } from "./cryptobot.js";
 import { getBotMode } from "../services/botMode.js";
+import { streamsHub } from "../services/autotrade/streams.js";
 import { categoryOf, summarize, type DashboardTrade } from "../services/tradesSummary.js";
 
 const router = Router();
@@ -29,11 +30,13 @@ router.get("/", async (req: Request, res: Response) => {
   const accounts = await db.select().from(autotradeAccountsTable);
   await Promise.all(
     (accounts as AutotradeAccount[]).map(async (a) => {
+      // Equity straight from the stream when it's on (real time), else the last runner tick.
+      const eq = streamsHub.account(a.brokerAccountId)?.status?.equity ?? a.lastEquity;
       accountsToday.push({
         account: a.label,
         live: a.environment === "live",
-        equity: a.lastEquity,
-        todayPnl: a.lastEquity !== null && a.dayStartEquity !== null ? a.lastEquity - a.dayStartEquity : null,
+        equity: eq,
+        todayPnl: eq !== null && a.dayStartEquity !== null ? eq - a.dayStartEquity : null,
         currency: a.currency,
       });
       try {
@@ -178,6 +181,10 @@ router.get("/", async (req: Request, res: Response) => {
       },
     },
     recent,
+    // True when every GenesisFX account in this response came from the live
+    // TradeLocker stream: the app then refreshes every few seconds (it costs
+    // no broker requests).
+    streaming: (accounts as AutotradeAccount[]).filter((a) => a.enabled).length > 0 && (accounts as AutotradeAccount[]).filter((a) => a.enabled).every((a) => streamsHub.account(a.brokerAccountId) !== null),
     solUsd,
     errors,
   });
