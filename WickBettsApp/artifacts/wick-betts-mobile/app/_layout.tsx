@@ -125,6 +125,7 @@ function RootLayoutNav() {
       <Stack.Screen name="admin/users" options={{ headerShown: false }} />
       <Stack.Screen name="admin/tickets" options={{ headerShown: false }} />
       <Stack.Screen name="admin/autotrade" options={{ headerShown: false }} />
+      <Stack.Screen name="admin/journal" options={{ headerShown: false }} />
       <Stack.Screen name="admin/mentorship" options={{ headerShown: false }} />
       <Stack.Screen name="admin/referrals" options={{ headerShown: false }} />
       <Stack.Screen name="contact" options={{ headerShown: false }} />

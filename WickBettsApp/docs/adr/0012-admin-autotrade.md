@@ -428,3 +428,23 @@ These follow the desk's method: the trade thesis comes from 30m and higher, wher
   - It only ever tightens, in steps of at least 0.1R.
   - The live runner applies this every minute with TradeLocker's modify-position call (`PATCH /trade/positions/{id}`), logging a `trail` event. The initial risk comes from the bot's own order. The grading replay uses the same rule bar by bar.
   - pump.fun: once a position's high is a full trail distance above entry, it exits on giving back the trail % from the high or on falling to +2%. Previously it trailed only after TP1.
+
+### Trade journal and P&L calendar (Dec 2026)
+
+- **GenesisFX trades:**
+  - The runner already tracks every position it opened (for trailing). When a tracked position disappears, it writes a row to `autotrade_trades` (migration 0024) and a `position_closed` event.
+  - The exit is inferred: at the stop or target when the last quote was within ¼R of it, otherwise the last quote. P&L is the last unrealized P&L scaled to that exit, and the row is flagged as estimated.
+  - The "why" is the signal message plus the order message.
+- **pump.fun trades** are read directly from `crypto_positions`. Their "why" is the screen reasons, the specialist's read and the market label. P&L is shown in SOL and in USD at the SOL price at entry.
+- **Grade** (`journal.ts`), on outcome and process:
+  - A: 2R or more. B: 1R or more. C: a small win, a scratch, or a planned loss inside 1R. F: a loss beyond the plan.
+  - A winner that gave back most of a 1.5R+ run drops a grade.
+- **Review and next step** are rule-based from R, hold time and exit reason:
+  - Fast stop-out → wait for the retest close.
+  - Oversized loss → avoid news and thin markets.
+  - Trail gave back most of the move → take a partial at 1.5R.
+  - Target hit → repeat.
+- **API:** `GET /api/admin/journal?from&to&tz` returns the entries plus day totals in the viewer's time zone.
+- **App** (`app/admin/journal.tsx`):
+  - A month calendar: green days made money, red days lost, each showing that day's P&L and trade count.
+  - Tap a day for its trades: grade, why, P&L/R, next step and the full review. It can be filtered by bot.
