@@ -57,6 +57,8 @@ const testEntries = {
   "chart-data.test": path.resolve(artifactDir, "src/services/chartData.test.ts"),
   "totp.test": path.resolve(artifactDir, "src/services/crypto/totp.test.ts"),
   "smart-money.test": path.resolve(artifactDir, "src/services/crypto/smartMoney.test.ts"),
+  "options-greeks.test": path.resolve(artifactDir, "src/services/robinhood/greeks.test.ts"),
+  "zero-dte.test": path.resolve(artifactDir, "src/services/robinhood/zeroDte.test.ts"),
 };
 
 await esbuild({
