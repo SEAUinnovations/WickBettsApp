@@ -3,6 +3,7 @@
 // requireAdmin; members can't reach any of it. Broker passwords go in once,
 // are encrypted, and are never sent back.
 
+import { classifyLoginError, explainLoginError, loginAttempts, type LoginAttempt, type LoginFailure } from "../services/autotrade/connectLogin.js";
 import { Router, type Request, type Response } from "express";
 import { randomUUID } from "node:crypto";
 import { desc, eq } from "drizzle-orm";
@@ -221,19 +222,36 @@ router.post("/accounts", async (req: Request, res: Response) => {
     return;
   }
 
-  const client = new TradeLockerClient({
-    environment: environment as TlEnvironment,
-    server: server.trim(),
-    email: email.trim(),
-    password,
-  });
-  let accounts;
-  try {
-    await client.login();
-    accounts = await client.listAccounts();
-  } catch (err) {
-    logger.warn({ err: errMsg(err) }, "[autotrade] TradeLocker login failed");
-    res.status(400).json({ error: `Couldn't log in to TradeLocker: ${errMsg(err)}` });
+  // Try the details as typed, then a few safe variations (server case,
+  // pasted spaces, the other environment) so one small slip doesn't block
+  // the connect. Stops early on anything that isn't a rejected login.
+  let accounts: Awaited<ReturnType<TradeLockerClient["listAccounts"]>> | null = null;
+  let used: LoginAttempt | null = null;
+  let firstFailure: { kind: LoginFailure; raw: string } | null = null;
+  for (const attempt of loginAttempts(environment, server, password)) {
+    const client = new TradeLockerClient({ environment: attempt.environment, server: attempt.server, email: email.trim(), password: attempt.password });
+    try {
+      await client.login();
+      accounts = await client.listAccounts();
+      used = attempt;
+      break;
+    } catch (err) {
+      const kind = classifyLoginError(err);
+      logger.warn(`[autotrade] TradeLocker login failed (${attempt.environment}, server "${attempt.server}"): ${kind}: ${errMsg(err)}`);
+      if (!firstFailure) firstFailure = { kind, raw: errMsg(err) };
+      if (kind === "blocked" || kind === "rate_limited" || kind === "network") break;
+    }
+  }
+  if (!accounts || !used) {
+    const f = firstFailure ?? { kind: "other" as LoginFailure, raw: "no response" };
+    res.status(400).json({ error: explainLoginError(f.kind, server.trim(), environment, f.raw), reason: f.kind });
+    return;
+  }
+  if (used.environment !== environment) {
+    res.status(400).json({
+      error: `That login works, but it's a ${used.environment.toUpperCase()} account. Pick "${used.environment === "demo" ? "Demo" : "Live"}" at the top and connect again.`,
+      reason: "environment",
+    });
     return;
   }
   if (accounts.length === 0) {
@@ -256,17 +274,17 @@ router.post("/accounts", async (req: Request, res: Response) => {
     provider: "tradelocker",
     label: (typeof label === "string" && label.trim()) || `GenesisFX ${environment} ${chosen.name}`,
     environment,
-    server: server.trim(),
+    server: used.server,
     email: email.trim(),
-    passwordCiphertext: encryptSecret(password),
+    passwordCiphertext: encryptSecret(used.password),
     brokerAccountId: chosen.id,
     brokerAccNum: chosen.accNum,
     currency: chosen.currency,
     enabled: false,
   });
-  await logEvent({ accountId: id, kind: "connect", message: `Connected ${environment} account ${chosen.name} (bot off)` });
+  await logEvent({ accountId: id, kind: "connect", message: `Connected ${environment} account ${chosen.name} (bot off)${used.note ? `; ${used.note}` : ""}` });
   const row = await loadAccount(id);
-  res.status(201).json({ account: row && publicAccount(row) });
+  res.status(201).json({ account: row && publicAccount(row), note: used.note });
 });
 
 // PATCH /api/admin/autotrade/accounts/:id — risk rules, label, on/off.

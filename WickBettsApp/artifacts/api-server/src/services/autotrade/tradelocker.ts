@@ -388,7 +388,7 @@ export class TradeLockerClient {
   ): Promise<any> {
     const url = new URL(baseUrl(this.creds.environment) + path);
     for (const [k, v] of Object.entries(opts.query ?? {})) url.searchParams.set(k, String(v));
-    const headers: Record<string, string> = { Accept: "application/json" };
+    const headers: Record<string, string> = { Accept: "application/json", "User-Agent": "WickBetts-AutoTrader/1.0" };
     if (opts.body !== undefined) headers["Content-Type"] = "application/json";
     if (opts.auth && this.accessToken) headers.Authorization = `Bearer ${this.accessToken}`;
     if (opts.accNum) headers.accNum = opts.accNum;

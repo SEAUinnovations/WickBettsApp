@@ -769,7 +769,7 @@ export default function CommunityScreen() {
         keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}
       >
       {thread === 'Signals' ? (
-        <ScrollView style={styles.messageList} showsVerticalScrollIndicator={false}>
+        <ScrollView keyboardShouldPersistTaps="handled" style={styles.messageList} showsVerticalScrollIndicator={false}>
           <Text style={[styles.starredSectionHeader, { color: colors.mutedForeground }]}>
             Featured setups — up to 4 signals the desk has starred for the whole community, full contract detail included.
           </Text>
@@ -808,7 +808,7 @@ export default function CommunityScreen() {
           </View>
 
           {/* Shared signals feed */}
-          <ScrollView
+          <ScrollView keyboardShouldPersistTaps="handled"
             style={styles.messageList}
             refreshControl={
               <RefreshControl refreshing={false} onRefresh={() => fetchSharedSignals()} tintColor={colors.primary} />
@@ -985,7 +985,7 @@ export default function CommunityScreen() {
       ) : thread === 'Trade Review' ? (
         <>
           {/* Trade Review feed */}
-          <ScrollView
+          <ScrollView keyboardShouldPersistTaps="handled"
             ref={reviewFeedRef}
             style={styles.messageList}
             refreshControl={
@@ -1248,7 +1248,7 @@ export default function CommunityScreen() {
       ) : (
         <>
           {/* Message list */}
-          <ScrollView
+          <ScrollView keyboardShouldPersistTaps="handled"
             ref={scrollRef}
             style={styles.messageList}
             refreshControl={
