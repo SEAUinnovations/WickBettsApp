@@ -187,14 +187,16 @@ export function StrategyRow({ s: st, overview, accountRiskPct, backtest, busy, a
 
       <View style={s.btnRow}>
         <Btn
-          label={st.enabled ? 'Pause' : armed === `se-${st.id}` ? (backtest?.pass ? 'Tap again' : 'Not backtested/failed: tap again') : 'Enable'}
+          label={st.enabled ? 'Pause' : armed === `se-${st.id}` ? 'Not backtested / failed: tap again' : 'Enable'}
           icon={st.enabled ? 'pause' : 'play'}
           tone={st.enabled ? 'default' : 'go'}
           disabled={busy !== null}
           onPress={() =>
             st.enabled
               ? void run(`s-${st.id}`, () => api(`/strategies/${st.id}`, 'PATCH', { enabled: false }))
-              : confirmTap(`se-${st.id}`, () => api(`/strategies/${st.id}`, 'PATCH', { enabled: true }))
+              : backtest?.pass
+                ? void run(`se-${st.id}`, () => api(`/strategies/${st.id}`, 'PATCH', { enabled: true }))
+                : confirmTap(`se-${st.id}`, () => api(`/strategies/${st.id}`, 'PATCH', { enabled: true }))
           }
         />
         <Btn label="Edit" icon="create-outline" onPress={() => setEditing(true)} />

@@ -2,6 +2,7 @@
 // drawn live from the same data as the rest of the screen. Drag to orbit,
 // +/− to zoom, tap anything to see what it is doing.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useClock } from './useClock';
 import { Image, PanResponder, Platform, Pressable, Text, View, type LayoutChangeEvent } from 'react-native';
 import Svg, { Circle, Defs, Line, LinearGradient, Polygon, Rect, Stop, Text as SvgText } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
@@ -12,18 +13,18 @@ import { buildDrawList, type Camera } from './engine';
 import { MODE_COLOR, buildScene, type Info, type WorldData, type WorldTrade } from './scene';
 
 const HEIGHT = 360;
-const FPS = Platform.OS === 'web' ? 30 : 20;
+const FPS = Platform.OS === 'web' ? 30 : 15;
 
 const ART = {
   'ashhead-2': require('@/assets/images/ashheads/ashhead-2.jpg'),
   'ashhead-7': require('@/assets/images/ashheads/ashhead-7.jpg'),
 } as const;
 
-export function BotWorld({ data, api }: { data: Omit<WorldData, 'trades'> | null; api: Api }) {
+/** `paused`: stop animating (e.g. scrolled off screen) so the rest of the screen stays responsive. */
+export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'> | null; api: Api; paused?: boolean }) {
   const colors = useColors();
   const [open, setOpen] = useState(true);
   const [width, setWidth] = useState(340);
-  const [t, setT] = useState(0);
   const [trades, setTrades] = useState<WorldTrade[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const cam = useRef({ yaw: 0.35, pitch: 0.62, dist: 30 });
@@ -47,19 +48,15 @@ export function BotWorld({ data, api }: { data: Omit<WorldData, 'trades'> | null
     return () => clearInterval(id);
   }, [open, loadTrades]);
 
-  // Clock + gentle auto-orbit when nobody is touching it.
-  useEffect(() => {
-    if (!open) return;
-    let prev = Date.now();
-    const id = setInterval(() => {
-      const now = Date.now();
-      const dt = (now - prev) / 1000;
-      prev = now;
-      if (now - lastTouch.current > 4000) cam.current.yaw += dt * 0.12;
-      setT((v) => v + dt);
-    }, 1000 / FPS);
-    return () => clearInterval(id);
-  }, [open]);
+  // Clock + gentle auto-orbit when nobody is touching it. Pauses off screen,
+  // with the keyboard up, or in the background (see useClock).
+  const t = useClock({
+    fps: FPS,
+    paused: !open || paused,
+    onTick: (dt) => {
+      if (Date.now() - lastTouch.current > 4000) cam.current.yaw += dt * 0.12;
+    },
+  });
 
   const pan = useMemo(
     () =>

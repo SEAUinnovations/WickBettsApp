@@ -314,7 +314,9 @@ export function Btn({ label, icon, onPress, tone = 'default', disabled }: {
   const colors = useColors();
   const color = tone === 'danger' ? colors.destructive : tone === 'go' ? GREEN : colors.primary;
   return (
-    <Pressable onPress={onPress} disabled={disabled} style={[s.btn, { borderColor: colors.border }, disabled && { opacity: 0.5 }]} accessibilityRole="button">
+    <Pressable onPress={onPress} disabled={disabled} hitSlop={6} unstable_pressDelay={0}
+      style={({ pressed }) => [s.btn, { borderColor: pressed ? color : colors.border }, pressed && { opacity: 0.6, transform: [{ scale: 0.97 }] }, disabled && { opacity: 0.5 }]}
+      accessibilityRole="button" accessibilityState={{ disabled: !!disabled }}>
       {icon ? <Ionicons name={icon} size={15} color={color} /> : null}
       <Text style={[s.btnText, { color }]}>{label}</Text>
     </Pressable>
