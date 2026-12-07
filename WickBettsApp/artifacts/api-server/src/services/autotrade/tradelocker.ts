@@ -29,6 +29,13 @@ export interface TlCredentials {
   password: string;
 }
 
+/** Tokens saved across restarts so a deploy doesn't cost a fresh login. */
+export interface TlSession {
+  accessToken: string;
+  refreshToken: string | null;
+  fetchedAt: number;
+}
+
 export interface TlAccount {
   id: string;
   accNum: string;
@@ -83,7 +90,12 @@ const REQUEST_TIMEOUT_MS = 15_000;
 const MIN_GAP_MS = Math.max(200, Number(process.env.TRADELOCKER_MIN_GAP_MS) || 650);
 const MAX_COOLDOWN_MS = 15 * 60_000;
 
+/** Requests per minute per host before reads fall back to cached data. */
+const SOFT_PER_MIN = Math.max(10, Number(process.env.TRADELOCKER_SOFT_PER_MIN) || 20);
+
 interface HostGate {
+  /** Request times in the last minute. */
+  recent: number[];
   next: number;
   chain: Promise<void>;
   cooldownUntil: number;
@@ -95,7 +107,7 @@ const gates = new Map<string, HostGate>();
 function gateFor(host: string): HostGate {
   let g = gates.get(host);
   if (!g) {
-    g = { next: 0, chain: Promise.resolve(), cooldownUntil: 0, strikes: 0, lastOkAt: 0 };
+    g = { recent: [], next: 0, chain: Promise.resolve(), cooldownUntil: 0, strikes: 0, lastOkAt: 0 };
     gates.set(host, g);
   }
   return g;
@@ -107,6 +119,7 @@ function takeTurn(g: HostGate): Promise<void> {
     const wait = g.next - Date.now();
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     g.next = Date.now() + MIN_GAP_MS;
+    g.recent.push(Date.now());
   });
   g.chain = turn.catch(() => undefined);
   return turn;
@@ -120,6 +133,15 @@ function noteRateLimited(g: HostGate, retryAfter: string | null): number {
   return ms;
 }
 
+/** True when this host has used most of its per-minute budget: reads should use cache. */
+function busyHost(host: string): boolean {
+  const g = gates.get(host);
+  if (!g) return false;
+  const now = Date.now();
+  g.recent = g.recent.filter((t) => now - t < 60_000);
+  return g.recent.length >= SOFT_PER_MIN;
+}
+
 /** When requests to this environment's host are paused by a rate limit (ms epoch), else null. */
 export function tradeLockerCooldown(env: TlEnvironment): number | null {
   const g = gates.get(new URL(baseUrl(env)).host);
@@ -128,8 +150,8 @@ export function tradeLockerCooldown(env: TlEnvironment): number | null {
 
 /** How long cached GET responses stay fresh, by endpoint. 0 = never cache. */
 function cacheTtlMs(path: string, query?: Record<string, string | number>): number {
-  if (path.endsWith("/state")) return 15_000;
-  if (path.endsWith("/positions")) return 8_000;
+  if (path.endsWith("/state")) return 30_000;
+  if (path.endsWith("/positions")) return 12_000;
   if (path === "/trade/quotes") return 3_000;
   if (path === "/auth/jwt/all-accounts") return 60_000;
   if (path === "/trade/history") return historyTtlMs(String(query?.resolution ?? ""));
@@ -156,7 +178,19 @@ export class TradeLockerClient {
   private getCache = new Map<string, { at: number; val: unknown }>();
   private getInflight = new Map<string, Promise<unknown>>();
 
+  private onSession: ((s: TlSession) => void) | null = null;
+
   constructor(private readonly creds: TlCredentials) {}
+
+  /** Reuse tokens from before a restart; `save` is called whenever new tokens arrive. */
+  useSession(session: TlSession | null, save: (s: TlSession) => void): void {
+    if (session?.accessToken && Date.now() - session.fetchedAt < 6 * 3_600_000) {
+      this.accessToken = session.accessToken;
+      this.refreshToken = session.refreshToken;
+      this.tokenFetchedAt = session.fetchedAt;
+    }
+    this.onSession = save;
+  }
 
   get environment(): TlEnvironment {
     return this.creds.environment;
@@ -177,6 +211,11 @@ export class TradeLockerClient {
     this.accessToken = json.accessToken;
     this.refreshToken = json.refreshToken ?? null;
     this.tokenFetchedAt = Date.now();
+    try {
+      this.onSession?.({ accessToken: this.accessToken!, refreshToken: this.refreshToken, fetchedAt: this.tokenFetchedAt });
+    } catch {
+      /* saving is best effort */
+    }
   }
 
   /** Refresh every ~20 minutes; fall back to a full login if refresh fails. */
@@ -455,6 +494,8 @@ export class TradeLockerClient {
     const key = `${path}|${opts.accNum ?? ""}|${JSON.stringify(opts.query ?? {})}`;
     const hit = this.getCache.get(key);
     if (hit && Date.now() - hit.at < ttl) return hit.val;
+    // Near the per-minute budget: a recent answer (up to 5× its normal age) beats a new request.
+    if (hit && Date.now() - hit.at < ttl * 5 && busyHost(new URL(baseUrl(this.creds.environment)).host)) return hit.val;
     const running = this.getInflight.get(key);
     if (running) return running;
     const p = this.callFresh(method, path, opts)

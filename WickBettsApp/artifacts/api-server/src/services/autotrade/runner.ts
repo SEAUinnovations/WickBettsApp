@@ -32,8 +32,8 @@ import { logger } from "../../lib/logger.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { accountTradesIn, getBotMode } from "../botMode.js";
 import { alertFor } from "./alerts.js";
-import { decryptSecret } from "../../lib/secretBox.js";
-import { TradeLockerClient, type TlEnvironment, type TlInstrument, type TlPosition } from "./tradelocker.js";
+import { decryptSecret, encryptSecret } from "../../lib/secretBox.js";
+import { TradeLockerClient, type TlEnvironment, type TlInstrument, type TlPosition, type TlSession } from "./tradelocker.js";
 import { atr, closedBars, srZones, swingPivots, timeframeMs, type Bar, type Side } from "./strategy.js";
 import { detectThesis } from "./patterns.js";
 import { evaluateOrbRetest } from "./orb.js";
@@ -95,6 +95,20 @@ export function clientFor(acct: AutotradeAccount): TradeLockerClient {
     server: acct.server,
     email: acct.email,
     password: decryptSecret(acct.passwordCiphertext),
+  });
+  // Reuse the session from before a restart; save new tokens (encrypted).
+  let saved: TlSession | null = null;
+  try {
+    saved = acct.sessionCiphertext ? (JSON.parse(decryptSecret(acct.sessionCiphertext)) as TlSession) : null;
+  } catch {
+    saved = null;
+  }
+  client.useSession(saved, (s) => {
+    void db
+      .update(autotradeAccountsTable)
+      .set({ sessionCiphertext: encryptSecret(JSON.stringify(s)) })
+      .where(eq(autotradeAccountsTable.id, acct.id))
+      .catch(() => undefined);
   });
   clients.set(acct.id, { key, client });
   return client;

@@ -32,11 +32,13 @@ interface Lane {
     lastTradeAt: number | null;
     realOrders?: number;
   } | null;
+  /** Trades the bot actually placed on this account for this lane. */
+  real: { taken: number; closed: number; wins: number; pnl: number; avgR: number | null } | null;
   gradedAt: string | null;
 }
 
 interface PipelineResponse {
-  playbooks: Array<{ key: string; name: string; timeframe: string }>;
+  playbooks: Array<{ key: string; name: string; timeframe: string; backtestDays?: number }>;
   accounts: Array<{
     id: string;
     label: string;
@@ -114,6 +116,7 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
         {acct?.status?.running ? <ActivityIndicator size="small" color={colors.primary} /> : null}
       </View>
       <Text style={[s.small, { color: colors.mutedForeground }]}>
+        Two kinds of evidence, labelled on every lane: BACKTEST = the playbook replayed on past market data (no money involved), REAL = trades the bot actually placed on this account. Stages come from the backtest until a lane has 8 closed real trades; after that, losing real trades bench it even if the backtest looks good.
         Pattern playbooks take their thesis from 30m, 1H or 4H chart patterns (head & shoulders, double tops/bottoms, cup & handle) and enter on a 5m break of structure.
         All playbooks are replayed on every symbol over recent history and scored in R (profit ÷ risk), with recent trades counting more.
         A lane needs {15} trades to be judged. Probation trades at half risk (demo only), active at full risk, benched lanes stop until they earn it back.
@@ -157,7 +160,7 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
                     <Text style={{ color: avg >= 0 ? GREEN : ORANGE, fontFamily: 'Inter_700Bold' }}>{avg >= 0 ? '+' : ''}{avg.toFixed(2)}R</Text>
                   </View>
                   <Text style={[s.small, { color: colors.mutedForeground }]}>
-                    {v.trades} trades across {v.lanes} symbols · win {v.trades ? Math.round((v.wins / v.trades) * 100) : 0}% · works on {v.good} symbol{v.good === 1 ? '' : 's'}
+                    Backtest: {v.trades} simulated trades across {v.lanes} symbols · win {v.trades ? Math.round((v.wins / v.trades) * 100) : 0}% · works on {v.good} symbol{v.good === 1 ? '' : 's'}
                   </Text>
                 </View>
               );
@@ -171,7 +174,7 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
                 : 'No lanes yet.'}
             </Text>
           ) : (
-            shown.map((l) => <LaneRow key={l.id} lane={l} name={names.get(l.playbook ?? '') ?? l.playbook ?? ''} onChart={() => router.push(`/admin/chart?kind=futures&symbol=${l.symbol}&account=${accountId}&tf=${l.timeframe}` as never)} />)
+            shown.map((l) => <LaneRow key={l.id} lane={l} name={names.get(l.playbook ?? '') ?? l.playbook ?? ''} days={data?.playbooks.find((p) => p.key === l.playbook)?.backtestDays ?? null} onChart={() => router.push(`/admin/chart?kind=futures&symbol=${l.symbol}&account=${accountId}&tf=${l.timeframe}` as never)} />)
           )}
 
           <View style={s.btnRow}>
@@ -193,7 +196,7 @@ function StageCount({ label, n, color }: { label: string; n: number; color: stri
   );
 }
 
-function LaneRow({ lane: l, name, onChart }: { lane: Lane; name: string; onChart: () => void }) {
+function LaneRow({ lane: l, name, days, onChart }: { lane: Lane; name: string; days: number | null; onChart: () => void }) {
   const colors = useColors();
   const tone = l.stage === 'active' ? 'green' : l.stage === 'probation' ? 'purple' : l.stage === 'benched' ? 'orange' : 'muted';
   const st = l.stats;
@@ -207,12 +210,20 @@ function LaneRow({ lane: l, name, onChart }: { lane: Lane; name: string; onChart
       </View>
       {st ? (
         <Text style={[s.small, { color: colors.mutedForeground, marginTop: 3 }]}>
-          {st.trades} trades · win {Math.round(st.winRate * 100)}% · avg {st.avgR >= 0 ? '+' : ''}{st.avgR.toFixed(2)}R · PF {st.profitFactor === null ? '∞' : st.profitFactor.toFixed(2)} · edge{' '}
+          <Text style={{ color: colors.primary, fontFamily: 'Inter_700Bold' }}>BACKTEST{days ? ` · ${days}d replay` : ''}: </Text>
+          {st.trades} simulated trades · win {Math.round(st.winRate * 100)}% · avg {st.avgR >= 0 ? '+' : ''}{st.avgR.toFixed(2)}R · PF {st.profitFactor === null ? '∞' : st.profitFactor.toFixed(2)} · edge{' '}
           <Text style={{ color: st.score >= 0 ? GREEN : ORANGE }}>{st.score >= 0 ? '+' : ''}{st.score.toFixed(2)}R</Text>
           {st.recentAvgR !== null ? ` · 30d ${st.recentAvgR >= 0 ? '+' : ''}${st.recentAvgR.toFixed(2)}R (${st.recentTrades})` : ''}
-          {st.realOrders ? ` · ${st.realOrders} real orders` : ''}
         </Text>
       ) : null}
+      <Text style={[s.small, { color: colors.mutedForeground, marginTop: 2 }]}>
+        <Text style={{ color: l.real && l.real.taken ? GREEN : colors.mutedForeground, fontFamily: 'Inter_700Bold' }}>REAL: </Text>
+        {!l.real || l.real.taken === 0
+          ? l.trading
+            ? 'no trades taken yet; waiting for this setup to appear'
+            : 'none'
+          : `${l.real.taken} taken · ${l.real.closed} closed${l.real.closed ? ` · ${l.real.wins} won · ${l.real.pnl >= 0 ? '+' : '−'}$${Math.abs(l.real.pnl).toFixed(2)}${l.real.avgR !== null ? ` · avg ${l.real.avgR >= 0 ? '+' : ''}${l.real.avgR.toFixed(2)}R` : ''}` : ''}`}
+      </Text>
       <View style={[s.rowBetween, { marginTop: 2 }]}>
         <Text style={[s.small, { color: colors.mutedForeground, flex: 1 }]} numberOfLines={2}>
           {l.reason ?? ''}{l.trading && l.riskPct ? ` · risk ${l.riskPct}%` : ''}

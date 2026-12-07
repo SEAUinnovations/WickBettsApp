@@ -490,3 +490,11 @@ Admins can watch any bot trade on a live chart. To open it, tap a row in Trades 
   - 3D view: the same data on a board in the bot-world engine, with the bot's ashhead watching (mood follows open P&L).
   - Both views poll every 5 s while the screen is focused, and can be paused.
 - **Code:** pure logic in `services/chartData.ts` (unit-tested).
+
+### TradeLocker rate limiting, round 2 (Dec 2026)
+
+Cloudflare still banned the server shortly after back-to-back deploys. Each restart started from an empty cache and logged in again, which caused a burst of requests at boot.
+
+- **Sessions persist across restarts.** Each account stores its TradeLocker tokens encrypted (`session_ciphertext`, migration 0026) and reuses them for up to 6 hours after a restart instead of logging in again.
+- **Per-minute budget.** Each host has a budget of 20 requests a minute (`TRADELOCKER_SOFT_PER_MIN`). Past that, GETs are served from cached data up to 5× its normal age instead of making new requests. Orders are never blocked by the budget.
+- **Longer caches.** Account state is cached for 30 s and positions for 12 s.
