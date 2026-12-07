@@ -38,7 +38,7 @@ import { atr, closedBars, srZones, swingPivots, timeframeMs, type Bar, type Side
 import { detectThesis } from "./patterns.js";
 import { evaluateOrbRetest } from "./orb.js";
 import { trailStop } from "./trailing.js";
-import { mtfEntry } from "./pipeline.js";
+import { mtfEntry, orbParams } from "./pipeline.js";
 import { SMA_TFS, SMA_TF_MS, maConfluence, maSeries, maStateAt, smaGate, smaSettings } from "./sma.js";
 
 import { blackoutAt, contextVerdict, intermarketVeto, symbolView, type SymbolView } from "./context.js";
@@ -402,6 +402,11 @@ async function countTradesSince(accountId: string, since: Date): Promise<number>
 
 const playedTheses = new Map<string, number>();
 
+/** Last evaluation per lane (strategy id), for the pipeline card. */
+export const laneChecks = new Map<string, { at: number; bars: number; newestBarAt: number | null; note: string }>();
+/** Current higher-timeframe thesis per pattern lane. */
+export const mtfTheses = new Map<string, string>();
+
 /** Evaluator for mtf_pattern lanes: thesis from broker bars on params.thesisTf, entry on the strategy's 5m bars. */
 async function mtfEvaluator(client: TradeLockerClient, acct: AutotradeAccount, ins: TlInstrument, strat: AutotradeStrategy, nowMs: number) {
   const thesisTf = String((strat.params as Record<string, unknown> | null)?.thesisTf ?? "1H");
@@ -409,7 +414,9 @@ async function mtfEvaluator(client: TradeLockerClient, acct: AutotradeAccount, i
   const htf = closedBars(await client.getBars(acct.brokerAccNum, ins, thesisTf, nowMs - 320 * htfMs, nowMs), htfMs, nowMs);
   const entry = (strat.params as Record<string, unknown> | null)?.entry === "orb" ? "orb" : "bos";
   const thesis = detectThesis(htf.slice(-300), htfMs);
-  return { evaluate: (ltf: Bar[]) => (thesis ? mtfEntry(thesis, ltf, entry, strat.symbol) : null), warmup: 60, window: 200 };
+  const orbMinutes = Number((strat.params as Record<string, unknown> | null)?.orbMinutes) || undefined;
+  mtfTheses.set(strat.id, thesis ? `${thesis.kind.replace(/_/g, " ")} ${thesis.side === "buy" ? "long" : "short"} thesis, target ${thesis.target.toFixed(2)}` : "no live pattern");
+  return { evaluate: (ltf: Bar[]) => (thesis ? mtfEntry(thesis, ltf, entry, strat.symbol, orbMinutes) : null), warmup: 60, window: 200 };
 }
 
 
@@ -608,11 +615,19 @@ async function tickStrategy(
     strat.type === "mtf_pattern"
       ? await mtfEvaluator(client, acct, inst.ins, strat, nowMs)
       : strat.type === "orb_retest"
-        ? { evaluate: (b: Bar[]) => evaluateOrbRetest(b, strat.symbol), warmup: 60, window: 150 }
+        ? { evaluate: (b: Bar[]) => evaluateOrbRetest(b, strat.symbol, orbParams(Number((strat.params as Record<string, unknown> | null)?.orbMinutes) || 15)), warmup: 60, window: 150 }
         : evaluatorFor(strat);
   const bars = await client.getBars(acct.brokerAccNum, inst.ins, strat.timeframe, nowMs - (ev.window + 20) * tfMs * 2, nowMs);
   const closed = closedBars(bars, tfMs, nowMs).slice(-ev.window);
   const idea = ev.evaluate(closed);
+  // Diagnostics for the pipeline card: when each lane last looked and what it saw.
+  const newest = closed[closed.length - 1];
+  laneChecks.set(strat.id, {
+    at: nowMs,
+    bars: closed.length,
+    newestBarAt: newest ? newest.t : null,
+    note: idea ? `setup: ${idea.side} (${idea.reason.slice(0, 120)})` : closed.length < ev.warmup ? `not enough bars (${closed.length}/${ev.warmup})` : "no setup on the latest closed bar",
+  });
   if (!idea) return false;
   // Pattern lanes: one trade per HTF pattern, like the grading replay.
   if (strat.type === "mtf_pattern") {

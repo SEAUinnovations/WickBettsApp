@@ -26,7 +26,7 @@ import {
   type TradeIdea,
 } from "./strategy.js";
 import { MTF_DEFAULTS, aggregate, detectThesis, ltfEntry, type Thesis } from "./patterns.js";
-import { evaluateOrbRetest } from "./orb.js";
+import { ORB_DEFAULTS, evaluateOrbRetest } from "./orb.js";
 import { trailStop } from "./trailing.js";
 
 // ── Playbooks ────────────────────────────────────────────────────────────────
@@ -38,7 +38,9 @@ export interface Playbook {
   /** Timeframe the runner trades on (the entry timeframe for mtf_pattern). */
   timeframe: "5m" | "15m" | "1H";
   /** mtf_pattern: timeframe the chart-pattern thesis comes from. */
-  thesisTf?: "30m" | "1H" | "4H";
+  thesisTf?: "15m" | "30m" | "1H" | "4H";
+  /** orb_retest / ORB entries: opening-range length in minutes. */
+  orbMinutes?: 15 | 60;
   /** mtf_pattern: 5m entry trigger. "bos" = break of structure, "orb" = opening-range break & retest. */
   entry?: "bos" | "orb";
   /** Used when the idea has no structural target. */
@@ -49,12 +51,15 @@ export interface Playbook {
 
 export const PLAYBOOKS: Playbook[] = [
   // Higher-timeframe pattern thesis, 5m price-action entry (patterns.ts).
+  { key: "pattern_15m", name: "15m pattern → 5m entry", type: "mtf_pattern", timeframe: "5m", thesisTf: "15m", rewardRiskRatio: 2 },
   { key: "pattern_30m", name: "30m pattern → 5m entry", type: "mtf_pattern", timeframe: "5m", thesisTf: "30m", rewardRiskRatio: 2 },
   { key: "pattern_1h", name: "1H pattern → 5m entry", type: "mtf_pattern", timeframe: "5m", thesisTf: "1H", rewardRiskRatio: 2 },
   { key: "pattern_4h", name: "4H pattern → 5m entry", type: "mtf_pattern", timeframe: "5m", thesisTf: "4H", rewardRiskRatio: 2 },
   // Opening range break & retest (orb.ts), alone and as the entry for a 1H pattern thesis.
-  { key: "orb_retest", name: "Opening range break & retest", type: "orb_retest", timeframe: "5m", rewardRiskRatio: 2 },
-  { key: "pattern_1h_orb", name: "1H pattern + ORB retest", type: "mtf_pattern", timeframe: "5m", thesisTf: "1H", entry: "orb", rewardRiskRatio: 2 },
+  // Opening range = the first 15 minutes or the first hour of the session.
+  { key: "orb_15m", name: "15m opening range break & retest", type: "orb_retest", timeframe: "5m", orbMinutes: 15, rewardRiskRatio: 2 },
+  { key: "orb_1h", name: "1H opening range break & retest", type: "orb_retest", timeframe: "5m", orbMinutes: 60, rewardRiskRatio: 2 },
+  { key: "pattern_1h_orb", name: "1H pattern + 15m ORB retest", type: "mtf_pattern", timeframe: "5m", thesisTf: "1H", entry: "orb", orbMinutes: 15, rewardRiskRatio: 2 },
   { key: "smc_15m", name: "S/R + FVG + RSI", type: "smc_confluence", timeframe: "15m", rewardRiskRatio: 2 },
   { key: "smc_1h", name: "S/R + FVG + RSI", type: "smc_confluence", timeframe: "1H", rewardRiskRatio: 2 },
   {
@@ -83,7 +88,10 @@ export function playbookByKey(key: string): Playbook | null {
 
 export function evaluatorForPlaybook(pb: Playbook, symbol = ""): { evaluate: (bars: Bar[]) => TradeIdea | null; warmup: number; window: number } {
   if (pb.type === "mtf_pattern") throw new Error("mtf_pattern lanes use simulateMtfLane");
-  if (pb.type === "orb_retest") return { evaluate: (b) => evaluateOrbRetest(b, symbol), warmup: 60, window: 150 };
+  if (pb.type === "orb_retest") {
+    const p = orbParams(pb.orbMinutes);
+    return { evaluate: (b) => evaluateOrbRetest(b, symbol, p), warmup: 60, window: 150 };
+  }
   if (pb.type === "smc_confluence") {
     const p = smcParamsFrom({}, "both");
     const warmup = smcWarmup(p);
@@ -204,7 +212,7 @@ export async function simulateMtfLane(ltf: Bar[], pb: Playbook, opts: { spread: 
     }
     if (changed) thesis = detectThesis(htfAll.slice(Math.max(0, hIdx - 300), hIdx), htfMs, MTF_DEFAULTS);
     if (!thesis || ltf[i]!.t >= thesis.expiresAt || played.has(thesis.confirmedAt)) continue;
-    const idea = mtfEntry(thesis, ltf.slice(Math.max(0, i - 199), i + 1), pb.entry ?? "bos", opts.symbol ?? "");
+    const idea = mtfEntry(thesis, ltf.slice(Math.max(0, i - 199), i + 1), pb.entry ?? "bos", opts.symbol ?? "", pb.orbMinutes);
     if (!idea || idea.barTime <= lastSignalBar) continue;
     lastSignalBar = idea.barTime;
     const w = walkTrade(ltf, i, idea, pb.rewardRiskRatio, opts.spread, maxHold);
@@ -252,7 +260,7 @@ export const GRADING = {
   /** …unless the backtest still loses more than this per trade after costs. */
   floorAvgR: -0.2,
   /** Bump when the rules change so every account is re-graded on the next tick. */
-  version: 2,
+  version: 3,
 } as const;
 
 export function gradeLane(trades: SimTrade[], now: number): LaneStats {
@@ -334,11 +342,17 @@ export function pickPerSymbol<T extends { symbol: string; stage: Stage; score: n
  * go the thesis's way; the target is the pattern's measured move when that
  * gives at least 2R, otherwise the ORB target.
  */
-export function mtfEntry(thesis: Thesis, ltf: Bar[], entry: "bos" | "orb", symbol: string): TradeIdea | null {
+/** ORB settings for a 15-minute or 1-hour opening range (signals within 4 h / 5 h). */
+export function orbParams(minutes: number | undefined) {
+  const m = minutes === 60 ? 60 : 15;
+  return { ...ORB_DEFAULTS, rangeMinutes: m, windowMinutes: m === 60 ? 300 : 240 };
+}
+
+export function mtfEntry(thesis: Thesis, ltf: Bar[], entry: "bos" | "orb", symbol: string, orbMinutes?: number): TradeIdea | null {
   if (entry === "bos") return ltfEntry(thesis, ltf, MTF_DEFAULTS);
   const last = ltf[ltf.length - 1];
   if (!last || last.t <= thesis.confirmedAt || last.t >= thesis.expiresAt) return null;
-  const orb = evaluateOrbRetest(ltf, symbol);
+  const orb = evaluateOrbRetest(ltf, symbol, orbParams(orbMinutes));
   if (!orb || orb.side !== thesis.side) return null;
   const toTarget = (thesis.side === "buy" ? 1 : -1) * (thesis.target - orb.referencePrice);
   return {
