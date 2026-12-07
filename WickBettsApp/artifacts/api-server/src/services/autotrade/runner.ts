@@ -46,7 +46,8 @@ import {
 } from "./contextAgents.js";
 import type { PlanContext, TradePlan } from "./tradePlan.js";
 import { maybeRunSectorScan } from "./sectorScan.js";
-import { SYMBOL_SPECS, trades247, type CanonSymbol } from "./symbols.js";
+import { trades247, type CanonSymbol } from "./symbols.js";
+import { maybeRunPipeline, regradeSoon } from "./pipelineRunner.js";
 import { effectiveRiskPct, evaluatorFor, resolveInstrument } from "./execution.js";
 import {
   bracketPrices,
@@ -255,19 +256,22 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
     agentSchedule.lastMarketTickAt = Date.now();
     checkDataHealth();
 
+    // Strategy pipeline: re-grade one due account per tick (in the background).
+    await maybeRunPipeline(all).catch((err) => logger.warn(`[autotrade] pipeline: ${err instanceof Error ? err.message : String(err)}`));
+
     if (!autotradeEnabled()) return;
     // The DEMO ↔ LIVE switch: only accounts matching the current mode trade.
     const mode = await getBotMode().catch(() => "demo" as const);
     if (Date.now() - lastStatusLogAt > 10 * 60_000) {
       lastStatusLogAt = Date.now();
-      const strats = await db.select({ accountId: autotradeStrategiesTable.accountId, enabled: autotradeStrategiesTable.enabled }).from(autotradeStrategiesTable);
+      const strats = await db.select({ accountId: autotradeStrategiesTable.accountId, enabled: autotradeStrategiesTable.enabled }).from(autotradeStrategiesTable).where(eq(autotradeStrategiesTable.managed, true));
       logger.info(
         `[autotrade] status: mode ${mode}; ` +
           (all.length
             ? all
                 .map((a: AutotradeAccount) => {
                   const on = strats.filter((x: { accountId: string; enabled: boolean }) => x.accountId === a.id && x.enabled).length;
-                  const why = !a.enabled ? "bot off" : !accountTradesIn(a.environment, mode) ? `waiting for ${a.environment} mode` : a.haltedReason ? `halted: ${a.haltedReason}` : on === 0 ? "no enabled strategies" : a.lastError ? `error: ${a.lastError}` : "trading";
+                  const why = !a.enabled ? "bot off" : !accountTradesIn(a.environment, mode) ? `waiting for ${a.environment} mode` : a.haltedReason ? `halted: ${a.haltedReason}` : on === 0 ? "no lanes qualified yet (pipeline grading)" : a.lastError ? `error: ${a.lastError}` : "trading";
                   return `${a.label} (${a.environment}): ${why}, ${on} strategies on, equity ${a.lastEquity ?? "?"}`;
                 })
                 .join(" | ")
@@ -326,7 +330,14 @@ async function tickAccount(acct: AutotradeAccount, now: Date): Promise<void> {
   const strategies = await db
     .select()
     .from(autotradeStrategiesTable)
-    .where(and(eq(autotradeStrategiesTable.accountId, acct.id), eq(autotradeStrategiesTable.enabled, true)));
+    .where(
+      and(
+        eq(autotradeStrategiesTable.accountId, acct.id),
+        eq(autotradeStrategiesTable.enabled, true),
+        // Only the pipeline's lanes trade; hand-made strategies are retired.
+        eq(autotradeStrategiesTable.managed, true),
+      ),
+    );
   if (strategies.length === 0) return;
 
   let positions: TlPosition[] = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum);
@@ -609,14 +620,11 @@ export function priceDigits(price: number): number {
 
 // ── Demo starter ─────────────────────────────────────────────────────────────
 
-/** Symbols a fresh demo account starts trading (BTC trades 24/7, so there's activity on weekends). */
-export const STARTER_SYMBOLS: CanonSymbol[] = ["XAUUSD", "NAS100", "BTCUSD"];
-
 /**
- * Once per demo account: turn the bot on and, if the account has no
- * strategies, add the S/R + FVG + RSI (+ SMA) strategy on the starter
- * symbols, enabled. Marked with a "starter" event so turning things off
- * later sticks. Never touches live accounts.
+ * Once per demo account: turn the bot on and start the strategy pipeline,
+ * which grades the built-in playbooks and enables the ones with an edge.
+ * Marked with a "starter" event so turning the bot off later sticks. Never
+ * touches live accounts.
  */
 export async function ensureDemoStarters(): Promise<void> {
   const demos = (await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.environment, "demo"))) as AutotradeAccount[];
@@ -627,35 +635,10 @@ export async function ensureDemoStarters(): Promise<void> {
       .where(and(eq(autotradeEventsTable.accountId, acct.id), eq(autotradeEventsTable.kind, "starter")))
       .limit(1);
     if (done) continue;
-    const existing = await db.select({ id: autotradeStrategiesTable.id }).from(autotradeStrategiesTable).where(eq(autotradeStrategiesTable.accountId, acct.id));
-    const added: string[] = [];
-    if (existing.length === 0) {
-      for (const sym of STARTER_SYMBOLS) {
-        await db.insert(autotradeStrategiesTable).values({
-          id: randomUUID(),
-          accountId: acct.id,
-          symbol: sym,
-          enabled: true,
-          type: "smc_confluence",
-          timeframe: "15m",
-          contractSize: SYMBOL_SPECS[sym].defaultContractSize,
-          useMarketContext: true,
-          params: {},
-        } as any);
-        added.push(sym);
-      }
-    } else {
-      await db
-        .update(autotradeStrategiesTable)
-        .set({ enabled: true, updatedAt: new Date() })
-        .where(eq(autotradeStrategiesTable.accountId, acct.id));
-    }
     await db.update(autotradeAccountsTable).set({ enabled: true, updatedAt: new Date() }).where(eq(autotradeAccountsTable.id, acct.id));
-    const msg = added.length
-      ? `Demo started: bot on with S/R + FVG + RSI strategies on ${added.join(", ")} (15m)`
-      : `Demo started: bot on with its ${existing.length} existing strateg${existing.length === 1 ? "y" : "ies"} enabled`;
+    const msg = "Demo started: bot on. The strategy pipeline is grading its playbooks on every symbol and will trade the ones with an edge.";
     await logEvent({ accountId: acct.id, kind: "starter", message: msg });
-    logger.info(`[autotrade] ${acct.label}: ${msg}`);
+    regradeSoon({ ...acct, enabled: true });
   }
 }
 

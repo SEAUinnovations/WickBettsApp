@@ -162,6 +162,13 @@
       "when": 1796630000000,
       "tag": "0022_start_crypto_paper_demo",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796640000000,
+      "tag": "0023_strategy_pipeline",
+      "breakpoints": true
     }
   ]
 }

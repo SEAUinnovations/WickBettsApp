@@ -1,0 +1,63 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { GRADING, PLAYBOOKS, gradeLane, pickPerSymbol, riskScaleFor, simulateLane, stageFor, type SimTrade } from "./pipeline.js";
+
+const DAY = 86_400_000;
+const NOW = 1_800_000_000_000;
+const mk = (rs: number[], daysAgoStart = 60): SimTrade[] =>
+  rs.map((r, i) => ({ t: NOW - (daysAgoStart - (i * daysAgoStart) / rs.length) * DAY, side: "buy", r, outcome: r > 0 ? "target" : "stop", bars: 5 }));
+
+test("simulateLane: next-bar fill, stop checked before target, spread charged", async () => {
+  const bars = Array.from({ length: 12 }, (_, i) => ({ t: i * 60_000, o: 100, h: 101, l: 99, c: 100 }));
+  bars[3] = { t: 3 * 60_000, o: 100, h: 100.5, l: 99.5, c: 100 };
+  bars[4] = { t: 4 * 60_000, o: 100, h: 102.5, l: 99.9, c: 102 }; // target hit
+  bars[6] = { t: 6 * 60_000, o: 100, h: 102.5, l: 98.5, c: 100 }; // both: stop first
+  let calls = 0;
+  const evaluator = {
+    warmup: 2,
+    window: 10,
+    evaluate: (w: typeof bars) => {
+      calls++;
+      const last = w[w.length - 1]!;
+      return last.t === 2 * 60_000 || last.t === 5 * 60_000 ? { side: "buy" as const, referencePrice: 100, stopDistance: 1, targetDistance: 2, barTime: last.t, reason: "x" } : null;
+    },
+  };
+  const trades = await simulateLane(bars, PLAYBOOKS[0]!, { spread: 0.2, evaluator });
+  assert.equal(trades.length, 2);
+  assert.equal(trades[0]!.outcome, "target");
+  assert.equal(trades[0]!.r, Number(((102.1 - 100.1 - 0.1) / 1).toFixed(3)));
+  assert.equal(trades[1]!.outcome, "stop");
+  assert.ok(trades[1]!.r < -1);
+  assert.ok(calls > 0);
+});
+
+test("gradeLane: shrinks small samples and weights recent trades", () => {
+  const small = gradeLane(mk([2, 2, 2]), NOW);
+  assert.ok(small.score < 1, "3 wins can't look like a 2R edge");
+  const good = gradeLane(mk(Array.from({ length: 40 }, (_, i) => (i % 3 === 0 ? -1 : 1))), NOW);
+  assert.equal(good.trades, 40);
+  assert.ok(good.score > GRADING.activeScore);
+  assert.ok(good.profitFactor! > 1.3);
+});
+
+test("stageFor walks learning → probation/active → benched", () => {
+  assert.equal(stageFor(gradeLane(mk([1, 1, 1]), NOW)).stage, "learning");
+  assert.equal(stageFor(gradeLane(mk(Array.from({ length: 40 }, (_, i) => (i % 3 === 0 ? -1 : 1))), NOW)).stage, "active");
+  assert.equal(stageFor(gradeLane(mk(Array.from({ length: 20 }, (_, i) => (i % 2 === 0 ? -1 : 1.3))), NOW)).stage, "probation");
+  assert.equal(stageFor(gradeLane(mk(Array.from({ length: 30 }, (_, i) => (i % 3 === 0 ? 1 : -1))), NOW)).stage, "benched");
+  // Good history but losing lately → benched.
+  const decay = [...mk(Array.from({ length: 30 }, () => 1), 120).map((t) => ({ ...t, t: t.t - 40 * DAY })), ...mk([-1, -1, -1, -1, -1, -1], 20)];
+  assert.equal(stageFor(gradeLane(decay, NOW)).stage, "benched");
+});
+
+test("riskScaleFor and pickPerSymbol", () => {
+  assert.equal(riskScaleFor("probation", "demo"), 0.5);
+  assert.equal(riskScaleFor("probation", "live"), 0);
+  assert.equal(riskScaleFor("active", "live"), 1);
+  const lanes = [
+    { symbol: "XAUUSD", stage: "active" as const, score: 0.2, environment: "demo" as const, id: "a" },
+    { symbol: "XAUUSD", stage: "probation" as const, score: 0.3, environment: "demo" as const, id: "b" },
+    { symbol: "NAS100", stage: "benched" as const, score: 0.5, environment: "demo" as const, id: "c" },
+  ];
+  assert.deepEqual([...pickPerSymbol(lanes)].map((l) => l.id), ["b"]);
+});
