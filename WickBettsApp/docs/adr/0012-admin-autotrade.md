@@ -584,3 +584,13 @@ settled bubbles (green wins, red losses) next to the open-trade orbs.
 - Force close: `POST /api/admin/trades/:id/close` closes one active trade at market (GenesisFX
   `DELETE /trade/positions/{id}` with qty 0, or a full pump.fun sell); two-tap button on each trade.
 - Demo accounts get a 100-lot cap (migration 0029) so the risk % sizes trades; live keeps 0.1.
+
+## Addendum: real-time context data (OANDA first)
+
+The market-context chains now try OANDA's free v20 candles first (`OANDA_API_TOKEN`), which refresh
+every 2 minutes with no per-minute credit budget: DXY from 6 OANDA FX pairs; the 10-year yield as the
+Treasury's official close moved intraday by OANDA's 10Y T-note (`USB10Y_USD`, ~7.8 duration, inverse);
+XAUUSD, XAGUSD, GBPJPY, USDJPY and the index CFDs from OANDA. Twelve Data and Yahoo stay as fallbacks
+(Twelve Data is now mostly free for VIXY). VIX is VIXY scaled to CBOE's delayed VIX level, with that
+level written into the current hour so it never lags by Twelve Data's hour-long cache. These feed the
+context agents and analyst only; the bot's own trading prices still come from TradeLocker.
