@@ -5,8 +5,8 @@
 // Mounted at /api/admin/trades behind requireAuth + requireAdmin.
 
 import { Router, type Request, type Response } from "express";
-import { and, eq, gte } from "drizzle-orm";
-import { db, autotradeAccountsTable, cryptoPositionsTable, type AutotradeAccount, type CryptoPosition } from "../lib/db.js";
+import { and, desc, eq, gte, inArray } from "drizzle-orm";
+import { db, autotradeAccountsTable, autotradeTradesTable, cryptoPositionsTable, type AutotradeAccount, type CryptoPosition } from "../lib/db.js";
 import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
 import { clientFor } from "../services/autotrade/runner.js";
 import { SYMBOL_SPECS, canonicalSymbol } from "../services/autotrade/symbols.js";
@@ -108,6 +108,62 @@ router.get("/", async (req: Request, res: Response) => {
     .where(and(eq(cryptoPositionsTable.mode, settings.mode), gte(cryptoPositionsTable.closedAt, since)));
   const pumpRealizedSol = closedToday.reduce((s: number, p: CryptoPosition) => s + p.solOut - p.entrySol, 0);
 
+  // Today's closed trades, so Bot World shows settled bubbles (not only open ones).
+  const mode = await getBotMode();
+  const modeAccounts = (accounts as AutotradeAccount[]).filter((a) => (mode === "live" ? a.environment === "live" : a.environment === "demo"));
+  const fxClosed = modeAccounts.length
+    ? await db
+        .select()
+        .from(autotradeTradesTable)
+        .where(and(inArray(autotradeTradesTable.accountId, modeAccounts.map((a) => a.id)), gte(autotradeTradesTable.closedAt, since)))
+        .orderBy(desc(autotradeTradesTable.closedAt))
+        .limit(24)
+    : [];
+  const labelOf = new Map(modeAccounts.map((a) => [a.id, a.label]));
+  const recent = [
+    ...(fxClosed as any[]).map((t) => {
+      const sym = canonicalSymbol(String(t.symbol));
+      return {
+        id: `closed:${t.id}`,
+        closed: true,
+        category: categoryOf(String(t.symbol)),
+        source: "genesisfx" as const,
+        account: labelOf.get(t.accountId) ?? "GenesisFX",
+        symbol: sym ?? t.symbol,
+        name: sym ? SYMBOL_SPECS[sym].label : t.symbol,
+        side: /sell|short/i.test(String(t.side)) ? "short" : "long",
+        size: `${t.lots} lots`,
+        pnlUsd: t.pnl,
+        pnlPct: t.risk && t.pnl !== null ? (t.pnl / t.risk) * 100 : null,
+        closedAt: t.closedAt,
+        exitReason: t.exitReason,
+      };
+    }),
+    ...(closedToday as CryptoPosition[])
+      .filter((p) => p.status === "closed")
+      .sort((a, b) => (b.closedAt?.getTime() ?? 0) - (a.closedAt?.getTime() ?? 0))
+      .slice(0, 24)
+      .map((p) => {
+        const pnlSol = p.solOut - p.entrySol;
+        return {
+          id: `closed:${p.id}`,
+          closed: true,
+          category: "crypto" as const,
+          source: "pumpfun" as const,
+          account: settings.mode === "live" ? "pump.fun bot" : "pump.fun bot (paper)",
+          symbol: p.symbol,
+          name: p.name,
+          side: "long" as const,
+          size: `${p.entrySol.toFixed(3)} SOL`,
+          pnlUsd: solUsd !== null ? pnlSol * solUsd : null,
+          pnlPct: p.entrySol > 0 ? (pnlSol / p.entrySol) * 100 : null,
+          pnlSol,
+          closedAt: p.closedAt,
+          exitReason: p.exitReason,
+        };
+      }),
+  ];
+
   const summary = summarize(trades, filter);
   res.json({
     filter,
@@ -121,6 +177,7 @@ router.get("/", async (req: Request, res: Response) => {
         closedTrades: closedToday.length,
       },
     },
+    recent,
     solUsd,
     errors,
   });

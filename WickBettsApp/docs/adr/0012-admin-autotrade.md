@@ -544,3 +544,15 @@ loss limit, position limits and trade limits are unchanged. With no positive edg
 and suggests a smaller goal, since more risk on a losing edge only loses faster. Once the goal is met,
 risk halves for the rest of the week. Logic: `services/autotrade/goals.ts`; bookkeeping:
 `goalsRunner.ts`; API: `GET/PUT/DELETE /goals`, `POST /goals/:accountId/decision`.
+
+## Addendum: LIVE unlock needs a proven record
+
+The DEMO ↔ LIVE switch no longer unlocks a side on setup alone. Each side shows track-record
+"bubbles" that fill as they're met, and LIVE stays locked until all are green:
+- Futures (demo `autotrade_trades`): 30 closed trades, 14 days, win rate ≥ 40%, net profit > 0,
+  profit factor ≥ 1.3, max drawdown ≤ 10% of starting equity, at least one ACTIVE lane.
+- Crypto (closed paper positions): 50 trades, 7 days, net profit > 0, profit factor ≥ 1.2,
+  max drawdown ≤ 25% of the paper balance.
+Only then are the setup steps (connect a live login / create the bot wallet, server flags) shown.
+Thresholds: `READINESS` in `services/botModeRules.ts`. Bot World also shows today's closed trades as
+settled bubbles (green wins, red losses) next to the open-trade orbs.
