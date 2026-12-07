@@ -1,6 +1,6 @@
 // Shared types and small UI pieces for the admin auto-trader screen
 // (app/admin/autotrade.tsx). Admin-only.
-import React from 'react';
+import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
@@ -268,24 +268,42 @@ export const ORANGE = '#FDBA74';
 
 // ── Small components ─────────────────────────────────────────────────────────
 
-export function Field({ label, hint, value, onChange, secure, numeric, placeholder }: {
+export function Field({ label, hint, value, onChange, secure, numeric, placeholder, kind, help }: {
   label: string; hint?: string; value: string; onChange: (v: string) => void; secure?: boolean; numeric?: boolean; placeholder?: string;
+  /** email / password set the right keyboard, autofill and (for password) a show/hide eye. */
+  kind?: 'email' | 'password';
+  /** One line under the box. */
+  help?: string;
 }) {
   const colors = useColors();
+  const isPassword = kind === 'password' || secure;
+  const [show, setShow] = useState(false);
   return (
     <View style={s.field}>
       <Text style={[s.fieldLabel, { color: colors.mutedForeground }]}>{label}{hint ? ` · ${hint}` : ''}</Text>
-      <TextInput
-        value={value}
-        onChangeText={onChange}
-        secureTextEntry={secure}
-        autoCapitalize="none"
-        autoCorrect={false}
-        placeholder={placeholder}
-        keyboardType={numeric ? 'decimal-pad' : 'default'}
-        style={[s.input, { color: colors.foreground, borderColor: colors.border, backgroundColor: colors.background }]}
-        placeholderTextColor={colors.mutedForeground}
-      />
+      <View style={{ justifyContent: 'center' }}>
+        <TextInput
+          value={value}
+          onChangeText={onChange}
+          secureTextEntry={isPassword && !show}
+          autoCapitalize="none"
+          autoCorrect={false}
+          spellCheck={false}
+          placeholder={placeholder}
+          keyboardType={numeric ? 'decimal-pad' : kind === 'email' ? 'email-address' : 'default'}
+          textContentType={kind === 'email' ? 'username' : kind === 'password' ? 'password' : undefined}
+          autoComplete={kind === 'email' ? 'email' : kind === 'password' ? 'current-password' : undefined}
+          style={[s.input, { color: colors.foreground, borderColor: colors.border, backgroundColor: colors.background }, isPassword ? { paddingRight: 40 } : null]}
+          placeholderTextColor={colors.mutedForeground}
+        />
+        {isPassword ? (
+          <Pressable onPress={() => setShow((v) => !v)} hitSlop={10} accessibilityRole="button" accessibilityLabel={show ? 'Hide password' : 'Show password'}
+            style={{ position: 'absolute', right: 10 }}>
+            <Ionicons name={show ? 'eye-off-outline' : 'eye-outline'} size={18} color={colors.mutedForeground} />
+          </Pressable>
+        ) : null}
+      </View>
+      {help ? <Text style={{ color: colors.mutedForeground, fontSize: 10, marginTop: 3 }}>{help}</Text> : null}
     </View>
   );
 }

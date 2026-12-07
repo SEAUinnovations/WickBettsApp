@@ -541,36 +541,51 @@ function Disclosure({ label, open, onToggle }: { label: string; open: boolean; o
 function ConnectCard({ busy, run, api, disabled }: { busy: string | null; run: Run; api: Api; disabled: boolean }) {
   const colors = useColors();
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ label: '', environment: 'demo' as 'demo' | 'live', server: '', email: '', password: '' });
+  const empty = { label: '', environment: 'demo' as 'demo' | 'live', server: 'GenFX', email: '', password: '' };
+  const [form, setForm] = useState(empty);
   const [choices, setChoices] = useState<Choice[] | null>(null);
+  const [formError, setFormError] = useState('');
+  const [done, setDone] = useState('');
+  const set = (p: Partial<typeof empty>) => {
+    setForm((f) => ({ ...f, ...p }));
+    setFormError('');
+  };
+  const ready = form.email.trim().includes('@') && form.password.length > 0 && form.server.trim().length > 0;
 
   const submit = (brokerAccountId?: string) =>
     run('connect', async () => {
+      setFormError('');
       try {
-        await api('/accounts', 'POST', {
+        const r = await api<{ note?: string | null }>('/accounts', 'POST', {
           ...form,
           email: form.email.trim(),
           server: form.server.trim(),
           label: form.label.trim() || `GenesisFX ${form.environment}`,
           brokerAccountId,
         });
-        setForm({ label: '', environment: 'demo', server: '', email: '', password: '' });
+        setForm(empty);
         setChoices(null);
         setOpen(false);
+        setDone(`Connected.${r?.note ? ` ${r.note}.` : ''} The bot is off for this account until you turn it on.`);
       } catch (e) {
         const err = e as Error & { status?: number; json?: { choices?: Choice[] } };
         if (err.status === 409 && err.json?.choices) {
           setChoices(err.json.choices);
           return;
         }
+        // Show the reason right here, next to the fields.
+        setFormError(err.message);
         throw e;
       }
     });
 
   if (!open) {
     return (
-      <View style={ui.btnRow}>
-        <Btn label="Connect GenesisFX account" icon="link-outline" disabled={disabled} onPress={() => setOpen(true)} />
+      <View style={{ marginBottom: 14 }}>
+        {done ? <Text style={[ui.small, { color: GREEN, marginBottom: 6 }]}>{done}</Text> : null}
+        <View style={ui.btnRow}>
+          <Btn label="Connect GenesisFX account" icon="link-outline" disabled={disabled} onPress={() => { setOpen(true); setDone(''); }} />
+        </View>
       </View>
     );
   }
@@ -579,34 +594,49 @@ function ConnectCard({ busy, run, api, disabled }: { busy: string | null; run: R
     <Card style={styles.card}>
       <Text style={[ui.cardTitle, { color: colors.foreground }]}>Connect GenesisFX (TradeLocker)</Text>
       <Text style={[ui.small, { color: colors.mutedForeground, marginBottom: 10 }]}>
-        Use your GenesisFX TradeLocker login: the email, password and server from GenesisFX's welcome email (or your GenesisFX client area). Pick Demo for a GenesisFX demo account; the app signs in to TradeLocker's demo environment to check it. A TradeLocker demo opened with Google/Apple sign-in has no password, so use a GenesisFX demo login instead. The password is encrypted on the server and never shown again. New accounts start with the bot off.
+        Copy these from the GenesisFX welcome email ("Your Account Details"). Your password is encrypted on the server and never shown again.
       </Text>
-      <View style={ui.btnRow}>
+
+      <Text style={[ui.fieldLabel, { color: colors.mutedForeground }]}>ACCOUNT MODE (from the email)</Text>
+      <View style={[ui.btnRow, { marginBottom: 6 }]}>
         {(['demo', 'live'] as const).map((env) => (
-          <Pressable key={env} onPress={() => setForm((p) => ({ ...p, environment: env }))}
+          <Pressable key={env} onPress={() => set({ environment: env })} accessibilityRole="radio" accessibilityState={{ selected: form.environment === env }}
             style={[styles.pill, { borderColor: form.environment === env ? (env === 'live' ? ORANGE : colors.primary) : colors.border }]}>
             <Text style={[ui.btnText, { color: form.environment === env ? (env === 'live' ? ORANGE : colors.primary) : colors.mutedForeground }]}>
-              {env === 'demo' ? 'Demo' : 'Live (real money)'}
+              {env === 'demo' ? 'DEMO' : 'LIVE (real money)'}
             </Text>
           </Pressable>
         ))}
       </View>
-      <Field label="Label" hint="optional" value={form.label} onChange={(v) => setForm((p) => ({ ...p, label: v }))} />
-      <Field label="Server" hint="exactly as in the GenesisFX email" value={form.server} onChange={(v) => setForm((p) => ({ ...p, server: v }))} />
-      <Field label="Email" value={form.email} onChange={(v) => setForm((p) => ({ ...p, email: v }))} />
-      <Field label="Password" value={form.password} secure onChange={(v) => setForm((p) => ({ ...p, password: v }))} />
+
+      <Field label="Login Email" kind="email" placeholder="you@example.com" value={form.email} onChange={(v) => set({ email: v })} />
+      <Field label="Password" kind="password" placeholder="Password from the email" value={form.password} onChange={(v) => set({ password: v })}
+        help="Type every character, including any punctuation at the end. Tap the eye to check it." />
+      <Field label="Server" placeholder="GenFX" value={form.server} onChange={(v) => set({ server: v })}
+        help='GenesisFX uses "GenFX". Not the account number.' />
+      <Field label="Name in this app" hint="optional" placeholder={`GenesisFX ${form.environment}`} value={form.label} onChange={(v) => set({ label: v })} />
+      <Text style={{ color: colors.mutedForeground, fontSize: 10, marginTop: -4, marginBottom: 6 }}>
+        You don't need the account number (like D#2682389). If your login has more than one account, you'll pick it next.
+      </Text>
+
+      {formError ? (
+        <View style={[styles.statusRow, { borderColor: colors.destructive, marginTop: 4 }]}>
+          <Ionicons name="alert-circle" size={16} color={colors.destructive} />
+          <Text style={[ui.small, { color: colors.destructive, flex: 1 }]}>{formError}</Text>
+        </View>
+      ) : null}
 
       {choices ? (
         <>
-          <Text style={[ui.section, { color: colors.mutedForeground }]}>PICK A TRADING ACCOUNT</Text>
+          <Text style={[ui.section, { color: colors.mutedForeground }]}>PICK YOUR TRADING ACCOUNT</Text>
           {choices.map((c) => (
-            <Btn key={c.id} label={`${c.name}${c.balance !== null ? ` · ${c.balance} ${c.currency ?? ''}` : ''}`} disabled={busy !== null} onPress={() => void submit(c.id)} />
+            <Btn key={c.id} label={`${c.name} (#${c.accNum})${c.balance !== null ? ` · ${c.balance} ${c.currency ?? ''}` : ''}`} disabled={busy !== null} onPress={() => void submit(c.id)} />
           ))}
         </>
       ) : (
-        <View style={ui.btnRow}>
-          <Btn label={busy === 'connect' ? 'Checking login…' : 'Connect'} icon="checkmark" disabled={busy !== null} onPress={() => void submit()} />
-          <Btn label="Cancel" onPress={() => { setOpen(false); setChoices(null); }} />
+        <View style={[ui.btnRow, { marginTop: 8 }]}>
+          <Btn label={busy === 'connect' ? 'Signing in to TradeLocker…' : 'Sign in & connect'} icon="log-in-outline" disabled={busy !== null || !ready} onPress={() => void submit()} />
+          <Btn label="Cancel" onPress={() => { setOpen(false); setChoices(null); setFormError(''); }} />
         </View>
       )}
     </Card>
