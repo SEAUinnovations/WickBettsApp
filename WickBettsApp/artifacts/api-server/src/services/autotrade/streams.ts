@@ -252,12 +252,16 @@ class StreamsHub {
   private generation = 0;
   private connectedAt: number | null = null;
   private lastFailLogAt = 0;
+  private tokenCheck: string | null = null;
 
   /** Adds a login (idempotent by key) and makes sure the connection is up. */
   register(key: string, source: TokenSource): void {
     if (!developerKey()) return;
     const isNew = !this.sources.has(key);
     this.sources.set(key, source);
+    // Check the account-token step right away (independent of the developer
+    // key), so the log shows whether the login yields valid stream tokens.
+    if (isNew) void this.checkTokens(key);
     if (isNew && this.connected) void this.subscribeSource(key, this.generation);
     this.ensureConnected();
   }
@@ -278,6 +282,7 @@ class StreamsHub {
       connectedAt: this.connectedAt,
       fatal: this.fatal,
       lastError: this.lastError,
+      tokenCheck: this.tokenCheck,
       accounts: [...this.accounts.values()].map((a) => ({
         account: a.aid,
         subscribed: a.subscribed,
@@ -414,6 +419,20 @@ class StreamsHub {
     for (const a of this.accounts.values()) {
       if (a.source === sourceKey && !a.subscribed) await this.subscribeAccount(a.key, gen);
     }
+  }
+
+  /** Logs which accounts the login gets stream tokens for (never the tokens themselves). */
+  private async checkTokens(sourceKey: string): Promise<void> {
+    try {
+      await this.refreshTokens(sourceKey);
+      const mine = [...this.accounts.values()].filter((a) => a.source === sourceKey);
+      this.tokenCheck = mine.length
+        ? `account tokens OK: ${mine.map((a) => `${a.brandId} ${a.aid} (expires ${new Date(a.expiresAt).toISOString().slice(11, 16)} UTC)`).join(", ")}`
+        : "account tokens: the login returned no accounts";
+    } catch (err) {
+      this.tokenCheck = `account tokens FAILED: ${err instanceof Error ? err.message : String(err)}`;
+    }
+    logger.info(`[tradelocker-stream] ${this.tokenCheck}`);
   }
 
   private async refreshTokens(sourceKey: string): Promise<void> {
