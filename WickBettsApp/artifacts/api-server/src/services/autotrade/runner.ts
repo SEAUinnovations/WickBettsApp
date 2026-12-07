@@ -403,7 +403,7 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
   }
 
   let positions: TlPosition[] = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum);
-  const placed = new Set<number>();
+  const placedThisPass = new Set<number>();
   let tradesToday = await countTradesSince(acct.id, new Date(`${today}T00:00:00.000Z`));
 
   for (const strat of strategies) {
@@ -414,7 +414,7 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
       positions,
       tradesToday,
       session,
-      placed,
+      placed: placedThisPass,
     });
     if (placed) {
       tradesToday++;
