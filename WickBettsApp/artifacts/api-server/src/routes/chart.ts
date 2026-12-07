@@ -167,7 +167,7 @@ router.get("/futures", async (req: Request, res: Response) => {
       .from(autotradeEventsTable)
       .where(and(
         eq(autotradeEventsTable.symbol, sym),
-        inArray(autotradeEventsTable.kind, ["order_placed", "flatten"]),
+        inArray(autotradeEventsTable.kind, ["order_placed", "flatten", "position_closed", "trail"]),
         gte(autotradeEventsTable.createdAt, from),
         ...(acct ? [eq(autotradeEventsTable.accountId, acct.id)] : []),
       ))

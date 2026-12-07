@@ -167,7 +167,10 @@ export function futuresOverlay(events: FuturesEvent[], open: OpenFuturesPosition
   for (const pos of open) {
     levels.push({ price: pos.avgPrice, kind: "entry", label: `${pos.side === "long" ? "Long" : "Short"} ${pos.qty} @ ${fmt(pos.avgPrice)}` });
     const last = [...sorted].reverse().find((e) => e.kind === "order_placed" && sideOf(e.side) === pos.side);
-    if (last?.stopLoss) levels.push({ price: last.stopLoss, kind: "stop", label: `Stop ${fmt(last.stopLoss)}` });
+    // A trailing-stop move after that order replaces the original stop.
+    const trail = last ? [...sorted].reverse().find((e) => e.kind === "trail" && e.stopLoss !== null && e.createdAt >= last.createdAt && sideOf(e.side) === pos.side) : undefined;
+    if (trail?.stopLoss) levels.push({ price: trail.stopLoss, kind: "trail", label: `Trailing stop ${fmt(trail.stopLoss)}` });
+    else if (last?.stopLoss) levels.push({ price: last.stopLoss, kind: "stop", label: `Stop ${fmt(last.stopLoss)}` });
     if (last?.takeProfit) levels.push({ price: last.takeProfit, kind: "target", label: `Target ${fmt(last.takeProfit)}` });
   }
   return { markers, levels };
