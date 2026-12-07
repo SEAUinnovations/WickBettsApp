@@ -13,7 +13,7 @@ import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { GREEN, s, type Api } from '../shared';
 import { buildDrawList, type Camera } from './engine';
-import { MODE_COLOR, buildScene, type Info, type WorldData, type WorldTrade } from './scene';
+import { MODE_COLOR, buildScene, type Info, type WorldData, type WorldOptions, type WorldTrade } from './scene';
 
 const HEIGHT = 360;
 const FPS = Platform.OS === 'web' ? 30 : 15;
@@ -21,6 +21,7 @@ const FPS = Platform.OS === 'web' ? 30 : 15;
 const ART = {
   'ashhead-2': require('@/assets/images/ashheads/ashhead-2.jpg'),
   'ashhead-7': require('@/assets/images/ashheads/ashhead-7.jpg'),
+  'ashhead-p': require('@/assets/images/ashheads/ashhead-p.jpg'),
 } as const;
 
 /** `paused`: stop animating (e.g. scrolled off screen) so the rest of the screen stays responsive. */
@@ -42,6 +43,41 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
   const lastTouch = useRef(0);
   const drag = useRef({ dx: 0, dy: 0 });
   const [, force] = useState(0);
+
+  // Options desk (Robinhood): who's waiting for approval, what's open.
+  const [options, setOptions] = useState<WorldOptions | null>(null);
+  const loadOptions = useCallback(async () => {
+    try {
+      const r = await api<{
+        connected: boolean; settings: { enabled: boolean; zeroDte: { enabled: boolean } };
+        zeroDte: { gate: { ok: boolean; why: string } };
+        lastRun: { note?: string } | null;
+        proposals: Array<{ id: string; action: 'open' | 'close'; status: string; createdAt: string; data: { contract?: string; maxLossUsd?: number; exitProposed?: boolean } }>;
+      }>('/robinhood');
+      const dayAgo = Date.now() - 16 * 3_600_000;
+      const closedContracts = new Set(r.proposals.filter((p) => p.action === 'close' && p.status === 'placed').map((p) => p.data.contract));
+      setOptions({
+        connected: r.connected,
+        enabled: r.settings.enabled,
+        zeroDte: r.settings.zeroDte.enabled,
+        gateOk: r.zeroDte.gate.ok,
+        gateWhy: r.zeroDte.gate.why,
+        pending: r.proposals.filter((p) => p.status === 'pending').map((p) => ({ id: p.id, action: p.action, contract: p.data.contract ?? '' })),
+        open: r.proposals
+          .filter((p) => p.action === 'open' && p.status === 'placed' && Date.parse(p.createdAt) > dayAgo && !closedContracts.has(p.data.contract))
+          .map((p) => ({ id: p.id, contract: p.data.contract ?? '', maxLossUsd: p.data.maxLossUsd ?? null })),
+        lastNote: r.lastRun?.note || null,
+      });
+    } catch {
+      // keep the last good state
+    }
+  }, [api]);
+  useEffect(() => {
+    if (!open || paused) return;
+    void loadOptions();
+    const h = setInterval(() => void loadOptions(), 30_000);
+    return () => clearInterval(h);
+  }, [open, paused, loadOptions]);
 
   // Live trades for the orbs and coins.
   const loadTrades = useCallback(async () => {
@@ -95,7 +131,7 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
     [],
   );
 
-  const world = data ? { ...data, trades, recent } : null;
+  const world = data ? { ...data, trades, recent, options } : null;
   const scene = world ? buildScene(world, t, cam.current.yaw) : null;
   const camera: Camera = { ...cam.current, cx: width / 2, cy: HEIGHT * 0.5, f: Math.min(width, 520) * 1.25, target: [0, 0.6, 0] };
   const items = scene ? buildDrawList(scene.shapes, camera, { color: '#070B14', near: cam.current.dist - 6, far: cam.current.dist + 14 }) : [];
