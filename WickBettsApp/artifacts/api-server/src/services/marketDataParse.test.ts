@@ -95,3 +95,13 @@ test("credit budget: 8 a minute, daily cap", () => {
   assert.equal(b.waitFor(1, t0 + 62_000), -1);
   assert.equal(b.usedToday, 10);
 });
+
+import { parseCboeVixHistory } from "./marketDataParse.js";
+
+test("CBOE VIX history CSV", () => {
+  const rows = parseCboeVixHistory("DATE,OPEN,HIGH,LOW,CLOSE\n12/03/2026,15.1,16.0,14.9,15.5\n12/04/2026,15.5,17.2,15.2,16.8\nbad,line\n");
+  assert.deepEqual(rows, [
+    { t: Date.UTC(2026, 11, 3), v: 15.5 },
+    { t: Date.UTC(2026, 11, 4), v: 16.8 },
+  ]);
+});

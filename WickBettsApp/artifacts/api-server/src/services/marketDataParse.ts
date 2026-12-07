@@ -171,3 +171,15 @@ export class CreditBudget {
     return this.day.used;
   }
 }
+
+/** CBOE's VIX_History.csv ("DATE,OPEN,HIGH,LOW,CLOSE", dates MM/DD/YYYY) → daily closes. */
+export function parseCboeVixHistory(csv: string): Array<{ t: number; v: number }> {
+  const out: Array<{ t: number; v: number }> = [];
+  for (const line of csv.split(/\r?\n/).slice(1)) {
+    const [d, , , , c] = line.split(",");
+    const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec((d ?? "").trim());
+    const v = Number(c);
+    if (m && Number.isFinite(v) && v > 0) out.push({ t: Date.UTC(Number(m[3]), Number(m[1]) - 1, Number(m[2])), v });
+  }
+  return out.sort((a, b) => a.t - b.t);
+}

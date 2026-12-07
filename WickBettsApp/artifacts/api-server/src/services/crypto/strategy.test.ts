@@ -45,12 +45,15 @@ test("new launch screen: passes broad early buying, rejects the usual traps", ()
   assert.match(screenNewLaunch(pair(), { ...launch, initialBuySol: 5 }, NOW).reject!, /creator bought/);
   assert.match(screenNewLaunch(pair({ txns: { ...pair().txns, m5: { buys: 30, sells: 40 } } }), launch, NOW).reject!, /buys\/sells/);
   assert.match(screenNewLaunch(pair({ priceChange: { ...pair().priceChange, m5: 300 } }), launch, NOW).reject!, /chasing/);
-  assert.match(screenNewLaunch(pair({ priceNative: priceAtProgress(90) }), launch, NOW).reject!, /late/);
+  assert.match(screenNewLaunch(pair({ priceNative: priceAtProgress(95) }), launch, NOW).reject!, /late/);
+  // v2: the final stretch and a flat 5m with buyers ahead now pass.
+  assert.ok(screenNewLaunch(pair({ priceNative: priceAtProgress(85) }), { ...launch, at: NOW - 40 * MIN }, NOW).ok);
+  assert.ok(screenNewLaunch(pair({ priceChange: { ...pair().priceChange, m5: 0 }, txns: { ...pair().txns, m5: { buys: 15, sells: 12 } }, volume: { ...pair().volume, m5: 2_000 } }), launch, NOW).ok);
 });
 
 test("trending screen: liquid, still bid, not parabolic", () => {
   const t = pair({
-    dexId: "pumpswap", liquidityUsd: 80_000, marketCap: 900_000, pairCreatedAt: NOW - 6 * 60 * MIN,
+    dexId: "pumpswap", liquidityUsd: 120_000, marketCap: 900_000, pairCreatedAt: NOW - 6 * 60 * MIN,
     volume: { m5: 20_000, h1: 150_000, h6: 400_000, h24: 900_000 },
     txns: { m5: { buys: 60, sells: 40 }, h1: { buys: 600, sells: 450 }, h24: { buys: 5000, sells: 4000 } },
     priceChange: { m5: 2, h1: 25, h6: 40, h24: 90 },
@@ -58,8 +61,11 @@ test("trending screen: liquid, still bid, not parabolic", () => {
   assert.ok(screenTrending(t, NOW).ok, screenTrending(t, NOW).reject ?? "");
   assert.match(screenTrending({ ...t, dexId: "pumpfun" }, NOW).reject!, /bonding curve/);
   assert.match(screenTrending({ ...t, liquidityUsd: 5_000 }, NOW).reject!, /liquidity/);
-  assert.match(screenTrending({ ...t, priceChange: { ...t.priceChange, m5: -1 } }, NOW).reject!, /fading/);
+  assert.ok(screenTrending({ ...t, priceChange: { ...t.priceChange, m5: -1 } }, NOW).ok); // small pullback is fine now
+  assert.match(screenTrending({ ...t, priceChange: { ...t.priceChange, m5: -8 } }, NOW).reject!, /fading/);
+  assert.match(screenTrending({ ...t, liquidityUsd: 40_000, marketCap: 900_000 }, NOW).reject!, /of market cap/);
   assert.match(screenTrending({ ...t, priceChange: { ...t.priceChange, h1: 300 } }, NOW).reject!, /chasing/);
+  assert.ok(screenTrending({ ...t, liquidityUsd: 15_000, marketCap: 120_000, pairCreatedAt: NOW - 15 * MIN, volume: { ...t.volume, h1: 12_000 }, txns: { ...t.txns, h1: { buys: 60, sells: 50 } } }, NOW).ok);
 });
 
 test("exits: stop, partial take-profit, trailing, time stop", () => {

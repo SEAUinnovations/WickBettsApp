@@ -29,8 +29,8 @@ interface Split {
 const usd = (n: number) => `${n >= 0 ? '+' : '−'}$${Math.abs(n).toLocaleString('en-US', { maximumFractionDigits: Math.abs(n) >= 1000 ? 0 : 2 })}`;
 const tone = (n: number) => (n > 0 ? G : n < 0 ? R : MUTED);
 
-export function PnlOverlay({ api, rows, today }: { api: Api; rows: DashRow[]; today: DashToday | null }) {
-  const [open, setOpen] = useState(true);
+export function PnlOverlay({ api, rows, today, defaultOpen = true, maxWidth = 236 }: { api: Api; rows: DashRow[]; today: DashToday | null; defaultOpen?: boolean; maxWidth?: number }) {
+  const [open, setOpen] = useState(defaultOpen);
   const [month, setMonth] = useState<{ futures: Split; crypto: Split } | null>(null);
 
   const loadMonth = useCallback(async () => {
@@ -77,7 +77,8 @@ export function PnlOverlay({ api, rows, today }: { api: Api; rows: DashRow[]; to
   if (!open) {
     return (
       <Pressable onPress={() => setOpen(true)} accessibilityRole="button" accessibilityLabel="Show P&L"
-        style={{ position: 'absolute', left: 10, top: 10, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: 'rgba(7,11,20,0.88)', borderWidth: 1, borderColor: tone(totalToday) }}>
+        hitSlop={8}
+        style={{ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, backgroundColor: 'rgba(7,11,20,0.88)', borderWidth: 1, borderColor: tone(totalToday) }}>
         <Ionicons name="stats-chart" size={12} color={tone(totalToday)} />
         <Text style={{ color: tone(totalToday), fontFamily: 'Inter_700Bold', fontSize: 12 }}>Today {usd(totalToday)}</Text>
         <Ionicons name="chevron-down" size={12} color={MUTED} />
@@ -86,12 +87,12 @@ export function PnlOverlay({ api, rows, today }: { api: Api; rows: DashRow[]; to
   }
 
   return (
-    <View style={{ position: 'absolute', left: 10, top: 10, width: 236, borderRadius: 14, padding: 10, backgroundColor: 'rgba(7,11,20,0.9)', borderWidth: 1, borderColor: '#1E293B' }}>
+    <View style={{ width: maxWidth, borderRadius: 14, padding: 10, backgroundColor: 'rgba(7,11,20,0.9)', borderWidth: 1, borderColor: '#1E293B' }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
         <Text style={{ color: '#F8FAFC', fontFamily: 'Inter_700Bold', fontSize: 12 }}>P&L</Text>
         <Text style={{ color: tone(totalToday), fontFamily: 'Inter_700Bold', fontSize: 12 }}>Today {usd(totalToday)}</Text>
-        <Pressable onPress={() => setOpen(false)} hitSlop={10} accessibilityRole="button" accessibilityLabel="Minimize P&L">
-          <Ionicons name="chevron-up" size={14} color={MUTED} />
+        <Pressable onPress={() => setOpen(false)} hitSlop={14} accessibilityRole="button" accessibilityLabel="Minimize P&L" style={{ padding: 4 }}>
+          <Ionicons name="chevron-up" size={18} color={MUTED} />
         </Pressable>
       </View>
       <Section title="FUTURES · GenesisFX" open={oF} today={tF} month={month ? month.futures : null} />

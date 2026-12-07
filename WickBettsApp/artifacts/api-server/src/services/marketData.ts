@@ -20,6 +20,7 @@ import {
   CreditBudget,
   DXY_PAIRS,
   dailyToHourly,
+  parseCboeVixHistory,
   dxyFromPairs,
   parseCboeQuote,
   parseCoinbase,
@@ -192,6 +193,31 @@ async function treasury10y(days: number): Promise<HBar[]> {
   );
 }
 
+// ── CBOE VIX history (daily, no key) + live level ──────────────────────────
+
+let vixHistCache: { at: number; days: Array<{ t: number; v: number }> } | null = null;
+
+/** Hourly VIX: CBOE's daily closes, with the current hour set to CBOE's live (15-min delayed) level. */
+async function cboeVix(days: number): Promise<{ bars: HBar[]; source: string }> {
+  if (!vixHistCache || Date.now() - vixHistCache.at > 6 * HOUR) {
+    const res = await fetch("https://cdn.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv", { headers: UA, signal: AbortSignal.timeout(15_000) });
+    if (!res.ok) throw new Error(`CBOE VIX history → HTTP ${res.status}`);
+    const rows = parseCboeVixHistory(await res.text());
+    if (rows.length < 10) throw new Error("CBOE VIX history: no rows");
+    vixHistCache = { at: Date.now(), days: rows };
+  }
+  const from = Date.now() - (days + 7) * 24 * HOUR;
+  const bars = dailyToHourly(vixHistCache.days.filter((d) => d.t >= from), Date.now());
+  const lvl = await liveLevel("VIX");
+  if (lvl && bars.length) {
+    const hourStart = Math.floor(Date.now() / HOUR) * HOUR;
+    const last = bars[bars.length - 1]!;
+    if (last.t < hourStart) bars.push({ t: hourStart, o: last.c, h: Math.max(last.c, lvl.v), l: Math.min(last.c, lvl.v), c: lvl.v });
+    else bars[bars.length - 1] = { ...last, c: lvl.v, h: Math.max(last.h, lvl.v), l: Math.min(last.l, lvl.v) };
+  }
+  return { bars, source: `CBOE VIX daily history${lvl ? ` + live level (${lvl.src})` : ""}` };
+}
+
 // ── Yahoo (last resort) ─────────────────────────────────────────────────────
 
 async function yahoo(symbol: string, days: number): Promise<HBar[]> {
@@ -255,6 +281,7 @@ const CHAINS: Record<SeriesKey, Step[]> = {
         return { bars, source: `Twelve Data VIXY scaled to VIX, live level from ${lvl.src}` };
       },
     },
+    { name: "CBOE VIX history + live level", run: (_h, days) => cboeVix(days) },
     yh("^VIX"),
   ],
   DXY: [

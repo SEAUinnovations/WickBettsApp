@@ -22,31 +22,43 @@ export interface Screen {
   reject: string | null;
 }
 
+// v2 (Dec 2026): loosened to common trader setups. The v1 rules screened
+// thousands of coins a day and passed none, so the bot sat out days when
+// memecoins made money. Safety checks (creator buy, chasing, liquidity vs
+// market cap, rumor fact-check, smart-money and risk limits) stay.
+//   - Launch play now covers the curve's "final stretch" (to 92%, up to 60 min).
+//   - Momentum: flat-or-up in 5m with buyers ahead, instead of +5% and 1.3x.
+//   - Migrated/trending: $10k+ liquidity and liquidity >= 10% of market cap
+//     (DEXTools' "10% rule"), $50k+ market cap, $10k+ 1h volume.
 export const NEW_LAUNCH = {
-  minAgeMin: 3,
-  maxAgeMin: 25,
-  minBondingPct: 10,
-  maxBondingPct: 80,
-  minBuysM5: 20,
-  minBuySellRatio: 1.3,
-  minVolumeM5Usd: 3_000,
-  minChangeM5: 5,
-  maxChangeM5: 150,
-  minMarketCapUsd: 6_000,
-  maxMarketCapUsd: 70_000,
+  minAgeMin: 2,
+  maxAgeMin: 60,
+  minBondingPct: 8,
+  maxBondingPct: 92,
+  minBuysM5: 12,
+  minBuySellRatio: 1.1,
+  minVolumeM5Usd: 1_500,
+  minChangeM5: 0,
+  maxChangeM5: 200,
+  minMarketCapUsd: 5_000,
+  maxMarketCapUsd: 80_000,
   maxCreatorBuySol: 3,
 } as const;
 
 export const TRENDING = {
-  minAgeMin: 30,
-  minLiquidityUsd: 25_000,
-  minMarketCapUsd: 80_000,
+  minAgeMin: 10,
+  minLiquidityUsd: 10_000,
+  /** Liquidity must be at least this share of market cap (exit slippage). */
+  minLiquidityToMcap: 0.1,
+  minMarketCapUsd: 50_000,
   maxMarketCapUsd: 25_000_000,
-  minVolumeH1Usd: 40_000,
-  minBuysH1: 100,
-  minBuySellRatioM5: 1.15,
-  minChangeH1: 5,
-  maxChangeH1: 120,
+  minVolumeH1Usd: 10_000,
+  minBuysH1: 50,
+  minBuySellRatioM5: 1.05,
+  minChangeH1: 0,
+  maxChangeH1: 200,
+  /** 5m may dip a little (a pullback is an entry), not dump. */
+  minChangeM5: -5,
   minChangeH6: -40,
 } as const;
 
@@ -107,13 +119,14 @@ export function screenTrending(pair: DexPair, now: number): Screen {
   if (liq < R.minLiquidityUsd) return fail(`liquidity $${Math.round(liq)}`);
   const mc = pair.marketCap ?? 0;
   if (mc < R.minMarketCapUsd || mc > R.maxMarketCapUsd) return fail(`market cap $${Math.round(mc)}`);
+  if (mc > 0 && liq / mc < R.minLiquidityToMcap) return fail(`liquidity only ${((liq / mc) * 100).toFixed(1)}% of market cap`);
   if (pair.volume.h1 < R.minVolumeH1Usd) return fail(`1h volume $${Math.round(pair.volume.h1)}`);
   if (pair.txns.h1.buys < R.minBuysH1) return fail(`only ${pair.txns.h1.buys} buys in 1h`);
   const br = ratio(pair.txns.m5.buys, pair.txns.m5.sells);
   if (br < R.minBuySellRatioM5) return fail(`5m buys/sells ${br.toFixed(2)}`);
   if (pair.priceChange.h1 < R.minChangeH1) return fail(`1h change ${pair.priceChange.h1}%`);
   if (pair.priceChange.h1 > R.maxChangeH1) return fail(`already up ${pair.priceChange.h1}% in 1h: chasing`);
-  if (pair.priceChange.m5 <= 0) return fail("fading in the last 5m");
+  if (pair.priceChange.m5 < R.minChangeM5) return fail(`fading in the last 5m (${pair.priceChange.m5}%)`);
   if (pair.priceChange.h6 < R.minChangeH6) return fail(`down ${pair.priceChange.h6}% over 6h`);
 
   reasons.push(

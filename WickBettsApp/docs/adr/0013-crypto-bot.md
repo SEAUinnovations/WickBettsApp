@@ -351,3 +351,17 @@ fewer than 5 are tracked; also "Find wallets now"). Addresses are checked as 32-
 added as `watching` with source `analyst: <url>`; the claimed P&L is stored only as a lead. The
 analyst fills at most 20 of the 30 slots, and drops its own wallets once they're rejected by the
 on-chain fact-check or show no trades for 7 days. Verification is unchanged: only observed round trips.
+
+## Addendum: screening rules v2
+
+v1 screened thousands of coins a day and passed none, so the bot missed days when memecoins paid.
+Rules now follow common trader setups (GMGN/Axiom "new pairs / final stretch / migrated" filters,
+DEXTools' liquidity rule) while keeping the safety checks:
+- Launch play: 2–60 min old, curve 8–92% filled (covers the final stretch), ≥ 12 buys and buys ≥ 1.1×
+  sells in 5m, ≥ $1.5k 5m volume, 5m change 0% to +200%, market cap $5k–80k, creator buy ≤ 3 SOL.
+- Trending / migrated: pool ≥ 10 min old, liquidity ≥ $10k and ≥ 10% of market cap, market cap
+  $50k–25M, ≥ $10k 1h volume, ≥ 50 buys in 1h, 5m buys ≥ 1.05× sells, 1h change 0–200%, 5m ≥ −5%,
+  6h ≥ −40%.
+Every status line now lists the five rules that rejected the most coins, so the next tightening or
+loosening is based on what the scanner actually saw. Rumor fact-checks, smart-money boosts, position
+limits and the daily loss limit are unchanged.
