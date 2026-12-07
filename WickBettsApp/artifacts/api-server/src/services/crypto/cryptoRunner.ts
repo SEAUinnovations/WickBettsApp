@@ -297,7 +297,7 @@ export async function sellPosition(settings: CryptoBotSettings, pos: CryptoPosit
     sellFailures.delete(pos.id);
     const pnl = solOut + (closing ? 0 : tokensLeft * pos.lastPriceSol) - pos.entrySol;
     const msg = `${closing ? "Sold" : `Sold ${Math.round(fraction * 100)}% of`} ${pos.symbol} for ${r.solOut.toFixed(4)} SOL (${reason}); ${closing ? "P&L" : "P&L so far"} ${pnl >= 0 ? "+" : ""}${pnl.toFixed(4)} SOL (${((pnl / pos.entrySol) * 100).toFixed(1)}%)`;
-    await logCryptoEvent("sell", msg, { mint: pos.mint, symbol: pos.symbol, payload: { reason, solOut: r.solOut, signature: r.signature } });
+    await logCryptoEvent("sell", msg, { mint: pos.mint, symbol: pos.symbol, payload: { reason, solOut: r.solOut, signature: r.signature, priceSol: r.tokensSold > 0 ? r.solOut / r.tokensSold : pos.lastPriceSol } });
     alert(settings, {
       level: "info",
       title: `${pos.mode === "live" ? "" : "Paper "}${closing ? "Closed" : "Took profit on"} ${pos.symbol}: ${pnl >= 0 ? "+" : ""}${pnl.toFixed(3)} SOL`,

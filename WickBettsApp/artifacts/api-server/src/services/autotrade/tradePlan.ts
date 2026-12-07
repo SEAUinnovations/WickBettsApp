@@ -52,6 +52,12 @@ export interface TradePlan {
   /** Nearest support / resistance from the strategy's own bars. */
   levels?: { support: number[]; resistance: number[] };
   context?: PlanContext | null;
+  /** 20/50/100 SMA confluence on 15m, 1H, 4H, 1D when the strategy uses it. */
+  sma?: {
+    score: number;
+    verdict: string;
+    states: Array<{ tf: string; label: string; sma20: number | null; sma50: number | null; sma100: number | null }>;
+  } | null;
 }
 
 // ── Formatting ───────────────────────────────────────────────────────────────
@@ -171,6 +177,14 @@ export function orderPlanSections(p: TradePlan): EmailSection[] {
       paragraphs: [p.strategy.reason],
     },
   ];
+
+  if (p.sma) {
+    sections.push({
+      heading: "Moving averages (20 / 50 / 100 SMA)",
+      rows: p.sma.states.map((st) => [st.tf, `${st.label} · ${fmtPrice(st.sma20)} / ${fmtPrice(st.sma50)} / ${fmtPrice(st.sma100)}`] as [string, string]),
+      paragraphs: [p.sma.verdict],
+    });
+  }
 
   if (p.levels && (p.levels.support.length || p.levels.resistance.length)) {
     sections.push({

@@ -42,6 +42,8 @@ export interface BacktestConfig {
   commissionPerLot: number;
   /** Optional market-context gate as of decision time. */
   context?: (t: number, side: Side) => ContextVerdict | null;
+  /** Optional SMA-confluence gate as of decision time (same rule as live). */
+  sma?: (t: number, side: Side) => { ok: boolean; reason: string } | null;
   /** Last fraction of the period reported separately as out-of-sample. */
   oosFraction: number;
 }
@@ -222,6 +224,11 @@ export function runBacktest(cfg: BacktestConfig): BacktestResult {
     const ctx = cfg.context?.(decisionTime, idea.side) ?? null;
     if (ctx && !ctx.ok) {
       block(ctx.reason);
+      continue;
+    }
+    const smaV = cfg.sma?.(decisionTime, idea.side) ?? null;
+    if (smaV && !smaV.ok) {
+      block("SMA confluence against the trade");
       continue;
     }
     const mult = ctx?.sizeMultiplier ?? 1;

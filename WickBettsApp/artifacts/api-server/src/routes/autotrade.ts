@@ -25,6 +25,7 @@ import { encryptSecret, encryptionKeySource, hasEncryptionKey } from "../lib/sec
 import { hasAnthropicKey } from "../lib/anthropic.js";
 import { dataSources, hourlyBars, usdPerJpy } from "../services/marketData.js";
 import { TradeLockerClient, type TlEnvironment } from "../services/autotrade/tradelocker.js";
+import { SMA_TFS, SMA_TF_MS, maConfluence, maSeries, maStateAt, smaGate, smaSettings } from "../services/autotrade/sma.js";
 import { accountRiskPct, riskSimulation, validateRules, riskPreview, RISK_LIMITS } from "../services/autotrade/risk.js";
 import { atr, closedBars, timeframeMs, DEFAULT_SMC_PARAMS, type Bar, type SmcParams } from "../services/autotrade/strategy.js";
 import { ALLOWED_SYMBOLS, CRYPTO_SYMBOLS, INDEX_SYMBOLS, SYMBOL_SPECS, canonicalSymbol, trades247, type CanonSymbol } from "../services/autotrade/symbols.js";
@@ -565,6 +566,14 @@ function parseSmcParams(raw: unknown, errs: string[]): Record<string, number> | 
     return undefined;
   }
   const out: Record<string, number> = {};
+  // SMA confluence settings live in params for every strategy type.
+  const o = raw as Record<string, unknown>;
+  if (o.smaFilter !== undefined) out.smaFilter = o.smaFilter === true || o.smaFilter === 1 ? 1 : 0;
+  if (o.smaMinScore !== undefined) {
+    const n = Number(o.smaMinScore);
+    if (!Number.isFinite(n) || n < 0 || n > 1) errs.push("smaMinScore must be 0–1");
+    else out.smaMinScore = n;
+  }
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     const range = SMC_RANGES[k as keyof typeof SMC_RANGES];
     if (!range) continue;
@@ -716,7 +725,12 @@ router.patch("/strategies/:id", async (req: Request, res: Response) => {
   }
   await db
     .update(autotradeStrategiesTable)
-    .set({ ...(s as any), updatedAt: new Date() })
+    .set({
+      ...(s as any),
+      // Merge params so saving one setting (e.g. the SMA filter) keeps the rest.
+      ...(s.params !== undefined ? { params: { ...((cur.params as object | null) ?? {}), ...(s.params as object) } } : {}),
+      updatedAt: new Date(),
+    })
     .where(eq(autotradeStrategiesTable.id, cur.id));
   res.json({ strategy: await loadStrategy(cur.id) });
 });
@@ -814,6 +828,21 @@ router.post("/strategies/:id/backtest", async (req: Request, res: Response) => {
       );
     }
 
+    // Same 20/50/100 SMA confluence as live, from broker bars per timeframe.
+    let smaGateFn: BacktestConfig["sma"];
+    const smaCfg = smaSettings(strat.params);
+    if (smaCfg.enabled) {
+      const series = await Promise.all(
+        SMA_TFS.map(async (tf) => {
+          const len = SMA_TF_MS[tf];
+          const back = (tf === "1D" ? 170 : 115) * len;
+          const b = await client.getBarsRange(acct.brokerAccNum, inst.ins, tf, len, from - back, to).catch(() => [] as Bar[]);
+          return maSeries(tf, closedBars(b, len, to));
+        }),
+      );
+      smaGateFn = (t, side) => smaGate(maConfluence(series.map((sr) => maStateAt(sr, t))), side, smaCfg.minScore);
+    }
+
     const rules = { ...rulesOf(acct), riskPerTradePct: effectiveRiskPct(acct, strat) };
     const spread = Math.max(0, quote.ask - quote.bid);
     const result = runBacktest({
@@ -833,6 +862,7 @@ router.post("/strategies/:id/backtest", async (req: Request, res: Response) => {
       spread,
       commissionPerLot: strat.commissionPerLot,
       context,
+      sma: smaGateFn,
       oosFraction: 0.3,
     });
 

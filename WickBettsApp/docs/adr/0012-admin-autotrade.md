@@ -448,3 +448,45 @@ These follow the desk's method: the trade thesis comes from 30m and higher, wher
 - **App** (`app/admin/journal.tsx`):
   - A month calendar: green days made money, red days lost, each showing that day's P&L and trade count.
   - Tap a day for its trades: grade, why, P&L/R, next step and the full review. It can be filtered by bot.
+## Addendum: 20/50/100 SMA confluence (Dec 2026)
+
+Every strategy (SMC and EMA cross) can require moving-average confluence before an entry.
+
+- **What is measured.** The 20, 50 and 100 SMA of closed broker bars on 15m, 1H, 4H and 1D.
+- **Per-timeframe score (−1 to +1).** Four checks, each worth ±0.25:
+  - Is price above or below the 20 SMA?
+  - Is the 20 above or below the 50?
+  - Is the 50 above or below the 100?
+  - Is the 20 rising or falling?
+- **Blend.** Weights are 15m 0.15, 1H 0.25, 4H 0.30 and 1D 0.30, so higher timeframes count more.
+- **Gate.**
+  - A long needs `blend ≥ smaMinScore`; a short needs `blend ≤ −smaMinScore`. The default is 0.25.
+  - If fewer than 30% of the weights have data (for example, a new symbol), the gate passes, and the trade plan notes this.
+- **Where it is set.** `params.smaFilter` (1/0, default on) and `params.smaMinScore` are edited in the strategy editor. PATCH merges `params`, so the SMC settings are kept.
+- **Where it is used.**
+  - Live runner: a failed gate is logged as a `risk_block` event and the trade is skipped. SMA bars are cached per timeframe for up to 2 hours.
+  - Backtests: the same gate, built from the broker's history.
+  - Trade-plan email: a "Moving averages" section with the score per timeframe.
+- **Code.** `services/autotrade/sma.ts` (pure, unit-tested).
+
+## Addendum: chart mode (Dec 2026)
+
+Admins can watch any bot trade on a live chart. To open it, tap a row in Trades & P&L, tap "Chart mode", or use "Watch on chart" in the bot world.
+
+- **API**
+  - `GET /api/admin/chart/futures?symbol=&tf=&account=`
+    - Candles come from TradeLocker for 1m–1D. Without a broker account, it uses the free market-data chain (1H and up).
+    - Markers come from `autotrade_events`: `order_placed` entries and `flatten` exits.
+    - The open position's entry is drawn with stop and target levels from its last order.
+  - `GET /api/admin/chart/crypto/:positionId?tf=`
+    - Candles are GeckoTerminal pool OHLCV priced in SOL (`currency=token`).
+    - The pool is looked up through GeckoTerminal, then DexScreener, and cached in `meta.pairAddress`.
+    - Markers show the buy and the sells (sell events now log `priceSol`).
+    - Levels come from the playbook's exit rules: stop, TP1, TP2, and the trailing stop after TP1.
+    - Calls stay under GeckoTerminal's public rate limit (25 a minute).
+  - Both endpoints return 220 bars with 20/50/100 SMA computed on the full history, and `pollMs` = 5000.
+- **App** (`app/admin/chart.tsx`)
+  - Flat view: a TradingView-style SVG chart with candles, SMAs, dashed plan levels with axis tags, BUY/SELL/EXIT markers, a last-price tag and a touch crosshair with OHLC/SMA readout.
+  - 3D view: the same data on a board in the bot-world engine, with the bot's ashhead watching (mood follows open P&L).
+  - Both views poll every 5 s while the screen is focused, and can be paused.
+- **Code:** pure logic in `services/chartData.ts` (unit-tested).

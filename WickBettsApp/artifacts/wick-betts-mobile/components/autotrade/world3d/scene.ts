@@ -12,6 +12,7 @@
 
 import { biasColor, box, crystal, frustum, groundDisk, mix, prism, type Shape, type V3 } from './engine';
 import { TRAITS, ashhead, faceToward, moodPose, type Mood } from './ashhead';
+import { chartHref } from '../chart/types';
 
 export interface WorldAccount {
   id: string;
@@ -61,6 +62,8 @@ export interface Info {
   tone: 'good' | 'bad' | 'neutral' | 'live';
   /** Original 2D ashhead art to show in the card. */
   image?: 'ashhead-2' | 'ashhead-7';
+  /** Chart-mode route for a trade. */
+  chart?: string;
 }
 
 /** Where the camera is (set each frame); working characters turn toward it. */
@@ -275,6 +278,7 @@ function tradeInfo(tr: WorldTrade): Info {
       tr.category === 'crypto' ? 'Crypto' : 'Futures',
     ],
     tone: up ? 'good' : 'bad',
+    chart: chartHref(tr),
   };
 }
 

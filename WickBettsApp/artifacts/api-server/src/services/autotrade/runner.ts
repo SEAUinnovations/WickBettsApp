@@ -39,6 +39,8 @@ import { detectThesis } from "./patterns.js";
 import { evaluateOrbRetest } from "./orb.js";
 import { trailStop } from "./trailing.js";
 import { mtfEntry } from "./pipeline.js";
+import { SMA_TFS, SMA_TF_MS, maConfluence, maSeries, maStateAt, smaGate, smaSettings } from "./sma.js";
+
 import { blackoutAt, contextVerdict, intermarketVeto, symbolView, type SymbolView } from "./context.js";
 import {
   currentAnalystReport,
@@ -645,6 +647,26 @@ async function tickStrategy(
     return false;
   }
 
+  // 20/50/100 SMA confluence on 15m, 1H, 4H and 1D must back the trade.
+  const smaCfg = smaSettings(strat.params);
+  let smaInfo: TradePlan["sma"] = null;
+  if (smaCfg.enabled) {
+    const conf = await smaConfluenceLive(client, acct, inst.ins, nowMs);
+    const v = smaGate(conf, idea.side, smaCfg.minScore);
+    smaInfo = {
+      score: conf.score,
+      verdict: v.reason,
+      states: conf.states.map((st) => ({ tf: st.tf, label: st.label, sma20: st.sma20, sma50: st.sma50, sma100: st.sma100 })),
+    };
+    // Pattern lanes take reversal theses from the higher timeframe, which by
+    // design trade against the moving-average stack, so for them the SMAs are
+    // shown in the trade plan but don't block.
+    if (!v.ok && strat.type !== "mtf_pattern") {
+      await logEvent({ ...base, kind: "risk_block", message: v.reason });
+      return false;
+    }
+  }
+
   // Market-context agents: veto, or scale the size down.
   let sizeMultiplier = 1;
   let contextNote = "";
@@ -702,6 +724,7 @@ async function tickStrategy(
     equity: ctx.equity,
     riskAmount: sizing.riskAmount,
     reason: idea.reason,
+    sma: smaInfo,
     bars: closed,
     planCtx,
     nowMs,
@@ -768,6 +791,7 @@ async function buildTradePlan(x: {
   equity: number;
   riskAmount: number;
   reason: string;
+  sma: TradePlan["sma"];
   bars: Bar[];
   planCtx: { snap: ContextSnapshot; view: SymbolView; sizeNote: string } | null;
   nowMs: number;
@@ -818,7 +842,36 @@ async function buildTradePlan(x: {
     strategy: { label: STRATEGY_LABELS[x.strat.type] ?? x.strat.type, timeframe: x.strat.timeframe, reason: x.reason },
     levels,
     context,
+    sma: x.sma,
   };
+}
+
+// ── SMA confluence: broker bars per timeframe, cached ───────────────────────
+
+const smaBarCache = new Map<string, { at: number; bars: Bar[] }>();
+
+async function smaConfluenceLive(client: TradeLockerClient, acct: AutotradeAccount, ins: TlInstrument, nowMs: number) {
+  const states = await Promise.all(
+    SMA_TFS.map(async (tf) => {
+      const len = SMA_TF_MS[tf];
+      const key = `${acct.id}:${ins.tradableInstrumentId}:${tf}`;
+      const hit = smaBarCache.get(key);
+      // Refresh at most every half bar (2 min … 2 h).
+      const ttl = Math.min(7_200_000, Math.max(120_000, len / 2));
+      let bars = hit && nowMs - hit.at < ttl ? hit.bars : null;
+      if (!bars) {
+        try {
+          // 100-bar SMA + room for weekends/holidays on the daily.
+          bars = await client.getBars(acct.brokerAccNum, ins, tf, nowMs - (tf === "1D" ? 170 : 115) * len, nowMs);
+          smaBarCache.set(key, { at: nowMs, bars });
+        } catch {
+          bars = hit?.bars ?? [];
+        }
+      }
+      return maStateAt(maSeries(tf, bars), nowMs);
+    }),
+  );
+  return maConfluence(states);
 }
 
 /**
