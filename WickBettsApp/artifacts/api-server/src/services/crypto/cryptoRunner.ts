@@ -21,7 +21,7 @@ import { logger } from "../../lib/logger.js";
 import { decryptSecret } from "../../lib/secretBox.js";
 import { notifyAdmins, type AdminAlert } from "../../utils/adminAlerts.js";
 import { getBotMode } from "../botMode.js";
-import { fetchYahooHourlyBars } from "../intradayData.js";
+import { hourlyBars } from "../marketData.js";
 import { indexTrendScores } from "../autotrade/context.js";
 import { latestContext } from "../autotrade/contextAgents.js";
 import type { Bar } from "../autotrade/strategy.js";
@@ -136,9 +136,6 @@ function prune(now: number) {
 
 let ctxCache: { at: number; ctx: CryptoContext; solUsd: number | null } | null = null;
 
-const toBars = (raw: Awaited<ReturnType<typeof fetchYahooHourlyBars>>): Bar[] =>
-  raw.map((b) => ({ t: Date.parse(b.date), o: b.open, h: b.high, l: b.low, c: b.close })).filter((b) => Number.isFinite(b.t));
-
 function change24h(bars: Bar[]): number | null {
   const last = bars.at(-1);
   const prev = bars.at(-25);
@@ -148,8 +145,8 @@ function change24h(bars: Bar[]): number | null {
 export async function currentCryptoContext(): Promise<{ ctx: CryptoContext; solUsd: number | null }> {
   if (ctxCache && Date.now() - ctxCache.at < 5 * 60_000) return ctxCache;
   const [btc, sol] = await Promise.all([
-    fetchYahooHourlyBars("BTC-USD", "10d").then(toBars).catch(() => [] as Bar[]),
-    fetchYahooHourlyBars("SOL-USD", "10d").then(toBars).catch(() => [] as Bar[]),
+    hourlyBars("BTCUSD", 10).then((r) => r.bars as Bar[]).catch(() => [] as Bar[]),
+    hourlyBars("SOLUSD", 10).then((r) => r.bars as Bar[]).catch(() => [] as Bar[]),
   ]);
   const snap = latestContext();
   const btcTrend = btc.length > 60 ? indexTrendScores(btc).at(-1) ?? null : null;

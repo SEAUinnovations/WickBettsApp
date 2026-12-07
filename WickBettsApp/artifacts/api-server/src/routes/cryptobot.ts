@@ -7,7 +7,8 @@ import { db, cryptoBotSettingsTable, cryptoPositionsTable, type CryptoPosition }
 import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
 import { encryptSecret, hasEncryptionKey } from "../lib/secretBox.js";
 import { hasAnthropicKey } from "../lib/anthropic.js";
-import { keypairFromSecret } from "../services/crypto/solana.js";
+import { generateKeypair, keypairFromSecret } from "../services/crypto/solana.js";
+import { decryptSecret } from "../lib/secretBox.js";
 import { getBotMode } from "../services/botMode.js";
 import { getSolBalance, rpcUrl } from "../services/crypto/rpc.js";
 import { pairsForMints } from "../services/crypto/dexscreener.js";
@@ -191,9 +192,72 @@ router.post("/wallet", async (req: Request, res: Response) => {
   res.json({ publicKey, balanceSol: await getSolBalance(publicKey).catch(() => null) });
 });
 
-// DELETE /api/admin/cryptobot/wallet — forget the key (not while live positions are open).
-router.delete("/wallet", async (_req: Request, res: Response) => {
+// POST /api/admin/cryptobot/wallet/create — one tap: the server makes a new
+// wallet just for the bot and keeps its key encrypted. Fund the address it
+// returns; back up the key with /wallet/backup.
+router.post("/wallet/create", async (_req: Request, res: Response) => {
+  if (!hasEncryptionKey()) {
+    res.status(503).json({ error: "The server has no encryption key (CLERK_SECRET_KEY or AUTOTRADE_ENCRYPTION_KEY)." });
+    return;
+  }
   const cur = await loadCryptoSettings();
+  if (cur.walletSecretCiphertext) {
+    res.status(409).json({ error: "A bot wallet is already connected. Remove it first to make a new one." });
+    return;
+  }
+  const { secret, publicKey } = generateKeypair();
+  // Round-trip check before saving: the stored key must reproduce this address.
+  if (keypairFromSecret(secret).publicKey !== publicKey) {
+    res.status(500).json({ error: "Wallet self-check failed; nothing was saved." });
+    return;
+  }
+  await db
+    .update(cryptoBotSettingsTable)
+    .set({ walletPublicKey: publicKey, walletSecretCiphertext: encryptSecret(secret), updatedAt: new Date() })
+    .where(eq(cryptoBotSettingsTable.id, cur.id));
+  await logCryptoEvent("wallet", `New bot wallet created: ${publicKey}`);
+  res.json({ publicKey, balanceSol: 0 });
+});
+
+// POST /api/admin/cryptobot/wallet/backup — { confirm: "BACKUP" } → the
+// wallet's secret key, so it can be imported into Phantom/Solflare. Needed
+// if the server's encryption key ever changes, or to withdraw by hand.
+router.post("/wallet/backup", async (req: Request, res: Response) => {
+  if (req.body?.confirm !== "BACKUP") {
+    res.status(400).json({ error: "Confirm to show the backup key." });
+    return;
+  }
+  const cur = await loadCryptoSettings();
+  if (!cur.walletSecretCiphertext) {
+    res.status(404).json({ error: "No bot wallet connected." });
+    return;
+  }
+  try {
+    const secret = decryptSecret(cur.walletSecretCiphertext);
+    await logCryptoEvent("wallet", "Backup key was shown in the admin screen");
+    res.json({ publicKey: cur.walletPublicKey, secret });
+  } catch (err) {
+    res.status(500).json({ error: `Couldn't decrypt the stored key: ${errMsg(err)}` });
+  }
+});
+
+// DELETE /api/admin/cryptobot/wallet — forget the key (not while live positions are open).
+router.delete("/wallet", async (req: Request, res: Response) => {
+  const cur = await loadCryptoSettings();
+  // Never forget a key that still holds funds unless the admin says they've backed it up.
+  if (cur.walletPublicKey) {
+    const bal = await getSolBalance(cur.walletPublicKey).catch(() => null);
+    if ((bal === null || bal > 0.001) && req.body?.confirm !== "BACKED_UP") {
+      res.status(400).json({
+        error:
+          bal === null
+            ? "Couldn't check the wallet balance. Show the backup key and save it first, then remove."
+            : `This wallet still holds ${bal.toFixed(4)} SOL. Show the backup key and save it first, then remove.`,
+        needsBackup: true,
+      });
+      return;
+    }
+  }
   const liveOpen = await db
     .select()
     .from(cryptoPositionsTable)

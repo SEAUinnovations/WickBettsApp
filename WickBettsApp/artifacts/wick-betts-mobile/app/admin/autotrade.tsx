@@ -26,6 +26,7 @@ import { RiskSimulatorCard } from '@/components/autotrade/RiskSimulatorCard';
 import { TradesDashboardCard } from '@/components/autotrade/TradesDashboardCard';
 import { CryptoBotCard, type CryptoOverview } from '@/components/autotrade/CryptoBotCard';
 import { ModeSwitch, type ModeStatus } from '@/components/autotrade/ModeSwitch';
+import { WalletPanel } from '@/components/autotrade/WalletPanel';
 import { BotWorld } from '@/components/autotrade/world3d/BotWorld';
 import { StrategyEditor, StrategyRow } from '@/components/autotrade/StrategyCards';
 
@@ -166,7 +167,25 @@ export default function AdminAutotradeScreen() {
           <Tag>ADMIN</Tag>
         </View>
 
-        <ModeSwitch status={modeStatus} api={adminApi} onChanged={() => void load()} />
+        <ModeSwitch
+          status={modeStatus}
+          api={adminApi}
+          onChanged={() => void load()}
+          fixes={
+            crypto && !crypto.settings.walletConnected ? (
+              <WalletPanel
+                compact
+                wallet={{ connected: false, publicKey: null }}
+                balanceSol={null}
+                api={adminApi}
+                run={run}
+                busy={busy}
+                armed={armed}
+                confirmTap={confirmTap}
+              />
+            ) : null
+          }
+        />
 
         {error ? <Text style={[ui.error, { color: colors.destructive }]}>{error}</Text> : null}
 
@@ -414,6 +433,43 @@ function RiskExample({ account: a, rules, maxPct }: { account: Account; rules: R
   );
 }
 
+const SERIES_LABEL: Record<string, string> = {
+  NAS100: 'Nasdaq 100', SPX500: 'S&P 500', US30: 'Dow 30', XAUUSD: 'Gold', XAGUSD: 'Silver', GBPJPY: 'GBP/JPY',
+  BTCUSD: 'Bitcoin', ETHUSD: 'Ethereum', SOLUSD: 'Solana', VIX: 'VIX', DXY: 'Dollar index', US10Y: '10-yr yield', USDJPY: 'USD/JPY',
+};
+
+/** Which free API is feeding each series, and how fresh it is. */
+function MarketDataList({ data }: { data: Overview['marketData'] }) {
+  const colors = useColors();
+  const [open, setOpen] = useState(false);
+  if (!data) return null;
+  const ok = data.series.filter((x) => x.source && !(x.error && !x.fetchedAt));
+  const failing = data.series.filter((x) => x.error && !x.source);
+  return (
+    <View style={{ marginTop: 8 }}>
+      <Pressable onPress={() => setOpen((v) => !v)} style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        <Ionicons name={failing.length ? 'cloud-offline-outline' : 'cloud-done-outline'} size={15} color={failing.length ? ORANGE : GREEN} />
+        <Text style={[ui.small, { color: colors.foreground, flex: 1 }]}>
+          Live market data: {ok.length} feeds{failing.length ? `, ${failing.length} failing` : ''}
+          {data.twelveData.configured ? ` · Twelve Data ${data.twelveData.creditsToday}/800 today` : ' · add TWELVE_DATA_API_KEY for gold, FX and indexes'}
+        </Text>
+        <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={14} color={colors.mutedForeground} />
+      </Pressable>
+      {open
+        ? data.series.map((x) => (
+            <View key={x.key} style={[ui.rowBetween, { paddingVertical: 3 }]}>
+              <Text style={[ui.small, { color: colors.foreground, width: 92 }]}>{SERIES_LABEL[x.key] ?? x.key}</Text>
+              <Text style={[ui.small, { color: x.source ? colors.mutedForeground : ORANGE, flex: 1 }]} numberOfLines={2}>
+                {x.source ?? `no data: ${x.error ?? 'not fetched yet'}`}
+                {x.lastBarAt ? ` · ${fmtTime(x.lastBarAt)}` : ''}
+              </Text>
+            </View>
+          ))
+        : null}
+    </View>
+  );
+}
+
 /** Top of the screen: what's running on its own, and the master controls. */
 function BotControlCard({ overview, busy, armed, confirmTap, api }: {
   overview: Overview; busy: string | null; armed: string | null; confirmTap: ConfirmTap; api: Api;
@@ -442,9 +498,11 @@ function BotControlCard({ overview, busy, armed, confirmTap, api }: {
       <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>
         Indexes, VIX, dollar, rates, relationships, news and the calendar refresh every few minutes; the sector scan runs every 2 hours in US hours
         {r.anthropicKeySet ? '; the AI analyst writes a daily brief and hourly updates.' : '. The AI analyst and news reader are off until ANTHROPIC_API_KEY is set in Railway.'}
-        {ctx?.priceSources && Object.values(ctx.priceSources).includes('yahoo') ? ' Prices come from Yahoo until an account is connected.' : ''}
+        {ctx?.priceSources && Object.values(ctx.priceSources).some((v) => v !== 'broker') ? ' Prices come from free market data until a GenesisFX account is connected.' : ''}
         {' '}Every trade uses all of them together.
       </Text>
+
+      <MarketDataList data={overview.marketData} />
 
       <View style={[ui.btnRow, { marginTop: 10 }]}>
         {on.length ? (
@@ -489,7 +547,13 @@ function ConnectCard({ busy, run, api, disabled }: { busy: string | null; run: R
   const submit = (brokerAccountId?: string) =>
     run('connect', async () => {
       try {
-        await api('/accounts', 'POST', { ...form, brokerAccountId });
+        await api('/accounts', 'POST', {
+          ...form,
+          email: form.email.trim(),
+          server: form.server.trim(),
+          label: form.label.trim() || `GenesisFX ${form.environment}`,
+          brokerAccountId,
+        });
         setForm({ label: '', environment: 'demo', server: '', email: '', password: '' });
         setChoices(null);
         setOpen(false);
@@ -515,7 +579,7 @@ function ConnectCard({ busy, run, api, disabled }: { busy: string | null; run: R
     <Card style={styles.card}>
       <Text style={[ui.cardTitle, { color: colors.foreground }]}>Connect GenesisFX (TradeLocker)</Text>
       <Text style={[ui.small, { color: colors.mutedForeground, marginBottom: 10 }]}>
-        Use the same email, password and server you sign in to TradeLocker with. Demo and live use different servers. The password is encrypted on the server and never shown again. New accounts start with the bot off.
+        Use your GenesisFX TradeLocker login: the email, password and server from GenesisFX's welcome email (or your GenesisFX client area). Pick Demo for a GenesisFX demo account; the app signs in to TradeLocker's demo environment to check it. A TradeLocker demo opened with Google/Apple sign-in has no password, so use a GenesisFX demo login instead. The password is encrypted on the server and never shown again. New accounts start with the bot off.
       </Text>
       <View style={ui.btnRow}>
         {(['demo', 'live'] as const).map((env) => (
@@ -528,7 +592,7 @@ function ConnectCard({ busy, run, api, disabled }: { busy: string | null; run: R
         ))}
       </View>
       <Field label="Label" hint="optional" value={form.label} onChange={(v) => setForm((p) => ({ ...p, label: v }))} />
-      <Field label="Server" hint="shown on the TradeLocker login" value={form.server} onChange={(v) => setForm((p) => ({ ...p, server: v }))} />
+      <Field label="Server" hint="exactly as in the GenesisFX email" value={form.server} onChange={(v) => setForm((p) => ({ ...p, server: v }))} />
       <Field label="Email" value={form.email} onChange={(v) => setForm((p) => ({ ...p, email: v }))} />
       <Field label="Password" value={form.password} secure onChange={(v) => setForm((p) => ({ ...p, password: v }))} />
 

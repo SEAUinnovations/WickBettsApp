@@ -115,7 +115,7 @@ export interface AgentStatus {
 
 export interface ContextSnapshot {
   at: number;
-  priceSources?: Record<string, 'broker' | 'yahoo'>;
+  priceSources?: Record<string, string>;
   agents: AgentStatus[];
   equityBreadth: number | null;
   macro: { regime: string; score: number; note: string } | null;
@@ -197,6 +197,10 @@ export interface SectorScan {
 }
 
 export interface Overview {
+  marketData?: {
+    series: Array<{ key: string; source: string | null; bars: number; lastBarAt: number | null; fetchedAt: number | null; error: string | null }>;
+    twelveData: { configured: boolean; creditsToday: number };
+  };
   runner: {
     enabled: boolean;
     allowLive: boolean;

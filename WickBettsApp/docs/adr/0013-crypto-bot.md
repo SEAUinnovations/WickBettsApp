@@ -219,10 +219,61 @@ It's a hand-written engine (perspective projection, Lambert shading, painter
 sort) on `react-native-svg`. There's no WebGL and no new packages, so it
 runs on iOS, Android and web.
 
+### Real market data (free APIs)
+
+Yahoo throttles cloud servers: from Railway, both of its hosts answered with
+errors, and the risk simulator returned 502. So `services/marketData.ts`
+gives every series a chain of free sources and tries them in order:
+
+| Series | Sources, in order |
+| --- | --- |
+| Gold, silver, GBP/JPY, USD/JPY | Twelve Data, then Yahoo |
+| Nasdaq 100, S&P 500, Dow | Twelve Data QQQ/SPY/DIA scaled to the live index level (CBOE delayed quote, else Nasdaq), then Yahoo futures |
+| BTC, ETH, SOL | Coinbase Exchange candles (no key), then Twelve Data, then Yahoo |
+| VIX | Twelve Data VIXY scaled to the live VIX (CBOE), then Yahoo |
+| Dollar index | computed from its six FX pairs (Twelve Data) with the ICE formula, then Yahoo |
+| 10-year yield | US Treasury daily par-yield CSV (no key), held hourly, then Yahoo |
+
+- **Twelve Data budget:** credits are spent through a budget of 8 a minute
+  and 780 a day, against the free plan's 8 a minute and 800 a day. Each
+  symbol is cached about an hour, which comes to roughly 13 credits an hour.
+- **Logging:** the server logs each series' source when it changes
+  (`[marketdata] KEY ← source`).
+- **In the app:** the Bot control card lists each feed, its source and how
+  fresh it is.
+- **Not covered:** the sector scan still uses Yahoo daily bars for its ~35
+  stocks.
+
+### Wallet setup
+
+**Create bot wallet** (`POST /cryptobot/wallet/create`) generates a fresh
+Ed25519 keypair on the server, checks it round-trips, and stores it
+encrypted. The app shows the address with Copy and Solscan buttons.
+
+- **Backup:** **Back up key** (`POST /cryptobot/wallet/backup`, two taps)
+  shows the base58 secret once so it can be imported into Phantom. This
+  matters because a key encrypted with the derived key is lost if
+  `CLERK_SECRET_KEY` ever changes.
+- **Removal:** removing a wallet that still holds SOL is refused until the
+  key has been backed up.
+- **Import:** importing an existing key is still available.
+- **LIVE switch:** it shows a "To unlock LIVE" checklist, with these fixes,
+  for whichever side is locked.
+
+### Demos
+
+- **pump.fun:** there's no pump.fun test network, so the demo is paper mode
+  on live mainnet data. Migration 0022 turns the bot on while it's in paper
+  mode.
+- **TradeLocker:** the demo is a GenesisFX demo login (email, password,
+  server) entered in the Connect form. TradeLocker demos opened through
+  Google or Apple sign-in have no password the API can use.
+
 ## Configuration
 
 | Variable | Purpose |
 | --- | --- |
+| `TWELVE_DATA_API_KEY` | Free market data for metals, FX and index ETFs (already set in Railway) |
 | `SOLANA_RPC_URL` | Paid RPC (Helius, QuickNode, Chainstack…). The public one rate-limits; fine for paper |
 | `CRYPTO_ALLOW_LIVE` | `true` to allow live mode |
 | `CRYPTO_BOT_ENABLED` | `false` stops the crypto runner server-wide |
