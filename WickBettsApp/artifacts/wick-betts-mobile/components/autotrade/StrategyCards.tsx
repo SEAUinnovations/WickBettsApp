@@ -44,12 +44,16 @@ interface FormState {
   timeframe: string;
   direction: 'both' | 'long' | 'short';
   useMarketContext: boolean;
+  /** 20/50/100 SMA confluence on 15m, 1H, 4H, 1D. */
+  smaFilter: boolean;
+  smaMinScore: string;
   fields: Record<string, string>;
   params: Record<string, string>;
 }
 
 function formFrom(o: Overview, s?: Strategy): FormState {
   const smc = Object.fromEntries(Object.entries(o.smcDefaults).filter(([k]) => k !== 'direction').map(([k, v]) => [k, String(v)]));
+  const notSma = (k: string) => k !== 'smaFilter' && k !== 'smaMinScore';
   if (!s) {
     return {
       type: 'smc_confluence',
@@ -57,6 +61,8 @@ function formFrom(o: Overview, s?: Strategy): FormState {
       timeframe: '15m',
       direction: 'both',
       useMarketContext: true,
+      smaFilter: true,
+      smaMinScore: '0.25',
       fields: { fastPeriod: '9', slowPeriod: '21', trendPeriod: '200', atrPeriod: '14', stopAtrMultiple: '1.5', rewardRiskRatio: '2', contractSize: DEFAULT_CONTRACT.XAUUSD, riskPerTradePct: '', commissionPerLot: '0' },
       params: smc,
     };
@@ -67,13 +73,15 @@ function formFrom(o: Overview, s?: Strategy): FormState {
     timeframe: s.timeframe,
     direction: s.direction,
     useMarketContext: s.useMarketContext,
+    smaFilter: s.params?.smaFilter === undefined ? true : s.params.smaFilter === 1,
+    smaMinScore: s.params?.smaMinScore === undefined ? '0.25' : String(s.params.smaMinScore),
     fields: {
       ...Object.fromEntries(EMA_FIELDS.map(([k]) => [k, String(s[k])])),
       contractSize: String(s.contractSize),
       riskPerTradePct: s.riskPerTradePct === null ? '' : String(s.riskPerTradePct),
       commissionPerLot: String(s.commissionPerLot ?? 0),
     },
-    params: { ...smc, ...Object.fromEntries(Object.entries(s.params ?? {}).map(([k, v]) => [k, String(v)])) },
+    params: { ...smc, ...Object.fromEntries(Object.entries(s.params ?? {}).filter(([k]) => notSma(k)).map(([k, v]) => [k, String(v)])) },
   };
 }
 
@@ -89,8 +97,11 @@ function bodyFrom(f: FormState) {
     commissionPerLot: num(f.fields.commissionPerLot || '0'),
     riskPerTradePct: f.fields.riskPerTradePct.trim() === '' ? null : num(f.fields.riskPerTradePct),
   };
-  if (f.type === 'ema_cross') for (const [k] of EMA_FIELDS) body[k] = num(f.fields[k]);
-  else body.params = Object.fromEntries(Object.entries(f.params).map(([k, v]) => [k, num(v)]));
+  const sma = { smaFilter: f.smaFilter ? 1 : 0, smaMinScore: num(f.smaMinScore || '0.25') };
+  if (f.type === 'ema_cross') {
+    for (const [k] of EMA_FIELDS) body[k] = num(f.fields[k]);
+    body.params = sma;
+  } else body.params = { ...Object.fromEntries(Object.entries(f.params).map(([k, v]) => [k, num(v)])), ...sma };
   return body;
 }
 
@@ -129,6 +140,18 @@ export function StrategyEditor({ overview, initial, onSave, onCancel, saving }: 
         <Ionicons name={f.useMarketContext ? 'checkbox' : 'square-outline'} size={16} color={colors.primary} />
         <Text style={[s.small, { color: colors.foreground }]}>Let market-context agents block or downsize trades</Text>
       </Pressable>
+      <Pressable onPress={() => set({ smaFilter: !f.smaFilter })} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 10 }} accessibilityRole="checkbox">
+        <Ionicons name={f.smaFilter ? 'checkbox' : 'square-outline'} size={16} color={colors.primary} />
+        <Text style={[s.small, { color: colors.foreground, flex: 1 }]}>Require 20/50/100 SMA confluence (15m, 1H, 4H, 1D)</Text>
+      </Pressable>
+      {f.smaFilter ? (
+        <>
+          <Text style={[s.small, { color: colors.mutedForeground, marginTop: 4 }]}>
+            Each timeframe scores −1 (price under a falling 20 &lt; 50 &lt; 100 stack) to +1 (above a rising stack); higher timeframes count more. A long needs the blend at or above this number, a short at or below minus it.
+          </Text>
+          <Field label="Minimum SMA agreement" hint="0–1, default 0.25" numeric value={f.smaMinScore} onChange={(v) => set({ smaMinScore: v })} />
+        </>
+      ) : null}
 
       <Text style={[s.section, { color: colors.mutedForeground }]}>SETTINGS</Text>
       {f.type === 'ema_cross'
@@ -182,7 +205,7 @@ export function StrategyRow({ s: st, overview, accountRiskPct, backtest, busy, a
         </View>
       </View>
       <Text style={[s.small, { color: colors.mutedForeground }]}>
-        {summary} · {st.direction} · {risk}% risk{st.riskPerTradePct === null ? ' (account)' : ''}{st.useMarketContext ? ' · context-gated' : ''}
+        {summary} · {st.direction} · {risk}% risk{st.riskPerTradePct === null ? ' (account)' : ''}{st.useMarketContext ? ' · context-gated' : ''}{st.params?.smaFilter === 0 ? '' : ' · SMA 20/50/100'}
       </Text>
 
       <View style={s.btnRow}>
