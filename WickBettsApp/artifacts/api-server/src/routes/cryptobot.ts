@@ -7,7 +7,9 @@ import { db, cryptoBotSettingsTable, cryptoPositionsTable, type CryptoPosition }
 import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
 import { encryptSecret, hasEncryptionKey } from "../lib/secretBox.js";
 import { hasAnthropicKey } from "../lib/anthropic.js";
-import { generateKeypair, keypairFromSecret } from "../services/crypto/solana.js";
+import { generateKeypair, keypairFromSecret, solanaPayUrl, verifySolanaSignature } from "../services/crypto/solana.js";
+import { newTotpSecret, otpauthUri, verifyTotp } from "../services/crypto/totp.js";
+import { randomBytes } from "node:crypto";
 import { decryptSecret } from "../lib/secretBox.js";
 import { getBotMode } from "../services/botMode.js";
 import { getSolBalance, rpcUrl } from "../services/crypto/rpc.js";
@@ -33,9 +35,35 @@ router.use(requireAuth, requireAdmin);
 const errMsg = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 function publicSettings(s: Awaited<ReturnType<typeof loadCryptoSettings>>) {
-  const { walletSecretCiphertext, ...rest } = s;
-  return { ...rest, walletConnected: Boolean(walletSecretCiphertext) };
+  const { walletSecretCiphertext, walletPendingCiphertext, mfaSecretCiphertext, mfaPendingCiphertext, ...rest } = s;
+  return {
+    ...rest,
+    walletConnected: Boolean(walletSecretCiphertext),
+    walletPending: Boolean(walletPendingCiphertext),
+    walletBackedUp: Boolean(s.walletBackedUpAt),
+    mfaPending: Boolean(mfaPendingCiphertext),
+    fundUrl: s.walletPublicKey && walletSecretCiphertext ? solanaPayUrl(s.walletPublicKey, undefined, s.walletLabel ?? "Wick Betts bot wallet") : null,
+  };
 }
+
+type Settings = Awaited<ReturnType<typeof loadCryptoSettings>>;
+
+/** When authenticator MFA is on, key actions need a current 6-digit code. Sends the 401 itself. */
+function mfaOk(cur: Settings, req: Request, res: Response): boolean {
+  if (!cur.mfaEnabled || !cur.mfaSecretCiphertext) return true;
+  const code = String(req.body?.mfaCode ?? "");
+  let ok = false;
+  try {
+    ok = verifyTotp(decryptSecret(cur.mfaSecretCiphertext), code);
+  } catch {
+    ok = false;
+  }
+  if (!ok) res.status(401).json({ error: code ? "That authenticator code is wrong or expired." : "Enter the 6-digit code from your authenticator app.", needsMfa: true });
+  return ok;
+}
+
+const label = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim().slice(0, 40) : null);
+const lastSix = (secret: string) => secret.trim().slice(-6);
 
 export function positionView(p: CryptoPosition, solUsd: number | null) {
   const open = p.status === "open";
@@ -176,6 +204,8 @@ router.post("/wallet", async (req: Request, res: Response) => {
     return;
   }
   const secret = typeof req.body?.secret === "string" ? req.body.secret : "";
+  const before = await loadCryptoSettings();
+  if (!mfaOk(before, req, res)) return;
   let publicKey: string;
   try {
     publicKey = keypairFromSecret(secret).publicKey;
@@ -186,16 +216,25 @@ router.post("/wallet", async (req: Request, res: Response) => {
   const cur = await loadCryptoSettings();
   await db
     .update(cryptoBotSettingsTable)
-    .set({ walletPublicKey: publicKey, walletSecretCiphertext: encryptSecret(secret.trim()), updatedAt: new Date() })
+    .set({
+      walletPublicKey: publicKey,
+      walletSecretCiphertext: encryptSecret(secret.trim()),
+      walletLabel: label(req.body?.label) ?? cur.walletLabel,
+      // You imported it, so you already hold the key.
+      walletBackedUpAt: new Date(),
+      walletPendingPublicKey: null,
+      walletPendingCiphertext: null,
+      updatedAt: new Date(),
+    })
     .where(eq(cryptoBotSettingsTable.id, cur.id));
-  await logCryptoEvent("wallet", `Bot wallet connected: ${publicKey}`);
+  await logCryptoEvent("wallet", `Bot wallet imported: ${publicKey}`);
   res.json({ publicKey, balanceSol: await getSolBalance(publicKey).catch(() => null) });
 });
 
-// POST /api/admin/cryptobot/wallet/create — one tap: the server makes a new
-// wallet just for the bot and keeps its key encrypted. Fund the address it
-// returns; back up the key with /wallet/backup.
-router.post("/wallet/create", async (_req: Request, res: Response) => {
+// Creating a wallet is two steps so the key can't go live unsaved:
+// POST /wallet/create { label, mfaCode? } → a new key, shown ONCE, held as pending.
+// POST /wallet/create/confirm { check } → the last 6 characters of that key; then it goes live.
+router.post("/wallet/create", async (req: Request, res: Response) => {
   if (!hasEncryptionKey()) {
     res.status(503).json({ error: "The server has no encryption key (CLERK_SECRET_KEY or AUTOTRADE_ENCRYPTION_KEY)." });
     return;
@@ -205,18 +244,53 @@ router.post("/wallet/create", async (_req: Request, res: Response) => {
     res.status(409).json({ error: "A bot wallet is already connected. Remove it first to make a new one." });
     return;
   }
+  if (!mfaOk(cur, req, res)) return;
   const { secret, publicKey } = generateKeypair();
-  // Round-trip check before saving: the stored key must reproduce this address.
   if (keypairFromSecret(secret).publicKey !== publicKey) {
     res.status(500).json({ error: "Wallet self-check failed; nothing was saved." });
     return;
   }
   await db
     .update(cryptoBotSettingsTable)
-    .set({ walletPublicKey: publicKey, walletSecretCiphertext: encryptSecret(secret), updatedAt: new Date() })
+    .set({ walletPendingPublicKey: publicKey, walletPendingCiphertext: encryptSecret(secret), walletLabel: label(req.body?.label) ?? cur.walletLabel, updatedAt: new Date() })
     .where(eq(cryptoBotSettingsTable.id, cur.id));
-  await logCryptoEvent("wallet", `New bot wallet created: ${publicKey}`);
-  res.json({ publicKey, balanceSol: 0 });
+  await logCryptoEvent("wallet", `New bot wallet generated (waiting for backup check): ${publicKey}`);
+  res.json({ publicKey, secret, step: "Save this key somewhere safe (password manager or Phantom → Import private key), then type its last 6 characters to finish." });
+});
+
+router.post("/wallet/create/confirm", async (req: Request, res: Response) => {
+  const cur = await loadCryptoSettings();
+  if (!cur.walletPendingCiphertext || !cur.walletPendingPublicKey) {
+    res.status(404).json({ error: "No new wallet waiting. Start again." });
+    return;
+  }
+  const secret = decryptSecret(cur.walletPendingCiphertext);
+  if (String(req.body?.check ?? "").trim() !== lastSix(secret)) {
+    res.status(400).json({ error: "Those aren't the last 6 characters of the key. Check what you saved." });
+    return;
+  }
+  await db
+    .update(cryptoBotSettingsTable)
+    .set({
+      walletPublicKey: cur.walletPendingPublicKey,
+      walletSecretCiphertext: cur.walletPendingCiphertext,
+      walletBackedUpAt: new Date(),
+      walletPendingPublicKey: null,
+      walletPendingCiphertext: null,
+      updatedAt: new Date(),
+    })
+    .where(eq(cryptoBotSettingsTable.id, cur.id));
+  await logCryptoEvent("wallet", `Bot wallet${cur.walletLabel ? ` "${cur.walletLabel}"` : ""} is live: ${cur.walletPendingPublicKey}`);
+  res.json({ publicKey: cur.walletPendingPublicKey, balanceSol: 0 });
+});
+
+router.post("/wallet/create/cancel", async (_req: Request, res: Response) => {
+  const cur = await loadCryptoSettings();
+  await db
+    .update(cryptoBotSettingsTable)
+    .set({ walletPendingPublicKey: null, walletPendingCiphertext: null, updatedAt: new Date() })
+    .where(eq(cryptoBotSettingsTable.id, cur.id));
+  res.json({ ok: true });
 });
 
 // POST /api/admin/cryptobot/wallet/backup — { confirm: "BACKUP" } → the
@@ -232,6 +306,7 @@ router.post("/wallet/backup", async (req: Request, res: Response) => {
     res.status(404).json({ error: "No bot wallet connected." });
     return;
   }
+  if (!mfaOk(cur, req, res)) return;
   try {
     const secret = decryptSecret(cur.walletSecretCiphertext);
     await logCryptoEvent("wallet", "Backup key was shown in the admin screen");
@@ -241,9 +316,126 @@ router.post("/wallet/backup", async (req: Request, res: Response) => {
   }
 });
 
+// POST /api/admin/cryptobot/wallet/backup/confirm { check } — last 6 characters of the shown key.
+router.post("/wallet/backup/confirm", async (req: Request, res: Response) => {
+  const cur = await loadCryptoSettings();
+  if (!cur.walletSecretCiphertext) {
+    res.status(404).json({ error: "No bot wallet connected." });
+    return;
+  }
+  if (String(req.body?.check ?? "").trim() !== lastSix(decryptSecret(cur.walletSecretCiphertext))) {
+    res.status(400).json({ error: "Those aren't the last 6 characters of the key." });
+    return;
+  }
+  await db.update(cryptoBotSettingsTable).set({ walletBackedUpAt: new Date(), updatedAt: new Date() }).where(eq(cryptoBotSettingsTable.id, cur.id));
+  await logCryptoEvent("wallet", "Key backup confirmed");
+  res.json({ ok: true });
+});
+
+// PATCH /api/admin/cryptobot/wallet/labels { walletLabel?, paperLabel? }
+router.patch("/wallet/labels", async (req: Request, res: Response) => {
+  const cur = await loadCryptoSettings();
+  const set: Record<string, unknown> = { updatedAt: new Date() };
+  if (req.body?.walletLabel !== undefined) set.walletLabel = label(req.body.walletLabel);
+  if (req.body?.paperLabel !== undefined) set.paperLabel = label(req.body.paperLabel);
+  await db.update(cryptoBotSettingsTable).set(set).where(eq(cryptoBotSettingsTable.id, cur.id));
+  res.json({ ok: true });
+});
+
+// ── Authenticator MFA ────────────────────────────────────────────────────────
+
+// POST /mfa/setup { mfaCode? } → { secret, uri } to add to an authenticator app.
+router.post("/mfa/setup", async (req: Request, res: Response) => {
+  const cur = await loadCryptoSettings();
+  if (!mfaOk(cur, req, res)) return;
+  const secret = newTotpSecret();
+  await db.update(cryptoBotSettingsTable).set({ mfaPendingCiphertext: encryptSecret(secret), updatedAt: new Date() }).where(eq(cryptoBotSettingsTable.id, cur.id));
+  res.json({ secret, uri: otpauthUri(secret, "pump.fun bot wallet") });
+});
+
+// POST /mfa/enable { code } — proves the app is set up, then turns MFA on.
+router.post("/mfa/enable", async (req: Request, res: Response) => {
+  const cur = await loadCryptoSettings();
+  if (!cur.mfaPendingCiphertext) {
+    res.status(404).json({ error: "Start authenticator setup first." });
+    return;
+  }
+  const secret = decryptSecret(cur.mfaPendingCiphertext);
+  if (!verifyTotp(secret, String(req.body?.code ?? ""))) {
+    res.status(400).json({ error: "That code doesn't match. Check the app's time and try the newest code." });
+    return;
+  }
+  await db
+    .update(cryptoBotSettingsTable)
+    .set({ mfaEnabled: true, mfaSecretCiphertext: cur.mfaPendingCiphertext, mfaPendingCiphertext: null, updatedAt: new Date() })
+    .where(eq(cryptoBotSettingsTable.id, cur.id));
+  await logCryptoEvent("wallet", "Authenticator MFA turned on for wallet actions");
+  res.json({ ok: true });
+});
+
+// POST /mfa/disable { mfaCode }
+router.post("/mfa/disable", async (req: Request, res: Response) => {
+  const cur = await loadCryptoSettings();
+  if (!cur.mfaEnabled) {
+    res.json({ ok: true });
+    return;
+  }
+  if (!mfaOk(cur, req, res)) return;
+  await db
+    .update(cryptoBotSettingsTable)
+    .set({ mfaEnabled: false, mfaSecretCiphertext: null, mfaPendingCiphertext: null, updatedAt: new Date() })
+    .where(eq(cryptoBotSettingsTable.id, cur.id));
+  await logCryptoEvent("wallet", "Authenticator MFA turned off");
+  res.json({ ok: true });
+});
+
+// ── Owner wallet (Phantom / MetaMask / Solflare) ─────────────────────────────
+
+const challenges = new Map<string, number>();
+
+// GET /owner/challenge → a one-time message to sign in the wallet extension.
+router.get("/owner/challenge", (_req: Request, res: Response) => {
+  const now = Date.now();
+  for (const [m, at] of challenges) if (now - at > 10 * 60_000) challenges.delete(m);
+  const message = `Wick Betts: link this wallet as the owner of the pump.fun bot.\nNonce: ${randomBytes(8).toString("hex")}\nIssued: ${new Date(now).toISOString()}`;
+  challenges.set(message, now);
+  res.json({ message });
+});
+
+// POST /owner { address, signature, message, name? } — proves ownership by signature.
+router.post("/owner", async (req: Request, res: Response) => {
+  const { address, signature, message } = req.body ?? {};
+  if (typeof message !== "string" || !challenges.has(message)) {
+    res.status(400).json({ error: "That sign-in request expired. Try connecting again." });
+    return;
+  }
+  challenges.delete(message);
+  if (typeof address !== "string" || typeof signature !== "string" || !verifySolanaSignature(address, message, signature)) {
+    res.status(400).json({ error: "The wallet signature didn't check out." });
+    return;
+  }
+  const cur = await loadCryptoSettings();
+  await db
+    .update(cryptoBotSettingsTable)
+    .set({ ownerWallet: address, ownerWalletName: label(req.body?.name) ?? "Wallet", ownerWalletVerifiedAt: new Date(), updatedAt: new Date() })
+    .where(eq(cryptoBotSettingsTable.id, cur.id));
+  await logCryptoEvent("wallet", `Owner wallet linked: ${address}${req.body?.name ? ` (${label(req.body.name)})` : ""}`);
+  res.json({ ok: true, address });
+});
+
+router.delete("/owner", async (_req: Request, res: Response) => {
+  const cur = await loadCryptoSettings();
+  await db
+    .update(cryptoBotSettingsTable)
+    .set({ ownerWallet: null, ownerWalletName: null, ownerWalletVerifiedAt: null, updatedAt: new Date() })
+    .where(eq(cryptoBotSettingsTable.id, cur.id));
+  res.json({ ok: true });
+});
+
 // DELETE /api/admin/cryptobot/wallet — forget the key (not while live positions are open).
 router.delete("/wallet", async (req: Request, res: Response) => {
   const cur = await loadCryptoSettings();
+  if (!mfaOk(cur, req, res)) return;
   // Never forget a key that still holds funds unless the admin says they've backed it up.
   if (cur.walletPublicKey) {
     const bal = await getSolBalance(cur.walletPublicKey).catch(() => null);
@@ -315,6 +507,20 @@ router.post("/clear-halt", async (_req: Request, res: Response) => {
   await db.update(cryptoBotSettingsTable).set({ haltedReason: null, updatedAt: new Date() }).where(eq(cryptoBotSettingsTable.id, cur.id));
   await logCryptoEvent("resume", "Halt cleared");
   res.json({ ok: true });
+});
+
+// POST /api/admin/cryptobot/paper/topup { amountSol } — add fake SOL to the paper wallet.
+router.post("/paper/topup", async (req: Request, res: Response) => {
+  const amount = Number(req.body?.amountSol);
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 1000) {
+    res.status(400).json({ error: "Top up between 0 and 1000 paper SOL." });
+    return;
+  }
+  const cur = await loadCryptoSettings();
+  const paperStartSol = Number((cur.paperStartSol + amount).toFixed(4));
+  await db.update(cryptoBotSettingsTable).set({ paperStartSol, updatedAt: new Date() }).where(eq(cryptoBotSettingsTable.id, cur.id));
+  await logCryptoEvent("settings", `Added ${amount} paper SOL${cur.paperLabel ? ` to "${cur.paperLabel}"` : ""}`);
+  res.json({ ok: true, paperStartSol });
 });
 
 // POST /api/admin/cryptobot/paper/reset — wipe paper positions and start over.

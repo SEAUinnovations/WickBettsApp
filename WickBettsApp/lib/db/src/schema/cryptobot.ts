@@ -26,6 +26,21 @@ export const cryptoBotSettingsTable = pgTable("crypto_bot_settings", {
   paperStartSol: real("paper_start_sol").notNull().default(10),
   walletPublicKey: text("wallet_public_key"),
   walletSecretCiphertext: text("wallet_secret_ciphertext"),
+  walletLabel: text("wallet_label"),
+  paperLabel: text("paper_label"),
+  /** Set when the admin proved they saved the key (or imported their own). */
+  walletBackedUpAt: timestamp("wallet_backed_up_at"),
+  /** A newly created key waiting for the backup check before it goes live. */
+  walletPendingPublicKey: text("wallet_pending_public_key"),
+  walletPendingCiphertext: text("wallet_pending_ciphertext"),
+  /** Authenticator-app (TOTP) codes required for key actions. */
+  mfaEnabled: boolean("mfa_enabled").notNull().default(false),
+  mfaSecretCiphertext: text("mfa_secret_ciphertext"),
+  mfaPendingCiphertext: text("mfa_pending_ciphertext"),
+  /** The admin's own wallet (Phantom/MetaMask/Solflare), proven by a signed message. */
+  ownerWallet: text("owner_wallet"),
+  ownerWalletName: text("owner_wallet_name"),
+  ownerWalletVerifiedAt: timestamp("owner_wallet_verified_at"),
   haltedReason: text("halted_reason"),
   lastError: text("last_error"),
   lastTickAt: timestamp("last_tick_at"),

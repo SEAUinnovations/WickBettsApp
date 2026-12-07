@@ -176,6 +176,13 @@
       "when": 1796650000000,
       "tag": "0024_trade_journal",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1796660000000,
+      "tag": "0025_wallet_security",
+      "breakpoints": true
     }
   ]
 }

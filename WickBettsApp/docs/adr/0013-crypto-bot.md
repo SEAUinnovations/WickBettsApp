@@ -297,3 +297,21 @@ encrypted. The app shows the address with Copy and Solscan buttons.
   the playbooks on paper before any real SOL is used.
 
 *Not financial advice.*
+
+## Addendum: wallet safety, owner wallet and paper top-ups (Dec 2026)
+
+- **Creating a bot wallet takes three steps:**
+  1. Name it.
+  2. The key is shown once and held as *pending*.
+  3. Type the key's last 6 characters; only then does it go live.
+  Importing a key counts as backed up. An existing wallet without a confirmed backup shows a warning until the admin backs it up and enters the last 6 characters.
+- **Authenticator MFA (TOTP):**
+  - Setup gives a key and an `otpauth://` link for Google Authenticator, 1Password or Authy. MFA is turned on only after a correct code.
+  - While on, create, import, back up and remove need a current code. Disabling MFA also needs one.
+  - Implemented with `node:crypto` (HMAC-SHA1) and tested against the RFC 6238 vectors.
+- **Owner wallet (Phantom / MetaMask / Solflare):**
+  - On the web, extensions are found through the Wallet Standard, with Phantom's and Solflare's older providers as a fallback.
+  - The admin signs a one-time challenge, and the server verifies the ed25519 signature. The key never leaves the wallet, and there is no transaction or fee.
+  - "Fund from my wallet" opens a Solana Pay link (`solana:<bot address>`) in whichever wallet app handles it.
+- **Paper wallet:** it has a name, and +5 / +10 / +50 / custom buttons add fake SOL (they raise `paperStartSol`).
+- **Migration:** 0025.

@@ -7,7 +7,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { Btn, Field, GREEN, ORANGE, fmtTime, s, type Api, type ConfirmTap, type Run } from './shared';
-import { WalletPanel } from './WalletPanel';
+import { PaperWalletPanel, WalletPanel, WalletSecurityPanel, type WalletInfo } from './WalletPanel';
 
 export interface CryptoPositionView {
   id: string;
@@ -48,6 +48,15 @@ export interface CryptoOverview {
     paperStartSol: number;
     walletPublicKey: string | null;
     walletConnected: boolean;
+    walletLabel: string | null;
+    paperLabel: string | null;
+    walletPending: boolean;
+    walletPendingPublicKey: string | null;
+    walletBackedUp: boolean;
+    mfaEnabled: boolean;
+    ownerWallet: string | null;
+    ownerWalletName: string | null;
+    fundUrl: string | null;
     haltedReason: string | null;
     lastError: string | null;
     lastTickAt: string | null;
@@ -152,8 +161,10 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap }: {
       <Text style={[s.small, { color: colors.mutedForeground }]}>
         Paper or real SOL follows the DEMO / LIVE switch at the top.{live && (!st.walletConnected || !data.server.liveAllowed) ? ` In LIVE it stays idle until it has ${[!st.walletConnected ? 'a bot wallet' : null, !data.server.liveAllowed ? 'CRYPTO_ALLOW_LIVE=true' : null].filter(Boolean).join(' and ')}.` : ''}
       </Text>
+      <PaperWalletPanel label={st.paperLabel} balanceSol={data.balances.paperSol} startSol={st.paperStartSol} api={api} run={run} busy={busy} />
       <WalletPanel
         wallet={{ connected: st.walletConnected, publicKey: st.walletPublicKey }}
+        info={walletInfo(st)}
         balanceSol={data.balances.liveSol}
         rpc={{ host: data.server.rpcHost, custom: data.server.customRpc }}
         api={api}
@@ -162,6 +173,7 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap }: {
         armed={armed}
         confirmTap={confirmTap}
       />
+      <WalletSecurityPanel info={walletInfo(st)} api={api} run={run} busy={busy} />
 
       <View style={[s.btnRow, { marginTop: 6 }]}>
         <Toggle label="New launches" on={st.newLaunches} onPress={() => void save({ newLaunches: !st.newLaunches })} />
@@ -285,4 +297,18 @@ function Toggle({ label, on, onPress }: { label: string; on: boolean; onPress: (
       <Text style={[s.small, { color: colors.foreground }]}>{label}</Text>
     </Pressable>
   );
+}
+
+/** The wallet fields the wallet panels need. */
+export function walletInfo(st: CryptoOverview['settings']): WalletInfo {
+  return {
+    walletLabel: st.walletLabel,
+    walletPending: st.walletPending,
+    walletPendingPublicKey: st.walletPendingPublicKey,
+    walletBackedUp: st.walletBackedUp,
+    mfaEnabled: st.mfaEnabled,
+    ownerWallet: st.ownerWallet,
+    ownerWalletName: st.ownerWalletName,
+    fundUrl: st.fundUrl,
+  };
 }
