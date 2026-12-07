@@ -12,7 +12,7 @@ import {
   type EmaCrossParams,
   type TradeIdea,
 } from "./strategy.js";
-import { RISK_LIMITS } from "./risk.js";
+import { RISK_LIMITS, accountRiskPct } from "./risk.js";
 import { SYMBOL_SPECS, canonicalSymbol, quoteToAccountRate, type CanonSymbol } from "./symbols.js";
 
 export const STRATEGY_TYPES = ["ema_cross", "smc_confluence"] as const;
@@ -144,8 +144,12 @@ async function conversionRate(
  * Effective risk % for a strategy: its own per-symbol setting if set, else
  * the account default. Always capped at the hard ceiling in risk.ts.
  */
-export function effectiveRiskPct(acct: AutotradeAccount, s: AutotradeStrategy): number {
-  const own = s.riskPerTradePct;
-  const pct = own !== null && own !== undefined && own > 0 ? own : acct.riskPerTradePct;
-  return Math.min(pct, RISK_LIMITS.maxRiskPerTradePct);
+/**
+ * Risk % for a trade: the symbol's own % if its strategy sets one, otherwise
+ * the account default (fixed money amount at current equity, or %).
+ */
+export function effectiveRiskPct(acct: AutotradeAccount, s: AutotradeStrategy | null, equity?: number | null): number {
+  const own = s?.riskPerTradePct;
+  if (own !== null && own !== undefined && own > 0) return Math.min(own, RISK_LIMITS.maxRiskPerTradePct);
+  return accountRiskPct(acct.riskPerTradePct, acct.riskPerTradeAmount, equity ?? acct.lastEquity);
 }

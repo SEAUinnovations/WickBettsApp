@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  accountRiskPct,
+  riskSimulation,
   bracketPrices,
   checkEntry,
   dailyLossBreached,
@@ -145,4 +147,30 @@ test("risk preview explains when the minimum lot is too big", () => {
   assert.equal(p.ok, false);
   assert.match(p.reason!, /Minimum/);
   assert.ok(p.rawLots < 0.01);
+});
+
+test("money risk converts to % at current equity and is capped", () => {
+  assert.equal(accountRiskPct(1, null, 10_000), 1);
+  assert.equal(accountRiskPct(1, 150, 10_000), 1.5);
+  assert.equal(accountRiskPct(1, 500, 5_000), 5); // 10% asked, capped at 5%
+  assert.equal(accountRiskPct(2, 100, null), 2); // no equity yet → %
+});
+
+test("risk simulation: gold, $10k, 1% risk, $5 stop, 2R", () => {
+  const sim = riskSimulation({
+    price: 2650, atr: 4, stopDistance: 5, equity: 10_000, riskPerTradePct: 1, rewardRisk: 2, winRatePct: 50,
+    contractSize: 100, maxLotsPerOrder: 100, minLot: 0.01, lotStep: 0.01,
+  });
+  assert.ok(sim.ok);
+  assert.equal(sim.lots, 0.2); // $100 / ($5 × 100)
+  assert.equal(Math.round(sim.riskAmount), 100);
+  assert.equal(Math.round(sim.rewardAmount), 200);
+  assert.deepEqual(sim.long, { entry: 2650, stop: 2645, target: 2660 });
+  assert.deepEqual(sim.short, { entry: 2650, stop: 2655, target: 2640 });
+  assert.equal(Math.round(sim.moneyPerPoint), 20);
+  assert.equal(Math.round(sim.moneyPerAtr), 80);
+  assert.equal(sim.stopInAtr, 1.25);
+  assert.equal(Math.round(sim.breakevenWinRatePct * 10) / 10, 33.3);
+  assert.equal(Math.round(sim.example.net), 1000); // 10×200 − 10×100
+  assert.equal(Math.round(sim.fiveLossStreak.pct), 5);
 });

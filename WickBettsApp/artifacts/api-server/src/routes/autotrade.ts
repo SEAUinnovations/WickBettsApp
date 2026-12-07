@@ -18,9 +18,11 @@ import {
 import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
 import { alertRecipients, sendAdminAlert } from "../utils/adminAlerts.js";
 import { logger } from "../lib/logger.js";
-import { encryptSecret, hasEncryptionKey } from "../lib/secretBox.js";
+import { encryptSecret, encryptionKeySource, hasEncryptionKey } from "../lib/secretBox.js";
+import { hasAnthropicKey } from "../lib/anthropic.js";
+import { fetchYahooHourlyBars } from "../services/intradayData.js";
 import { TradeLockerClient, type TlEnvironment } from "../services/autotrade/tradelocker.js";
-import { validateRules, riskPreview, RISK_LIMITS } from "../services/autotrade/risk.js";
+import { accountRiskPct, riskSimulation, validateRules, riskPreview, RISK_LIMITS } from "../services/autotrade/risk.js";
 import { atr, closedBars, timeframeMs, DEFAULT_SMC_PARAMS, type Bar, type SmcParams } from "../services/autotrade/strategy.js";
 import { ALLOWED_SYMBOLS, INDEX_SYMBOLS, SYMBOL_SPECS, canonicalSymbol, type CanonSymbol } from "../services/autotrade/symbols.js";
 import {
@@ -41,12 +43,14 @@ import {
   latestAnalystReports,
   latestContext,
   refreshContext,
+  YAHOO_PROXIES,
   runAnalyst,
   seriesMapOf,
 } from "../services/autotrade/contextAgents.js";
 import { factorsOf, readRelationships } from "../services/autotrade/relationships.js";
 import { latestSectorScan, publishIdea, runSectorScan } from "../services/autotrade/sectorScan.js";
 import {
+  agentSchedule,
   autotradeEnabled,
   liveTradingAllowed,
   clientFor,
@@ -104,6 +108,10 @@ router.get("/", async (_req: Request, res: Response) => {
       enabled: autotradeEnabled(),
       allowLive: liveTradingAllowed(),
       encryptionKeySet: hasEncryptionKey(),
+      encryptionKeySource: encryptionKeySource(),
+      anthropicKeySet: hasAnthropicKey(),
+      lastMarketTickAt: agentSchedule.lastMarketTickAt,
+      lastMarketError: agentSchedule.lastMarketError,
     },
     limits: RISK_LIMITS,
     benchmark: BENCHMARK,
@@ -131,7 +139,7 @@ async function alertStatus() {
       admins: r.admins,
       adminDevices: r.pushTokens.length,
       emailRecipients: r.emails.length,
-      demoOrderAlerts: process.env.AUTOTRADE_ALERT_DEMO_ORDERS === "true",
+      demoOrderAlerts: process.env.AUTOTRADE_ALERT_DEMO_ORDERS !== "false",
       dailyBriefAlerts: process.env.AUTOTRADE_ALERT_DAILY_BRIEF !== "false",
     };
   } catch {
@@ -200,7 +208,7 @@ router.post("/alerts/test", async (req: Request, res: Response) => {
 // accounts and none was picked, returns 409 with the list so the UI can ask.
 router.post("/accounts", async (req: Request, res: Response) => {
   if (!hasEncryptionKey()) {
-    res.status(503).json({ error: "Set AUTOTRADE_ENCRYPTION_KEY on the server before connecting an account." });
+    res.status(503).json({ error: "The server has no encryption key: set AUTOTRADE_ENCRYPTION_KEY (or CLERK_SECRET_KEY) in Railway." });
     return;
   }
   const { label, environment, server, email, password, brokerAccountId } = req.body ?? {};
@@ -281,6 +289,13 @@ router.patch("/accounts/:id", async (req: Request, res: Response) => {
     sessionEndUtc: typeof b.sessionEndUtc === "string" ? b.sessionEndUtc : acct.sessionEndUtc,
   };
   const problems = validateRules(next);
+  // Fixed money risk: a positive number, or null/"" to go back to %.
+  let riskPerTradeAmount = acct.riskPerTradeAmount;
+  if (b.riskPerTradeAmount === null || b.riskPerTradeAmount === "") riskPerTradeAmount = null;
+  else if (b.riskPerTradeAmount !== undefined) {
+    riskPerTradeAmount = Number(b.riskPerTradeAmount);
+    if (!(riskPerTradeAmount > 0 && riskPerTradeAmount <= 1_000_000)) problems.push("Risk per trade amount must be a positive number");
+  }
   if (problems.length) {
     res.status(400).json({ error: problems.join(". ") });
     return;
@@ -301,7 +316,7 @@ router.patch("/accounts/:id", async (req: Request, res: Response) => {
 
   await db
     .update(autotradeAccountsTable)
-    .set({ ...next, enabled, label, updatedAt: new Date() })
+    .set({ ...next, riskPerTradeAmount, enabled, label, updatedAt: new Date() })
     .where(eq(autotradeAccountsTable.id, acct.id));
   if (enabled !== acct.enabled) {
     await logEvent({
@@ -313,6 +328,75 @@ router.patch("/accounts/:id", async (req: Request, res: Response) => {
   const row = await loadAccount(acct.id);
   res.json({ account: row && publicAccount(row) });
 });
+
+// POST /api/admin/autotrade/pause-all — turn the bot off on every account.
+// Open positions keep their stops and targets; use Stop & flatten to close them.
+router.post("/pause-all", async (_req: Request, res: Response) => {
+  const on = await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.enabled, true));
+  if (on.length) {
+    await db.update(autotradeAccountsTable).set({ enabled: false, updatedAt: new Date() }).where(eq(autotradeAccountsTable.enabled, true));
+    for (const a of on) await logEvent({ accountId: a.id, kind: "halt", message: "Bot turned off (Pause all trading)" });
+  }
+  res.json({ paused: on.length });
+});
+
+// GET /api/admin/autotrade/risk-sim?symbol=XAUUSD&equity=10000&riskPct=1|riskAmount=100
+//   &stopPct=0.5|stopAtr=1.5&rr=2&winRate=50
+// Works with no account: Yahoo price and 1h ATR, the symbol's standard
+// contract size, and the same sizing code the bot uses. Shows the move
+// (entry, stop, target prices), money lost/won, and a 20-trade example.
+router.get("/risk-sim", async (req: Request, res: Response) => {
+  const q = req.query as Record<string, string | undefined>;
+  const sym = canonicalSymbol(q.symbol ?? "");
+  if (!sym) {
+    res.status(400).json({ error: `symbol must be one of ${ALLOWED_SYMBOLS.join(", ")}` });
+    return;
+  }
+  const equity = Number(q.equity ?? 10_000);
+  if (!(equity >= 100 && equity <= 100_000_000)) {
+    res.status(400).json({ error: "Account size must be at least 100" });
+    return;
+  }
+  const amount = q.riskAmount ? Number(q.riskAmount) : null;
+  const riskPct = accountRiskPct(Number(q.riskPct ?? 1) || 1, amount, equity);
+  const rr = Math.min(10, Math.max(0.5, Number(q.rr ?? 2) || 2));
+  const winRate = Math.min(100, Math.max(0, Number(q.winRate ?? 50)));
+  try {
+    const now = Date.now();
+    const raw = await fetchYahooHourlyBars(YAHOO_PROXIES[sym], "1mo");
+    const bars: Bar[] = raw.map((b) => ({ t: Date.parse(b.date), o: b.open, h: b.high, l: b.low, c: b.close })).filter((b) => Number.isFinite(b.t) && b.t <= now);
+    const price = bars.at(-1)?.c;
+    const a = atr(bars, 14).at(-1);
+    if (!price || !a) throw new Error("No recent prices");
+    const stopDistance = q.stopPct ? (price * Math.min(20, Math.max(0.01, Number(q.stopPct)))) / 100 : a * Math.min(10, Math.max(0.2, Number(q.stopAtr ?? 1.5) || 1.5));
+    const spec = SYMBOL_SPECS[sym];
+    const sim = riskSimulation({
+      price,
+      atr: a,
+      stopDistance,
+      equity,
+      riskPerTradePct: riskPct,
+      rewardRisk: rr,
+      winRatePct: winRate,
+      contractSize: spec.defaultContractSize,
+      // Assumes a USD account. GBPJPY's P&L is in yen, converted at USD/JPY.
+      quoteToAccount: spec.quoteCurrency === "JPY" ? await usdPerJpy() : 1,
+      minLot: 0.01,
+      lotStep: 0.01,
+      maxLotsPerOrder: RISK_LIMITS.maxLotsPerOrder,
+    });
+    res.json({ symbol: sym, label: spec.label, priceSource: YAHOO_PROXIES[sym], riskPctUsed: riskPct, ...sim });
+  } catch (err) {
+    res.status(502).json({ error: `Could not price ${sym}: ${errMsg(err)}` });
+  }
+});
+
+async function usdPerJpy(): Promise<number> {
+  const raw = await fetchYahooHourlyBars("JPY=X", "5d");
+  const usdJpy = raw.at(-1)?.close;
+  if (!usdJpy) throw new Error("No USD/JPY rate");
+  return 1 / usdJpy;
+}
 
 // POST /api/admin/autotrade/accounts/:id/flatten — panic button: turn the
 // bot off, halt it, and close every open position on the account.
@@ -386,7 +470,7 @@ router.get("/accounts/:id/risk-preview", async (req: Request, res: Response) => 
     const rows = await Promise.all(
       ALLOWED_SYMBOLS.map(async (sym) => {
         const strat = strategies.find((s: AutotradeStrategy) => canonicalSymbol(s.symbol) === sym) ?? null;
-        const riskPct = riskOverride ?? (strat ? effectiveRiskPct(acct, strat) : acct.riskPerTradePct);
+        const riskPct = riskOverride ?? effectiveRiskPct(acct, strat, equity);
         try {
           const inst = await resolveInstrument(client, acct, sym, strat?.contractSize);
           const [quote, bars] = await Promise.all([
@@ -733,16 +817,12 @@ router.get("/backtests/:id", async (req: Request, res: Response) => {
 
 // ── Market context ───────────────────────────────────────────────────────────
 
-// POST /api/admin/autotrade/context/refresh — run the agents now. Uses the
-// first connected account for index prices.
+// POST /api/admin/autotrade/context/refresh — run the agents now. Prices come
+// from the first connected account, or Yahoo if none is connected.
 router.post("/context/refresh", async (_req: Request, res: Response) => {
   const [acct] = await db.select().from(autotradeAccountsTable).orderBy(autotradeAccountsTable.createdAt).limit(1);
-  if (!acct) {
-    res.status(400).json({ error: "Connect an account first; the index agent reads prices from it." });
-    return;
-  }
   try {
-    res.json({ context: await refreshContext(clientFor(acct), acct) });
+    res.json({ context: await refreshContext(acct ? { client: clientFor(acct), acct } : null) });
   } catch (err) {
     res.status(502).json({ error: `Context refresh failed: ${errMsg(err)}` });
   }
@@ -751,16 +831,12 @@ router.post("/context/refresh", async (_req: Request, res: Response) => {
 // ── AI analyst ───────────────────────────────────────────────────────────────
 
 // POST /api/admin/autotrade/analyst/run — { kind: "daily" | "intraday" }. Runs
-// the analyst now (uses the first connected account for prices).
+// the analyst now (broker prices if an account is connected, else Yahoo).
 router.post("/analyst/run", async (req: Request, res: Response) => {
   const kind = req.body?.kind === "daily" ? "daily" : "intraday";
   const [acct] = await db.select().from(autotradeAccountsTable).orderBy(autotradeAccountsTable.createdAt).limit(1);
-  if (!acct) {
-    res.status(400).json({ error: "Connect an account first; the analyst reads prices from it." });
-    return;
-  }
   try {
-    res.json({ report: await runAnalyst(kind, clientFor(acct), acct) });
+    res.json({ report: await runAnalyst(kind, acct ? { client: clientFor(acct), acct } : null) });
   } catch (err) {
     res.status(502).json({ error: `Analyst run failed: ${errMsg(err)}` });
   }

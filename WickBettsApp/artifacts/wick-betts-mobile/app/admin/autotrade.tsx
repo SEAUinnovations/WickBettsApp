@@ -22,12 +22,14 @@ import { AnalystCard } from '@/components/autotrade/AnalystCard';
 import { SectorCard } from '@/components/autotrade/SectorCard';
 import { AlertsCard } from '@/components/autotrade/AlertsCard';
 import { RiskPreviewCard } from '@/components/autotrade/RiskPreviewCard';
+import { RiskSimulatorCard } from '@/components/autotrade/RiskSimulatorCard';
 import { StrategyEditor, StrategyRow } from '@/components/autotrade/StrategyCards';
 
 interface Choice { id: string; accNum: string; name: string; currency: string | null; balance: number | null }
 
 const RISK_FIELDS: Array<{ key: keyof Account; label: string; hint: string }> = [
   { key: 'riskPerTradePct', label: 'Default risk per trade %', hint: 'symbols can override' },
+  { key: 'riskPerTradeAmount', label: 'Or fixed risk per trade ($)', hint: 'blank = use the %' },
   { key: 'maxDailyLossPct', label: 'Max daily loss %', hint: 'halts and closes everything' },
   { key: 'maxOpenPositions', label: 'Max open positions', hint: 'whole number' },
   { key: 'maxTradesPerDay', label: 'Max trades / day', hint: 'whole number' },
@@ -145,23 +147,14 @@ export default function AdminAutotradeScreen() {
           <Tag>ADMIN</Tag>
         </View>
 
-        {r ? (
-          <View style={[styles.notice, { backgroundColor: colors.secondary, borderColor: colors.border }]}>
-            <Ionicons name={r.enabled ? 'flash' : 'flash-off-outline'} size={18} color={r.enabled ? GREEN : ORANGE} />
-            <Text style={[styles.noticeText, { color: colors.mutedForeground }]}>
-              {r.enabled ? 'Runner is ON (checks every minute). ' : 'Runner is OFF on the server: set AUTOTRADE_ENABLED=true in Railway. '}
-              {r.allowLive ? 'Live accounts can be armed (type LIVE to confirm).' : 'Live accounts are locked: set AUTOTRADE_ALLOW_LIVE=true in Railway to allow them.'}
-              {r.encryptionKeySet ? '' : ' AUTOTRADE_ENCRYPTION_KEY is missing, so accounts can\'t be connected yet.'}
-            </Text>
-          </View>
-        ) : null}
-
         {error ? <Text style={[ui.error, { color: colors.destructive }]}>{error}</Text> : null}
 
         {loading || !data ? (
           <ActivityIndicator style={{ marginTop: 40 }} color={colors.primary} />
         ) : (
           <>
+            <BotControlCard overview={data} busy={busy} armed={armed} confirmTap={confirmTap} api={api} />
+            <RiskSimulatorCard api={api} defaultEquity={data.accounts[0]?.lastEquity ?? null} maxRiskPct={data.limits.maxRiskPerTradePct} />
             <AlertsCard status={data.alerts} api={api} busy={busy} />
             <AnalystCard analyst={data.analyst} busy={busy} run={run} api={api} />
             <SectorCard scan={data.sectorScan} busy={busy} run={run} api={api} />
@@ -182,6 +175,9 @@ export default function AdminAutotradeScreen() {
             ))}
 
             <ConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} />
+            {r && !r.encryptionKeySet ? (
+              <Text style={[ui.small, { color: ORANGE }]}>The server has no encryption key for broker passwords: set CLERK_SECRET_KEY or AUTOTRADE_ENCRYPTION_KEY in Railway.</Text>
+            ) : null}
 
             <Text style={[ui.section, { color: colors.mutedForeground }]}>ACTIVITY</Text>
             {data.events.length === 0 ? (
@@ -237,6 +233,11 @@ function AccountCard({ account: a, overview, strategies, busy, armed, run, confi
         </View>
       </View>
       <Text style={[ui.small, { color: colors.mutedForeground }]}>{a.email} · {a.server}</Text>
+      <Text style={[ui.small, { color: colors.mutedForeground }]}>
+        Risk per trade: {a.riskPerTradeAmount ? `${fmtMoney(a.riskPerTradeAmount, a.currency)} fixed` : `${a.riskPerTradePct}%`}
+        {a.lastEquity ? ` ≈ ${fmtMoney(a.riskPerTradeAmount ?? (a.lastEquity * a.riskPerTradePct) / 100, a.currency)} now` : ''} · daily loss limit {a.maxDailyLossPct}%
+        {a.lastEquity ? ` (${fmtMoney((a.lastEquity * a.maxDailyLossPct) / 100, a.currency)})` : ''}
+      </Text>
 
       <View style={[ui.btnRow, { marginTop: 12 }]}>
         <Metric label="Equity" value={fmtMoney(a.lastEquity, a.currency)} />
@@ -310,23 +311,27 @@ function AccountCard({ account: a, overview, strategies, busy, armed, run, confi
         label="ACCOUNT RISK RULES"
         open={showRules}
         onToggle={() => {
-          if (!showRules) setRules(Object.fromEntries(RISK_FIELDS.map((f) => [f.key, String(a[f.key] ?? '')])));
+          if (!showRules) setRules(Object.fromEntries(RISK_FIELDS.map((f) => [f.key, a[f.key] === null || a[f.key] === undefined ? '' : String(a[f.key])])));
           setShowRules((v) => !v);
         }}
       />
       {showRules ? (
         <>
           {RISK_FIELDS.map((f) => (
-            <Field key={f.key} label={f.label} hint={f.hint} value={rules[f.key] ?? ''} numeric={NUMERIC_RULES.has(f.key)}
+            <Field key={f.key} label={f.label} hint={f.hint} value={rules[f.key] ?? ''} numeric={NUMERIC_RULES.has(f.key) || f.key === 'riskPerTradeAmount'}
               onChange={(v) => setRules((p) => ({ ...p, [f.key]: v }))} />
           ))}
+          <RiskExample account={a} rules={rules} maxPct={overview.limits.maxRiskPerTradePct} />
           <View style={ui.btnRow}>
             <Btn
               label={busy === `rules-${a.id}` ? 'Saving…' : 'Save rules'}
               icon="save-outline"
               disabled={busy !== null}
               onPress={() => void run(`rules-${a.id}`, () =>
-                api(`/accounts/${a.id}`, 'PATCH', Object.fromEntries(Object.entries(rules).map(([k, v]) => [k, NUMERIC_RULES.has(k) ? Number(v) : v.trim()]))))}
+                api(`/accounts/${a.id}`, 'PATCH', Object.fromEntries(Object.entries(rules).map(([k, v]) => [
+                  k,
+                  k === 'riskPerTradeAmount' ? (v.trim() === '' ? null : Number(v)) : NUMERIC_RULES.has(k) ? Number(v) : v.trim(),
+                ]))))}
             />
             <Btn label={armed === `del-${a.id}` ? 'Tap again to remove' : 'Remove account'} icon="trash-outline" tone="danger" disabled={busy !== null}
               onPress={() => confirmTap(`del-${a.id}`, () => api(`/accounts/${a.id}`, 'DELETE'))} />
@@ -368,6 +373,87 @@ function AccountCard({ account: a, overview, strategies, busy, armed, run, confi
           <Btn label="New strategy" icon="add" onPress={() => setAdding(true)} />
         </View>
       )}
+    </Card>
+  );
+}
+
+/** Live example of the risk rules being edited, in money. */
+function RiskExample({ account: a, rules, maxPct }: { account: Account; rules: Record<string, string>; maxPct: number }) {
+  const colors = useColors();
+  const eq = a.lastEquity;
+  if (!eq) return <Text style={[ui.small, { color: colors.mutedForeground }]}>Examples in money show once the bot has read this account's equity.</Text>;
+  const pct = Number(rules.riskPerTradePct) || 0;
+  const amt = rules.riskPerTradeAmount?.trim() ? Number(rules.riskPerTradeAmount) : null;
+  const riskPct = Math.min(amt && amt > 0 ? (amt / eq) * 100 : pct, maxPct);
+  const risk = (eq * riskPct) / 100;
+  const daily = (eq * (Number(rules.maxDailyLossPct) || 0)) / 100;
+  const trades = Number(rules.maxTradesPerDay) || 0;
+  return (
+    <View style={[ui.subCard, { borderColor: colors.border }]}>
+      <Text style={[ui.small, { color: colors.foreground }]}>
+        On {fmtMoney(eq, a.currency)}: each trade risks <Text style={{ color: colors.destructive, fontFamily: 'Inter_700Bold' }}>{fmtMoney(risk, a.currency)}</Text> ({riskPct.toFixed(2)}%
+        {amt && (amt / eq) * 100 > maxPct ? `, capped at ${maxPct}%` : ''}). At 2R a winner makes <Text style={{ color: GREEN, fontFamily: 'Inter_700Bold' }}>{fmtMoney(risk * 2, a.currency)}</Text>.
+      </Text>
+      <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>
+        The bot stops for the day after losing {fmtMoney(daily, a.currency)}, about {risk > 0 ? Math.max(1, Math.floor(daily / risk)) : 0} full losses
+        {trades ? `; at most ${trades} trades a day` : ''}.
+      </Text>
+    </View>
+  );
+}
+
+/** Top of the screen: what's running on its own, and the master controls. */
+function BotControlCard({ overview, busy, armed, confirmTap, api }: {
+  overview: Overview; busy: string | null; armed: string | null; confirmTap: ConfirmTap; api: Api;
+}) {
+  const colors = useColors();
+  const r = overview.runner;
+  const on = overview.accounts.filter((a) => a.enabled);
+  const last = r.lastMarketTickAt ?? null;
+  const agentsOk = last !== null && Date.now() - last < 5 * 60_000 && !r.lastMarketError;
+  const ctx = overview.context;
+  return (
+    <Card style={styles.card}>
+      <View style={ui.rowBetween}>
+        <Text style={[ui.cardTitle, { color: colors.foreground }]}>Bot control</Text>
+        <Tag tone={!r.enabled ? 'orange' : on.length ? 'green' : 'muted'}>{!r.enabled ? 'STOPPED ON SERVER' : on.length ? `TRADING ${on.length}/${overview.accounts.length}` : 'NOT TRADING'}</Tag>
+      </View>
+
+      <View style={[styles.statusRow, { borderColor: colors.border }]}>
+        <Ionicons name={agentsOk ? 'pulse' : 'alert-circle-outline'} size={16} color={agentsOk ? GREEN : ORANGE} />
+        <Text style={[ui.small, { color: colors.foreground, flex: 1 }]}>
+          {agentsOk ? 'Market agents run automatically every minute' : last === null ? 'Market agents start within a minute of the server starting' : 'Market agents are behind'}
+          {last !== null ? ` · last run ${fmtTime(last)}` : ''}
+          {r.lastMarketError ? ` · ${r.lastMarketError}` : ''}
+        </Text>
+      </View>
+      <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>
+        Indexes, VIX, dollar, rates, relationships, news and the calendar refresh every few minutes; the sector scan runs every 2 hours in US hours
+        {r.anthropicKeySet ? '; the AI analyst writes a daily brief and hourly updates.' : '. The AI analyst and news reader are off until ANTHROPIC_API_KEY is set in Railway.'}
+        {ctx?.priceSources && Object.values(ctx.priceSources).includes('yahoo') ? ' Prices come from Yahoo until an account is connected.' : ''}
+        {' '}Every trade uses all of them together.
+      </Text>
+
+      <View style={[ui.btnRow, { marginTop: 10 }]}>
+        {on.length ? (
+          <Btn
+            label={armed === 'pause-all' ? 'Tap again: pause all' : 'Pause all trading'}
+            icon="pause-circle-outline"
+            tone="danger"
+            disabled={busy !== null}
+            onPress={() => confirmTap('pause-all', () => api('/pause-all', 'POST'))}
+          />
+        ) : null}
+      </View>
+      <Text style={[ui.small, { color: colors.mutedForeground }]}>
+        {overview.accounts.length === 0
+          ? 'Connect a GenesisFX account below, add a strategy, then turn the bot on for that account.'
+          : on.length
+            ? `Trading on ${on.map((a) => a.label).join(', ')}. Pause all turns every account off; open trades keep their stops and targets.`
+            : 'No account is trading. Turn the bot on in an account below.'}
+        {r.allowLive ? '' : ' Live accounts stay locked until AUTOTRADE_ALLOW_LIVE=true is set in Railway (a safety switch for real money).'}
+        {r.enabled ? '' : ' AUTOTRADE_ENABLED=false is set in Railway, which stops all trading.'}
+      </Text>
     </Card>
   );
 }
@@ -461,6 +547,7 @@ const styles = StyleSheet.create({
   notice: { borderWidth: 1, borderRadius: 14, padding: 12, flexDirection: 'row', alignItems: 'flex-start', gap: 9, marginBottom: 16 },
   noticeText: { flex: 1, fontSize: 11, lineHeight: 16, fontFamily: 'Inter_400Regular' },
   card: { marginBottom: 14 },
+  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10, borderWidth: 1, borderRadius: 10, padding: 9 },
   disclosure: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 16, paddingVertical: 4 },
   pill: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 7 },
   eventRow: { flexDirection: 'row', gap: 10, alignItems: 'flex-start', paddingVertical: 9, borderBottomWidth: 1 },
