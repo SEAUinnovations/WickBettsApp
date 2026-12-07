@@ -127,7 +127,10 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
       </Pressable>
 
       {open ? (
-        <View onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)} {...pan.panHandlers} style={{ height: HEIGHT }}>
+        <>
+        <View onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)} style={{ height: HEIGHT }}>
+          {/* Drag layer: only the scene. Panels and buttons sit beside it, so a tap with a little finger movement isn't taken over by orbiting. */}
+          <View {...pan.panHandlers} style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 }}>
           <Svg width={width} height={HEIGHT}>
             <Defs>
               <LinearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
@@ -169,8 +172,12 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
             })}
           </Svg>
 
-          <PnlOverlay api={api} rows={trades} today={today} />
-          <GoalOverlay api={api} hidden={!!info} />
+          </View>
+          {/* Panels stack top-left; collapsed by default on phones. */}
+          <View style={{ position: 'absolute', left: 10, top: 10, gap: 8, maxWidth: width - 70 }} pointerEvents="box-none">
+            <PnlOverlay api={api} rows={trades} today={today} defaultOpen={width >= 560} maxWidth={Math.min(236, width - 70)} />
+            <GoalOverlay api={api} hidden={!!info} maxWidth={Math.min(268, width - 70)} />
+          </View>
 
           <View style={{ position: 'absolute', right: 10, top: 10, gap: 6 }}>
             <RoundBtn icon="add" onPress={() => zoom(0.85)} />
@@ -237,16 +244,17 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
                 </View>
               </View>
             </View>
-          ) : (
-            <View style={{ position: 'absolute', left: 12, bottom: 10, flexDirection: 'row', gap: 10, flexWrap: 'wrap' }}>
-              <Legend color="#FF7A00" text="ashhead = a bot (tap it)" />
-              <Legend color="#22D3EE" text="agent online" />
-              <Legend color="#4ADE80" text="trade up" />
-              <Legend color="#F87171" text="trade down" />
-              <Legend color="#FACC15" text="pump.fun coin" />
-            </View>
-          )}
+          ) : null}
         </View>
+        {/* Legend under the scene, so nothing overlaps it. */}
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 12, rowGap: 4, paddingHorizontal: 12, paddingVertical: 10, borderTopWidth: 1, borderTopColor: '#1E293B' }}>
+          <Legend color="#FF7A00" text="bot (tap it)" />
+          <Legend color="#22D3EE" text="agent online" />
+          <Legend color="#4ADE80" text="trade up / win" />
+          <Legend color="#F87171" text="trade down / loss" />
+          <Legend color="#FACC15" text="pump.fun coin" />
+        </View>
+        </>
       ) : null}
     </Card>
   );

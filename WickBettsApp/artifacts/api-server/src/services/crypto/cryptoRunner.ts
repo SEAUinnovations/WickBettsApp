@@ -105,7 +105,19 @@ export const scannerStats = {
   passedRules: 0,
   specialistVetoes: 0,
   lastCandidates: [] as Array<{ at: number; mint: string; symbol: string; strategy: CryptoStrategy; ok: boolean; note: string }>,
+  /** Which rule rejected coins, counted since the last status line (numbers stripped). */
+  rejects: new Map<string, number>(),
 };
+
+/** "only 7 buys in 5m" → "only N buys in 5m", so the same rule counts together. */
+export function rejectKey(strategy: string, reject: string | null): string {
+  return `${strategy === "new_launch" ? "launch" : "trending"}: ${(reject ?? "?").replace(/\(.*?\)/g, "").replace(/[-+]?\$?[\d,.]+%?/g, "N").replace(/\s+/g, " ").trim()}`;
+}
+
+function countReject(strategy: string, reject: string | null) {
+  const k = rejectKey(strategy, reject);
+  scannerStats.rejects.set(k, (scannerStats.rejects.get(k) ?? 0) + 1);
+}
 
 function remember(c: (typeof scannerStats.lastCandidates)[number]) {
   scannerStats.lastCandidates.unshift(c);
@@ -353,8 +365,12 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
       logger.info(
         `[crypto] status: ${on ? `ON (${settings.mode})` : `OFF (${!settings.enabled ? "turned off" : !cryptoBotServerEnabled() ? "disabled on server" : settings.mode === "live" ? "live needs CRYPTO_ALLOW_LIVE and a wallet" : "?"})`}` +
           `; launches seen ${scannerStats.launchesSeen}, screened ${scannerStats.screened}, passed rules ${scannerStats.passedRules}, specialist passes ${scannerStats.specialistVetoes}` +
-          `${settings.haltedReason ? `; halted: ${settings.haltedReason}` : ""}`,
+          `${settings.haltedReason ? `; halted: ${settings.haltedReason}` : ""}` +
+          (scannerStats.rejects.size
+            ? `; top rejects: ${[...scannerStats.rejects.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, n]) => `${k} ×${n}`).join(" | ")}`
+            : ""),
       );
+      scannerStats.rejects.clear();
     }
     prune(now);
 
@@ -417,6 +433,7 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
           scannerStats.screened++;
           const sc = screenNewLaunch(pair, t, now);
           if (sc.ok) candidates.push({ strategy: "new_launch", pair, screen: sc, launch: t });
+          else countReject("new_launch", sc.reject);
         }
       }
     }
@@ -433,6 +450,7 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
           scannerStats.screened++;
           const sc = screenTrending(pair, now);
           if (sc.ok) candidates.push({ strategy: "trending", pair, screen: sc });
+          else countReject("trending", sc.reject);
         }
       }
     }

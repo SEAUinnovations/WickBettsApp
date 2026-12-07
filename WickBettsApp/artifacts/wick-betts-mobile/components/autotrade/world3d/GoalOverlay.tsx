@@ -45,7 +45,7 @@ const STATUS: Record<Assessment['status'], { label: string; color: string }> = {
   no_edge: { label: 'NO EDGE', color: R },
 };
 
-export function GoalOverlay({ api, hidden }: { api: Api; hidden?: boolean }) {
+export function GoalOverlay({ api, hidden, maxWidth = 268 }: { api: Api; hidden?: boolean; maxWidth?: number }) {
   const [open, setOpen] = useState(false);
   const [accounts, setAccounts] = useState<GoalAccount[]>([]);
   const [pick, setPick] = useState<string | null>(null);
@@ -98,24 +98,25 @@ export function GoalOverlay({ api, hidden }: { api: Api; hidden?: boolean }) {
         onPress={() => setOpen(true)}
         accessibilityRole="button"
         accessibilityLabel="Show weekly goal"
-        style={{ position: 'absolute', left: 10, bottom: 10, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: 'rgba(7,11,20,0.88)', borderWidth: 1, borderColor: pending ? A : st?.color ?? '#334155' }}>
+        hitSlop={8}
+        style={{ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, backgroundColor: 'rgba(7,11,20,0.88)', borderWidth: 1, borderColor: pending ? A : st?.color ?? '#334155' }}>
         <Ionicons name={pending ? 'alert-circle' : 'flag'} size={12} color={pending ? A : st?.color ?? MUTED} />
         <Text style={{ color: '#F8FAFC', fontFamily: 'Inter_700Bold', fontSize: 12 }}>
           {g ? `Goal ${money(progress)} / ${money(target)}` : 'Set weekly goal'}
           {pending ? ' · needs you' : ''}
         </Text>
-        <Ionicons name="chevron-up" size={12} color={MUTED} />
+        <Ionicons name="chevron-down" size={12} color={MUTED} />
       </Pressable>
     );
   }
 
   return (
-    <View style={{ position: 'absolute', left: 10, bottom: 10, width: 268, borderRadius: 14, padding: 10, backgroundColor: 'rgba(7,11,20,0.92)', borderWidth: 1, borderColor: pending ? A : '#1E293B' }}>
+    <View style={{ width: maxWidth, borderRadius: 14, padding: 10, backgroundColor: 'rgba(7,11,20,0.92)', borderWidth: 1, borderColor: pending ? A : '#1E293B' }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
         <Text style={{ color: '#F8FAFC', fontFamily: 'Inter_700Bold', fontSize: 12 }}>Weekly goal</Text>
         {st ? <Text style={{ color: st.color, fontFamily: 'Inter_700Bold', fontSize: 10, letterSpacing: 0.6 }}>{st.label}</Text> : null}
-        <Pressable onPress={() => setOpen(false)} hitSlop={10} accessibilityRole="button" accessibilityLabel="Minimize weekly goal">
-          <Ionicons name="chevron-down" size={14} color={MUTED} />
+        <Pressable onPress={() => setOpen(false)} hitSlop={14} accessibilityRole="button" accessibilityLabel="Minimize weekly goal" style={{ padding: 4 }}>
+          <Ionicons name="chevron-up" size={18} color={MUTED} />
         </Pressable>
       </View>
 
