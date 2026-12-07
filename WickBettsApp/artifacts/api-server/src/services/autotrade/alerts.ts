@@ -46,6 +46,16 @@ export function alertFor(e: AlertableEvent, acct: Pick<AutotradeAccount, "id" | 
         dedupeKey: `order:${acct.id}:${e.symbol}:${e.entryPrice}`,
       };
     }
+    case "goal_request":
+      return {
+        level: "warning",
+        title: "Weekly goal: permission to raise risk?",
+        body: `${where}: ${e.message}`,
+        email: true,
+        dedupeKey: `goal_request:${acct.id}:${e.message.slice(0, 60)}`,
+      };
+    case "goal_met":
+      return { level: "info", title: "Weekly goal met", body: `${where}: ${e.message}`, email: true, dedupeKey: `goal_met:${acct.id}` };
     case "suggestion":
       return {
         level: "info",

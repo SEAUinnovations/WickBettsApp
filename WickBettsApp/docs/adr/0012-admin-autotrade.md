@@ -530,3 +530,17 @@ Outside them: the context agents, sector scan and AI analyst don't run (inferenc
 lanes are scanned every 5 minutes instead of every minute, open trades are still managed and trailed,
 and a setup becomes a `suggestion` event + admin alert with entry, stop and target instead of an
 order, unless the lane's backtest win rate is 90% or more, in which case it trades as usual.
+
+## Addendum: weekly goal (Bot World)
+
+`autotrade_goals` (0028) holds one profit target per account per week (Monday, New York date); the
+target rolls forward each week until removed. Every 5 minutes the runner measures progress from the
+week's starting equity and projects the rest of the week from the trading lanes' expectancy
+(avgR × trades/day × $ risk, halved). Statuses: met, on track (≥95% projected), behind, no edge.
+When behind, the bot raises a `goal_request` (admin alert + Approve/Deny in Bot World) for a risk
+multiplier that would close the gap. It never raises risk itself: only an approval sets the
+multiplier, which is capped at 2x, 5% per trade and a third of the daily loss limit, and the daily
+loss limit, position limits and trade limits are unchanged. With no positive edge it asks for nothing
+and suggests a smaller goal, since more risk on a losing edge only loses faster. Once the goal is met,
+risk halves for the rest of the week. Logic: `services/autotrade/goals.ts`; bookkeeping:
+`goalsRunner.ts`; API: `GET/PUT/DELETE /goals`, `POST /goals/:accountId/decision`.

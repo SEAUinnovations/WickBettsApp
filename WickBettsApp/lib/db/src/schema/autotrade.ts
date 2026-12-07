@@ -217,3 +217,33 @@ export const autotradeTradesTable = pgTable("autotrade_trades", {
 });
 
 export type AutotradeTrade = typeof autotradeTradesTable.$inferSelect;
+
+/**
+ * Weekly profit goal per account (0028). The bot works toward it inside the
+ * risk rules; if it falls behind it asks (request*) before trading with more
+ * risk, and only an approval sets risk_multiplier above 1.
+ */
+export const autotradeGoalsTable = pgTable("autotrade_goals", {
+  id: text("id").primaryKey(),
+  accountId: text("account_id")
+    .notNull()
+    .references(() => autotradeAccountsTable.id, { onDelete: "cascade" }),
+  /** Monday of the goal week, New York date (YYYY-MM-DD). */
+  weekStart: text("week_start").notNull(),
+  targetUsd: real("target_usd").notNull(),
+  startEquity: real("start_equity"),
+  /** Applied to every lane's risk this week. 1 = normal; >1 only after approval. */
+  riskMultiplier: real("risk_multiplier").notNull().default(1),
+  /** pending | approved | denied, or null when nothing has been asked. */
+  requestStatus: text("request_status"),
+  request: jsonb("request"),
+  requestedAt: timestamp("requested_at"),
+  decidedAt: timestamp("decided_at"),
+  /** Latest assessment, for the UI and alerts. */
+  assessment: jsonb("assessment"),
+  metAt: timestamp("met_at"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+export type AutotradeGoal = typeof autotradeGoalsTable.$inferSelect;
