@@ -18,7 +18,8 @@
 // so this client maps them by column id rather than by index.
 
 import type { Bar, Side } from "./strategy.js";
-import { matchBrokerName, type CanonSymbol } from "./symbols.js";
+import { ALLOWED_SYMBOLS, canonicalSymbol, matchBrokerName, type CanonSymbol } from "./symbols.js";
+import { oandaBars } from "./oanda.js";
 import { developerKey, streamsHub } from "./streams.js";
 
 export type TlEnvironment = "demo" | "live";
@@ -448,7 +449,9 @@ export class TradeLockerClient {
     const bucket = historyTtlMs(resolution);
     const to = Math.ceil(toMs / bucket) * bucket;
     const from = Math.floor(fromMs / bucket) * bucket;
-    const json = await this.call("GET", "/trade/history", {
+    let json: any;
+    try {
+      json = await this.call("GET", "/trade/history", {
       accNum,
       query: {
         tradableInstrumentId: ins.tradableInstrumentId,
@@ -457,7 +460,14 @@ export class TradeLockerClient {
         from,
         to,
       },
-    });
+      });
+    } catch (err) {
+      // TradeLocker is primary; OANDA only fills in while it is paused or failing.
+      const sym = canonicalSymbol(ins.name) ?? ALLOWED_SYMBOLS.find((x) => matchBrokerName(x, [ins.name]) !== null) ?? null;
+      const backup = sym ? await oandaBars(sym, resolution, fromMs, toMs) : null;
+      if (backup && backup.length) return backup;
+      throw err;
+    }
     const bars: any[] = json?.d?.barDetails ?? [];
     return bars
       .map((b) => ({ t: Number(b.t), o: Number(b.o), h: Number(b.h), l: Number(b.l), c: Number(b.c) }))

@@ -40,6 +40,7 @@ interface Lane {
 }
 
 interface PipelineResponse {
+  backupPrices?: { configured: boolean; host: string | null; lastUsedAt: number | null; uses: number; lastError: string | null };
   stream?: { enabled: boolean; connected: boolean; fatal: string | null; lastError: string | null; accounts: Array<{ account: string; subscribed: boolean }> };
   playbooks: Array<{ key: string; name: string; timeframe: string; backtestDays?: number }>;
   accounts: Array<{
@@ -135,6 +136,12 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
               : data.stream.connected
                 ? `LIVE STREAM: on, ${data.stream.accounts.filter((a) => a.subscribed).length} account(s) pushing balance and positions in real time.`
                 : `LIVE STREAM: reconnecting (${data.stream.lastError ?? 'starting'}); polling until it is back.`}
+          {' '}Prices: TradeLocker (primary)
+          {data.backupPrices?.configured
+            ? data.backupPrices.lastUsedAt && Date.now() - data.backupPrices.lastUsedAt < 10 * 60_000
+              ? '; OANDA backup in use right now: open trades are managed, no new entries until TradeLocker prices return.'
+              : '; OANDA backup standing by.'
+            : '.'}
         </Text>
       ) : null}
       {error ? <Text style={[s.small, { color: colors.destructive, marginTop: 6 }]}>{error}</Text> : null}

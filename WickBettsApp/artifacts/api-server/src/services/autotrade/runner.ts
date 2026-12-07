@@ -30,6 +30,7 @@ import {
 } from "../../lib/db.js";
 import { logger } from "../../lib/logger.js";
 import { tradeLockerStreamStatus } from "./streams.js";
+import { isBackup, oandaStatus } from "./oanda.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { accountTradesIn, getBotMode } from "../botMode.js";
 import { alertFor } from "./alerts.js";
@@ -305,6 +306,11 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
             if (st.fatal) return `; stream: ${st.fatal}`;
             const live = st.accounts.filter((x) => x.subscribed).length;
             return st.connected ? `; stream: connected, ${live} account(s) live` : `; stream: down (${st.lastError ?? "connecting"}), polling REST`;
+          })() +
+          (() => {
+            const o = oandaStatus();
+            if (!o.configured) return "; backup prices: off";
+            return o.lastUsedAt && Date.now() - o.lastUsedAt < 10 * 60_000 ? `; backup prices: OANDA used ${o.uses}x (TradeLocker history failing)` : "; backup prices: OANDA standing by";
           })(),
       );
     }
@@ -420,12 +426,13 @@ export const mtfTheses = new Map<string, string>();
 async function mtfEvaluator(client: TradeLockerClient, acct: AutotradeAccount, ins: TlInstrument, strat: AutotradeStrategy, nowMs: number) {
   const thesisTf = String((strat.params as Record<string, unknown> | null)?.thesisTf ?? "1H");
   const htfMs = timeframeMs(thesisTf) ?? 3_600_000;
-  const htf = closedBars(await client.getBars(acct.brokerAccNum, ins, thesisTf, nowMs - 320 * htfMs, nowMs), htfMs, nowMs);
+  const htfRaw = await client.getBars(acct.brokerAccNum, ins, thesisTf, nowMs - 320 * htfMs, nowMs);
+  const htf = closedBars(htfRaw, htfMs, nowMs);
   const entry = (strat.params as Record<string, unknown> | null)?.entry === "orb" ? "orb" : "bos";
   const thesis = detectThesis(htf.slice(-300), htfMs);
   const orbMinutes = Number((strat.params as Record<string, unknown> | null)?.orbMinutes) || undefined;
   mtfTheses.set(strat.id, thesis ? `${thesis.kind.replace(/_/g, " ")} ${thesis.side === "buy" ? "long" : "short"} thesis, target ${thesis.target.toFixed(2)}` : "no live pattern");
-  return { evaluate: (ltf: Bar[]) => (thesis ? mtfEntry(thesis, ltf, entry, strat.symbol, orbMinutes) : null), warmup: 60, window: 200 };
+  return { evaluate: (ltf: Bar[]) => (thesis ? mtfEntry(thesis, ltf, entry, strat.symbol, orbMinutes) : null), warmup: 60, window: 200, backup: isBackup(htfRaw) };
 }
 
 
@@ -638,6 +645,11 @@ async function tickStrategy(
     note: idea ? `setup: ${idea.side} (${idea.reason.slice(0, 120)})` : closed.length < ev.warmup ? `not enough bars (${closed.length}/${ev.warmup})` : "no setup on the latest closed bar",
   });
   if (!idea) return false;
+  // Entries only on TradeLocker's own prices; OANDA backup bars can sit a few points off.
+  if (isBackup(bars) || (ev as { backup?: boolean }).backup) {
+    laneChecks.set(strat.id, { ...laneChecks.get(strat.id)!, note: `setup seen on OANDA backup data while TradeLocker is paused; waiting for TradeLocker prices before entering (${idea.side})` });
+    return false;
+  }
   // Pattern lanes: one trade per HTF pattern, like the grading replay.
   if (strat.type === "mtf_pattern") {
     const key = `${strat.id}:${idea.reason.slice(0, 80)}`;

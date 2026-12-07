@@ -54,6 +54,7 @@ import {
 import { factorsOf, readRelationships } from "../services/autotrade/relationships.js";
 import { latestSectorScan, publishIdea, runSectorScan } from "../services/autotrade/sectorScan.js";
 import { tradeLockerStreamStatus } from "../services/autotrade/streams.js";
+import { oandaStatus } from "../services/autotrade/oanda.js";
 import {
   agentSchedule,
   laneChecks,
@@ -676,6 +677,7 @@ router.get("/pipeline", async (_req: Request, res: Response) => {
     grading: GRADING,
     realRules: REAL_RULES,
     stream: tradeLockerStreamStatus(),
+    backupPrices: oandaStatus(),
     accounts: accounts.map((a: any) => ({
       id: a.id,
       label: a.label,

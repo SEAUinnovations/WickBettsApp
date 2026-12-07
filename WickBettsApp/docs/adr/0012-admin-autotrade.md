@@ -515,3 +515,9 @@ account on each new connection, and stop for good if the key is rejected (`unaut
 stream is down everything falls back to the existing rate-limited REST path. Prices are not in the
 stream; quotes and bars stay on REST, which now also carries the developer key (higher limits).
 Status: `GET /api/admin/autotrade/pipeline` → `stream`, the 10-minute status log, and the pipeline card.
+
+OANDA (`OANDA_API_TOKEN`, practice or live host detected) is a backup price source only
+(`services/autotrade/oanda.ts`). TradeLocker stays primary: `getBars` asks TradeLocker first and only
+falls back to OANDA mid candles when that request fails (pause, ban, outage). Backup bars are tagged;
+the runner keeps managing and trailing open trades on them but takes no new entry until TradeLocker
+prices return, because OANDA's CFD prices sit a few points off GenesisFX's.
