@@ -8,6 +8,7 @@ import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
 import { encryptSecret, hasEncryptionKey } from "../lib/secretBox.js";
 import { hasAnthropicKey } from "../lib/anthropic.js";
 import { keypairFromSecret } from "../services/crypto/solana.js";
+import { getBotMode } from "../services/botMode.js";
 import { getSolBalance, rpcUrl } from "../services/crypto/rpc.js";
 import { pairsForMints } from "../services/crypto/dexscreener.js";
 import { EXITS, MAX_SOL_PER_TRADE, NEW_LAUNCH, TRENDING, positionPnl, validateCryptoSettings } from "../services/crypto/strategy.js";
@@ -72,7 +73,8 @@ export function positionView(p: CryptoPosition, solUsd: number | null) {
 
 // GET /api/admin/cryptobot — everything the crypto card needs.
 router.get("/", async (_req: Request, res: Response) => {
-  const settings = await loadCryptoSettings();
+  const stored = await loadCryptoSettings();
+  const settings = { ...stored, mode: (await getBotMode()) === "live" ? "live" : "paper" };
   const [{ ctx, solUsd }, open, closed, events, stats] = await Promise.all([
     currentCryptoContext().catch(() => ({ ctx: null, solUsd: null })),
     db.select().from(cryptoPositionsTable).where(eq(cryptoPositionsTable.status, "open")).orderBy(desc(cryptoPositionsTable.openedAt)),
@@ -143,21 +145,11 @@ router.patch("/settings", async (req: Request, res: Response) => {
     res.status(400).json({ error: problems.join(". ") });
     return;
   }
-  const mode = b.mode === "live" || b.mode === "paper" ? b.mode : cur.mode;
-  if (mode === "live" && cur.mode !== "live") {
-    if (!cryptoLiveAllowed()) {
-      res.status(400).json({ error: "Live crypto trading is switched off on the server. Set CRYPTO_ALLOW_LIVE=true in Railway, then try again." });
-      return;
-    }
-    if (!cur.walletSecretCiphertext) {
-      res.status(400).json({ error: "Connect the bot wallet first." });
-      return;
-    }
-    if (b.confirm !== "LIVE") {
-      res.status(400).json({ error: "Type LIVE to confirm trading real SOL." });
-      return;
-    }
+  if (b.mode !== undefined && b.mode !== cur.mode) {
+    res.status(400).json({ error: "Paper vs live follows the DEMO/LIVE switch at the top of the screen." });
+    return;
   }
+  const mode = cur.mode;
   const enabled = typeof b.enabled === "boolean" ? b.enabled : cur.enabled;
   await db
     .update(cryptoBotSettingsTable)
@@ -171,7 +163,6 @@ router.patch("/settings", async (req: Request, res: Response) => {
     })
     .where(eq(cryptoBotSettingsTable.id, cur.id));
   if (enabled !== cur.enabled) await logCryptoEvent(enabled ? "resume" : "halt", enabled ? `Crypto bot turned on (${mode})` : "Crypto bot turned off");
-  if (mode !== cur.mode) await logCryptoEvent("settings", mode === "live" ? "Switched to LIVE: real SOL" : "Switched to paper trading");
   res.json({ settings: publicSettings(await loadCryptoSettings()) });
 });
 

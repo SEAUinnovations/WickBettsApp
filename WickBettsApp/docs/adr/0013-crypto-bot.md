@@ -154,6 +154,46 @@ BTCUSD, ETHUSD and SOLUSD join the whitelist as a new `crypto` asset class:
 
 The app card refreshes every 15s.
 
+### One DEMO ↔ LIVE switch
+
+A single switch at the top of the screen (`bot_control` table, migration
+0021, `POST /api/admin/mode`) drives both bots:
+
+- **DEMO:** only GenesisFX demo accounts trade, and the crypto bot
+  paper-trades. Live accounts are turned off.
+- **LIVE:** only GenesisFX live accounts trade, and they're turned on if live
+  futures is ready. The crypto bot uses real SOL if it's ready.
+- **Readiness:** a side that isn't ready stays idle, and the switch says why.
+  Futures needs a live account and `AUTOTRADE_ALLOW_LIVE`. Crypto needs a
+  wallet and `CRYPTO_ALLOW_LIVE`. LIVE is refused if neither side is ready.
+- **Controls:** going LIVE is press-and-hold (about 1.2s); back to DEMO is
+  one tap. The typed "LIVE" prompts are gone. Turning on a live account
+  directly is a two-tap.
+- **Alerts:** a mode change pushes an alert to the admins.
+- **Look:** the switch glows green in DEMO and pulses red-orange in LIVE.
+
+### Bot world
+
+`components/autotrade/world3d/` is a small interactive 3D island drawn
+live from the same data as the rest of the screen:
+
+- **Center:** the coordinator crystal, colored by the average bias across
+  symbols.
+- **Rim:** a beacon for each market agent, beamed to the crystal and colored
+  by its status.
+- **Futures side:** a tower per GenesisFX account, with its open trades as
+  orbs (green up, red down).
+- **Crypto side:** the pump.fun launchpad, with open positions as coins
+  whose height follows P&L, sparks while launches stream in, and a tower for
+  GenesisFX crypto CFDs.
+- **Mode:** a glowing ring around the island in the mode's color.
+- **Controls:** drag to orbit, +/− to zoom, tap anything for its live
+  details. It auto-orbits when idle.
+
+It's a hand-written engine (perspective projection, Lambert shading, painter
+sort) on `react-native-svg`. There's no WebGL and no new packages, so it
+runs on iOS, Android and web.
+
 ## Configuration
 
 | Variable | Purpose |

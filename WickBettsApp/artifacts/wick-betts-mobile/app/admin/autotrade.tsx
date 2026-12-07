@@ -5,7 +5,7 @@
 // market-context agents and everything the bot does. Members never see this
 // screen, and the API behind it is requireAdmin.
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -25,6 +25,8 @@ import { RiskPreviewCard } from '@/components/autotrade/RiskPreviewCard';
 import { RiskSimulatorCard } from '@/components/autotrade/RiskSimulatorCard';
 import { TradesDashboardCard } from '@/components/autotrade/TradesDashboardCard';
 import { CryptoBotCard, type CryptoOverview } from '@/components/autotrade/CryptoBotCard';
+import { ModeSwitch, type ModeStatus } from '@/components/autotrade/ModeSwitch';
+import { BotWorld } from '@/components/autotrade/world3d/BotWorld';
 import { StrategyEditor, StrategyRow } from '@/components/autotrade/StrategyCards';
 
 interface Choice { id: string; accNum: string; name: string; currency: string | null; balance: number | null }
@@ -61,6 +63,7 @@ export default function AdminAutotradeScreen() {
   const [armed, setArmed] = useState<string | null>(null);
 
   const [crypto, setCrypto] = useState<CryptoOverview | null>(null);
+  const [modeStatus, setModeStatus] = useState<ModeStatus | null>(null);
 
   /** Calls /api/admin<path>; `api` below is the /admin/autotrade shortcut. */
   const adminApi: Api = useCallback(
@@ -87,12 +90,14 @@ export default function AdminAutotradeScreen() {
 
   const load = useCallback(async () => {
     try {
-      const [overview, cryptoOverview] = await Promise.all([
+      const [overview, cryptoOverview, mode] = await Promise.all([
         api<Overview>(''),
         adminApi<CryptoOverview>('/cryptobot').catch(() => null),
+        adminApi<ModeStatus>('/mode').catch(() => null),
       ]);
       setData(overview);
       if (cryptoOverview) setCrypto(cryptoOverview);
+      if (mode) setModeStatus(mode);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load the auto-trader.');
     } finally {
@@ -161,12 +166,34 @@ export default function AdminAutotradeScreen() {
           <Tag>ADMIN</Tag>
         </View>
 
+        <ModeSwitch status={modeStatus} api={adminApi} onChanged={() => void load()} />
+
         {error ? <Text style={[ui.error, { color: colors.destructive }]}>{error}</Text> : null}
 
         {loading || !data ? (
           <ActivityIndicator style={{ marginTop: 40 }} color={colors.primary} />
         ) : (
           <>
+            <BotWorld
+              api={adminApi}
+              data={{
+                mode: modeStatus?.mode ?? 'demo',
+                accounts: data.accounts,
+                agents: data.context?.agents ?? [],
+                symbols: data.context?.symbols ?? {},
+                regime: data.analyst?.latest?.regime ?? data.context?.macro?.regime ?? null,
+                crypto: crypto
+                  ? {
+                      enabled: crypto.settings.enabled,
+                      feedConnected: crypto.feed.connected,
+                      launchesSeen: crypto.scanner.launchesSeen,
+                      marketLabel: crypto.context?.label ?? null,
+                      todayPnlSol: crypto.today.pnlSol,
+                      halted: crypto.settings.haltedReason,
+                    }
+                  : null,
+              }}
+            />
             <BotControlCard overview={data} busy={busy} armed={armed} confirmTap={confirmTap} api={api} />
             <TradesDashboardCard api={adminApi} />
             <CryptoBotCard data={crypto} api={adminApi} run={run} busy={busy} armed={armed} confirmTap={confirmTap} />
@@ -181,6 +208,7 @@ export default function AdminAutotradeScreen() {
                 key={a.id}
                 account={a}
                 overview={data}
+                mode={modeStatus?.mode ?? 'demo'}
                 strategies={data.strategies.filter((st) => st.accountId === a.id)}
                 busy={busy}
                 armed={armed}
@@ -216,8 +244,8 @@ export default function AdminAutotradeScreen() {
   );
 }
 
-function AccountCard({ account: a, overview, strategies, busy, armed, run, confirmTap, api }: {
-  account: Account; overview: Overview; strategies: Strategy[]; busy: string | null; armed: string | null;
+function AccountCard({ account: a, overview, mode, strategies, busy, armed, run, confirmTap, api }: {
+  account: Account; overview: Overview; mode: 'demo' | 'live'; strategies: Strategy[]; busy: string | null; armed: string | null;
   run: Run; confirmTap: ConfirmTap; api: Api;
 }) {
   const colors = useColors();
@@ -225,19 +253,13 @@ function AccountCard({ account: a, overview, strategies, busy, armed, run, confi
   const [showRisk, setShowRisk] = useState(false);
   const [rules, setRules] = useState<Record<string, string>>({});
   const [adding, setAdding] = useState(false);
-  const [liveConfirm, setLiveConfirm] = useState<string | null>(null);
 
   const isLive = a.environment === 'live';
   const dd = a.dayStartEquity && a.lastEquity !== null ? ((a.lastEquity - a.dayStartEquity) / a.dayStartEquity) * 100 : null;
   const status = a.haltedReason ? 'HALTED' : a.enabled ? 'ON' : 'OFF';
 
-  const turnOn = () => {
-    if (isLive) {
-      setLiveConfirm('');
-      return;
-    }
-    confirmTap(`on-${a.id}`, () => api(`/accounts/${a.id}`, 'PATCH', { enabled: true }));
-  };
+  const turnOn = () => confirmTap(`on-${a.id}`, () => api(`/accounts/${a.id}`, 'PATCH', isLive ? { enabled: true, confirm: 'LIVE' } : { enabled: true }));
+  const accountActiveInMode = mode === a.environment;
 
   return (
     <Card style={[styles.card, isLive ? { borderColor: ORANGE, borderWidth: 1 } : null]}>
@@ -264,56 +286,30 @@ function AccountCard({ account: a, overview, strategies, busy, armed, run, confi
       {a.haltedReason ? <Text style={ui.warn}>Halted: {a.haltedReason}</Text> : null}
       {a.lastError ? <Text style={[ui.error, { color: colors.destructive }]}>Last error: {a.lastError}</Text> : null}
 
-      {liveConfirm !== null ? (
-        <View style={[ui.subCard, { borderColor: ORANGE }]}>
-          <Text style={[ui.small, { color: colors.foreground, fontFamily: 'Inter_700Bold' }]}>Arm live trading on {a.label}?</Text>
-          <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>
-            The bot will place real orders with real money on this account using the strategies and risk rules below. Type LIVE to confirm.
-          </Text>
-          <TextInput
-            value={liveConfirm}
-            onChangeText={setLiveConfirm}
-            autoCapitalize="characters"
-            autoCorrect={false}
-            placeholder="LIVE"
-            placeholderTextColor={colors.mutedForeground}
-            style={[ui.input, { color: colors.foreground, borderColor: colors.border, marginTop: 8 }]}
-          />
-          <View style={ui.btnRow}>
-            <Btn
-              label={busy === `on-${a.id}` ? 'Arming…' : 'Arm live trading'}
-              icon="flash"
-              tone="danger"
-              disabled={busy !== null || liveConfirm.trim() !== 'LIVE'}
-              onPress={() => void run(`on-${a.id}`, async () => {
-                await api(`/accounts/${a.id}`, 'PATCH', { enabled: true, confirm: 'LIVE' });
-                setLiveConfirm(null);
-              })}
-            />
-            <Btn label="Cancel" onPress={() => setLiveConfirm(null)} />
-          </View>
-        </View>
-      ) : (
-        <View style={ui.btnRow}>
-          <Btn
-            label={a.enabled ? 'Turn bot off' : isLive ? 'Arm live trading…' : armed === `on-${a.id}` ? 'Tap again to start' : 'Turn bot on'}
-            icon={a.enabled ? 'pause' : 'play'}
-            tone={a.enabled ? 'default' : isLive ? 'danger' : 'go'}
-            disabled={busy !== null || (!a.enabled && isLive && !overview.runner.allowLive)}
-            onPress={() => (a.enabled ? void run(`off-${a.id}`, () => api(`/accounts/${a.id}`, 'PATCH', { enabled: false })) : turnOn())}
-          />
-          <Btn
-            label={armed === `flat-${a.id}` ? 'Tap again: close ALL' : 'Stop & flatten'}
-            icon="hand-left-outline"
-            tone="danger"
-            disabled={busy !== null}
-            onPress={() => confirmTap(`flat-${a.id}`, () => api(`/accounts/${a.id}/flatten`, 'POST'))}
-          />
-          {a.haltedReason ? (
-            <Btn label="Clear halt" icon="refresh" disabled={busy !== null} onPress={() => void run(`resume-${a.id}`, () => api(`/accounts/${a.id}/resume`, 'POST'))} />
-          ) : null}
-        </View>
-      )}
+      <View style={ui.btnRow}>
+        <Btn
+          label={a.enabled ? 'Turn bot off' : armed === `on-${a.id}` ? (isLive ? 'Tap again: real money' : 'Tap again to start') : 'Turn bot on'}
+          icon={a.enabled ? 'pause' : 'play'}
+          tone={a.enabled ? 'default' : isLive ? 'danger' : 'go'}
+          disabled={busy !== null || (!a.enabled && isLive && !overview.runner.allowLive)}
+          onPress={() => (a.enabled ? void run(`off-${a.id}`, () => api(`/accounts/${a.id}`, 'PATCH', { enabled: false })) : turnOn())}
+        />
+        <Btn
+          label={armed === `flat-${a.id}` ? 'Tap again: close ALL' : 'Stop & flatten'}
+          icon="hand-left-outline"
+          tone="danger"
+          disabled={busy !== null}
+          onPress={() => confirmTap(`flat-${a.id}`, () => api(`/accounts/${a.id}/flatten`, 'POST'))}
+        />
+        {a.haltedReason ? (
+          <Btn label="Clear halt" icon="refresh" disabled={busy !== null} onPress={() => void run(`resume-${a.id}`, () => api(`/accounts/${a.id}/resume`, 'POST'))} />
+        ) : null}
+      </View>
+      {a.enabled && !accountActiveInMode ? (
+        <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 6 }]}>
+          On, but idle: this is a {a.environment.toUpperCase()} account and the switch at the top is on {isLive ? 'DEMO' : 'LIVE'}.
+        </Text>
+      ) : null}
       {!a.enabled && isLive && !overview.runner.allowLive ? (
         <Text style={[ui.small, { color: ORANGE, marginTop: 6 }]}>Locked: set AUTOTRADE_ALLOW_LIVE=true in Railway to allow live trading.</Text>
       ) : null}

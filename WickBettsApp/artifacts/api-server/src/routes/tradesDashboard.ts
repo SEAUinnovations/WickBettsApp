@@ -12,6 +12,7 @@ import { clientFor } from "../services/autotrade/runner.js";
 import { SYMBOL_SPECS, canonicalSymbol } from "../services/autotrade/symbols.js";
 import { currentCryptoContext, loadCryptoSettings } from "../services/crypto/cryptoRunner.js";
 import { positionView } from "./cryptobot.js";
+import { getBotMode } from "../services/botMode.js";
 import { categoryOf, summarize, type DashboardTrade } from "../services/tradesSummary.js";
 
 const router = Router();
@@ -70,7 +71,7 @@ router.get("/", async (req: Request, res: Response) => {
   );
 
   // pump.fun positions (current mode: paper or live).
-  const settings = await loadCryptoSettings();
+  const settings = { ...(await loadCryptoSettings()), mode: (await getBotMode()) === "live" ? "live" : "paper" };
   const { solUsd } = await currentCryptoContext().catch(() => ({ solUsd: null as number | null }));
   const open = await db
     .select()

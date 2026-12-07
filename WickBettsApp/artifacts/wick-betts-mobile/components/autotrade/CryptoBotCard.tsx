@@ -2,7 +2,7 @@
 // bot wallet, open positions with Close, results, and what the scanner and
 // specialist are doing. Server side: docs/adr/0013-crypto-bot.md.
 import React, { useState } from 'react';
-import { Linking, Pressable, Text, TextInput, View } from 'react-native';
+import { Linking, Pressable, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
@@ -92,7 +92,6 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap }: {
   const [showSettings, setShowSettings] = useState(false);
   const [form, setForm] = useState<Record<string, string>>({});
   const [secret, setSecret] = useState('');
-  const [liveConfirm, setLiveConfirm] = useState<string | null>(null);
   const [showClosed, setShowClosed] = useState(false);
 
   if (!data) {
@@ -141,42 +140,18 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap }: {
       {st.haltedReason ? <Text style={s.warn}>Halted: {st.haltedReason}</Text> : null}
       {st.lastError ? <Text style={[s.error, { color: colors.destructive }]}>Last error: {st.lastError}</Text> : null}
 
-      {liveConfirm !== null ? (
-        <View style={[s.subCard, { borderColor: ORANGE }]}>
-          <Text style={[s.small, { color: colors.foreground, fontFamily: 'Inter_700Bold' }]}>Switch to live trading with real SOL?</Text>
-          <Text style={[s.small, { color: colors.mutedForeground, marginTop: 4 }]}>
-            The bot will buy pump.fun tokens with the bot wallet's SOL, up to {st.tradeSizeSol} SOL each. Type LIVE to confirm.
-          </Text>
-          <TextInput value={liveConfirm} onChangeText={setLiveConfirm} autoCapitalize="characters" autoCorrect={false} placeholder="LIVE"
-            placeholderTextColor={colors.mutedForeground} style={[s.input, { color: colors.foreground, borderColor: colors.border, marginTop: 8 }]} />
-          <View style={s.btnRow}>
-            <Btn label="Go live" icon="flash" tone="danger" disabled={busy !== null || liveConfirm.trim() !== 'LIVE'}
-              onPress={() => void run('crypto-live', async () => { await api('/cryptobot/settings', 'PATCH', { mode: 'live', confirm: 'LIVE' }); setLiveConfirm(null); })} />
-            <Btn label="Cancel" onPress={() => setLiveConfirm(null)} />
-          </View>
-        </View>
-      ) : (
-        <View style={s.btnRow}>
-          <Btn label={st.enabled ? 'Turn bot off' : 'Turn bot on'} icon={st.enabled ? 'pause' : 'play'} tone={st.enabled ? 'default' : 'go'}
-            disabled={busy !== null || (!st.enabled && live && !data.server.liveAllowed)} onPress={() => void save({ enabled: !st.enabled })} />
-          {live ? (
-            <Btn label="Back to paper" icon="document-text-outline" disabled={busy !== null} onPress={() => void save({ mode: 'paper' })} />
-          ) : (
-            <Btn label="Go live…" icon="flash-outline" tone="danger" disabled={busy !== null || !st.walletConnected || !data.server.liveAllowed} onPress={() => setLiveConfirm('')} />
-          )}
-          {data.open.length ? (
-            <Btn label={armed === 'crypto-closeall' ? 'Tap again: sell all' : 'Stop & sell all'} icon="hand-left-outline" tone="danger" disabled={busy !== null}
-              onPress={() => confirmTap('crypto-closeall', () => api('/cryptobot/close-all', 'POST'))} />
-          ) : null}
-          {st.haltedReason ? <Btn label="Clear halt" icon="refresh" disabled={busy !== null} onPress={() => void run('crypto-halt', () => api('/cryptobot/clear-halt', 'POST'))} /> : null}
-        </View>
-      )}
-      {!live && (!st.walletConnected || !data.server.liveAllowed) ? (
-        <Text style={[s.small, { color: colors.mutedForeground }]}>
-          Live needs {[!st.walletConnected ? 'a bot wallet (below)' : null, !data.server.liveAllowed ? 'CRYPTO_ALLOW_LIVE=true in Railway' : null].filter(Boolean).join(' and ')}. Paper trades use live prices and real pool math.
-        </Text>
-      ) : null}
-
+      <View style={s.btnRow}>
+        <Btn label={st.enabled ? 'Turn bot off' : 'Turn bot on'} icon={st.enabled ? 'pause' : 'play'} tone={st.enabled ? 'default' : 'go'}
+          disabled={busy !== null} onPress={() => void save({ enabled: !st.enabled })} />
+        {data.open.length ? (
+          <Btn label={armed === 'crypto-closeall' ? 'Tap again: sell all' : 'Stop & sell all'} icon="hand-left-outline" tone="danger" disabled={busy !== null}
+            onPress={() => confirmTap('crypto-closeall', () => api('/cryptobot/close-all', 'POST'))} />
+        ) : null}
+        {st.haltedReason ? <Btn label="Clear halt" icon="refresh" disabled={busy !== null} onPress={() => void run('crypto-halt', () => api('/cryptobot/clear-halt', 'POST'))} /> : null}
+      </View>
+      <Text style={[s.small, { color: colors.mutedForeground }]}>
+        Paper or real SOL follows the DEMO / LIVE switch at the top.{live && (!st.walletConnected || !data.server.liveAllowed) ? ` In LIVE it stays idle until it has ${[!st.walletConnected ? 'a bot wallet' : null, !data.server.liveAllowed ? 'CRYPTO_ALLOW_LIVE=true' : null].filter(Boolean).join(' and ')}.` : ''}
+      </Text>
       <View style={[s.btnRow, { marginTop: 6 }]}>
         <Toggle label="New launches" on={st.newLaunches} onPress={() => void save({ newLaunches: !st.newLaunches })} />
         <Toggle label="Graduated / trending" on={st.trending} onPress={() => void save({ trending: !st.trending })} />

@@ -20,6 +20,7 @@ import { db, cryptoBotSettingsTable, cryptoEventsTable, cryptoPositionsTable, ty
 import { logger } from "../../lib/logger.js";
 import { decryptSecret } from "../../lib/secretBox.js";
 import { notifyAdmins, type AdminAlert } from "../../utils/adminAlerts.js";
+import { getBotMode } from "../botMode.js";
 import { fetchYahooHourlyBars } from "../intradayData.js";
 import { indexTrendScores } from "../autotrade/context.js";
 import { latestContext } from "../autotrade/contextAgents.js";
@@ -330,8 +331,13 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
   if (running) return;
   running = true;
   try {
-    const settings = await loadCryptoSettings();
-    const on = settings.enabled && cryptoBotServerEnabled() && (settings.mode === "paper" || cryptoLiveAllowed());
+    // The DEMO ↔ LIVE switch decides paper vs real SOL.
+    const stored = await loadCryptoSettings();
+    const settings = { ...stored, mode: (await getBotMode().catch(() => "demo")) === "live" ? "live" : "paper" };
+    const on =
+      settings.enabled &&
+      cryptoBotServerEnabled() &&
+      (settings.mode === "paper" || (cryptoLiveAllowed() && Boolean(settings.walletSecretCiphertext)));
     if (on) feed.start();
     else feed.stop();
     prune(now);

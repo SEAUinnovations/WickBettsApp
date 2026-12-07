@@ -81,3 +81,16 @@ export const cryptoEventsTable = pgTable("crypto_events", {
 
 export type CryptoBotSettings = typeof cryptoBotSettingsTable.$inferSelect;
 export type CryptoPosition = typeof cryptoPositionsTable.$inferSelect;
+
+/**
+ * The one DEMO ↔ LIVE switch at the top of the admin screen (single row,
+ * id "default"). DEMO: GenesisFX demo accounts trade and the crypto bot
+ * paper-trades. LIVE: only GenesisFX live accounts trade and the crypto bot
+ * uses real SOL. Server gates (AUTOTRADE_ALLOW_LIVE, CRYPTO_ALLOW_LIVE) still apply.
+ */
+export const botControlTable = pgTable("bot_control", {
+  id: text("id").primaryKey(),
+  /** "demo" | "live" */
+  mode: text("mode").notNull().default("demo"),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});

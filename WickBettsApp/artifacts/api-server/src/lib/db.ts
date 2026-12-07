@@ -101,6 +101,7 @@ export {
   cryptoBotSettingsTable,
   cryptoPositionsTable,
   cryptoEventsTable,
+  botControlTable,
   type CryptoBotSettings,
   type CryptoPosition,
   type AutotradeAccount,
