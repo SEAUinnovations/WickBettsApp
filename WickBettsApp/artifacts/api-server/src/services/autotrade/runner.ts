@@ -29,6 +29,7 @@ import {
 } from "../../lib/db.js";
 import { logger } from "../../lib/logger.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
+import { accountTradesIn, getBotMode } from "../botMode.js";
 import { alertFor } from "./alerts.js";
 import { decryptSecret } from "../../lib/secretBox.js";
 import { TradeLockerClient, type TlEnvironment, type TlPosition } from "./tradelocker.js";
@@ -45,7 +46,7 @@ import {
 } from "./contextAgents.js";
 import type { PlanContext, TradePlan } from "./tradePlan.js";
 import { maybeRunSectorScan } from "./sectorScan.js";
-import type { CanonSymbol } from "./symbols.js";
+import { trades247, type CanonSymbol } from "./symbols.js";
 import { effectiveRiskPct, evaluatorFor, resolveInstrument } from "./execution.js";
 import {
   bracketPrices,
@@ -253,7 +254,9 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
     checkDataHealth();
 
     if (!autotradeEnabled()) return;
-    for (const acct of enabled) {
+    // The DEMO ↔ LIVE switch: only accounts matching the current mode trade.
+    const mode = await getBotMode().catch(() => "demo" as const);
+    for (const acct of enabled.filter((a: AutotradeAccount) => accountTradesIn(a.environment, mode))) {
       await tickAccount(acct, now).then(() => trackTickHealth(acct, true)).catch(async (err) => {
         const message = err instanceof Error ? err.message : String(err);
         trackTickHealth(acct, false, message);
@@ -391,6 +394,7 @@ async function tickStrategy(
       halted: !!acct.haltedReason,
     },
     ctx.now,
+    { trades247: trades247(inst.symbol) },
   );
   if (!verdict.ok) {
     await logEvent({ ...base, kind: "risk_block", message: verdict.reason });

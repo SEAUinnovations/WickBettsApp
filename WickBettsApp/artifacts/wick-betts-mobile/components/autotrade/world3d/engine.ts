@@ -1,0 +1,248 @@
+// A tiny 3D engine for react-native-svg: perspective camera, flat-shaded
+// polygons, glowing spheres, beams and labels, painter-sorted. No WebGL and
+// no new packages, so it runs the same on iOS, Android and web.
+
+export type V3 = [number, number, number];
+
+export interface Camera {
+  /** Orbit angle around the vertical axis (radians). */
+  yaw: number;
+  /** Tilt down toward the ground (radians). */
+  pitch: number;
+  /** Distance from the target. */
+  dist: number;
+  /** Screen center and focal length in pixels. */
+  cx: number;
+  cy: number;
+  f: number;
+  /** World point the camera orbits. */
+  target: V3;
+}
+
+export interface Projected {
+  x: number;
+  y: number;
+  /** Camera-space depth (larger = farther). */
+  z: number;
+  /** Pixels per world unit at this depth. */
+  s: number;
+}
+
+export function project(p: V3, cam: Camera): Projected {
+  const x0 = p[0] - cam.target[0];
+  const y0 = p[1] - cam.target[1];
+  const z0 = p[2] - cam.target[2];
+  const cy = Math.cos(cam.yaw);
+  const sy = Math.sin(cam.yaw);
+  // Yaw around Y.
+  const x1 = x0 * cy - z0 * sy;
+  const z1 = x0 * sy + z0 * cy;
+  // Pitch around X (looking down).
+  const cp = Math.cos(cam.pitch);
+  const sp = Math.sin(cam.pitch);
+  const y2 = y0 * cp - z1 * sp;
+  const z2 = y0 * sp + z1 * cp;
+  const depth = z2 + cam.dist;
+  const s = cam.f / Math.max(0.1, depth);
+  return { x: cam.cx + x1 * s, y: cam.cy - y2 * s, z: depth, s };
+}
+
+// ── Color ───────────────────────────────────────────────────────────────────
+
+export function hexToRgb(hex: string): [number, number, number] {
+  const h = hex.replace("#", "");
+  const n = parseInt(h.length === 3 ? h.split("").map((c) => c + c).join("") : h, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+export function shade(hex: string, k: number): string {
+  const [r, g, b] = hexToRgb(hex);
+  const c = (v: number) => Math.max(0, Math.min(255, Math.round(v * k)));
+  return `rgb(${c(r)},${c(g)},${c(b)})`;
+}
+
+export function mix(a: string, b: string, t: number): string {
+  const A = hexToRgb(a);
+  const B = hexToRgb(b);
+  const c = (i: number) => Math.round(A[i]! + (B[i]! - A[i]!) * Math.max(0, Math.min(1, t)));
+  return `#${[c(0), c(1), c(2)].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+}
+
+/** Red (−1) … grey (0) … green (+1). */
+export function biasColor(b: number): string {
+  return b >= 0 ? mix("#8A94A6", "#34D399", Math.min(1, b / 0.6)) : mix("#8A94A6", "#FF5A5F", Math.min(1, -b / 0.6));
+}
+
+// ── Geometry ────────────────────────────────────────────────────────────────
+
+export interface Face {
+  kind: "face";
+  pts: V3[];
+  color: string;
+  id?: string;
+  opacity?: number;
+  /** Skip lighting (emissive). */
+  flat?: boolean;
+  /** Draw order layer: 0 = ground (always first), 1 = everything else. */
+  layer?: number;
+}
+export interface Sphere {
+  kind: "sphere";
+  c: V3;
+  r: number;
+  color: string;
+  id?: string;
+  glow?: number;
+  /** < 1 for see-through auras. */
+  opacity?: number;
+}
+export interface Beam {
+  kind: "beam";
+  a: V3;
+  b: V3;
+  color: string;
+  width: number;
+  opacity?: number;
+}
+export interface Label {
+  kind: "label";
+  p: V3;
+  text: string;
+  color: string;
+  size: number;
+  id?: string;
+  /** Hide when farther than this many pixels-per-unit threshold. */
+  minScale?: number;
+}
+export type Shape = Face | Sphere | Beam | Label;
+
+const LIGHT: V3 = normalize([-0.45, 0.85, -0.35]);
+
+function normalize(v: V3): V3 {
+  const l = Math.hypot(v[0], v[1], v[2]) || 1;
+  return [v[0] / l, v[1] / l, v[2] / l];
+}
+function sub(a: V3, b: V3): V3 {
+  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+}
+function cross(a: V3, b: V3): V3 {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+}
+
+/** Lambert brightness for a face, 0.45–1. */
+export function brightness(pts: V3[]): number {
+  if (pts.length < 3) return 1;
+  const n = normalize(cross(sub(pts[1]!, pts[0]!), sub(pts[2]!, pts[0]!)));
+  const d = Math.abs(n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2]);
+  return 0.45 + 0.55 * d;
+}
+
+/** Ring of points around a vertical axis. */
+function ring(c: V3, r: number, y: number, sides: number, rot = 0): V3[] {
+  return Array.from({ length: sides }, (_, i) => {
+    const a = rot + (i / sides) * Math.PI * 2;
+    return [c[0] + Math.cos(a) * r, y, c[2] + Math.sin(a) * r] as V3;
+  });
+}
+
+/** Vertical prism (cylinder when sides is high) standing on c. */
+export function prism(c: V3, r: number, h: number, sides: number, color: string, id?: string, topColor?: string): Face[] {
+  const bot = ring(c, r, c[1], sides);
+  const top = ring(c, r, c[1] + h, sides);
+  const faces: Face[] = [];
+  for (let i = 0; i < sides; i++) {
+    const j = (i + 1) % sides;
+    faces.push({ kind: "face", pts: [bot[i]!, bot[j]!, top[j]!, top[i]!], color, id });
+  }
+  faces.push({ kind: "face", pts: top, color: topColor ?? color, id });
+  return faces;
+}
+
+/** Tapered prism (r0 at the bottom, r1 at the top) — towers, spires. */
+export function frustum(c: V3, r0: number, r1: number, h: number, sides: number, color: string, id?: string, capTop = true): Face[] {
+  const bot = ring(c, r0, c[1], sides, Math.PI / sides);
+  const top = ring(c, r1, c[1] + h, sides, Math.PI / sides);
+  const faces: Face[] = [];
+  for (let i = 0; i < sides; i++) {
+    const j = (i + 1) % sides;
+    faces.push({ kind: "face", pts: [bot[i]!, bot[j]!, top[j]!, top[i]!], color, id });
+  }
+  if (capTop && r1 > 0.001) faces.push({ kind: "face", pts: top, color, id });
+  return faces;
+}
+
+/** Box standing on c (w along x, d along z). */
+export function box(c: V3, w: number, h: number, d: number, color: string, id?: string): Face[] {
+  const [x, y, z] = c;
+  const X0 = x - w / 2, X1 = x + w / 2, Z0 = z - d / 2, Z1 = z + d / 2, Y1 = y + h;
+  const v = (a: number, b: number, cc: number): V3 => [a, b, cc];
+  return [
+    { kind: "face", pts: [v(X0, y, Z0), v(X1, y, Z0), v(X1, Y1, Z0), v(X0, Y1, Z0)], color, id },
+    { kind: "face", pts: [v(X0, y, Z1), v(X1, y, Z1), v(X1, Y1, Z1), v(X0, Y1, Z1)], color, id },
+    { kind: "face", pts: [v(X0, y, Z0), v(X0, y, Z1), v(X0, Y1, Z1), v(X0, Y1, Z0)], color, id },
+    { kind: "face", pts: [v(X1, y, Z0), v(X1, y, Z1), v(X1, Y1, Z1), v(X1, Y1, Z0)], color, id },
+    { kind: "face", pts: [v(X0, Y1, Z0), v(X1, Y1, Z0), v(X1, Y1, Z1), v(X0, Y1, Z1)], color, id },
+  ];
+}
+
+/** Octahedron crystal centered on c (stretch > 1 makes it taller). */
+export function crystal(c: V3, r: number, color: string, id?: string, stretch = 1.5, spin = 0): Face[] {
+  const top: V3 = [c[0], c[1] + r * stretch, c[2]];
+  const bot: V3 = [c[0], c[1] - r * stretch, c[2]];
+  const mid = ring(c, r, c[1], 4, spin);
+  const faces: Face[] = [];
+  for (let i = 0; i < 4; i++) {
+    const j = (i + 1) % 4;
+    faces.push({ kind: "face", pts: [mid[i]!, mid[j]!, top], color, id });
+    faces.push({ kind: "face", pts: [mid[j]!, mid[i]!, bot], color, id });
+  }
+  return faces;
+}
+
+/** Flat polygon on the ground plane (y) as a fan of wedges, colored per wedge. */
+export function groundDisk(c: V3, r: number, sides: number, colorAt: (angle: number) => string): Face[] {
+  const pts = ring(c, r, c[1], sides);
+  return pts.map((p, i) => {
+    const q = pts[(i + 1) % sides]!;
+    const a = ((i + 0.5) / sides) * Math.PI * 2;
+    return { kind: "face" as const, pts: [c, p, q], color: colorAt(a) };
+  });
+}
+
+// ── Render list ─────────────────────────────────────────────────────────────
+
+export type DrawItem =
+  | { kind: "poly"; z: number; layer: number; points: string; fill: string; opacity: number; id?: string }
+  | { kind: "circle"; z: number; layer: number; x: number; y: number; r: number; fill: string; glow: number; opacity: number; id?: string }
+  | { kind: "line"; z: number; layer: number; x1: number; y1: number; x2: number; y2: number; stroke: string; width: number; opacity: number }
+  | { kind: "text"; z: number; layer: number; x: number; y: number; text: string; fill: string; size: number; id?: string };
+
+/** Projects, lights and depth-sorts shapes (by layer, then farthest first). */
+export function buildDrawList(shapes: Shape[], cam: Camera): DrawItem[] {
+  const out: DrawItem[] = [];
+  for (const sh of shapes) {
+    if (sh.kind === "face") {
+      const pr = sh.pts.map((p) => project(p, cam));
+      if (pr.some((p) => p.z < 0.5)) continue;
+      const z = pr.reduce((s, p) => s + p.z, 0) / pr.length;
+      const fill = sh.flat ? sh.color : sh.color.startsWith("#") ? shade(sh.color, brightness(sh.pts)) : sh.color;
+      out.push({ kind: "poly", z, layer: sh.layer ?? 1, points: pr.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" "), fill, opacity: sh.opacity ?? 1, id: sh.id });
+    } else if (sh.kind === "sphere") {
+      const p = project(sh.c, cam);
+      if (p.z < 0.5) continue;
+      out.push({ kind: "circle", layer: 1, z: p.z - sh.r * 0.5, x: p.x, y: p.y, r: Math.max(1.5, sh.r * p.s), fill: sh.color, glow: sh.glow ?? 0, opacity: sh.opacity ?? 1, id: sh.id });
+    } else if (sh.kind === "beam") {
+      const a = project(sh.a, cam);
+      const b = project(sh.b, cam);
+      if (a.z < 0.5 || b.z < 0.5) continue;
+      out.push({ kind: "line", layer: 1, z: Math.max(a.z, b.z), x1: a.x, y1: a.y, x2: b.x, y2: b.y, stroke: sh.color, width: sh.width * ((a.s + b.s) / 2) * 0.05, opacity: sh.opacity ?? 0.7 });
+    } else {
+      const p = project(sh.p, cam);
+      if (p.z < 0.5 || (sh.minScale !== undefined && p.s < sh.minScale)) continue;
+      // Labels always draw on top of what's behind them at the same spot.
+      out.push({ kind: "text", layer: 2, z: p.z, x: p.x, y: p.y, text: sh.text, fill: sh.color, size: Math.max(7, Math.min(12, sh.size * p.s * 0.04)), id: sh.id });
+    }
+  }
+  // Ground first, then objects back-to-front, then labels on top.
+  return out.sort((a, b) => a.layer - b.layer || b.z - a.z);
+}

@@ -1,0 +1,129 @@
+// Active trades and P&L across everything the admin bots run, with a
+// Futures / Crypto split (docs/adr/0013-crypto-bot.md).
+//   Futures = GenesisFX index, metal and FX CFDs
+//   Crypto  = GenesisFX BTC/ETH/SOL CFDs + pump.fun positions
+// Mounted at /api/admin/trades behind requireAuth + requireAdmin.
+
+import { Router, type Request, type Response } from "express";
+import { and, eq, gte } from "drizzle-orm";
+import { db, autotradeAccountsTable, cryptoPositionsTable, type AutotradeAccount, type CryptoPosition } from "../lib/db.js";
+import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
+import { clientFor } from "../services/autotrade/runner.js";
+import { SYMBOL_SPECS, canonicalSymbol } from "../services/autotrade/symbols.js";
+import { currentCryptoContext, loadCryptoSettings } from "../services/crypto/cryptoRunner.js";
+import { positionView } from "./cryptobot.js";
+import { getBotMode } from "../services/botMode.js";
+import { categoryOf, summarize, type DashboardTrade } from "../services/tradesSummary.js";
+
+const router = Router();
+router.use(requireAuth, requireAdmin);
+
+// GET /api/admin/trades?filter=all|futures|crypto
+router.get("/", async (req: Request, res: Response) => {
+  const filter = req.query.filter === "futures" || req.query.filter === "crypto" ? req.query.filter : "all";
+  const trades: DashboardTrade[] = [];
+  const errors: string[] = [];
+  const accountsToday: Array<{ account: string; live: boolean; equity: number | null; todayPnl: number | null; currency: string | null }> = [];
+
+  // GenesisFX accounts: live positions from TradeLocker.
+  const accounts = await db.select().from(autotradeAccountsTable);
+  await Promise.all(
+    (accounts as AutotradeAccount[]).map(async (a) => {
+      accountsToday.push({
+        account: a.label,
+        live: a.environment === "live",
+        equity: a.lastEquity,
+        todayPnl: a.lastEquity !== null && a.dayStartEquity !== null ? a.lastEquity - a.dayStartEquity : null,
+        currency: a.currency,
+      });
+      try {
+        const client = clientFor(a);
+        const [positions, instruments] = await Promise.all([
+          client.getPositions(a.brokerAccountId, a.brokerAccNum),
+          client.getInstruments(a.brokerAccountId, a.brokerAccNum),
+        ]);
+        for (const p of positions) {
+          const ins = instruments.find((i) => i.tradableInstrumentId === p.tradableInstrumentId);
+          const name = ins?.name ?? String(p.tradableInstrumentId);
+          const sym = canonicalSymbol(name.replace(/[._-].*$/, "")) ?? canonicalSymbol(name);
+          const notional = p.avgPrice * p.qty * (sym ? SYMBOL_SPECS[sym].defaultContractSize : 1);
+          trades.push({
+            id: `${a.id}:${p.id}`,
+            category: categoryOf(name),
+            source: "genesisfx",
+            account: a.label,
+            live: a.environment === "live",
+            symbol: sym ?? name,
+            name: sym ? SYMBOL_SPECS[sym].label : name,
+            side: /sell|short/i.test(p.side) ? "short" : "long",
+            size: `${p.qty} lots`,
+            entry: p.avgPrice,
+            current: null,
+            pnlUsd: p.unrealizedPl,
+            pnlPct: p.unrealizedPl !== null && notional > 0 ? (p.unrealizedPl / notional) * 100 : null,
+            openedAt: null,
+          });
+        }
+      } catch (err) {
+        errors.push(`${a.label}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }),
+  );
+
+  // pump.fun positions (current mode: paper or live).
+  const settings = { ...(await loadCryptoSettings()), mode: (await getBotMode()) === "live" ? "live" : "paper" };
+  const { solUsd } = await currentCryptoContext().catch(() => ({ solUsd: null as number | null }));
+  const open = await db
+    .select()
+    .from(cryptoPositionsTable)
+    .where(and(eq(cryptoPositionsTable.status, "open"), eq(cryptoPositionsTable.mode, settings.mode)));
+  for (const p of open as CryptoPosition[]) {
+    const v = positionView(p, solUsd);
+    trades.push({
+      id: p.id,
+      category: "crypto",
+      source: "pumpfun",
+      account: settings.mode === "live" ? "pump.fun bot" : "pump.fun bot (paper)",
+      live: settings.mode === "live",
+      symbol: p.symbol,
+      name: p.name,
+      side: "long",
+      size: `${p.entrySol.toFixed(3)} SOL`,
+      entry: p.entryPriceSol,
+      current: p.lastPriceSol,
+      pnlUsd: v.pnlUsd,
+      pnlPct: v.pnlPct,
+      pnlSol: v.pnlSol,
+      openedAt: p.openedAt.toISOString(),
+      link: v.links.dexscreener,
+    });
+  }
+
+  // pump.fun realized today.
+  const d = new Date();
+  const since = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const closedToday = await db
+    .select()
+    .from(cryptoPositionsTable)
+    .where(and(eq(cryptoPositionsTable.mode, settings.mode), gte(cryptoPositionsTable.closedAt, since)));
+  const pumpRealizedSol = closedToday.reduce((s: number, p: CryptoPosition) => s + p.solOut - p.entrySol, 0);
+
+  const summary = summarize(trades, filter);
+  res.json({
+    filter,
+    ...summary,
+    today: {
+      genesisfx: accountsToday,
+      pumpfun: {
+        mode: settings.mode,
+        realizedSol: pumpRealizedSol,
+        realizedUsd: solUsd !== null ? pumpRealizedSol * solUsd : null,
+        closedTrades: closedToday.length,
+      },
+    },
+    solUsd,
+    errors,
+  });
+});
+
+export default router;

@@ -1,0 +1,166 @@
+// Active trades and P&L across the GenesisFX bot and the pump.fun bot, with
+// an All / Futures / Crypto filter. Futures = index, metal and FX CFDs;
+// Crypto = BTC/ETH/SOL CFDs plus pump.fun positions.
+import React, { useCallback, useEffect, useState } from 'react';
+import { ActivityIndicator, Linking, Pressable, Text, View } from 'react-native';
+import { Card, Tag } from '@/components/WickUI';
+import { useColors } from '@/hooks/useColors';
+import { Chips, GREEN, ORANGE, fmtPrice, s, type Api } from './shared';
+
+type Filter = 'all' | 'futures' | 'crypto';
+
+interface Trade {
+  id: string;
+  category: 'futures' | 'crypto';
+  source: 'genesisfx' | 'pumpfun';
+  account: string;
+  live: boolean;
+  symbol: string;
+  name: string;
+  side: 'long' | 'short';
+  size: string;
+  entry: number;
+  current: number | null;
+  pnlUsd: number | null;
+  pnlPct: number | null;
+  pnlSol?: number;
+  openedAt: string | null;
+  link?: string;
+}
+
+interface Dashboard {
+  filter: Filter;
+  rows: Trade[];
+  totals: {
+    open: number;
+    unrealizedUsd: number;
+    winners: number;
+    losers: number;
+    byCategory: Record<'futures' | 'crypto', { open: number; unrealizedUsd: number }>;
+  };
+  today: {
+    genesisfx: Array<{ account: string; live: boolean; equity: number | null; todayPnl: number | null; currency: string | null }>;
+    pumpfun: { mode: string; realizedSol: number; realizedUsd: number | null; closedTrades: number };
+  };
+  errors: string[];
+}
+
+const money = (n: number | null | undefined) =>
+  n === null || n === undefined || !Number.isFinite(n) ? '—' : `${n >= 0 ? '+' : '−'}$${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+const smallPrice = (n: number | null) => (n === null ? '—' : n < 0.001 ? n.toExponential(3) : fmtPrice(n));
+
+export function TradesDashboardCard({ api }: { api: Api }) {
+  const colors = useColors();
+  const [filter, setFilter] = useState<Filter>('all');
+  const [data, setData] = useState<Dashboard | null>(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      setData(await api<Dashboard>(`/trades?filter=${filter}`));
+      setError('');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not load trades.');
+    } finally {
+      setLoading(false);
+    }
+  }, [api, filter]);
+
+  useEffect(() => {
+    void load();
+    const t = setInterval(() => void load(), 15_000);
+    return () => clearInterval(t);
+  }, [load]);
+
+  const tone = (n: number | null | undefined) => (n === null || n === undefined || n === 0 ? colors.mutedForeground : n > 0 ? GREEN : colors.destructive);
+  const fxToday = (data?.today.genesisfx ?? []).reduce((s, a) => s + (a.todayPnl ?? 0), 0);
+  const pf = data?.today.pumpfun;
+
+  return (
+    <Card style={{ marginBottom: 14 }}>
+      <View style={s.rowBetween}>
+        <Text style={[s.cardTitle, { color: colors.foreground }]}>Trades & P&L</Text>
+        {loading ? <ActivityIndicator size="small" color={colors.primary} /> : null}
+      </View>
+
+      <Chips options={['all', 'futures', 'crypto'] as const} value={filter} onChange={setFilter}
+        labels={{
+          all: `All${data ? ` · ${data.totals.byCategory.futures.open + data.totals.byCategory.crypto.open}` : ''}`,
+          futures: `Futures${data ? ` · ${data.totals.byCategory.futures.open}` : ''}`,
+          crypto: `Crypto${data ? ` · ${data.totals.byCategory.crypto.open}` : ''}`,
+        }} />
+
+      {error ? <Text style={[s.error, { color: colors.destructive }]}>{error}</Text> : null}
+
+      {data ? (
+        <>
+          <View style={[s.rowBetween, { marginTop: 10 }]}>
+            <View style={{ flex: 1 }}>
+              <Text style={[s.small, { color: colors.mutedForeground }]}>Open P&L ({data.totals.open} {data.totals.open === 1 ? 'trade' : 'trades'})</Text>
+              <Text style={{ color: tone(data.totals.unrealizedUsd), fontFamily: 'Inter_700Bold', fontSize: 24 }}>{money(data.totals.unrealizedUsd)}</Text>
+              <Text style={[s.small, { color: colors.mutedForeground }]}>{data.totals.winners} up · {data.totals.losers} down</Text>
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[s.small, { color: colors.mutedForeground }]}>Today</Text>
+              {filter !== 'crypto' ? (
+                <Text style={[s.small, { color: tone(fxToday), fontFamily: 'Inter_700Bold' }]}>GenesisFX {money(fxToday)}</Text>
+              ) : null}
+              {filter !== 'futures' && pf ? (
+                <Text style={[s.small, { color: tone(pf.realizedSol), fontFamily: 'Inter_700Bold' }]}>
+                  pump.fun{pf.mode === 'paper' ? ' (paper)' : ''} {pf.realizedSol >= 0 ? '+' : '−'}{Math.abs(pf.realizedSol).toFixed(3)} SOL
+                  {pf.realizedUsd !== null ? ` (${money(pf.realizedUsd)})` : ''} · {pf.closedTrades} closed
+                </Text>
+              ) : null}
+            </View>
+          </View>
+
+          {filter === 'all' ? (
+            <View style={[s.btnRow, { marginTop: 6 }]}>
+              {(['futures', 'crypto'] as const).map((c) => (
+                <Pressable key={c} onPress={() => setFilter(c)} style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, padding: 8 }}>
+                  <Text style={[s.small, { color: colors.mutedForeground }]}>{c === 'futures' ? 'Futures' : 'Crypto'} · {data.totals.byCategory[c].open} open</Text>
+                  <Text style={{ color: tone(data.totals.byCategory[c].unrealizedUsd), fontFamily: 'Inter_700Bold' }}>{money(data.totals.byCategory[c].unrealizedUsd)}</Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
+
+          {data.rows.length === 0 ? (
+            <Text style={[s.small, { color: colors.mutedForeground, marginTop: 10 }]}>
+              No open {filter === 'all' ? '' : filter === 'futures' ? 'futures ' : 'crypto '}trades.
+            </Text>
+          ) : (
+            data.rows.map((t) => (
+              <Pressable key={t.id} onPress={t.link ? () => void Linking.openURL(t.link!) : undefined}
+                style={[s.subCard, { borderColor: t.live ? ORANGE : colors.border }]}>
+                <View style={s.rowBetween}>
+                  <Text style={[s.small, { color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 13, flex: 1 }]} numberOfLines={1}>
+                    {t.side === 'long' ? '▲' : '▼'} {t.symbol} <Text style={{ color: colors.mutedForeground, fontFamily: 'Inter_400Regular' }}>{t.name !== t.symbol ? t.name : ''}</Text>
+                  </Text>
+                  <Text style={{ color: tone(t.pnlUsd ?? t.pnlSol), fontFamily: 'Inter_700Bold' }}>
+                    {t.pnlUsd !== null ? money(t.pnlUsd) : t.pnlSol !== undefined ? `${t.pnlSol >= 0 ? '+' : '−'}${Math.abs(t.pnlSol).toFixed(4)} SOL` : '—'}
+                  </Text>
+                </View>
+                <View style={[s.rowBetween, { marginTop: 3 }]}>
+                  <Text style={[s.small, { color: colors.mutedForeground, flex: 1 }]} numberOfLines={1}>
+                    {t.account} · {t.size} · in {smallPrice(t.entry)}{t.current !== null ? ` → ${smallPrice(t.current)}` : ''}
+                  </Text>
+                  <View style={{ flexDirection: 'row', gap: 4, alignItems: 'center' }}>
+                    {t.pnlPct !== null ? <Text style={[s.small, { color: tone(t.pnlPct) }]}>{t.pnlPct >= 0 ? '+' : ''}{t.pnlPct.toFixed(1)}%</Text> : null}
+                    <Tag tone={t.category === 'crypto' ? 'purple' : 'muted'}>{t.category === 'crypto' ? 'CRYPTO' : 'FUTURES'}</Tag>
+                  </View>
+                </View>
+              </Pressable>
+            ))
+          )}
+          {data.errors.length ? <Text style={[s.small, { color: ORANGE, marginTop: 6 }]}>Couldn't read: {data.errors.join('; ')}</Text> : null}
+        </>
+      ) : !error ? (
+        <ActivityIndicator style={{ marginTop: 12 }} color={colors.primary} />
+      ) : null}
+    </Card>
+  );
+}

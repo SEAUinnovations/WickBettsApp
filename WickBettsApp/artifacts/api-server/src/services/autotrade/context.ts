@@ -306,6 +306,20 @@ export function symbolView(sym: CanonSymbol, inp: ContextInputs): SymbolView {
       analystPart,
     ]);
   }
+  if (cls === "crypto") {
+    // Crypto trades like high-beta tech: up with calm, rising stock markets
+    // and a softer dollar; down hard when fear spikes.
+    return blend([
+      [inp.indexScores[sym], 0.35, `${sym} trend`],
+      rule(vix, 0.15, "VIX (fear = crypto down)", "vix_stocks"),
+      [breadth, 0.15, "index breadth"],
+      [neg(dollar), 0.1, "dollar (down = crypto up)"],
+      [neg(rates), 0.05, "yields (rising = down)"],
+      [inp.news?.equities, 0.05, "news (risk)"],
+      [macro, 0.05, "macro risk-on"],
+      analystPart,
+    ]);
+  }
   // GBPJPY: a risk-on carry pair — rises with calm markets and higher yields,
   // falls when fear sends money into the yen.
   return blend([

@@ -1,0 +1,296 @@
+// Crypto specialist rules (pure; tested in strategy.test.ts).
+//
+// Two playbooks for pump.fun tokens:
+//   new_launch  minutes-old tokens still on the bonding curve, bought only
+//               when early buying is broad and accelerating, sold fast
+//   trending    graduated tokens on PumpSwap/Raydium with real liquidity and
+//               continuing buy pressure, held longer with wider room
+// Most pump.fun tokens go to zero; these filters skip the large majority and
+// every position has a hard stop and a time stop.
+
+import type { DexPair } from "./dexscreener.js";
+import { bondingPct, reservesFromPrice } from "./curve.js";
+
+export type CryptoStrategy = "new_launch" | "trending";
+
+export interface Screen {
+  ok: boolean;
+  score: number;
+  /** Why it passed (for the activity log and alert). */
+  reasons: string[];
+  /** First failed check, when it didn't. */
+  reject: string | null;
+}
+
+export const NEW_LAUNCH = {
+  minAgeMin: 3,
+  maxAgeMin: 25,
+  minBondingPct: 10,
+  maxBondingPct: 80,
+  minBuysM5: 20,
+  minBuySellRatio: 1.3,
+  minVolumeM5Usd: 3_000,
+  minChangeM5: 5,
+  maxChangeM5: 150,
+  minMarketCapUsd: 6_000,
+  maxMarketCapUsd: 70_000,
+  maxCreatorBuySol: 3,
+} as const;
+
+export const TRENDING = {
+  minAgeMin: 30,
+  minLiquidityUsd: 25_000,
+  minMarketCapUsd: 80_000,
+  maxMarketCapUsd: 25_000_000,
+  minVolumeH1Usd: 40_000,
+  minBuysH1: 100,
+  minBuySellRatioM5: 1.15,
+  minChangeH1: 5,
+  maxChangeH1: 120,
+  minChangeH6: -40,
+} as const;
+
+const ratio = (b: number, s: number) => (s > 0 ? b / s : b > 0 ? b : 0);
+
+/** Bonding-curve progress implied by a curve price. */
+export function curveProgressFromPrice(priceSol: number): number {
+  return bondingPct(reservesFromPrice(priceSol).vTokens);
+}
+
+export function screenNewLaunch(
+  pair: DexPair,
+  launch: { at: number; initialBuySol: number },
+  now: number,
+): Screen {
+  const reasons: string[] = [];
+  const fail = (reject: string): Screen => ({ ok: false, score: 0, reasons, reject });
+  const ageMin = (now - launch.at) / 60_000;
+  const R = NEW_LAUNCH;
+  if (ageMin < R.minAgeMin) return fail(`too new (${ageMin.toFixed(1)} min)`);
+  if (ageMin > R.maxAgeMin) return fail(`too old for a launch play (${ageMin.toFixed(0)} min)`);
+  const progress = curveProgressFromPrice(pair.priceNative);
+  if (progress < R.minBondingPct) return fail(`curve only ${progress}% filled`);
+  if (progress > R.maxBondingPct) return fail(`curve ${progress}% filled: late`);
+  if (launch.initialBuySol > R.maxCreatorBuySol) return fail(`creator bought ${launch.initialBuySol.toFixed(2)} SOL at launch`);
+  const { buys, sells } = pair.txns.m5;
+  if (buys < R.minBuysM5) return fail(`only ${buys} buys in 5m`);
+  const br = ratio(buys, sells);
+  if (br < R.minBuySellRatio) return fail(`buys/sells ${br.toFixed(2)} in 5m`);
+  if (pair.volume.m5 < R.minVolumeM5Usd) return fail(`5m volume $${Math.round(pair.volume.m5)}`);
+  if (pair.priceChange.m5 < R.minChangeM5) return fail(`5m change ${pair.priceChange.m5}%`);
+  if (pair.priceChange.m5 > R.maxChangeM5) return fail(`already up ${pair.priceChange.m5}% in 5m: chasing`);
+  const mc = pair.marketCap ?? 0;
+  if (mc < R.minMarketCapUsd || mc > R.maxMarketCapUsd) return fail(`market cap $${Math.round(mc)}`);
+
+  reasons.push(
+    `${buys} buys vs ${sells} sells in 5m`,
+    `curve ${progress}% filled at ${ageMin.toFixed(0)} min`,
+    `5m +${pair.priceChange.m5.toFixed(0)}% on $${Math.round(pair.volume.m5).toLocaleString("en-US")}`,
+  );
+  if (pair.socials + pair.websites > 0) reasons.push("has socials/website");
+  // 0–1: breadth of buying, buy pressure, room left on the curve, socials.
+  const score = Math.min(
+    1,
+    0.3 * Math.min(1, buys / 80) + 0.3 * Math.min(1, (br - 1) / 2) + 0.25 * (1 - progress / 100) + 0.15 * (pair.socials + pair.websites > 0 ? 1 : 0),
+  );
+  return { ok: true, score, reasons, reject: null };
+}
+
+export function screenTrending(pair: DexPair, now: number): Screen {
+  const reasons: string[] = [];
+  const fail = (reject: string): Screen => ({ ok: false, score: 0, reasons, reject });
+  const R = TRENDING;
+  if (pair.dexId === "pumpfun") return fail("still on the bonding curve");
+  const ageMin = pair.pairCreatedAt ? (now - pair.pairCreatedAt) / 60_000 : Infinity;
+  if (ageMin < R.minAgeMin) return fail(`pool only ${ageMin.toFixed(0)} min old`);
+  const liq = pair.liquidityUsd ?? 0;
+  if (liq < R.minLiquidityUsd) return fail(`liquidity $${Math.round(liq)}`);
+  const mc = pair.marketCap ?? 0;
+  if (mc < R.minMarketCapUsd || mc > R.maxMarketCapUsd) return fail(`market cap $${Math.round(mc)}`);
+  if (pair.volume.h1 < R.minVolumeH1Usd) return fail(`1h volume $${Math.round(pair.volume.h1)}`);
+  if (pair.txns.h1.buys < R.minBuysH1) return fail(`only ${pair.txns.h1.buys} buys in 1h`);
+  const br = ratio(pair.txns.m5.buys, pair.txns.m5.sells);
+  if (br < R.minBuySellRatioM5) return fail(`5m buys/sells ${br.toFixed(2)}`);
+  if (pair.priceChange.h1 < R.minChangeH1) return fail(`1h change ${pair.priceChange.h1}%`);
+  if (pair.priceChange.h1 > R.maxChangeH1) return fail(`already up ${pair.priceChange.h1}% in 1h: chasing`);
+  if (pair.priceChange.m5 <= 0) return fail("fading in the last 5m");
+  if (pair.priceChange.h6 < R.minChangeH6) return fail(`down ${pair.priceChange.h6}% over 6h`);
+
+  reasons.push(
+    `liquidity $${Math.round(liq).toLocaleString("en-US")}, mcap $${Math.round(mc).toLocaleString("en-US")}`,
+    `1h +${pair.priceChange.h1.toFixed(0)}% on $${Math.round(pair.volume.h1).toLocaleString("en-US")}`,
+    `5m buys/sells ${br.toFixed(2)}`,
+  );
+  const score = Math.min(
+    1,
+    0.35 * Math.min(1, liq / 200_000) + 0.25 * Math.min(1, pair.volume.h1 / 300_000) + 0.25 * Math.min(1, (br - 1) / 1.5) + 0.15 * (pair.boosts > 0 || pair.socials > 0 ? 1 : 0),
+  );
+  return { ok: true, score, reasons, reject: null };
+}
+
+// ── Exits ────────────────────────────────────────────────────────────────────
+
+export const EXITS: Record<CryptoStrategy, {
+  /** Take part profit at +tp1Pct, selling tp1SellPct of the position. */
+  tp1Pct: number;
+  tp1SellPct: number;
+  /** Sell the rest at +tp2Pct. */
+  tp2Pct: number;
+  /** Hard stop below entry. */
+  stopPct: number;
+  /** After TP1: sell the rest if price falls this far from its high. */
+  trailPct: number;
+  /** Sell if not up at least timeStopMinGainPct after this long. */
+  timeStopMin: number;
+  timeStopMinGainPct: number;
+  /** Sell regardless after this long. */
+  maxHoldMin: number;
+}> = {
+  new_launch: { tp1Pct: 50, tp1SellPct: 50, tp2Pct: 120, stopPct: 25, trailPct: 30, timeStopMin: 20, timeStopMinGainPct: 10, maxHoldMin: 120 },
+  trending: { tp1Pct: 35, tp1SellPct: 50, tp2Pct: 80, stopPct: 15, trailPct: 20, timeStopMin: 240, timeStopMinGainPct: 5, maxHoldMin: 24 * 60 },
+};
+
+export type ExitDecision = { action: "hold" } | { action: "sell"; fraction: number; reason: string };
+
+export function exitDecision(
+  pos: { strategy: CryptoStrategy; entryPriceSol: number; highPriceSol: number; tp1Done: boolean; openedAt: number },
+  priceSol: number,
+  now: number,
+): ExitDecision {
+  const r = EXITS[pos.strategy];
+  const gain = (priceSol / pos.entryPriceSol - 1) * 100;
+  const fromHigh = pos.highPriceSol > 0 ? (1 - priceSol / pos.highPriceSol) * 100 : 0;
+  const heldMin = (now - pos.openedAt) / 60_000;
+  if (gain <= -r.stopPct) return { action: "sell", fraction: 1, reason: `stop: ${gain.toFixed(1)}%` };
+  if (gain >= r.tp2Pct) return { action: "sell", fraction: 1, reason: `target 2: +${gain.toFixed(0)}%` };
+  if (!pos.tp1Done && gain >= r.tp1Pct) return { action: "sell", fraction: r.tp1SellPct / 100, reason: `target 1: +${gain.toFixed(0)}%, selling ${r.tp1SellPct}%` };
+  if (pos.tp1Done && fromHigh >= r.trailPct) return { action: "sell", fraction: 1, reason: `trailing stop: ${fromHigh.toFixed(0)}% off the high` };
+  if (heldMin >= r.maxHoldMin) return { action: "sell", fraction: 1, reason: `max hold ${r.maxHoldMin} min` };
+  if (heldMin >= r.timeStopMin && gain < r.timeStopMinGainPct && !pos.tp1Done)
+    return { action: "sell", fraction: 1, reason: `time stop: ${gain.toFixed(1)}% after ${Math.round(heldMin)} min` };
+  return { action: "hold" };
+}
+
+// ── Market context ───────────────────────────────────────────────────────────
+
+export interface CryptoContextInput {
+  btcChange24hPct: number | null;
+  solChange24hPct: number | null;
+  /** BTC hourly trend −1…+1 (same scorer as the index agent). */
+  btcTrend: number | null;
+  /** NAS100 coordinator bias −1…+1 from the futures agents. */
+  nasdaqBias: number | null;
+  /** VIX score −1 (spiking) … +1 (falling). */
+  vixScore: number | null;
+}
+
+export interface CryptoContext {
+  /** Multiplier on trade size per playbook; 0 = no new entries. */
+  size: Record<CryptoStrategy, number>;
+  label: "risk-on" | "neutral" | "cautious" | "risk-off";
+  notes: string[];
+}
+
+/**
+ * Memecoins are the highest-beta corner of crypto: they bleed hardest when
+ * BTC/SOL drop or stocks go risk-off. Down markets shrink or pause entries.
+ */
+export function cryptoContext(i: CryptoContextInput): CryptoContext {
+  const notes: string[] = [];
+  let pts = 0;
+  if (i.btcChange24hPct !== null) {
+    notes.push(`BTC ${i.btcChange24hPct >= 0 ? "+" : ""}${i.btcChange24hPct.toFixed(1)}% 24h`);
+    if (i.btcChange24hPct <= -4) pts -= 2;
+    else if (i.btcChange24hPct <= -2) pts -= 1;
+    else if (i.btcChange24hPct >= 2) pts += 1;
+  }
+  if (i.solChange24hPct !== null) {
+    notes.push(`SOL ${i.solChange24hPct >= 0 ? "+" : ""}${i.solChange24hPct.toFixed(1)}% 24h`);
+    if (i.solChange24hPct <= -6) pts -= 2;
+    else if (i.solChange24hPct <= -3) pts -= 1;
+    else if (i.solChange24hPct >= 3) pts += 1;
+  }
+  if (i.btcTrend !== null) {
+    notes.push(`BTC trend ${i.btcTrend >= 0 ? "+" : ""}${i.btcTrend.toFixed(2)}`);
+    if (i.btcTrend <= -0.5) pts -= 1;
+    else if (i.btcTrend >= 0.5) pts += 1;
+  }
+  if (i.nasdaqBias !== null && i.vixScore !== null) {
+    notes.push(`Nasdaq bias ${i.nasdaqBias >= 0 ? "+" : ""}${i.nasdaqBias.toFixed(2)}, VIX score ${i.vixScore.toFixed(2)}`);
+    if (i.nasdaqBias <= -0.4 && i.vixScore <= -0.4) pts -= 1;
+  }
+  if (pts <= -3) return { label: "risk-off", size: { new_launch: 0, trending: 0 }, notes };
+  if (pts <= -1) return { label: "cautious", size: { new_launch: 0, trending: 0.5 }, notes };
+  if (pts >= 2) return { label: "risk-on", size: { new_launch: 1, trending: 1 }, notes };
+  return { label: "neutral", size: { new_launch: 0.75, trending: 1 }, notes };
+}
+
+// ── Risk and P&L ─────────────────────────────────────────────────────────────
+
+/** Hard ceiling the admin chose: never more than this per position. */
+export const MAX_SOL_PER_TRADE = 1;
+
+export interface EntryGate {
+  enabled: boolean;
+  halted: string | null;
+  openPositions: number;
+  maxOpenPositions: number;
+  tradesToday: number;
+  maxTradesPerDay: number;
+  /** Realized + open P&L today, SOL (negative = loss). */
+  pnlTodaySol: number;
+  maxDailyLossSol: number;
+  freeSol: number;
+  sizeSol: number;
+  holdsMint: boolean;
+  tradedMintRecently: boolean;
+}
+
+export function canEnter(g: EntryGate): { ok: true } | { ok: false; reason: string } {
+  if (!g.enabled) return { ok: false, reason: "bot is off" };
+  if (g.halted) return { ok: false, reason: `halted: ${g.halted}` };
+  if (g.sizeSol <= 0) return { ok: false, reason: "market context says no new entries" };
+  if (g.sizeSol > MAX_SOL_PER_TRADE + 1e-9) return { ok: false, reason: `size ${g.sizeSol} SOL is over the ${MAX_SOL_PER_TRADE} SOL cap` };
+  if (g.openPositions >= g.maxOpenPositions) return { ok: false, reason: `${g.openPositions} positions open (max ${g.maxOpenPositions})` };
+  if (g.tradesToday >= g.maxTradesPerDay) return { ok: false, reason: `max ${g.maxTradesPerDay} trades today` };
+  if (g.pnlTodaySol <= -g.maxDailyLossSol) return { ok: false, reason: `daily loss limit: ${g.pnlTodaySol.toFixed(3)} SOL` };
+  if (g.holdsMint) return { ok: false, reason: "already holding this token" };
+  if (g.tradedMintRecently) return { ok: false, reason: "traded this token in the last 24h" };
+  // Keep 0.02 SOL for fees and rent.
+  if (g.freeSol < g.sizeSol + 0.02) return { ok: false, reason: `only ${g.freeSol.toFixed(3)} SOL free` };
+  return { ok: true };
+}
+
+export interface PositionLike {
+  entrySol: number;
+  tokens: number;
+  solOut: number;
+}
+
+/** Mark-to-market: value of tokens held at price, plus SOL already taken out. */
+export function positionPnl(p: PositionLike, priceSol: number): { valueSol: number; pnlSol: number; pnlPct: number } {
+  const valueSol = p.tokens * priceSol;
+  const pnlSol = p.solOut + valueSol - p.entrySol;
+  return { valueSol, pnlSol, pnlPct: p.entrySol > 0 ? (pnlSol / p.entrySol) * 100 : 0 };
+}
+
+/** Settings bounds checked on save. */
+export function validateCryptoSettings(s: {
+  tradeSizeSol: number;
+  maxOpenPositions: number;
+  maxTradesPerDay: number;
+  maxDailyLossSol: number;
+  slippagePct: number;
+  priorityFeeSol: number;
+  paperStartSol: number;
+}): string[] {
+  const p: string[] = [];
+  if (!(s.tradeSizeSol >= 0.01 && s.tradeSizeSol <= MAX_SOL_PER_TRADE)) p.push(`Trade size must be 0.01–${MAX_SOL_PER_TRADE} SOL`);
+  if (!(Number.isInteger(s.maxOpenPositions) && s.maxOpenPositions >= 1 && s.maxOpenPositions <= 10)) p.push("Max open positions must be 1–10");
+  if (!(Number.isInteger(s.maxTradesPerDay) && s.maxTradesPerDay >= 1 && s.maxTradesPerDay <= 100)) p.push("Max trades per day must be 1–100");
+  if (!(s.maxDailyLossSol > 0 && s.maxDailyLossSol <= 50)) p.push("Daily loss limit must be 0–50 SOL");
+  if (!(s.slippagePct >= 1 && s.slippagePct <= 50)) p.push("Slippage must be 1–50%");
+  if (!(s.priorityFeeSol >= 0 && s.priorityFeeSol <= 0.01)) p.push("Priority fee must be 0–0.01 SOL");
+  if (!(s.paperStartSol >= 0.1 && s.paperStartSol <= 10_000)) p.push("Paper balance must be 0.1–10,000 SOL");
+  return p;
+}

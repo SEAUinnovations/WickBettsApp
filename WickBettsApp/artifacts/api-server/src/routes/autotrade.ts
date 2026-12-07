@@ -24,7 +24,7 @@ import { fetchYahooHourlyBars } from "../services/intradayData.js";
 import { TradeLockerClient, type TlEnvironment } from "../services/autotrade/tradelocker.js";
 import { accountRiskPct, riskSimulation, validateRules, riskPreview, RISK_LIMITS } from "../services/autotrade/risk.js";
 import { atr, closedBars, timeframeMs, DEFAULT_SMC_PARAMS, type Bar, type SmcParams } from "../services/autotrade/strategy.js";
-import { ALLOWED_SYMBOLS, INDEX_SYMBOLS, SYMBOL_SPECS, canonicalSymbol, type CanonSymbol } from "../services/autotrade/symbols.js";
+import { ALLOWED_SYMBOLS, CRYPTO_SYMBOLS, INDEX_SYMBOLS, SYMBOL_SPECS, canonicalSymbol, trades247, type CanonSymbol } from "../services/autotrade/symbols.js";
 import {
   blackoutAt,
   contextVerdict,
@@ -706,7 +706,7 @@ router.post("/strategies/:id/backtest", async (req: Request, res: Response) => {
     const contextNotes: string[] = [];
     if (strat.useMarketContext) {
       const indexSeries: Partial<Record<CanonSymbol, { bars: Bar[]; scores: number[] }>> = {};
-      // Hourly prices for all six symbols: indexes feed the index agent; all
+      // Hourly prices for every symbol: indexes and crypto feed the trend agent; all
       // of them feed the relationship monitor.
       const hourly: Partial<Record<CanonSymbol, Bar[]>> = {};
       await Promise.all(
@@ -716,7 +716,7 @@ router.post("/strategies/:id/backtest", async (req: Request, res: Response) => {
             if (!ins) return;
             const b = closedBars(await client.getBarsRange(acct.brokerAccNum, ins, "1H", HOUR, from - 600 * HOUR, to), HOUR, to);
             hourly[sym] = b;
-            if ((INDEX_SYMBOLS as string[]).includes(sym)) indexSeries[sym] = { bars: b, scores: indexTrendScores(b) };
+            if ((INDEX_SYMBOLS as string[]).includes(sym) || (CRYPTO_SYMBOLS as string[]).includes(sym)) indexSeries[sym] = { bars: b, scores: indexTrendScores(b) };
           } catch (err) {
             contextNotes.push(`${sym}: ${errMsg(err)}`);
           }
@@ -732,7 +732,7 @@ router.post("/strategies/:id/backtest", async (req: Request, res: Response) => {
       const relSeries = seriesMapOf(hourly, inter);
       context = (t, side) => {
         const indexScores: Partial<Record<CanonSymbol, number | null>> = {};
-        for (const sym of INDEX_SYMBOLS) {
+        for (const sym of [...INDEX_SYMBOLS, ...CRYPTO_SYMBOLS]) {
           const series = indexSeries[sym];
           indexScores[sym] = series ? scoreAt(series.bars, series.scores, HOUR, t) : null;
         }
@@ -758,6 +758,7 @@ router.post("/strategies/:id/backtest", async (req: Request, res: Response) => {
       window: ev.window,
       rewardRiskRatio: strat.rewardRiskRatio,
       rules,
+      trades247: trades247(inst.symbol),
       startEquity,
       contractSize: inst.contractSize,
       quoteToAccount: inst.quoteToAccount,

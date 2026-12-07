@@ -174,3 +174,11 @@ test("risk simulation: gold, $10k, 1% risk, $5 stop, 2R", () => {
   assert.equal(Math.round(sim.example.net), 1000); // 10×200 − 10×100
   assert.equal(Math.round(sim.fiveLossStreak.pct), 5);
 });
+
+test("crypto can open on the weekend; everything else can't", () => {
+  const saturday = new Date(Date.UTC(2026, 11, 12, 12));
+  const r = { riskPerTradePct: 1, maxDailyLossPct: 3, maxOpenPositions: 2, maxTradesPerDay: 5, maxLotsPerOrder: 1, sessionStartUtc: "00:00", sessionEndUtc: "00:00" };
+  const a = { equity: 10_000, dayStartEquity: 10_000, openPositions: 0, openPositionsOnSymbol: 0, tradesToday: 0, halted: false };
+  assert.equal(checkEntry(r, a, saturday).ok, false);
+  assert.equal(checkEntry(r, a, saturday, { trades247: true }).ok, true);
+});
