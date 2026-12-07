@@ -29,6 +29,8 @@ export const autotradeAccountsTable = pgTable("autotrade_accounts", {
   server: text("server").notNull(),
   email: text("email").notNull(),
   passwordCiphertext: text("password_ciphertext").notNull(),
+  /** Encrypted TradeLocker tokens, reused across restarts (0026). */
+  sessionCiphertext: text("session_ciphertext"),
   /** TradeLocker account id (path param) and accNum (header). */
   brokerAccountId: text("broker_account_id").notNull(),
   brokerAccNum: text("broker_acc_num").notNull(),

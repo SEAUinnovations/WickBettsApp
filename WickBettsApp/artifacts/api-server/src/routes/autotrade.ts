@@ -75,7 +75,7 @@ const DAY = 86_400_000;
 const HOUR = 3_600_000;
 
 function publicAccount(a: AutotradeAccount) {
-  const { passwordCiphertext: _omit, ...rest } = a;
+  const { passwordCiphertext: _omit, sessionCiphertext: _session, ...rest } = a;
   return rest;
 }
 
