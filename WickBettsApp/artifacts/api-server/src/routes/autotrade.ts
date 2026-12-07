@@ -56,6 +56,9 @@ import { latestSectorScan, publishIdea, runSectorScan } from "../services/autotr
 import { tradeLockerStreamStatus } from "../services/autotrade/streams.js";
 import { oandaStatus } from "../services/autotrade/oanda.js";
 import { OFF_SESSION_MIN_WINRATE, activeSession } from "../services/autotrade/sessions.js";
+import { currentGoal, effectiveMultiplier, refreshMultiplier } from "../services/autotrade/goalsRunner.js";
+import { GOAL_RULES, maxAllowedMultiplier, weekStartNY } from "../services/autotrade/goals.js";
+import { autotradeGoalsTable } from "../lib/db.js";
 import {
   agentSchedule,
   laneChecks,
@@ -1004,6 +1007,107 @@ router.post("/tick", async (_req: Request, res: Response) => {
     return;
   }
   await runAutotradeTick();
+  res.json({ ok: true });
+});
+
+// ── Weekly goal ──────────────────────────────────────────────────────────────
+// GET /api/admin/autotrade/goals — this week's goal per account, with the
+// bot's latest pace assessment and any pending request for more risk.
+router.get("/goals", async (_req: Request, res: Response) => {
+  const accounts = await db.select().from(autotradeAccountsTable).orderBy(autotradeAccountsTable.createdAt);
+  const out = [];
+  for (const a of accounts) {
+    const g = await currentGoal(a.id);
+    const base = effectiveRiskPct(a, null, a.lastEquity);
+    out.push({
+      accountId: a.id,
+      label: a.label,
+      environment: a.environment,
+      enabled: a.enabled,
+      equity: a.lastEquity,
+      baseRiskPct: base,
+      maxMultiplier: maxAllowedMultiplier(base, a.maxDailyLossPct),
+      goal: g
+        ? {
+            weekStart: g.weekStart,
+            targetUsd: g.targetUsd,
+            startEquity: g.startEquity,
+            riskMultiplier: g.riskMultiplier,
+            effectiveMultiplier: effectiveMultiplier(g),
+            requestStatus: g.requestStatus,
+            request: g.request,
+            requestedAt: g.requestedAt,
+            decidedAt: g.decidedAt,
+            assessment: g.assessment,
+            metAt: g.metAt,
+          }
+        : null,
+    });
+  }
+  res.json({ week: weekStartNY(new Date()), rules: GOAL_RULES, accounts: out });
+});
+
+// PUT /api/admin/autotrade/goals/:accountId { targetUsd } — set this week's target.
+router.put("/goals/:accountId", async (req: Request, res: Response) => {
+  const id = String(req.params.accountId);
+  const [acct] = await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.id, id));
+  if (!acct) {
+    res.status(404).json({ error: "Account not found" });
+    return;
+  }
+  const target = Number(req.body?.targetUsd);
+  if (!Number.isFinite(target) || target <= 0) {
+    res.status(400).json({ error: "Enter a weekly profit target above $0" });
+    return;
+  }
+  if (acct.lastEquity && target > acct.lastEquity) {
+    res.status(400).json({ error: "That target is more than the whole account; pick something the risk rules can reach" });
+    return;
+  }
+  const week = weekStartNY(new Date());
+  const existing = await currentGoal(id);
+  if (existing && existing.weekStart === week) {
+    await db.update(autotradeGoalsTable).set({ targetUsd: target, updatedAt: new Date() }).where(eq(autotradeGoalsTable.id, existing.id));
+  } else {
+    await db.insert(autotradeGoalsTable).values({ id: randomUUID(), accountId: id, weekStart: week, targetUsd: target, startEquity: acct.lastEquity ?? null, riskMultiplier: 1 });
+  }
+  refreshMultiplier(id, await currentGoal(id));
+  await logEvent({ accountId: id, kind: "goal_set", message: `Weekly goal set to $${target.toLocaleString("en-US")} (week of ${week})` });
+  res.json({ ok: true });
+});
+
+// POST /api/admin/autotrade/goals/:accountId/decision { approve: boolean }
+// Answers the bot's request to trade with more risk. Approval applies the
+// requested multiplier for the rest of the week; risk limits still apply.
+router.post("/goals/:accountId/decision", async (req: Request, res: Response) => {
+  const id = String(req.params.accountId);
+  const g = await currentGoal(id);
+  if (!g || g.requestStatus !== "pending") {
+    res.status(409).json({ error: "There is no pending request for this account" });
+    return;
+  }
+  const approve = req.body?.approve === true;
+  const m = Number((g.request as { multiplier?: number } | null)?.multiplier ?? 1);
+  const now = new Date();
+  await db
+    .update(autotradeGoalsTable)
+    .set({ requestStatus: approve ? "approved" : "denied", decidedAt: now, riskMultiplier: approve ? m : g.riskMultiplier, updatedAt: now })
+    .where(eq(autotradeGoalsTable.id, g.id));
+  refreshMultiplier(id, await currentGoal(id));
+  await logEvent({
+    accountId: id,
+    kind: "goal_decision",
+    message: approve ? `Approved ${m}x risk for the rest of the week to chase the goal` : "Denied more risk; the bot keeps normal risk this week",
+  });
+  res.json({ ok: true });
+});
+
+// DELETE /api/admin/autotrade/goals/:accountId — drop this week's goal (risk back to normal).
+router.delete("/goals/:accountId", async (req: Request, res: Response) => {
+  const id = String(req.params.accountId);
+  const g = await currentGoal(id);
+  if (g) await db.delete(autotradeGoalsTable).where(eq(autotradeGoalsTable.accountId, id));
+  refreshMultiplier(id, null);
   res.json({ ok: true });
 });
 
