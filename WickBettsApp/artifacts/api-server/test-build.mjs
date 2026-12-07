@@ -45,6 +45,7 @@ const testEntries = {
   "trailing.test": path.resolve(artifactDir, "src/services/autotrade/trailing.test.ts"),
   "journal.test": path.resolve(artifactDir, "src/services/journal.test.ts"),
   "sma.test": path.resolve(artifactDir, "src/services/autotrade/sma.test.ts"),
+  "chart-data.test": path.resolve(artifactDir, "src/services/chartData.test.ts"),
 };
 
 await esbuild({

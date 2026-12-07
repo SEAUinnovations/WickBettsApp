@@ -468,3 +468,25 @@ Every strategy (SMC and EMA cross) can require moving-average confluence before 
   - Backtests: the same gate, built from the broker's history.
   - Trade-plan email: a "Moving averages" section with the score per timeframe.
 - **Code.** `services/autotrade/sma.ts` (pure, unit-tested).
+
+## Addendum: chart mode (Dec 2026)
+
+Admins can watch any bot trade on a live chart. To open it, tap a row in Trades & P&L, tap "Chart mode", or use "Watch on chart" in the bot world.
+
+- **API**
+  - `GET /api/admin/chart/futures?symbol=&tf=&account=`
+    - Candles come from TradeLocker for 1m–1D. Without a broker account, it uses the free market-data chain (1H and up).
+    - Markers come from `autotrade_events`: `order_placed` entries and `flatten` exits.
+    - The open position's entry is drawn with stop and target levels from its last order.
+  - `GET /api/admin/chart/crypto/:positionId?tf=`
+    - Candles are GeckoTerminal pool OHLCV priced in SOL (`currency=token`).
+    - The pool is looked up through GeckoTerminal, then DexScreener, and cached in `meta.pairAddress`.
+    - Markers show the buy and the sells (sell events now log `priceSol`).
+    - Levels come from the playbook's exit rules: stop, TP1, TP2, and the trailing stop after TP1.
+    - Calls stay under GeckoTerminal's public rate limit (25 a minute).
+  - Both endpoints return 220 bars with 20/50/100 SMA computed on the full history, and `pollMs` = 5000.
+- **App** (`app/admin/chart.tsx`)
+  - Flat view: a TradingView-style SVG chart with candles, SMAs, dashed plan levels with axis tags, BUY/SELL/EXIT markers, a last-price tag and a touch crosshair with OHLC/SMA readout.
+  - 3D view: the same data on a board in the bot-world engine, with the bot's ashhead watching (mood follows open P&L).
+  - Both views poll every 5 s while the screen is focused, and can be paused.
+- **Code:** pure logic in `services/chartData.ts` (unit-tested).
