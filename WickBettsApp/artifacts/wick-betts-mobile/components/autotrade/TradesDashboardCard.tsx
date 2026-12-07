@@ -60,6 +60,10 @@ export function TradesDashboardCard({ api }: { api: Api }) {
   const [data, setData] = useState<Dashboard | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  // Force close: first tap arms (4s), second tap closes at market.
+  const [armedClose, setArmedClose] = useState<string | null>(null);
+  const [closing, setClosing] = useState<string | null>(null);
+  const [closeMsg, setCloseMsg] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -175,9 +179,46 @@ export function TradesDashboardCard({ api }: { api: Api }) {
                     ) : null}
                   </View>
                 </View>
+                <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginTop: 6 }}>
+                  <Pressable
+                    disabled={closing === t.id}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityLabel={armedClose === t.id ? `Confirm force close ${t.symbol}` : `Force close ${t.symbol}`}
+                    onPress={async () => {
+                      if (armedClose !== t.id) {
+                        setArmedClose(t.id);
+                        setTimeout(() => setArmedClose((cur) => (cur === t.id ? null : cur)), 4_000);
+                        return;
+                      }
+                      setArmedClose(null);
+                      setClosing(t.id);
+                      setCloseMsg('');
+                      try {
+                        await api(`/trades/${encodeURIComponent(t.id)}/close`, 'POST');
+                        setCloseMsg(`${t.symbol} closed at market.`);
+                        await load();
+                      } catch (e) {
+                        setCloseMsg(e instanceof Error ? e.message : 'Close failed');
+                      } finally {
+                        setClosing(null);
+                      }
+                    }}
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, borderWidth: 1, borderColor: colors.destructive, backgroundColor: armedClose === t.id ? colors.destructive : 'transparent' }}>
+                    {closing === t.id ? (
+                      <ActivityIndicator size="small" color={colors.destructive} />
+                    ) : (
+                      <Ionicons name="close-circle-outline" size={13} color={armedClose === t.id ? '#fff' : colors.destructive} />
+                    )}
+                    <Text style={{ color: armedClose === t.id ? '#fff' : colors.destructive, fontFamily: 'Inter_700Bold', fontSize: 11 }}>
+                      {armedClose === t.id ? `Tap again to close${t.live ? ' (LIVE)' : ''}` : 'Force close'}
+                    </Text>
+                  </Pressable>
+                </View>
               </Pressable>
             ))
           )}
+          {closeMsg ? <Text style={[s.small, { color: /fail|didn't|not found/i.test(closeMsg) ? colors.destructive : GREEN, marginTop: 6 }]}>{closeMsg}</Text> : null}
           {data.errors.length ? <Text style={[s.small, { color: ORANGE, marginTop: 6 }]}>Couldn't read: {data.errors.join('; ')}</Text> : null}
         </>
       ) : !error ? (

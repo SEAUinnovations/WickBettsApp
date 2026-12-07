@@ -294,6 +294,9 @@ router.post("/accounts", async (req: Request, res: Response) => {
     brokerAccNum: chosen.accNum,
     currency: chosen.currency,
     enabled: false,
+    // Demo: risk % sizes each trade; the lot cap only stops a runaway order.
+    // Live keeps the conservative 0.1 default until you raise it.
+    ...(environment === "demo" ? { maxLotsPerOrder: 100 } : {}),
   });
   await logEvent({ accountId: id, kind: "connect", message: `Connected ${environment} account ${chosen.name}${environment === "live" ? " (bot off)" : ""}${used.note ? `; ${used.note}` : ""}` });
   // Demo accounts start right away; every account gets its strategy lanes graded now.
