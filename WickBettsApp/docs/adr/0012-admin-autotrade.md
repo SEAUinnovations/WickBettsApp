@@ -393,3 +393,19 @@ this nothing checked them.
 - All requests to a TradeLocker host go through one queue with at least 650 ms between requests (`TRADELOCKER_MIN_GAP_MS`).
 - A 429 pauses that host for Retry-After, otherwise 1, 2, 4… minutes up to 15.
 - GET responses are cached and de-duplicated: state 15 s, positions 8 s, quotes 3 s, history ¼ bar (20 s–5 min), with request windows snapped to that bucket. Recent cached data is served while paused.
+
+### Pattern playbooks: higher-timeframe thesis, 5m entry
+
+These follow the desk's method: the trade thesis comes from 30m and higher, where chart patterns hold best, and execution is on low-timeframe price action.
+
+- **Thesis** (`patterns.ts`):
+  - Bullish patterns: double bottom, inverse head & shoulders, cup & handle. Bearish versions are found by mirroring the bars.
+  - Patterns come from swing pivots on 30m, 1H or 4H bars. Each has ATR-based shape rules.
+  - A pattern is confirmed by the first close through its neckline or rim. It lives for 12 thesis bars and dies on invalidation or when the target is reached.
+- **Entry:**
+  - After the HTF break, wait for a 5m pullback whose swing low holds above the invalidation (mirrored for shorts).
+  - Enter on the first 5m close through the preceding 5m swing high (break of structure).
+  - The stop goes just past the 5m swing. The target is the pattern's measured move, and the trade needs at least 2R.
+  - One trade per pattern.
+- **Pipeline:** three playbooks (`pattern_30m`, `pattern_1h`, `pattern_4h`) are graded on 60 days of 5m bars. Thesis bars are built from those same bars, so the replay can't see the future. Live trading fetches native thesis-timeframe bars from the broker.
+- **Grading change:** a lane must also average above 0R overall to leave the bench.
