@@ -409,3 +409,22 @@ These follow the desk's method: the trade thesis comes from 30m and higher, wher
   - One trade per pattern.
 - **Pipeline:** three playbooks (`pattern_30m`, `pattern_1h`, `pattern_4h`) are graded on 60 days of 5m bars. Thesis bars are built from those same bars, so the replay can't see the future. Live trading fetches native thesis-timeframe bars from the broker.
 - **Grading change:** a lane must also average above 0R overall to leave the bench.
+
+### Opening range break & retest, and trailing stops (Dec 2026)
+
+- **ORB** (`orb.ts`):
+  - The opening range is the first 30 minutes of the session. Indices and crypto use the New York cash open (09:30 ET); gold, silver and GBPJPY use the London open (08:00 UK). Daylight saving is handled with Intl time zones.
+  - A break counts only on displacement: a 5m close beyond the range on a candle of at least 1.2 × ATR.
+  - The entry is the first retest that comes back to the broken level, closes on the breakout side, and hasn't failed (no close back inside by more than ¼ ATR).
+  - The stop goes past the retest candle. The target is the larger of 2R or one range height.
+  - Signals only within 4 hours of the open; one trade per side per session.
+  - Pipeline playbooks:
+    - `orb_retest`: ORB on its own.
+    - `pattern_1h_orb`: a 1H pattern thesis with ORB as the entry confluence. The ORB must agree with the thesis, and the pattern's target is used when it gives at least 2R.
+- **Trailing stops** (`trailing.ts`) are always on once a trade is in profit:
+  - The stop follows the best price at 1R from the first favourable move.
+  - At +1R it is never below entry + 0.1R.
+  - From +2R it tightens to 0.75R.
+  - It only ever tightens, in steps of at least 0.1R.
+  - The live runner applies this every minute with TradeLocker's modify-position call (`PATCH /trade/positions/{id}`), logging a `trail` event. The initial risk comes from the bot's own order. The grading replay uses the same rule bar by bar.
+  - pump.fun: once a position's high is a full trail distance above entry, it exits on giving back the trail % from the high or on falling to +2%. Previously it trailed only after TP1.

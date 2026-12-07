@@ -434,6 +434,11 @@ export class TradeLockerClient {
     return { orderId: orderId === null ? null : String(orderId), response: json };
   }
 
+  /** Move a position's stop loss and/or take profit (PATCH /trade/positions/{id}). */
+  async modifyPosition(accNum: string, positionId: string, levels: { stopLoss?: number; takeProfit?: number }): Promise<unknown> {
+    return this.call("PATCH", `/trade/positions/${positionId}`, { accNum, body: levels });
+  }
+
   async closeAllPositions(accountId: string, accNum: string): Promise<unknown> {
     return this.call("DELETE", `/trade/accounts/${accountId}/positions`, { accNum });
   }

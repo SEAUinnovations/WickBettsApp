@@ -41,6 +41,8 @@ const testEntries = {
   "connect-login.test": path.resolve(artifactDir, "src/services/autotrade/connectLogin.test.ts"),
   "pipeline.test": path.resolve(artifactDir, "src/services/autotrade/pipeline.test.ts"),
   "patterns.test": path.resolve(artifactDir, "src/services/autotrade/patterns.test.ts"),
+  "orb.test": path.resolve(artifactDir, "src/services/autotrade/orb.test.ts"),
+  "trailing.test": path.resolve(artifactDir, "src/services/autotrade/trailing.test.ts"),
 };
 
 await esbuild({

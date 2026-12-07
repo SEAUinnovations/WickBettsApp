@@ -26,17 +26,21 @@ import {
   type TradeIdea,
 } from "./strategy.js";
 import { MTF_DEFAULTS, aggregate, detectThesis, ltfEntry, type Thesis } from "./patterns.js";
+import { evaluateOrbRetest } from "./orb.js";
+import { trailStop } from "./trailing.js";
 
 // ── Playbooks ────────────────────────────────────────────────────────────────
 
 export interface Playbook {
   key: string;
   name: string;
-  type: "smc_confluence" | "ema_cross" | "mtf_pattern";
+  type: "smc_confluence" | "ema_cross" | "mtf_pattern" | "orb_retest";
   /** Timeframe the runner trades on (the entry timeframe for mtf_pattern). */
   timeframe: "5m" | "15m" | "1H";
   /** mtf_pattern: timeframe the chart-pattern thesis comes from. */
   thesisTf?: "30m" | "1H" | "4H";
+  /** mtf_pattern: 5m entry trigger. "bos" = break of structure, "orb" = opening-range break & retest. */
+  entry?: "bos" | "orb";
   /** Used when the idea has no structural target. */
   rewardRiskRatio: number;
   /** Columns for the autotrade_strategies row the runner trades from. */
@@ -48,6 +52,9 @@ export const PLAYBOOKS: Playbook[] = [
   { key: "pattern_30m", name: "30m pattern → 5m entry", type: "mtf_pattern", timeframe: "5m", thesisTf: "30m", rewardRiskRatio: 2 },
   { key: "pattern_1h", name: "1H pattern → 5m entry", type: "mtf_pattern", timeframe: "5m", thesisTf: "1H", rewardRiskRatio: 2 },
   { key: "pattern_4h", name: "4H pattern → 5m entry", type: "mtf_pattern", timeframe: "5m", thesisTf: "4H", rewardRiskRatio: 2 },
+  // Opening range break & retest (orb.ts), alone and as the entry for a 1H pattern thesis.
+  { key: "orb_retest", name: "Opening range break & retest", type: "orb_retest", timeframe: "5m", rewardRiskRatio: 2 },
+  { key: "pattern_1h_orb", name: "1H pattern + ORB retest", type: "mtf_pattern", timeframe: "5m", thesisTf: "1H", entry: "orb", rewardRiskRatio: 2 },
   { key: "smc_15m", name: "S/R + FVG + RSI", type: "smc_confluence", timeframe: "15m", rewardRiskRatio: 2 },
   { key: "smc_1h", name: "S/R + FVG + RSI", type: "smc_confluence", timeframe: "1H", rewardRiskRatio: 2 },
   {
@@ -74,8 +81,9 @@ export function playbookByKey(key: string): Playbook | null {
   return PLAYBOOKS.find((p) => p.key === key) ?? null;
 }
 
-export function evaluatorForPlaybook(pb: Playbook): { evaluate: (bars: Bar[]) => TradeIdea | null; warmup: number; window: number } {
+export function evaluatorForPlaybook(pb: Playbook, symbol = ""): { evaluate: (bars: Bar[]) => TradeIdea | null; warmup: number; window: number } {
   if (pb.type === "mtf_pattern") throw new Error("mtf_pattern lanes use simulateMtfLane");
+  if (pb.type === "orb_retest") return { evaluate: (b) => evaluateOrbRetest(b, symbol), warmup: 60, window: 150 };
   if (pb.type === "smc_confluence") {
     const p = smcParamsFrom({}, "both");
     const warmup = smcWarmup(p);
@@ -92,7 +100,7 @@ export interface SimTrade {
   t: number;
   side: Side;
   r: number;
-  outcome: "target" | "stop" | "timeout";
+  outcome: "target" | "stop" | "trail" | "timeout";
   bars: number;
 }
 
@@ -105,9 +113,9 @@ export interface SimTrade {
 export async function simulateLane(
   bars: Bar[],
   pb: Playbook,
-  opts: { spread: number; maxHoldBars?: number; yieldEvery?: number; evaluator?: ReturnType<typeof evaluatorForPlaybook> } = { spread: 0 },
+  opts: { spread: number; maxHoldBars?: number; yieldEvery?: number; evaluator?: ReturnType<typeof evaluatorForPlaybook>; symbol?: string } = { spread: 0 },
 ): Promise<SimTrade[]> {
-  const ev = opts.evaluator ?? evaluatorForPlaybook(pb);
+  const ev = opts.evaluator ?? evaluatorForPlaybook(pb, opts.symbol);
   const out: SimTrade[] = [];
   const maxHold = opts.maxHoldBars ?? 200;
   const yieldEvery = opts.yieldEvery ?? 250;
@@ -135,8 +143,10 @@ export async function simulateLane(
 function walkTrade(bars: Bar[], i: number, idea: TradeIdea, rr: number, spread: number, maxHold: number): { trade: SimTrade; exitIndex: number } | null {
   const dir = idea.side === "buy" ? 1 : -1;
   const entry = bars[i + 1]!.o + (dir * spread) / 2;
-  const stop = entry - dir * idea.stopDistance;
+  let stop = entry - dir * idea.stopDistance;
   const target = entry + dir * (idea.targetDistance ?? idea.stopDistance * rr);
+  let best = entry;
+  let trailed = false;
   let j = i + 1;
   let exit: number | null = null;
   let outcome: SimTrade["outcome"] = "timeout";
@@ -144,13 +154,20 @@ function walkTrade(bars: Bar[], i: number, idea: TradeIdea, rr: number, spread: 
     const b = bars[j]!;
     if (dir === 1 ? b.l <= stop : b.h >= stop) {
       exit = stop;
-      outcome = "stop";
+      outcome = trailed ? "trail" : "stop";
       break;
     }
     if (dir === 1 ? b.h >= target : b.l <= target) {
       exit = target;
       outcome = "target";
       break;
+    }
+    // Trail after the bar closes, like the live bot (it checks once a minute).
+    best = dir === 1 ? Math.max(best, b.h) : Math.min(best, b.l);
+    const next = trailStop(idea.side, entry, idea.stopDistance, best, stop);
+    if (next !== null) {
+      stop = next;
+      trailed = true;
     }
   }
   if (exit === null) {
@@ -166,7 +183,7 @@ function walkTrade(bars: Bar[], i: number, idea: TradeIdea, rr: number, spread: 
  * is built from the same bars, the thesis is re-detected at every thesis-bar
  * close (using only bars closed by then), and 5m entries are checked bar by bar.
  */
-export async function simulateMtfLane(ltf: Bar[], pb: Playbook, opts: { spread: number; maxHoldBars?: number } = { spread: 0 }): Promise<SimTrade[]> {
+export async function simulateMtfLane(ltf: Bar[], pb: Playbook, opts: { spread: number; maxHoldBars?: number; symbol?: string } = { spread: 0 }): Promise<SimTrade[]> {
   const ltfMs = TF_MS[pb.timeframe];
   const htfMs = TF_MS[pb.thesisTf ?? "1H"];
   const htfAll = aggregate(ltf, htfMs);
@@ -187,7 +204,7 @@ export async function simulateMtfLane(ltf: Bar[], pb: Playbook, opts: { spread: 
     }
     if (changed) thesis = detectThesis(htfAll.slice(Math.max(0, hIdx - 300), hIdx), htfMs, MTF_DEFAULTS);
     if (!thesis || ltf[i]!.t >= thesis.expiresAt || played.has(thesis.confirmedAt)) continue;
-    const idea = ltfEntry(thesis, ltf.slice(Math.max(0, i - 199), i + 1), MTF_DEFAULTS);
+    const idea = mtfEntry(thesis, ltf.slice(Math.max(0, i - 199), i + 1), pb.entry ?? "bos", opts.symbol ?? "");
     if (!idea || idea.barTime <= lastSignalBar) continue;
     lastSignalBar = idea.barTime;
     const w = walkTrade(ltf, i, idea, pb.rewardRiskRatio, opts.spread, maxHold);
@@ -305,4 +322,23 @@ export function pickPerSymbol<T extends { symbol: string; stage: Stage; score: n
     if (!cur || l.score > cur.score) best.set(l.symbol, l);
   }
   return new Set(best.values());
+}
+
+/**
+ * 5m entry for a pattern thesis. "orb": the opening-range break & retest must
+ * go the thesis's way; the target is the pattern's measured move when that
+ * gives at least 2R, otherwise the ORB target.
+ */
+export function mtfEntry(thesis: Thesis, ltf: Bar[], entry: "bos" | "orb", symbol: string): TradeIdea | null {
+  if (entry === "bos") return ltfEntry(thesis, ltf, MTF_DEFAULTS);
+  const last = ltf[ltf.length - 1];
+  if (!last || last.t <= thesis.confirmedAt || last.t >= thesis.expiresAt) return null;
+  const orb = evaluateOrbRetest(ltf, symbol);
+  if (!orb || orb.side !== thesis.side) return null;
+  const toTarget = (thesis.side === "buy" ? 1 : -1) * (thesis.target - orb.referencePrice);
+  return {
+    ...orb,
+    targetDistance: toTarget >= 2 * orb.stopDistance ? toTarget : orb.targetDistance,
+    reason: `${orb.reason}, in line with the ${thesis.kind.replace(/_/g, " ")} thesis`,
+  };
 }
