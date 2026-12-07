@@ -61,7 +61,7 @@ import { oandaStatus } from "../services/autotrade/oanda.js";
 import { OFF_SESSION_MIN_WINRATE, activeSession } from "../services/autotrade/sessions.js";
 import { currentGoal, effectiveMultiplier, refreshMultiplier } from "../services/autotrade/goalsRunner.js";
 import { GOAL_RULES, maxAllowedMultiplier, weekStartNY } from "../services/autotrade/goals.js";
-import { autotradeGoalsTable, autotradeAnalystReportsTable, cryptoEventsTable } from "../lib/db.js";
+import { autotradeGoalsTable, autotradeAnalystReportsTable, cryptoEventsTable, optionProposalsTable } from "../lib/db.js";
 import { ANALYST_SLOTS } from "../services/autotrade/analyst.js";
 import {
   agentSchedule,
@@ -1328,11 +1328,12 @@ const NOTIFY_CRYPTO: Record<string, { title: string; level: "info" | "warning" |
 
 router.get("/notifications", async (_req: Request, res: Response) => {
   const since = new Date(Date.now() - 3 * 86_400_000);
-  const [fx, crypto, reports, accounts] = await Promise.all([
+  const [fx, crypto, reports, accounts, options] = await Promise.all([
     db.select().from(autotradeEventsTable).where(and(gte(autotradeEventsTable.createdAt, since), inArray(autotradeEventsTable.kind, Object.keys(NOTIFY_FX)))).orderBy(desc(autotradeEventsTable.createdAt)).limit(80),
     db.select().from(cryptoEventsTable).where(and(gte(cryptoEventsTable.createdAt, since), inArray(cryptoEventsTable.kind, Object.keys(NOTIFY_CRYPTO)))).orderBy(desc(cryptoEventsTable.createdAt)).limit(60),
     db.select().from(autotradeAnalystReportsTable).where(gte(autotradeAnalystReportsTable.createdAt, since)).orderBy(desc(autotradeAnalystReportsTable.createdAt)).limit(10),
     db.select({ id: autotradeAccountsTable.id, label: autotradeAccountsTable.label, environment: autotradeAccountsTable.environment }).from(autotradeAccountsTable),
+    db.select().from(optionProposalsTable).where(gte(optionProposalsTable.createdAt, since)).orderBy(desc(optionProposalsTable.createdAt)).limit(30),
   ]);
   const acctOf = new Map(accounts.map((a: any) => [a.id, a]));
   const items = [
@@ -1352,6 +1353,19 @@ router.get("/notifications", async (_req: Request, res: Response) => {
     ...crypto.map((e: any) => {
       const meta = NOTIFY_CRYPTO[e.kind] ?? { title: e.kind, level: "info" as const };
       return { id: `cr:${e.id}`, at: new Date(e.createdAt).getTime(), source: "crypto", kind: e.kind, level: meta.level, title: `${meta.title}${e.symbol ? ` · ${e.symbol}` : ""}`, body: e.message };
+    }),
+    ...options.map((p: any) => {
+      const d = p.data as { contract?: string; quantity?: number; limitPrice?: number; reason?: string; maxLossUsd?: number };
+      const verb = p.action === "open" ? "Buy" : "Sell to close";
+      return {
+        id: `op:${p.id}`,
+        at: new Date(p.decidedAt ?? p.createdAt).getTime(),
+        source: "options",
+        kind: `option_${p.status}`,
+        level: p.status === "pending" ? ("warning" as const) : p.status === "failed" ? ("warning" as const) : p.status === "placed" ? ("good" as const) : ("info" as const),
+        title: `Options ${p.status === "pending" ? "to approve" : p.status}: ${verb} ${d.quantity ?? ""}× ${d.contract ?? p.symbol}`,
+        body: `${d.limitPrice ? `limit $${d.limitPrice}` : ""}${d.maxLossUsd ? `, max loss $${d.maxLossUsd}` : ""}. ${d.reason ?? ""}`.trim(),
+      };
     }),
     ...reports.map((r: any) => {
       const d = r.data as { regime?: string; summary?: string; slot?: keyof typeof ANALYST_SLOTS; at?: number };

@@ -31,6 +31,7 @@ import { WalletPanel } from '@/components/autotrade/WalletPanel';
 import { BotWorld } from '@/components/autotrade/world3d/BotWorld';
 import { PipelineCard } from '@/components/autotrade/PipelineCard';
 import { Collapsible } from '@/components/autotrade/Collapsible';
+import { OptionsDeskCard } from '@/components/autotrade/OptionsDeskCard';
 
 interface Choice { id: string; accNum: string; name: string; currency: string | null; balance: number | null }
 
@@ -250,6 +251,9 @@ export default function AdminAutotradeScreen() {
               summary={crypto ? `${crypto.settings.enabled ? 'on' : 'off'} · today ${crypto.today.pnlSol >= 0 ? '+' : '−'}${Math.abs(crypto.today.pnlSol).toFixed(3)} SOL` : null}
               summaryColor={crypto ? (crypto.today.pnlSol >= 0 ? GREEN : colors.destructive) : undefined}>
               <CryptoBotCard data={crypto} api={adminApi} run={run} busy={busy} armed={armed} confirmTap={confirmTap} />
+            </Collapsible>
+            <Collapsible id="options-desk" title="Options desk · Robinhood" defaultOpen={false}>
+              <OptionsDeskCard adminApi={adminApi} run={run} busy={busy} confirmTap={confirmTap} />
             </Collapsible>
             <Collapsible id="risk-sim" title="Risk simulator" defaultOpen={false}>
               <RiskSimulatorCard api={api} defaultEquity={data.accounts[0]?.lastEquity ?? null} maxRiskPct={data.limits.maxRiskPerTradePct} />

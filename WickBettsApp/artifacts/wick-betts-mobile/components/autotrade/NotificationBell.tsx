@@ -13,7 +13,7 @@ import { GREEN, ORANGE, fmtTime, s, type Api, type Overview } from './shared';
 interface Note {
   id: string;
   at: number;
-  source: 'futures' | 'crypto' | 'analyst';
+  source: 'futures' | 'crypto' | 'analyst' | 'options';
   kind: string;
   level: 'info' | 'warning' | 'critical' | 'good';
   title: string;
@@ -21,7 +21,7 @@ interface Note {
 }
 
 const SEEN_KEY = 'autotrade:notifications:seen';
-const ICON: Record<Note['source'], keyof typeof Ionicons.glyphMap> = { futures: 'trending-up', crypto: 'flash', analyst: 'sparkles' };
+const ICON: Record<Note['source'], keyof typeof Ionicons.glyphMap> = { futures: 'trending-up', crypto: 'flash', analyst: 'sparkles', options: 'git-branch' };
 
 export function NotificationBell({ api, alerts, busy }: { api: Api; alerts: Overview['alerts'] | null; busy: string | null }) {
   const colors = useColors();

@@ -630,3 +630,10 @@ their broker-side stop and target. Setup: register an OAuth app in Tradovate (Ap
 API Access → OAuth Registration) with the redirect URI above, then set TRADOVATE_OAUTH_CLIENT_ID and
 TRADOVATE_OAUTH_CLIENT_SECRET (optional TRADOVATE_OAUTH_REDIRECT_URI). The API-key form stays as a
 fallback.
+
+## Addendum: Robinhood options desk and 0DTE (Dec 2026)
+
+- **Broker route.** Robinhood's official Agentic Trading MCP server only (OAuth 2.1 + PKCE, dynamic client registration). Unofficial Robinhood APIs are not used. Robinhood agents can't place multi-leg orders, so the desk buys single-leg calls/puts: max loss is the premium.
+- **Agents.** Thesis (code, from the AI analyst and sector scan) → Scout (Claude with Robinhood read tools only) → Quant (Black-Scholes in code: value by day at target/flat/stop, theta burn, breakevens, expected return; hard rules on DTE, delta, spread, OI, theta) → Strategist (Claude, no tools) → proposal → Executor (Claude with only the order-placing tools, one limit order). Position manager uses deterministic exit rules. Greeks and projections are code, not model output, so they are exact and repeatable.
+- **0DTE.** SPX same-day, entry ask ≤ $2.00 (hard ceiling), one trade a day on the 15-minute opening-range breakout, +100% / −50% / 15:30 ET exits. A nightly study replays ~60 sessions of real SPX 5-minute bars with Black-Scholes on trading-minute time and IV = 1.1 × prior-day VIX, broken down by price cap, entry hour and cutoff. Live 0DTE entries are refused unless the study's expectancy is positive over ≥ 15 trades and is under 4 days old. Exits are watched in code from live SPX (no AI calls while a position is open).
+- **Gates.** Default mode is propose (you approve each order). Auto needs `ROBINHOOD_AGENT_ALLOW_AUTO=true` plus an in-app confirm. 0DTE entry proposals expire after 10 minutes.

@@ -101,6 +101,10 @@ export {
   type AutotradeTrade,
   autotradeGoalsTable,
   type AutotradeGoal,
+  brokerConnectionsTable,
+  type BrokerConnection,
+  optionProposalsTable,
+  type OptionProposal,
   // Admin-only crypto bot (docs/adr/0013-crypto-bot.md)
   cryptoBotSettingsTable,
   cryptoPositionsTable,

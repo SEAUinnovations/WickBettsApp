@@ -250,3 +250,44 @@ export const autotradeGoalsTable = pgTable("autotrade_goals", {
 });
 
 export type AutotradeGoal = typeof autotradeGoalsTable.$inferSelect;
+
+/**
+ * Robinhood Agentic Trading connection (0031): one row ("robinhood"). OAuth
+ * tokens for Robinhood's MCP server are stored encrypted; settings hold the
+ * options agent's mode and limits.
+ */
+export const brokerConnectionsTable = pgTable("broker_connections", {
+  id: text("id").primaryKey(),
+  /** Dynamically registered OAuth client id (public client, PKCE). */
+  clientId: text("client_id"),
+  /** {accessToken, refreshToken, expiresAt} encrypted. */
+  tokenCiphertext: text("token_ciphertext"),
+  connectedAt: timestamp("connected_at"),
+  lastError: text("last_error"),
+  settings: jsonb("settings"),
+  /** Read vs order tools found on the MCP server. */
+  tools: jsonb("tools"),
+  lastRunAt: timestamp("last_run_at"),
+  lastRun: jsonb("last_run"),
+  /** Latest 0DTE backtest study. */
+  zeroDteStudy: jsonb("zero_dte_study"),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+export type BrokerConnection = typeof brokerConnectionsTable.$inferSelect;
+
+/** Options trades the agent proposed (and what became of them). */
+export const optionProposalsTable = pgTable("option_proposals", {
+  id: text("id").primaryKey(),
+  /** open (buy to open) | close (sell to close) */
+  action: text("action").notNull(),
+  symbol: text("symbol").notNull(),
+  /** pending | placed | declined | expired | failed */
+  status: text("status").notNull().default("pending"),
+  data: jsonb("data").notNull(),
+  result: jsonb("result"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  decidedAt: timestamp("decided_at"),
+});
+
+export type OptionProposal = typeof optionProposalsTable.$inferSelect;
