@@ -70,7 +70,7 @@ export function WalletPanel({ wallet, info = {}, balanceSol, rpc, api, run, busy
 }) {
   const colors = useColors();
   const { act, error, needsMfa } = useWalletAction(run);
-  const [mode, setMode] = useState<'choose' | 'create' | 'import'>('choose');
+  const [mode, setMode] = useState<'choose' | 'create' | 'import' | 'connect'>('choose');
   const [name, setName] = useState(info.walletLabel ?? '');
   const [secret, setSecret] = useState('');
   const [mfaCode, setMfaCode] = useState('');
@@ -132,8 +132,25 @@ export function WalletPanel({ wallet, info = {}, balanceSol, rpc, api, run, busy
               </Text>
             ) : null}
             <View style={s.btnRow}>
+              <Btn label="Connect my wallet" icon="link-outline" tone="go" onPress={() => setMode('connect')} />
               <Btn label="Create new wallet" icon="add-circle-outline" tone="go" onPress={() => setMode('create')} />
-              <Btn label="Import my key" icon="key-outline" onPress={() => setMode('import')} />
+              <Btn label="Import a key" icon="key-outline" onPress={() => setMode('import')} />
+            </View>
+            {!compact ? (
+              <Text style={[s.small, { color: colors.mutedForeground }]}>
+                Connect = your Phantom / MetaMask / Solflare, to fund and own the bot. Automatic trading also needs a bot wallet the server can sign with: create one (recommended) or import a key.
+              </Text>
+            ) : null}
+          </>
+        ) : mode === 'connect' ? (
+          <>
+            <Step n={1} of={2} title="Connect your wallet" />
+            <OwnerSection info={info} api={api} run={run} busy={busy} prominent />
+            <Step n={2} of={2} title="Give the bot its own wallet" />
+            <Text style={[s.small, { color: colors.mutedForeground }]}>Your wallet's key stays in your wallet, so the bot can't trade from it directly. Create a bot wallet and fund it from your connected wallet in one tap.</Text>
+            <View style={s.btnRow}>
+              <Btn label="Create bot wallet" icon="add-circle-outline" tone="go" onPress={() => setMode('create')} />
+              <Btn label="Back" onPress={() => setMode('choose')} />
             </View>
           </>
         ) : mode === 'create' ? (
@@ -167,6 +184,12 @@ export function WalletPanel({ wallet, info = {}, balanceSol, rpc, api, run, busy
         )}
         {note ? <Text style={[s.small, { color: GREEN }]}>{note}</Text> : null}
         {error ? <Text style={[s.small, { color: colors.destructive, marginTop: 4 }]}>{error}</Text> : null}
+        {!compact ? (
+          <>
+            {mode !== 'connect' ? <OwnerSection info={info} api={api} run={run} busy={busy} /> : null}
+            <MfaSection info={info} api={api} run={run} busy={busy} />
+          </>
+        ) : null}
       </View>
     );
   }
@@ -233,39 +256,79 @@ export function WalletPanel({ wallet, info = {}, balanceSol, rpc, api, run, busy
       {rpc && !rpc.custom && !compact ? (
         <Text style={[s.small, { color: colors.mutedForeground }]}>RPC: {rpc.host} (public). Set SOLANA_RPC_URL to a paid endpoint before trading real SOL.</Text>
       ) : null}
+      {!compact ? (
+        <>
+          <OwnerSection info={info} api={api} run={run} busy={busy} />
+          <MfaSection info={info} api={api} run={run} busy={busy} />
+        </>
+      ) : null}
     </View>
   );
 }
 
-/** Authenticator MFA and the admin's own (owner) wallet. */
-export function WalletSecurityPanel({ info, api, run, busy }: { info: WalletInfo; api: Api; run: Run; busy: string | null }) {
+/** Your own wallet (Phantom / MetaMask / Solflare), linked by signing a message. */
+function OwnerSection({ info, api, run, busy, prominent }: { info: WalletInfo; api: Api; run: Run; busy: string | null; prominent?: boolean }) {
   const colors = useColors();
   const { act, error } = useWalletAction(run);
-  const [setup, setSetup] = useState<{ secret: string; uri: string } | null>(null);
-  const [code, setCode] = useState('');
   const [wallets, setWallets] = useState<BrowserWallet[]>([]);
   const [note, setNote] = useState('');
-
   useEffect(() => {
     startWalletDiscovery();
     const t = setTimeout(() => setWallets(browserWallets()), 400);
     return () => clearTimeout(t);
   }, []);
-
   const link = (w: BrowserWallet) =>
     act('owner-link', async () => {
       const address = await w.connect();
       const { message } = await api<{ message: string }>('/cryptobot/owner/challenge');
       const sig = await w.signMessage(address, message);
       await api('/cryptobot/owner', 'POST', { address, message, signature: toBase64(sig), name: w.name });
-      setNote(`${w.name} linked`);
+      setNote(`${w.name} connected`);
     });
-
   return (
-    <View style={[s.subCard, { borderColor: colors.border }]}>
-      <Header icon="lock-closed-outline" title="Wallet security" color={colors.primary} />
+    <View style={{ marginTop: prominent ? 4 : 10 }}>
+      {!prominent ? <Text style={[s.fieldLabel, { color: colors.mutedForeground }]}>YOUR WALLET (PHANTOM / METAMASK / SOLFLARE)</Text> : null}
+      {info.ownerWallet ? (
+        <>
+          <Text style={[s.small, { color: GREEN }]}>{info.ownerWalletName ?? 'Wallet'} connected: {short(info.ownerWallet)} (verified by signature)</Text>
+          <View style={s.btnRow}>
+            <Btn label="Disconnect" icon="unlink-outline" onPress={() => void act('owner-unlink', () => api('/cryptobot/owner', 'DELETE'))} />
+          </View>
+        </>
+      ) : Platform.OS !== 'web' ? (
+        <Text style={[s.small, { color: colors.mutedForeground }]}>Open wickbetts.com in a desktop browser with Phantom, MetaMask or Solflare to connect it. From your phone you can still fund the bot with "Fund from my wallet".</Text>
+      ) : wallets.length ? (
+        <>
+          <Text style={[s.small, { color: colors.mutedForeground }]}>You'll sign a message to prove it's yours: no transaction, no fee, and your key never leaves your wallet.</Text>
+          <View style={s.btnRow}>
+            {wallets.map((w) => (
+              <Btn key={w.name} label={busy === 'owner-link' ? 'Waiting for wallet…' : `Connect ${w.name}`} icon="link-outline" tone="go" disabled={busy !== null} onPress={() => void link(w)} />
+            ))}
+          </View>
+        </>
+      ) : (
+        <View style={s.btnRow}>
+          <Text style={[s.small, { color: colors.mutedForeground, flex: 1 }]}>No Solana wallet extension found in this browser.</Text>
+          <Btn label="Get Phantom" icon="download-outline" onPress={() => void Linking.openURL('https://phantom.com/download')} />
+          <Btn label="Look again" icon="refresh" onPress={() => setWallets(browserWallets())} />
+        </View>
+      )}
+      {note ? <Text style={[s.small, { color: GREEN }]}>{note}</Text> : null}
+      {error ? <Text style={[s.small, { color: colors.destructive, marginTop: 4 }]}>{error}</Text> : null}
+    </View>
+  );
+}
 
-      <Text style={[s.fieldLabel, { color: colors.mutedForeground, marginTop: 8 }]}>AUTHENTICATOR (MFA)</Text>
+/** Authenticator-app codes (MFA) for key actions. */
+function MfaSection({ info, api, run, busy }: { info: WalletInfo; api: Api; run: Run; busy: string | null }) {
+  const colors = useColors();
+  const { act, error } = useWalletAction(run);
+  const [setup, setSetup] = useState<{ secret: string; uri: string } | null>(null);
+  const [code, setCode] = useState('');
+  const [note, setNote] = useState('');
+  return (
+    <View style={{ marginTop: 10 }}>
+      <Text style={[s.fieldLabel, { color: colors.mutedForeground }]}>SECURITY · AUTHENTICATOR (MFA)</Text>
       {info.mfaEnabled ? (
         <>
           <Text style={[s.small, { color: GREEN }]}>On: creating, importing, backing up or removing the bot wallet needs a code from your authenticator app.</Text>
@@ -299,34 +362,6 @@ export function WalletSecurityPanel({ info, api, run, busy }: { info: WalletInfo
               onPress={() => void act('mfa-setup', async () => setSetup(await api<{ secret: string; uri: string }>('/cryptobot/mfa/setup', 'POST', {})))} />
           </View>
         </>
-      )}
-
-      <Text style={[s.fieldLabel, { color: colors.mutedForeground, marginTop: 10 }]}>YOUR WALLET (PHANTOM / METAMASK / SOLFLARE)</Text>
-      {info.ownerWallet ? (
-        <>
-          <Text style={[s.small, { color: GREEN }]}>{info.ownerWalletName ?? 'Wallet'} linked: {short(info.ownerWallet)} (verified by signature)</Text>
-          <Text style={[s.small, { color: colors.mutedForeground }]}>Use "Fund from my wallet" on the bot wallet to send SOL from it. Its key stays in your wallet; the bot never sees it.</Text>
-          <View style={s.btnRow}>
-            <Btn label="Unlink" icon="unlink-outline" onPress={() => void act('owner-unlink', () => api('/cryptobot/owner', 'DELETE'))} />
-          </View>
-        </>
-      ) : Platform.OS !== 'web' ? (
-        <Text style={[s.small, { color: colors.mutedForeground }]}>Open wickbetts.com in a desktop browser with Phantom, MetaMask or Solflare to link your wallet. You can still fund the bot from your phone's wallet app with "Fund from my wallet".</Text>
-      ) : wallets.length ? (
-        <>
-          <Text style={[s.small, { color: colors.mutedForeground }]}>Link your own wallet to fund the bot from it. You'll sign a message to prove it's yours; no transaction, no fee.</Text>
-          <View style={s.btnRow}>
-            {wallets.map((w) => (
-              <Btn key={w.name} label={busy === 'owner-link' ? 'Waiting for wallet…' : `Connect ${w.name}`} icon="link-outline" disabled={busy !== null} onPress={() => void link(w)} />
-            ))}
-          </View>
-        </>
-      ) : (
-        <View style={s.btnRow}>
-          <Text style={[s.small, { color: colors.mutedForeground, flex: 1 }]}>No Solana wallet extension found in this browser.</Text>
-          <Btn label="Get Phantom" icon="download-outline" onPress={() => void Linking.openURL('https://phantom.com/download')} />
-          <Btn label="Look again" icon="refresh" onPress={() => setWallets(browserWallets())} />
-        </View>
       )}
       {note ? <Text style={[s.small, { color: GREEN }]}>{note}</Text> : null}
       {error ? <Text style={[s.small, { color: colors.destructive, marginTop: 4 }]}>{error}</Text> : null}

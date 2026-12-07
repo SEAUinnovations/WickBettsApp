@@ -29,6 +29,7 @@ import { ModeSwitch, type ModeStatus } from '@/components/autotrade/ModeSwitch';
 import { WalletPanel } from '@/components/autotrade/WalletPanel';
 import { BotWorld } from '@/components/autotrade/world3d/BotWorld';
 import { PipelineCard } from '@/components/autotrade/PipelineCard';
+import { Collapsible } from '@/components/autotrade/Collapsible';
 
 interface Choice { id: string; accNum: string; name: string; currency: string | null; balance: number | null }
 
@@ -238,16 +239,36 @@ export default function AdminAutotradeScreen() {
               }}
             />
             </View>
-            <BotControlCard overview={data} busy={busy} armed={armed} confirmTap={confirmTap} api={api} />
-            <TradesDashboardCard api={adminApi} />
-            <CryptoBotCard data={crypto} api={adminApi} run={run} busy={busy} armed={armed} confirmTap={confirmTap} />
-            <RiskSimulatorCard api={api} defaultEquity={data.accounts[0]?.lastEquity ?? null} maxRiskPct={data.limits.maxRiskPerTradePct} />
-            <AlertsCard status={data.alerts} api={api} busy={busy} />
-            <AnalystCard analyst={data.analyst} busy={busy} run={run} api={api} />
-            <SectorCard scan={data.sectorScan} busy={busy} run={run} api={api} />
-            <ContextCard context={data.context} symbols={data.symbols} busy={busy} run={run} api={api} />
+            <Collapsible id="control" title="Bot control" summary={r?.enabled === false ? 'off' : null}>
+              <BotControlCard overview={data} busy={busy} armed={armed} confirmTap={confirmTap} api={api} />
+            </Collapsible>
+            <Collapsible id="trades" title="Trades & P&L">
+              <TradesDashboardCard api={adminApi} />
+            </Collapsible>
+            <Collapsible id="crypto" title="Crypto bot · pump.fun"
+              summary={crypto ? `${crypto.settings.enabled ? 'on' : 'off'} · today ${crypto.today.pnlSol >= 0 ? '+' : '−'}${Math.abs(crypto.today.pnlSol).toFixed(3)} SOL` : null}
+              summaryColor={crypto ? (crypto.today.pnlSol >= 0 ? GREEN : colors.destructive) : undefined}>
+              <CryptoBotCard data={crypto} api={adminApi} run={run} busy={busy} armed={armed} confirmTap={confirmTap} />
+            </Collapsible>
+            <Collapsible id="risk-sim" title="Risk simulator" defaultOpen={false}>
+              <RiskSimulatorCard api={api} defaultEquity={data.accounts[0]?.lastEquity ?? null} maxRiskPct={data.limits.maxRiskPerTradePct} />
+            </Collapsible>
+            <Collapsible id="alerts" title="Alerts" defaultOpen={false}>
+              <AlertsCard status={data.alerts} api={api} busy={busy} />
+            </Collapsible>
+            <Collapsible id="analyst" title="AI analyst" defaultOpen={false}>
+              <AnalystCard analyst={data.analyst} busy={busy} run={run} api={api} />
+            </Collapsible>
+            <Collapsible id="sectors" title="Sector scan" defaultOpen={false}>
+              <SectorCard scan={data.sectorScan} busy={busy} run={run} api={api} />
+            </Collapsible>
+            <Collapsible id="context" title="Market context" defaultOpen={false}>
+              <ContextCard context={data.context} symbols={data.symbols} busy={busy} run={run} api={api} />
+            </Collapsible>
 
             {data.accounts.map((a) => (
+              <Collapsible key={a.id} id={`acct-${a.id}`} title={`${a.label} · ${a.environment === 'live' ? 'LIVE' : 'demo'}`}
+                summary={a.lastEquity !== null ? fmtMoney(a.lastEquity, a.currency) : null}>
               <AccountCard
                 key={a.id}
                 account={a}
@@ -260,6 +281,7 @@ export default function AdminAutotradeScreen() {
                 confirmTap={confirmTap}
                 api={api}
               />
+              </Collapsible>
             ))}
 
             <ConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} />
@@ -267,7 +289,7 @@ export default function AdminAutotradeScreen() {
               <Text style={[ui.small, { color: ORANGE }]}>The server has no encryption key for broker passwords: set CLERK_SECRET_KEY or AUTOTRADE_ENCRYPTION_KEY in Railway.</Text>
             ) : null}
 
-            <Text style={[ui.section, { color: colors.mutedForeground }]}>ACTIVITY</Text>
+            <Collapsible id="activity" title="Activity" summary={`${data.events.length} recent`}>
             {data.events.length === 0 ? (
               <Text style={[ui.small, { color: colors.mutedForeground }]}>Nothing yet.</Text>
             ) : (
@@ -281,6 +303,7 @@ export default function AdminAutotradeScreen() {
                 </View>
               ))
             )}
+            </Collapsible>
           </>
         )}
       </ScrollView>
