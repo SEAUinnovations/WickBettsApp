@@ -11,7 +11,7 @@
 //   glow     DEMO green / LIVE red ring around the island
 
 import { biasColor, box, crystal, frustum, groundDisk, mix, prism, type Shape, type V3 } from './engine';
-import { TRAITS, ashhead, faceToward, moodPose, type Mood } from './ashhead';
+import { OPTIONS_TRAITS, TRAITS, ashhead, faceToward, moodPose, type ArtKey, type Mood } from './ashhead';
 import { chartHref } from '../chart/types';
 
 export interface WorldAccount {
@@ -61,6 +61,21 @@ export interface WorldData {
     todayPnlSol: number;
     halted: string | null;
   } | null;
+  /** Robinhood options desk (null until loaded). */
+  options?: WorldOptions | null;
+}
+
+export interface WorldOptions {
+  connected: boolean;
+  enabled: boolean;
+  zeroDte: boolean;
+  /** 0DTE risk gate open (study shows an edge). */
+  gateOk: boolean;
+  gateWhy: string;
+  pending: Array<{ id: string; contract: string; action: 'open' | 'close' }>;
+  /** Placed today and not yet closed. */
+  open: Array<{ id: string; contract: string; maxLossUsd: number | null }>;
+  lastNote: string | null;
 }
 
 export interface Info {
@@ -68,7 +83,7 @@ export interface Info {
   lines: string[];
   tone: 'good' | 'bad' | 'neutral' | 'live';
   /** Original 2D ashhead art to show in the card. */
-  image?: 'ashhead-2' | 'ashhead-7';
+  image?: ArtKey;
   /** Chart-mode route for a trade. */
   chart?: string;
   /** Open trade id, for the Force close button (POST /trades/:id/close). */
@@ -276,6 +291,46 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
     shapes.push(...box(spot, 0.9, 1.8, 0.9, '#7E22CE', 'cfd'));
     info.cfd = { title: 'GenesisFX crypto CFDs', lines: cfd.map((tr) => `${tr.symbol} ${tr.side} ${money(tr.pnlUsd)}`), tone: 'neutral' };
     cfd.forEach((tr, k) => addOrb(shapes, info, tr, [spot[0], 2.9, spot[2]], k, cfd.length, t));
+  }
+
+  // ── Options desk (Robinhood): the "P" character on a red stage ───────────
+  {
+    const o = d.options;
+    const stage: V3 = [0.8, 0, -5.4];
+    const id = 'options';
+    const on = !!o?.connected && (o.enabled || o.zeroDte);
+    shapes.push(...onGround(prism(stage, 1.5, 0.28, 12, '#7F1D1D', id, on ? mix('#B91C1C', glow, 0.3 + 0.25 * pulse) : '#5B1414')));
+    const waiting = o?.pending.length ?? 0;
+    const mood: Mood = !o?.connected || !on ? 'idle' : 'trading';
+    const { pos, yaw, walking } = stationOrWander([stage[0], 0.28, stage[2]], mood, t, 11, 0.0, 0.6);
+    // Waiting on your approval: arms up and waving to get your attention.
+    const pose = waiting ? moodPose('winning', t, 11) : moodPose(mood, t, 11, walking);
+    shapes.push(...ashhead({ id, pos, yaw, scale: 1.25, traits: OPTIONS_TRAITS, pose, t, seed: 11, candles: [1, -1, 1, 1, -1, 1] }));
+    shapes.push({ kind: 'label', p: [stage[0], 0.02, stage[2] - 2.2], text: 'options desk', color: '#FECACA', size: 32, id, minScale: 12 });
+    // Proposals waiting for you: amber "?" orbs; open positions: red orbs.
+    const orbs = [...(o?.pending ?? []).map((x) => ({ key: `opt:${x.id}`, text: '?', color: '#FBBF24', title: `${x.action === 'open' ? 'Buy' : 'Sell to close'} ${x.contract}`, line: 'Waiting for your Approve in the Options desk card.' })), ...(o?.open ?? []).map((x) => ({ key: `opt:${x.id}`, text: '◆', color: '#F87171', title: x.contract, line: x.maxLossUsd ? `Open · max loss $${x.maxLossUsd.toFixed(0)}` : 'Open' }))];
+    orbs.forEach((b, k) => {
+      const ang = t * 0.6 + (k / Math.max(1, orbs.length)) * Math.PI * 2;
+      const p: V3 = [stage[0] + Math.cos(ang) * 2.1, 3.4 + 0.15 * Math.sin(t * 2 + k), stage[2] + Math.sin(ang) * 2.1];
+      shapes.push({ kind: 'sphere', c: p, r: 0.32, color: b.color, glow: 0.5 + 0.4 * Math.sin(t * 3 + k), id: b.key });
+      shapes.push({ kind: 'label', p: [p[0], p[1] + 0.55, p[2]], text: b.text, color: b.color, size: 30, id: b.key, minScale: 15 });
+      info[b.key] = { title: b.title, lines: [b.line], tone: 'neutral', image: 'ashhead-p' };
+    });
+    info[id] = {
+      title: 'Options desk · Robinhood',
+      lines: !o
+        ? ['Loading…']
+        : !o.connected
+          ? ['Not connected: sign in with Robinhood in the Options desk card.']
+          : [
+              waiting ? `${waiting} proposal${waiting > 1 ? 's' : ''} waiting for your approval` : o.open.length ? `${o.open.length} open position${o.open.length > 1 ? 's' : ''}` : on ? 'On: scanning for setups' : 'Desks off',
+              `Swing options ${o.enabled ? 'on' : 'off'} · 0DTE ${o.zeroDte ? 'on' : 'off'}`,
+              o.zeroDte ? `0DTE gate: ${o.gateOk ? 'open' : 'closed'} (${o.gateWhy})` : '0DTE: entries ≤ $2.00, study-gated',
+              ...(o.lastNote ? [o.lastNote] : []),
+            ],
+      tone: !o?.connected ? 'neutral' : live ? 'live' : on ? 'good' : 'neutral',
+      image: 'ashhead-p',
+    };
   }
 
   return { shapes, info };

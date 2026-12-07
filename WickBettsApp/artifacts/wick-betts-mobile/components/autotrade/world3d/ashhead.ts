@@ -22,18 +22,34 @@ import {
   type V3,
 } from './engine';
 
+export type ArtKey = 'ashhead-2' | 'ashhead-7' | 'ashhead-p';
+
 export interface Traits {
   face: string;
-  eyes: 'wide' | 'pool';
+  eyes: 'wide' | 'pool' | 'bloodshot';
   iris: string;
-  mouth: 'zipper' | 'teeth';
+  mouth: 'zipper' | 'teeth' | 'gold';
   shirt: string;
-  bag: string;
-  beanie: string;
+  /** null: no crossbody bag. */
+  bag: string | null;
+  /** null: bare head, no beanie. */
+  beanie: string | null;
   pants: string;
+  /** Head width (default 1.3). */
+  headW?: number;
+  /** Puffer jacket: quilted bands, a contrast yoke and a chest patch. */
+  puffer?: { yoke: string; patch: string };
+  /** A little four-point sparkle on the head. */
+  sparkle?: boolean;
   /** Original 2D art for the info card, when there is one. */
-  image?: 'ashhead-2' | 'ashhead-7';
+  image?: ArtKey;
 }
+
+/** The "P" character (red puffer): the options desk's bot. */
+export const OPTIONS_TRAITS: Traits = {
+  face: '#0A0A0A', eyes: 'bloodshot', iris: '#D61F26', mouth: 'gold', shirt: '#E3262B', bag: null, beanie: null, pants: '#111111',
+  headW: 1.6, puffer: { yoke: '#121212', patch: '#C81E24' }, sparkle: true, image: 'ashhead-p',
+};
 
 export const TRAITS: Traits[] = [
   // From #2: orange face, pink irises, zipper lips, black sweatshirt, red bag.
@@ -117,23 +133,36 @@ const FRONT = -HEAD_D / 2 - 0.004;
 function head(tr: Traits, id: string, blink: boolean, o_t = 0): Shape[] {
   const out: Shape[] = [];
   const cy = HEAD_CY;
-  out.push(...extrude(roundedRect(0, cy, HEAD_W, HEAD_H, 0.2, 3), -HEAD_D / 2, HEAD_D / 2, tr.face, id));
+  const hw = tr.headW ?? HEAD_W;
+  out.push(...extrude(roundedRect(0, cy, hw, HEAD_H, 0.2, 3), -HEAD_D / 2, HEAD_D / 2, tr.face, id));
 
   // Beanie: folded cuff (slightly bigger than the head) and a rounded crown.
-  const cuffY = cy + HEAD_H / 2 - 0.02;
-  out.push(...extrude(roundedRect(0, cuffY + 0.13, HEAD_W + 0.1, 0.3, 0.08, 2), -HEAD_D / 2 - 0.06, HEAD_D / 2 + 0.06, tr.beanie, id));
-  out.push(...extrude(roundedRect(0, cuffY + 0.43, HEAD_W - 0.02, 0.36, 0.17, 3), -HEAD_D / 2 + 0.0, HEAD_D / 2 - 0.0, mixDark(tr.beanie), id));
+  if (tr.beanie) {
+    const cuffY = cy + HEAD_H / 2 - 0.02;
+    out.push(...extrude(roundedRect(0, cuffY + 0.13, hw + 0.1, 0.3, 0.08, 2), -HEAD_D / 2 - 0.06, HEAD_D / 2 + 0.06, tr.beanie, id));
+    out.push(...extrude(roundedRect(0, cuffY + 0.43, hw - 0.02, 0.36, 0.17, 3), -HEAD_D / 2 + 0.0, HEAD_D / 2 - 0.0, mixDark(tr.beanie), id));
+  }
+  if (tr.sparkle) {
+    // Four-point sparkle, top right, twinkling.
+    const sx = hw / 2 - 0.2, sy = cy + HEAD_H / 2 - 0.2, r = 0.09 * (0.8 + 0.2 * Math.sin(o_t * 3));
+    out.push(decal([[sx, sy + r], [sx + r * 0.22, sy + r * 0.22], [sx + r, sy], [sx + r * 0.22, sy - r * 0.22], [sx, sy - r], [sx - r * 0.22, sy - r * 0.22], [sx - r, sy], [sx - r * 0.22, sy + r * 0.22]], FRONT - 0.002, '#FFFFFF', id, undefined, 0.5));
+  }
 
   // Eyes: big whites, irises, pupils, highlights (a blink squashes them).
   const ey = cy + 0.13;
   const ry = blink ? 0.02 : 0.2;
   for (const ex of [-0.24, 0.24]) {
-    out.push(decal(ellipse2(ex, ey, 0.2, ry, 16), FRONT, '#F8FAFC', id, undefined, 0.35));
+    out.push(decal(ellipse2(ex, ey, 0.2, ry, 16), FRONT, tr.eyes === 'bloodshot' ? '#F4B6B8' : '#F8FAFC', id, undefined, 0.35));
     if (!blink) {
       if (tr.eyes === 'wide') {
         out.push(decal(ellipse2(ex + 0.05, ey - 0.01, 0.12, 0.13, 12), FRONT - 0.002, tr.iris, id, undefined, 0.37));
         out.push(decal(ellipse2(ex + 0.06, ey - 0.01, 0.065, 0.07, 10), FRONT - 0.004, '#0A0A0A', id, undefined, 0.39));
         out.push(decal(ellipse2(ex + 0.08, ey + 0.035, 0.03, 0.03, 8), FRONT - 0.006, '#FFFFFF', id, undefined, 0.41));
+      } else if (tr.eyes === 'bloodshot') {
+        // Red glassy eyes (the "P" character): red tint on top, deep red pooled below, a bright glint.
+        const pool: Array<[number, number]> = [[ex - 0.198, ey + 0.02], [ex + 0.198, ey + 0.02], ...ellipse2(ex, ey, 0.198, 0.198, 12, -0.1, -Math.PI + 0.1)];
+        out.push(decal(pool, FRONT - 0.002, tr.iris, id, undefined, 0.42));
+        out.push(decal(ellipse2(ex - 0.08, ey + 0.09, 0.04, 0.03, 8), FRONT - 0.004, '#FFFFFF', id, undefined, 0.44));
       } else {
         // "Pool" eyes (from #7): white with a lilac pool sloshing in the bottom.
         const slosh = 0.02 * Math.sin(o_t * 2 + ex * 10);
@@ -160,7 +189,9 @@ function head(tr: Traits, id: string, blink: boolean, o_t = 0): Shape[] {
   }
   out.push(decal(lips, FRONT - 0.002, '#E11D2A', id, undefined, 0.35));
   out.push(decal(ellipse2(-0.1, my + 0.05, 0.08, 0.02, 8), FRONT - 0.004, '#FF8A8F', id, 0.8, 0.37));
-  if (tr.mouth === 'zipper') {
+  if (tr.mouth === 'gold') {
+    out.push(decal([[-0.2, my - 0.01], [0.2, my - 0.01], [0.17, my + 0.04], [-0.17, my + 0.04]], FRONT - 0.005, '#F2B33D', id, undefined, 0.38));
+  } else if (tr.mouth === 'zipper') {
     out.push(decal([[-0.3, my - 0.02], [0.3, my - 0.02], [0.3, my + 0.02], [-0.3, my + 0.02]], FRONT - 0.005, '#B08A5A', id, undefined, 0.38));
     out.push(decal([[-0.33, my + 0.02], [-0.24, my + 0.02], [-0.22, my - 0.12], [-0.31, my - 0.12]], FRONT - 0.007, '#9C7A4E', id, undefined, 0.4));
   } else {
@@ -179,6 +210,11 @@ function head(tr: Traits, id: string, blink: boolean, o_t = 0): Shape[] {
   return out;
 }
 
+function roundedRect2(cx: number, cy: number, w: number, h: number): Array<[number, number]> {
+  const c = Math.min(w, h) * 0.2;
+  return [[cx - w / 2 + c, cy - h / 2], [cx + w / 2 - c, cy - h / 2], [cx + w / 2, cy - h / 2 + c], [cx + w / 2, cy + h / 2 - c], [cx + w / 2 - c, cy + h / 2], [cx - w / 2 + c, cy + h / 2], [cx - w / 2, cy + h / 2 - c], [cx - w / 2, cy - h / 2 + c]];
+}
+
 function mixDark(hex: string): string {
   const n = parseInt(hex.slice(1), 16);
   const f = (v: number) => Math.round(v * 0.82).toString(16).padStart(2, '0');
@@ -188,8 +224,25 @@ function mixDark(hex: string): string {
 /** Torso with sweatshirt, chain and crossbody bag. */
 function torso(tr: Traits, id: string): Shape[] {
   const out: Shape[] = [];
-  out.push(...extrude(roundedRect(0, TORSO_Y0 + TORSO_H / 2, TORSO_W, TORSO_H, 0.14, 2), -TORSO_D / 2, TORSO_D / 2, tr.shirt, id));
-  const fz = -TORSO_D / 2 - 0.004;
+  const pf = tr.puffer;
+  // A puffer is a little bigger all round.
+  const tw = pf ? TORSO_W + 0.14 : TORSO_W, td = pf ? TORSO_D + 0.14 : TORSO_D;
+  out.push(...extrude(roundedRect(0, TORSO_Y0 + TORSO_H / 2, tw, TORSO_H, pf ? 0.2 : 0.14, 2), -td / 2, td / 2, tr.shirt, id));
+  const fz = -td / 2 - 0.004;
+  if (pf) {
+    // Contrast yoke over the shoulders, quilting seams, center zip, chest patch.
+    out.push(decal([[-tw / 2 + 0.04, NECK_Y - 0.02], [tw / 2 - 0.04, NECK_Y - 0.02], [tw / 2 - 0.02, NECK_Y - 0.3], [-tw / 2 + 0.02, NECK_Y - 0.3]], fz, pf.yoke, id, undefined, 0.2));
+    for (const y of [NECK_Y - 0.5, NECK_Y - 0.68]) {
+      out.push(decal([[-tw / 2 + 0.03, y + 0.012], [tw / 2 - 0.03, y + 0.012], [tw / 2 - 0.03, y - 0.012], [-tw / 2 + 0.03, y - 0.012]], fz - 0.001, mixDark(tr.shirt), id, undefined, 0.21));
+    }
+    out.push(decal([[-0.012, NECK_Y - 0.04], [0.012, NECK_Y - 0.04], [0.012, TORSO_Y0 + 0.02], [-0.012, TORSO_Y0 + 0.02]], fz - 0.002, '#1A1A1A', id, undefined, 0.22));
+    const px = 0.26, py = NECK_Y - 0.4;
+    out.push(decal(roundedRect2(px, py, 0.13, 0.13), fz - 0.003, pf.patch, id, undefined, 0.23));
+    // A white "P": stem and bowl.
+    out.push(decal([[px - 0.035, py - 0.045], [px - 0.012, py - 0.045], [px - 0.012, py + 0.045], [px - 0.035, py + 0.045]], fz - 0.005, '#FFFFFF', id, undefined, 0.25));
+    out.push(decal(ellipse2(px + 0.005, py + 0.018, 0.035, 0.027, 8), fz - 0.005, '#FFFFFF', id, undefined, 0.25));
+    out.push(decal(ellipse2(px + 0.003, py + 0.018, 0.014, 0.011, 6), fz - 0.006, pf.patch, id, undefined, 0.26));
+  }
   // Neck shadow.
   out.push(decal(ellipse2(0, NECK_Y - 0.02, 0.2, 0.06, 10), fz, '#0B0B0B', id, 0.6, 0.2));
   // Iced chain: two strands of beads.
@@ -199,6 +252,7 @@ function torso(tr: Traits, id: string): Shape[] {
       out.push({ kind: 'sphere', c: [Math.cos(a) * r, NECK_Y - 0.05 + dy + Math.sin(a) * r * 0.55, fz - 0.01], r: 0.03, color: '#F1F5F9', id, bias: 0.3 });
     }
   }
+  if (!tr.bag) return out;
   // Crossbody strap (right shoulder → left hip) and the bag.
   out.push(decal([[0.34, NECK_Y - 0.02], [0.44, NECK_Y - 0.07], [-0.3, TORSO_Y0 + 0.12], [-0.4, TORSO_Y0 + 0.18]], fz - 0.002, '#2B2B2B', id, undefined, 0.22));
   out.push(decal([[-0.38, TORSO_Y0 + 0.36], [0.08, TORSO_Y0 + 0.6], [0.14, TORSO_Y0 + 0.46], [-0.34, TORSO_Y0 + 0.18]], fz - 0.008, tr.bag, id, undefined, 0.24));
@@ -240,10 +294,10 @@ export function ashhead(o: AshheadOptions): Shape[] {
   upper.push(...torso(tr, id));
   // Arms: sleeve + hand, swung from the shoulder, spread sideways.
   for (const side of [-1, 1] as const) {
-    const sx = side * (TORSO_W / 2 + 0.13);
+    const sx = side * ((tr.puffer ? TORSO_W + 0.14 : TORSO_W) / 2 + 0.13);
     const shoulder: V3 = [sx, NECK_Y - 0.08, 0];
     const arm: Shape[] = [
-      ...box([sx, NECK_Y - 0.08 - 0.7, 0], 0.26, 0.7, 0.28, tr.shirt, id),
+      ...box([sx, NECK_Y - 0.08 - 0.7, 0], tr.puffer ? 0.32 : 0.26, 0.7, tr.puffer ? 0.34 : 0.28, tr.shirt, id),
       { kind: 'sphere', c: [sx, NECK_Y - 0.08 - 0.78, 0], r: 0.13, color: tr.face, id },
     ];
     const swing = side < 0 ? p.armL : p.armR;
