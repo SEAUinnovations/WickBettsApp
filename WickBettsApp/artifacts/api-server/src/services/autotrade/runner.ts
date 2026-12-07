@@ -33,6 +33,7 @@ import { tradeLockerStreamStatus } from "./streams.js";
 import { isBackup, oandaStatus } from "./oanda.js";
 import { goalMultiplier, updateGoal } from "./goalsRunner.js";
 import { RISK_LIMITS } from "./risk.js";
+import { volumeBlocks, volumeConfluence } from "./volume.js";
 import { OFF_SESSION_MIN_WINRATE, SESSION_LABEL, activeSession, type SessionName } from "./sessions.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { accountTradesIn, getBotMode } from "../botMode.js";
@@ -402,6 +403,7 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
   }
 
   let positions: TlPosition[] = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum);
+  const placed = new Set<number>();
   let tradesToday = await countTradesSince(acct.id, new Date(`${today}T00:00:00.000Z`));
 
   for (const strat of strategies) {
@@ -412,6 +414,7 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
       positions,
       tradesToday,
       session,
+      placed,
     });
     if (placed) {
       tradesToday++;
@@ -643,7 +646,7 @@ async function tickStrategy(
   strat: AutotradeStrategy,
   rules: RiskRules,
   client: TradeLockerClient,
-  ctx: { now: Date; equity: number; dayStartEquity: number; positions: TlPosition[]; tradesToday: number; session?: SessionName | null },
+  ctx: { now: Date; equity: number; dayStartEquity: number; positions: TlPosition[]; tradesToday: number; session?: SessionName | null; placed?: Set<number> },
 ): Promise<boolean> {
   const tfMs = timeframeMs(strat.timeframe);
   if (!tfMs) throw new Error(`Unknown timeframe "${strat.timeframe}" on ${strat.symbol}`);
@@ -721,7 +724,8 @@ async function tickStrategy(
     }
   }
 
-  const onSymbol = ctx.positions.filter((p) => p.tradableInstrumentId === inst.ins.tradableInstrumentId).length;
+  // Count orders placed earlier in this same pass too: the broker may not list the fill yet.
+  const onSymbol = ctx.positions.filter((p) => p.tradableInstrumentId === inst.ins.tradableInstrumentId).length + (ctx.placed?.has(inst.ins.tradableInstrumentId) ? 1 : 0);
   // Weekly goal multiplier: >1 only after you approve a request; 0.5 once the goal is met.
   const goalMult = goalMultiplier(acct.id);
   const riskPct = Math.min(effectiveRiskPct(acct, strat, ctx.equity) * goalMult, RISK_LIMITS.maxRiskPerTradePct);
@@ -761,6 +765,15 @@ async function tickStrategy(
       await logEvent({ ...base, kind: "risk_block", message: v.reason });
       return false;
     }
+  }
+
+  // Volume confluence: relative volume, fixed-range volume profile, order-flow proxy.
+  // Blocks only when every read is against the trade; otherwise it's noted on the order.
+  const vol = volumeConfluence(closed, idea.side);
+  const volBlock = volumeBlocks(vol);
+  if (volBlock) {
+    await logEvent({ ...base, kind: "risk_block", message: volBlock });
+    return false;
   }
 
   // Market-context agents: veto, or scale the size down.
@@ -846,9 +859,11 @@ async function tickStrategy(
       brokerOrderId: orderId,
       message:
         `${idea.side.toUpperCase()} ${sizing.lots} ${inst.symbol} @ ~${entry}, risking ~${sizing.riskAmount.toFixed(2)} ${inst.accountCurrency}` +
-        contextNote,
+        contextNote +
+        `; ${vol.note}`,
       payload: { order: response, plan } as any,
     }, plan);
+    ctx.placed?.add(inst.ins.tradableInstrumentId);
     return true;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

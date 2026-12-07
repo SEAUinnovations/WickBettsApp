@@ -48,6 +48,7 @@ const testEntries = {
   "oanda.test": path.resolve(artifactDir, "src/services/autotrade/oanda.test.ts"),
   "sessions.test": path.resolve(artifactDir, "src/services/autotrade/sessions.test.ts"),
   "goals.test": path.resolve(artifactDir, "src/services/autotrade/goals.test.ts"),
+  "volume.test": path.resolve(artifactDir, "src/services/autotrade/volume.test.ts"),
   "journal.test": path.resolve(artifactDir, "src/services/journal.test.ts"),
   "sma.test": path.resolve(artifactDir, "src/services/autotrade/sma.test.ts"),
   "chart-data.test": path.resolve(artifactDir, "src/services/chartData.test.ts"),
