@@ -40,7 +40,7 @@ interface Sim {
 /** $1,234.56 (no sign; callers add + or −). */
 const usd = (n: number) => `$${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-const SYMBOLS = ['NAS100', 'US30', 'SPX500', 'XAUUSD', 'XAGUSD', 'GBPJPY'] as const;
+const SYMBOLS = ['NAS100', 'US30', 'SPX500', 'XAUUSD', 'XAGUSD', 'GBPJPY', 'BTCUSD', 'ETHUSD', 'SOLUSD'] as const;
 type Sym = (typeof SYMBOLS)[number];
 
 export function RiskSimulatorCard({ api, defaultEquity, maxRiskPct }: { api: Api; defaultEquity: number | null; maxRiskPct: number }) {

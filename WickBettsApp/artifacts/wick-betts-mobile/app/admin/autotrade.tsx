@@ -23,6 +23,8 @@ import { SectorCard } from '@/components/autotrade/SectorCard';
 import { AlertsCard } from '@/components/autotrade/AlertsCard';
 import { RiskPreviewCard } from '@/components/autotrade/RiskPreviewCard';
 import { RiskSimulatorCard } from '@/components/autotrade/RiskSimulatorCard';
+import { TradesDashboardCard } from '@/components/autotrade/TradesDashboardCard';
+import { CryptoBotCard, type CryptoOverview } from '@/components/autotrade/CryptoBotCard';
 import { StrategyEditor, StrategyRow } from '@/components/autotrade/StrategyCards';
 
 interface Choice { id: string; accNum: string; name: string; currency: string | null; balance: number | null }
@@ -58,10 +60,13 @@ export default function AdminAutotradeScreen() {
   const [busy, setBusy] = useState<string | null>(null);
   const [armed, setArmed] = useState<string | null>(null);
 
-  const api: Api = useCallback(
+  const [crypto, setCrypto] = useState<CryptoOverview | null>(null);
+
+  /** Calls /api/admin<path>; `api` below is the /admin/autotrade shortcut. */
+  const adminApi: Api = useCallback(
     async <T,>(path: string, method = 'GET', body?: unknown): Promise<T> => {
       const token = await getToken();
-      const res = await fetch(`${API_BASE}/admin/autotrade${path}`, {
+      const res = await fetch(`${API_BASE}/admin${path}`, {
         method,
         headers: {
           ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
@@ -75,16 +80,25 @@ export default function AdminAutotradeScreen() {
     },
     [getToken],
   );
+  const api: Api = useCallback(
+    <T,>(path: string, method = 'GET', body?: unknown) => adminApi<T>(`/autotrade${path}`, method, body),
+    [adminApi],
+  );
 
   const load = useCallback(async () => {
     try {
-      setData(await api<Overview>(''));
+      const [overview, cryptoOverview] = await Promise.all([
+        api<Overview>(''),
+        adminApi<CryptoOverview>('/cryptobot').catch(() => null),
+      ]);
+      setData(overview);
+      if (cryptoOverview) setCrypto(cryptoOverview);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load the auto-trader.');
     } finally {
       setLoading(false);
     }
-  }, [api]);
+  }, [api, adminApi]);
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -154,6 +168,8 @@ export default function AdminAutotradeScreen() {
         ) : (
           <>
             <BotControlCard overview={data} busy={busy} armed={armed} confirmTap={confirmTap} api={api} />
+            <TradesDashboardCard api={adminApi} />
+            <CryptoBotCard data={crypto} api={adminApi} run={run} busy={busy} armed={armed} confirmTap={confirmTap} />
             <RiskSimulatorCard api={api} defaultEquity={data.accounts[0]?.lastEquity ?? null} maxRiskPct={data.limits.maxRiskPerTradePct} />
             <AlertsCard status={data.alerts} api={api} busy={busy} />
             <AnalystCard analyst={data.analyst} busy={busy} run={run} api={api} />

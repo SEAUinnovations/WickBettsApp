@@ -39,7 +39,7 @@ import {
   type SymbolDossier,
 } from "./analyst.js";
 import { briefSections } from "./tradePlan.js";
-import { ALLOWED_SYMBOLS, INDEX_SYMBOLS, type CanonSymbol } from "./symbols.js";
+import { ALLOWED_SYMBOLS, CRYPTO_SYMBOLS, INDEX_SYMBOLS, type CanonSymbol } from "./symbols.js";
 import {
   blackoutAt,
   dollarScores,
@@ -78,7 +78,7 @@ export interface BrokerSource {
 }
 
 /**
- * Yahoo symbols standing in for the six CFDs when no account is connected
+ * Yahoo symbols standing in for the CFDs when no account is connected
  * (or the broker doesn't list one). Futures trade nearly 24h like the CFDs,
  * but sit a little off the broker's price, so levels are approximate.
  */
@@ -89,6 +89,9 @@ export const YAHOO_PROXIES: Record<CanonSymbol, string> = {
   XAUUSD: "GC=F",
   XAGUSD: "SI=F",
   GBPJPY: "GBPJPY=X",
+  BTCUSD: "BTC-USD",
+  ETHUSD: "ETH-USD",
+  SOLUSD: "SOL-USD",
 };
 
 export interface ContextSnapshot {
@@ -211,7 +214,7 @@ async function yahooPrices(sym: CanonSymbol, now: number): Promise<Bar[]> {
 }
 
 /**
- * Hourly prices for the six traded symbols, ~35 days: from the broker when an
+ * Hourly prices for every traded symbol, ~35 days: from the broker when an
  * account is connected (exact CFD prices), otherwise from Yahoo stand-ins, so
  * the agents run whether or not anything is connected.
  */
@@ -369,7 +372,7 @@ export function seriesMapOf(prices: Partial<Record<CanonSymbol, Bar[]>>, inter: 
 function indexAgent(prices: Partial<Record<CanonSymbol, Bar[]>>, missing: string[]) {
   const scores: Partial<Record<CanonSymbol, number | null>> = {};
   const parts: string[] = [];
-  for (const sym of INDEX_SYMBOLS) {
+  for (const sym of [...INDEX_SYMBOLS, ...CRYPTO_SYMBOLS]) {
     const bars = prices[sym];
     if (!bars?.length) {
       scores[sym] = null;
@@ -582,7 +585,7 @@ async function doRunAnalyst(kind: AnalystReport["kind"], src: BrokerSource | nul
       : process.env.ANTHROPIC_ANALYST_MODEL || "claude-sonnet-5-5";
   const parsed = await claudeJson({
     model,
-    maxTokens: 4000,
+    maxTokens: 6000,
     temperature: 0.2,
     timeoutMs: 120_000,
     system: ANALYST_SYSTEM_PROMPT,

@@ -1,0 +1,83 @@
+import { pgTable, text, timestamp, boolean, integer, real, jsonb } from "drizzle-orm/pg-core";
+
+// ── Admin-only crypto bot: pump.fun via PumpPortal (docs/adr/0013-crypto-bot.md)
+//
+// One bot wallet, owned by the admin. Its secret key is stored only as
+// AES-256-GCM ciphertext (api-server/src/lib/secretBox.ts) and never returned
+// by the API. Paper mode needs no wallet at all.
+
+/** Single row (id "default"): on/off, mode, risk caps, wallet, day stats. */
+export const cryptoBotSettingsTable = pgTable("crypto_bot_settings", {
+  id: text("id").primaryKey(),
+  enabled: boolean("enabled").notNull().default(false),
+  /** "paper" (simulated fills on live prices) | "live" (real SOL). */
+  mode: text("mode").notNull().default("paper"),
+  newLaunches: boolean("new_launches").notNull().default(true),
+  trending: boolean("trending").notNull().default(true),
+  /** SOL per new position. */
+  tradeSizeSol: real("trade_size_sol").notNull().default(0.25),
+  maxOpenPositions: integer("max_open_positions").notNull().default(3),
+  maxTradesPerDay: integer("max_trades_per_day").notNull().default(20),
+  /** Stops new entries for the UTC day once realized + open losses pass this. */
+  maxDailyLossSol: real("max_daily_loss_sol").notNull().default(2),
+  slippagePct: real("slippage_pct").notNull().default(15),
+  priorityFeeSol: real("priority_fee_sol").notNull().default(0.0005),
+  /** Virtual starting balance for paper mode. */
+  paperStartSol: real("paper_start_sol").notNull().default(10),
+  walletPublicKey: text("wallet_public_key"),
+  walletSecretCiphertext: text("wallet_secret_ciphertext"),
+  haltedReason: text("halted_reason"),
+  lastError: text("last_error"),
+  lastTickAt: timestamp("last_tick_at"),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+/** One position in a token, paper or live. */
+export const cryptoPositionsTable = pgTable("crypto_positions", {
+  id: text("id").primaryKey(),
+  mode: text("mode").notNull(),
+  /** "new_launch" | "trending" */
+  strategy: text("strategy").notNull(),
+  mint: text("mint").notNull(),
+  symbol: text("symbol").notNull(),
+  name: text("name").notNull(),
+  /** "curve" while on the pump.fun bonding curve, "amm" once on PumpSwap/Raydium. */
+  venue: text("venue").notNull(),
+  /** "open" | "closed" */
+  status: text("status").notNull().default("open"),
+  /** SOL spent on the buy, fees included. */
+  entrySol: real("entry_sol").notNull(),
+  tokensBought: real("tokens_bought").notNull(),
+  /** Tokens still held. */
+  tokens: real("tokens").notNull(),
+  entryPriceSol: real("entry_price_sol").notNull(),
+  lastPriceSol: real("last_price_sol").notNull(),
+  highPriceSol: real("high_price_sol").notNull(),
+  /** SOL received from sells so far, after fees. */
+  solOut: real("sol_out").notNull().default(0),
+  tp1Done: boolean("tp1_done").notNull().default(false),
+  solUsdAtEntry: real("sol_usd_at_entry"),
+  exitReason: text("exit_reason"),
+  buySignature: text("buy_signature"),
+  sellSignatures: jsonb("sell_signatures").$type<string[]>(),
+  /** Entry snapshot: filters, specialist read, liquidity, etc. */
+  meta: jsonb("meta"),
+  openedAt: timestamp("opened_at").notNull().defaultNow(),
+  closedAt: timestamp("closed_at"),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+/** Crypto bot activity log. */
+export const cryptoEventsTable = pgTable("crypto_events", {
+  id: text("id").primaryKey(),
+  /** buy | sell | buy_failed | sell_failed | skip | halt | resume | error | wallet | settings */
+  kind: text("kind").notNull(),
+  mint: text("mint"),
+  symbol: text("symbol"),
+  message: text("message").notNull(),
+  payload: jsonb("payload"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+export type CryptoBotSettings = typeof cryptoBotSettingsTable.$inferSelect;
+export type CryptoPosition = typeof cryptoPositionsTable.$inferSelect;

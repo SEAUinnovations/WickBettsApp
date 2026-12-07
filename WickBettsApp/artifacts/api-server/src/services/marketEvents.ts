@@ -297,7 +297,7 @@ export function earningsEvent(ticker: string, reportDate: Date): MarketEvent {
 export const INDEX_MOVING_EARNINGS = ["NVDA", "AAPL", "MSFT", "AMZN", "GOOGL", "META", "AVGO", "TSLA"];
 
 /** Does this event's scope include the given instrument class? */
-export function eventApplies(e: MarketEvent, cls: "index" | "metal" | "fx"): boolean {
+export function eventApplies(e: MarketEvent, cls: "index" | "metal" | "fx" | "crypto"): boolean {
   if (e.scope === "all" || e.scope === "usd") return true;
   if (e.scope === "indexes") return cls === "index";
   if (e.scope === "gbpjpy") return cls === "fx";

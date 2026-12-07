@@ -45,7 +45,7 @@ import {
 } from "./contextAgents.js";
 import type { PlanContext, TradePlan } from "./tradePlan.js";
 import { maybeRunSectorScan } from "./sectorScan.js";
-import type { CanonSymbol } from "./symbols.js";
+import { trades247, type CanonSymbol } from "./symbols.js";
 import { effectiveRiskPct, evaluatorFor, resolveInstrument } from "./execution.js";
 import {
   bracketPrices,
@@ -391,6 +391,7 @@ async function tickStrategy(
       halted: !!acct.haltedReason,
     },
     ctx.now,
+    { trades247: trades247(inst.symbol) },
   );
   if (!verdict.ok) {
     await logEvent({ ...base, kind: "risk_block", message: verdict.reason });
