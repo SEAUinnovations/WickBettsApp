@@ -19,6 +19,7 @@
 
 import type { Bar, Side } from "./strategy.js";
 import { matchBrokerName, type CanonSymbol } from "./symbols.js";
+import { developerKey, streamsHub } from "./streams.js";
 
 export type TlEnvironment = "demo" | "live";
 
@@ -206,6 +207,24 @@ export class TradeLockerClient {
     this.setTokens(json);
   }
 
+  /** One Streams API token per account of this login (sent without the developer key). */
+  async fetchAccountTokens(): Promise<{ accessToken: string; expireDate: string; accountId?: string }[]> {
+    const json = await this.raw("POST", "/auth/jwt/accounts/tokens", {
+      body: { email: this.creds.email, password: this.creds.password, server: this.creds.server },
+      auth: false,
+      noDeveloperKey: true,
+    });
+    return Array.isArray(json?.data) ? json.data : [];
+  }
+
+  /** Push account state and positions over the Streams API when a developer key is set. */
+  enableStream(): void {
+    if (!developerKey()) return;
+    streamsHub.register(`${this.creds.environment}|${this.creds.server}|${this.creds.email}`, {
+      fetchTokens: () => this.fetchAccountTokens(),
+    });
+  }
+
   private setTokens(json: any) {
     if (!json?.accessToken) throw new TradeLockerError("TradeLocker login returned no access token");
     this.accessToken = json.accessToken;
@@ -345,6 +364,14 @@ export class TradeLockerClient {
     equity: number | null;
     raw: Record<string, unknown>;
   }> {
+    const streamed = streamsHub.account(accountId)?.status;
+    if (streamed) {
+      return {
+        balance: streamed.balance,
+        equity: streamed.equity,
+        raw: { source: "stream", currency: streamed.currency, marginUsed: streamed.marginUsed, marginAvailable: streamed.marginAvailable },
+      };
+    }
     const [json, cols] = await Promise.all([
       this.call("GET", `/trade/accounts/${accountId}/state`, { accNum }),
       this.columns(accNum, "accountDetailsConfig"),
@@ -356,7 +383,10 @@ export class TradeLockerClient {
     return { balance, equity, raw };
   }
 
-  async getPositions(accountId: string, accNum: string): Promise<TlPosition[]> {
+  /** `fresh`: skip the stream (right after placing an order, before its push arrives). */
+  async getPositions(accountId: string, accNum: string, opts: { fresh?: boolean } = {}): Promise<TlPosition[]> {
+    const fromStream = opts.fresh ? null : await this.streamPositions(accountId, accNum);
+    if (fromStream) return fromStream;
     const [json, cols] = await Promise.all([
       this.call("GET", `/trade/accounts/${accountId}/positions`, { accNum }),
       this.columns(accNum, "positionsConfig"),
@@ -374,6 +404,34 @@ export class TradeLockerClient {
         raw: r,
       };
     });
+  }
+
+  /** Positions from the stream, mapped to instrument ids; null → use REST. */
+  private async streamPositions(accountId: string, accNum: string): Promise<TlPosition[] | null> {
+    const acct = streamsHub.account(accountId);
+    if (!acct) return null;
+    if (acct.positions.size === 0) return [];
+    let instruments: TlInstrument[];
+    try {
+      instruments = await this.getInstruments(accountId, accNum);
+    } catch {
+      return null;
+    }
+    const out: TlPosition[] = [];
+    for (const p of acct.positions.values()) {
+      const ins = instruments.find((i) => i.name === p.instrument) ?? instruments.find((i) => i.name.toUpperCase() === p.instrument.toUpperCase());
+      if (!ins) return null; // unknown name: let REST answer
+      out.push({
+        id: p.positionId,
+        tradableInstrumentId: ins.tradableInstrumentId,
+        side: p.side,
+        qty: p.lots,
+        avgPrice: p.openPrice,
+        unrealizedPl: acct.status?.pnl.get(p.positionId) ?? null,
+        raw: { source: "stream", instrument: p.instrument },
+      });
+    }
+    return out;
   }
 
   // ── Market data ──────────────────────────────────────────────────────────
@@ -535,7 +593,7 @@ export class TradeLockerClient {
   private async raw(
     method: string,
     path: string,
-    opts: { accNum?: string; query?: Record<string, string | number>; body?: unknown; auth: boolean },
+    opts: { accNum?: string; query?: Record<string, string | number>; body?: unknown; auth: boolean; noDeveloperKey?: boolean },
   ): Promise<any> {
     const url = new URL(baseUrl(this.creds.environment) + path);
     const gate = gateFor(url.host);
@@ -551,9 +609,9 @@ export class TradeLockerClient {
     if (opts.body !== undefined) headers["Content-Type"] = "application/json";
     if (opts.auth && this.accessToken) headers.Authorization = `Bearer ${this.accessToken}`;
     if (opts.accNum) headers.accNum = opts.accNum;
-    if (process.env.TRADELOCKER_DEVELOPER_API_KEY) {
-      headers["developer-api-key"] = process.env.TRADELOCKER_DEVELOPER_API_KEY;
-    }
+    // The developer key raises TradeLocker's limits for this server (not sent to the token endpoint).
+    const devKey = developerKey();
+    if (devKey && !opts.noDeveloperKey) headers["developer-api-key"] = devKey;
 
     const res = await fetch(url, {
       method,

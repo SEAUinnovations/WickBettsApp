@@ -29,6 +29,7 @@ import {
   type AutotradeStrategy,
 } from "../../lib/db.js";
 import { logger } from "../../lib/logger.js";
+import { tradeLockerStreamStatus } from "./streams.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { accountTradesIn, getBotMode } from "../botMode.js";
 import { alertFor } from "./alerts.js";
@@ -111,6 +112,7 @@ export function clientFor(acct: AutotradeAccount): TradeLockerClient {
       .catch(() => undefined);
   });
   clients.set(acct.id, { key, client });
+  client.enableStream();
   return client;
 }
 
@@ -296,7 +298,14 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
                   return `${a.label} (${a.environment}): ${why}, ${on} strategies on, equity ${a.lastEquity ?? "?"}`;
                 })
                 .join(" | ")
-            : "no GenesisFX accounts connected"),
+            : "no GenesisFX accounts connected") +
+          (() => {
+            const st = tradeLockerStreamStatus();
+            if (!st.enabled) return "; stream: off (no developer key)";
+            if (st.fatal) return `; stream: ${st.fatal}`;
+            const live = st.accounts.filter((x) => x.subscribed).length;
+            return st.connected ? `; stream: connected, ${live} account(s) live` : `; stream: down (${st.lastError ?? "connecting"}), polling REST`;
+          })(),
       );
     }
     for (const acct of enabled.filter((a: AutotradeAccount) => accountTradesIn(a.environment, mode))) {
@@ -377,7 +386,7 @@ async function tickAccount(acct: AutotradeAccount, now: Date): Promise<void> {
     });
     if (placed) {
       tradesToday++;
-      positions = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum);
+      positions = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum, { fresh: true });
     }
   }
 }

@@ -498,3 +498,20 @@ Cloudflare still banned the server shortly after back-to-back deploys. Each rest
 - **Sessions persist across restarts.** Each account stores its TradeLocker tokens encrypted (`session_ciphertext`, migration 0026) and reuses them for up to 6 hours after a restart instead of logging in again.
 - **Per-minute budget.** Each host has a budget of 20 requests a minute (`TRADELOCKER_SOFT_PER_MIN`). Past that, GETs are served from cached data up to 5× its normal age instead of making new requests. Orders are never blocked by the budget.
 - **Longer caches.** Account state is cached for 30 s and positions for 12 s.
+
+## Addendum: TradeLocker Streams API (account push)
+
+With `TRADELOCKER_DEVELOPER_API_KEY` set, the server opens one Socket.IO connection to
+`wss://api.tradelocker.com` (namespace `/streams-api`, path `/streams-api/socket.io`, websocket only,
+header `developer-api-key`) and subscribes every connected account with tokens from
+`POST /backend-api/auth/jwt/accounts/tokens` (sent without the developer key). Account status
+(balance, equity, per-position P&L), positions and closes are then pushed, and `getAccountState` /
+`getPositions` answer from the stream instead of polling `/state` and `/positions`. Right after an
+order the runner reads positions from REST once (`fresh`) so a new fill is never missed.
+
+Socket.IO is spoken by hand over Node's built-in WebSocket (`services/autotrade/streams.ts`): Engine.IO
+open, ping/pong, namespace connect, events and acks. Reconnects back off up to 60s, resubscribe every
+account on each new connection, and stop for good if the key is rejected (`unauthorized.*`). While the
+stream is down everything falls back to the existing rate-limited REST path. Prices are not in the
+stream; quotes and bars stay on REST, which now also carries the developer key (higher limits).
+Status: `GET /api/admin/autotrade/pipeline` → `stream`, the 10-minute status log, and the pipeline card.

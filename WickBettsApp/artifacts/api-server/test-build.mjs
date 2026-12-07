@@ -43,6 +43,7 @@ const testEntries = {
   "patterns.test": path.resolve(artifactDir, "src/services/autotrade/patterns.test.ts"),
   "orb.test": path.resolve(artifactDir, "src/services/autotrade/orb.test.ts"),
   "trailing.test": path.resolve(artifactDir, "src/services/autotrade/trailing.test.ts"),
+  "streams.test": path.resolve(artifactDir, "src/services/autotrade/streams.test.ts"),
   "journal.test": path.resolve(artifactDir, "src/services/journal.test.ts"),
   "sma.test": path.resolve(artifactDir, "src/services/autotrade/sma.test.ts"),
   "chart-data.test": path.resolve(artifactDir, "src/services/chartData.test.ts"),

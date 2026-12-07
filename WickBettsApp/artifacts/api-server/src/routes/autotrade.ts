@@ -53,6 +53,7 @@ import {
 } from "../services/autotrade/contextAgents.js";
 import { factorsOf, readRelationships } from "../services/autotrade/relationships.js";
 import { latestSectorScan, publishIdea, runSectorScan } from "../services/autotrade/sectorScan.js";
+import { tradeLockerStreamStatus } from "../services/autotrade/streams.js";
 import {
   agentSchedule,
   laneChecks,
@@ -674,6 +675,7 @@ router.get("/pipeline", async (_req: Request, res: Response) => {
     playbooks: PLAYBOOKS.map((p) => ({ key: p.key, name: p.name, timeframe: p.timeframe, type: p.type, backtestDays: HISTORY_DAYS[p.timeframe] })),
     grading: GRADING,
     realRules: REAL_RULES,
+    stream: tradeLockerStreamStatus(),
     accounts: accounts.map((a: any) => ({
       id: a.id,
       label: a.label,
