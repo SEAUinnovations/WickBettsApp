@@ -7,6 +7,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { Btn, Field, GREEN, ORANGE, fmtTime, s, type Api, type ConfirmTap, type Run } from './shared';
+import { WalletPanel } from './WalletPanel';
 
 export interface CryptoPositionView {
   id: string;
@@ -91,7 +92,6 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap }: {
   const colors = useColors();
   const [showSettings, setShowSettings] = useState(false);
   const [form, setForm] = useState<Record<string, string>>({});
-  const [secret, setSecret] = useState('');
   const [showClosed, setShowClosed] = useState(false);
 
   if (!data) {
@@ -152,6 +152,17 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap }: {
       <Text style={[s.small, { color: colors.mutedForeground }]}>
         Paper or real SOL follows the DEMO / LIVE switch at the top.{live && (!st.walletConnected || !data.server.liveAllowed) ? ` In LIVE it stays idle until it has ${[!st.walletConnected ? 'a bot wallet' : null, !data.server.liveAllowed ? 'CRYPTO_ALLOW_LIVE=true' : null].filter(Boolean).join(' and ')}.` : ''}
       </Text>
+      <WalletPanel
+        wallet={{ connected: st.walletConnected, publicKey: st.walletPublicKey }}
+        balanceSol={data.balances.liveSol}
+        rpc={{ host: data.server.rpcHost, custom: data.server.customRpc }}
+        api={api}
+        run={run}
+        busy={busy}
+        armed={armed}
+        confirmTap={confirmTap}
+      />
+
       <View style={[s.btnRow, { marginTop: 6 }]}>
         <Toggle label="New launches" on={st.newLaunches} onPress={() => void save({ newLaunches: !st.newLaunches })} />
         <Toggle label="Graduated / trending" on={st.trending} onPress={() => void save({ trending: !st.trending })} />
@@ -211,7 +222,7 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap }: {
         if (!showSettings) setForm(Object.fromEntries(FIELDS.map((f) => [f.key, String(st[f.key] ?? '')])));
         setShowSettings((v) => !v);
       }} style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 14 }}>
-        <Text style={[s.section, { color: colors.mutedForeground, marginTop: 0 }]}>RISK SETTINGS & WALLET</Text>
+        <Text style={[s.section, { color: colors.mutedForeground, marginTop: 0 }]}>RISK SETTINGS</Text>
         <Ionicons name={showSettings ? 'chevron-up' : 'chevron-down'} size={14} color={colors.mutedForeground} />
       </Pressable>
       {showSettings ? (
@@ -233,30 +244,6 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap }: {
             ) : null}
           </View>
 
-          <Text style={[s.section, { color: colors.mutedForeground }]}>BOT WALLET</Text>
-          {st.walletConnected ? (
-            <>
-              <Text style={[s.small, { color: colors.foreground }]} selectable>{st.walletPublicKey}</Text>
-              <Text style={[s.small, { color: colors.mutedForeground }]}>
-                Balance {data.balances.liveSol === null ? '—' : `${data.balances.liveSol.toFixed(4)} SOL`} · send SOL to this address to fund the bot. RPC: {data.server.rpcHost}{data.server.customRpc ? '' : ' (public; set SOLANA_RPC_URL to a paid endpoint before going live)'}
-              </Text>
-              <View style={s.btnRow}>
-                <Btn label={armed === 'crypto-wallet-del' ? 'Tap again to remove' : 'Remove wallet'} icon="trash-outline" tone="danger" disabled={busy !== null}
-                  onPress={() => confirmTap('crypto-wallet-del', () => api('/cryptobot/wallet', 'DELETE'))} />
-              </View>
-            </>
-          ) : (
-            <>
-              <Text style={[s.small, { color: colors.mutedForeground }]}>
-                Create a NEW Solana wallet just for the bot (in Phantom or Solflare), export its private key, and paste it here. Only fund it with what the bot may trade. The key is encrypted on the server and never shown again.
-              </Text>
-              <Field label="Bot wallet private key" hint="base58 or [..] array" value={secret} secure onChange={setSecret} />
-              <View style={s.btnRow}>
-                <Btn label={busy === 'crypto-wallet' ? 'Checking…' : 'Connect wallet'} icon="wallet-outline" disabled={busy !== null || secret.trim().length < 40}
-                  onPress={() => void run('crypto-wallet', async () => { await api('/cryptobot/wallet', 'POST', { secret }); setSecret(''); })} />
-              </View>
-            </>
-          )}
         </>
       ) : null}
 

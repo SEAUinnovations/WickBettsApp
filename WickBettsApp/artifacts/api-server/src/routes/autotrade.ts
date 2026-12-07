@@ -20,7 +20,7 @@ import { alertRecipients, sendAdminAlert } from "../utils/adminAlerts.js";
 import { logger } from "../lib/logger.js";
 import { encryptSecret, encryptionKeySource, hasEncryptionKey } from "../lib/secretBox.js";
 import { hasAnthropicKey } from "../lib/anthropic.js";
-import { fetchYahooHourlyBars } from "../services/intradayData.js";
+import { dataSources, hourlyBars, usdPerJpy } from "../services/marketData.js";
 import { TradeLockerClient, type TlEnvironment } from "../services/autotrade/tradelocker.js";
 import { accountRiskPct, riskSimulation, validateRules, riskPreview, RISK_LIMITS } from "../services/autotrade/risk.js";
 import { atr, closedBars, timeframeMs, DEFAULT_SMC_PARAMS, type Bar, type SmcParams } from "../services/autotrade/strategy.js";
@@ -43,7 +43,6 @@ import {
   latestAnalystReports,
   latestContext,
   refreshContext,
-  YAHOO_PROXIES,
   runAnalyst,
   seriesMapOf,
 } from "../services/autotrade/contextAgents.js";
@@ -113,6 +112,7 @@ router.get("/", async (_req: Request, res: Response) => {
       lastMarketTickAt: agentSchedule.lastMarketTickAt,
       lastMarketError: agentSchedule.lastMarketError,
     },
+    marketData: dataSources(),
     limits: RISK_LIMITS,
     benchmark: BENCHMARK,
     timeframes: TIMEFRAMES,
@@ -342,7 +342,7 @@ router.post("/pause-all", async (_req: Request, res: Response) => {
 
 // GET /api/admin/autotrade/risk-sim?symbol=XAUUSD&equity=10000&riskPct=1|riskAmount=100
 //   &stopPct=0.5|stopAtr=1.5&rr=2&winRate=50
-// Works with no account: Yahoo price and 1h ATR, the symbol's standard
+// Works with no account: live price and 1h ATR from free market data, the symbol's standard
 // contract size, and the same sizing code the bot uses. Shows the move
 // (entry, stop, target prices), money lost/won, and a 20-trade example.
 router.get("/risk-sim", async (req: Request, res: Response) => {
@@ -363,8 +363,8 @@ router.get("/risk-sim", async (req: Request, res: Response) => {
   const winRate = Math.min(100, Math.max(0, Number(q.winRate ?? 50)));
   try {
     const now = Date.now();
-    const raw = await fetchYahooHourlyBars(YAHOO_PROXIES[sym], "1mo");
-    const bars: Bar[] = raw.map((b) => ({ t: Date.parse(b.date), o: b.open, h: b.high, l: b.low, c: b.close })).filter((b) => Number.isFinite(b.t) && b.t <= now);
+    const series = await hourlyBars(sym, 30);
+    const bars: Bar[] = series.bars.filter((b) => b.t <= now);
     const price = bars.at(-1)?.c;
     const a = atr(bars, 14).at(-1);
     if (!price || !a) throw new Error("No recent prices");
@@ -385,18 +385,12 @@ router.get("/risk-sim", async (req: Request, res: Response) => {
       lotStep: 0.01,
       maxLotsPerOrder: RISK_LIMITS.maxLotsPerOrder,
     });
-    res.json({ symbol: sym, label: spec.label, priceSource: YAHOO_PROXIES[sym], riskPctUsed: riskPct, ...sim });
+    res.json({ symbol: sym, label: spec.label, priceSource: series.source, riskPctUsed: riskPct, ...sim });
   } catch (err) {
     res.status(502).json({ error: `Could not price ${sym}: ${errMsg(err)}` });
   }
 });
 
-async function usdPerJpy(): Promise<number> {
-  const raw = await fetchYahooHourlyBars("JPY=X", "5d");
-  const usdJpy = raw.at(-1)?.close;
-  if (!usdJpy) throw new Error("No USD/JPY rate");
-  return 1 / usdJpy;
-}
 
 // POST /api/admin/autotrade/accounts/:id/flatten — panic button: turn the
 // bot off, halt it, and close every open position on the account.

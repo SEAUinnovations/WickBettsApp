@@ -68,3 +68,14 @@ test("bonding curve: progress, implied reserves, paper fills", () => {
   const amm = simulateBuy(1, 0.00001, { kind: "amm", solLiquidity: 500 }, 0);
   assert.ok(amm.impactPct < 1.2, String(amm.impactPct));
 });
+
+test("generated wallets round-trip through import and can sign", async () => {
+  const { generateKeypair } = await import("./solana.js");
+  const w = generateKeypair();
+  const kp = keypairFromSecret(w.secret);
+  assert.equal(kp.publicKey, w.publicKey);
+  assert.equal(base58Decode(w.secret).length, 64);
+  const { signature } = signTransaction(fakeTx(base58Decode(w.publicKey)), kp);
+  assert.ok(signature.length > 80);
+  assert.notEqual(generateKeypair().publicKey, w.publicKey);
+});

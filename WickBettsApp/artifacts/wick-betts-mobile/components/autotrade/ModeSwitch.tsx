@@ -22,7 +22,7 @@ const DEMO = '#34D399';
 const LIVE = '#FF5A36';
 const HOLD_MS = 1200;
 
-export function ModeSwitch({ status, api, onChanged }: { status: ModeStatus | null; api: Api; onChanged: () => void }) {
+export function ModeSwitch({ status, api, onChanged, fixes }: { status: ModeStatus | null; api: Api; onChanged: () => void; fixes?: React.ReactNode }) {
   const colors = useColors();
   const glow = useRef(new Animated.Value(0)).current;
   const hold = useRef(new Animated.Value(0)).current;
@@ -68,7 +68,7 @@ export function ModeSwitch({ status, api, onChanged }: { status: ModeStatus | nu
   const startHold = () => {
     if (live || busy || !status) return;
     if (!status.anyReady) {
-      setError(`LIVE is locked. Futures: ${status.futures.reason}. Crypto: ${status.crypto.reason}.`);
+      setError('LIVE is locked: finish one of the steps below first.');
       return;
     }
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -147,6 +147,37 @@ export function ModeSwitch({ status, api, onChanged }: { status: ModeStatus | nu
         <Text style={[s.small, { color: live ? LIVE : colors.mutedForeground, textAlign: 'center' }]}>{futuresLine} · {cryptoLine}</Text>
       ) : null}
       {error ? <Text style={[s.error, { color: colors.destructive, textAlign: 'center' }]}>{error}</Text> : null}
+      {!live && status && (!status.futures.ready || !status.crypto.ready) ? (
+        <View style={{ marginTop: 10 }}>
+          <Text style={[s.section, { color: colors.mutedForeground, marginTop: 0 }]}>TO UNLOCK LIVE</Text>
+          <Step done={status.futures.ready} title="Futures (GenesisFX)" detail={status.futures.ready ? 'Ready' : fixText(status.futures.reason)} />
+          <Step done={status.crypto.ready} title="Crypto (pump.fun)" detail={status.crypto.ready ? 'Ready' : fixText(status.crypto.reason)} />
+          {fixes}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+/** Plain-language next step for each lock reason. */
+function fixText(reason: string | null): string {
+  if (!reason) return '';
+  if (/no live GenesisFX/.test(reason)) return 'Connect your GenesisFX LIVE login under "Connect account" below (pick Live).';
+  if (/AUTOTRADE_ALLOW_LIVE/.test(reason)) return 'Real-money futures is switched off on the server: set AUTOTRADE_ALLOW_LIVE=true in Railway.';
+  if (/no bot wallet/.test(reason)) return 'Tap "Create bot wallet" below, then send SOL to its address.';
+  if (/CRYPTO_ALLOW_LIVE/.test(reason)) return 'Real-SOL trading is switched off on the server: set CRYPTO_ALLOW_LIVE=true in Railway.';
+  return reason;
+}
+
+function Step({ done, title, detail }: { done: boolean; title: string; detail: string }) {
+  const colors = useColors();
+  return (
+    <View style={{ flexDirection: 'row', gap: 8, alignItems: 'flex-start', marginTop: 6 }}>
+      <Ionicons name={done ? 'checkmark-circle' : 'ellipse-outline'} size={16} color={done ? DEMO : colors.mutedForeground} style={{ marginTop: 1 }} />
+      <View style={{ flex: 1 }}>
+        <Text style={[s.small, { color: colors.foreground, fontFamily: 'Inter_700Bold' }]}>{title}</Text>
+        <Text style={[s.small, { color: colors.mutedForeground }]}>{detail}</Text>
+      </View>
     </View>
   );
 }

@@ -7,7 +7,7 @@
 //   index     1H bars for NAS100/US30/SPX500 from TradeLocker → trend scores
 //   macro     VIX/dollar/gold/bonds regime (services/macroConfluence.ts)
 //   news      Claude read of the last 12h of market headlines (Anthropic; optional)
-//   intermarket  VIX level/change, dollar index, 10-year yield (Yahoo hourly)
+//   intermarket  VIX level/change, dollar index, 10-year yield (free APIs: services/marketData.ts)
 //   relationships  is each intermarket rule holding? (rolling correlations)
 //   calendar  NFP/CPI/FOMC schedule → blackout windows
 //   analyst   AI financial analyst: daily pre-market brief + hourly intraday
@@ -24,7 +24,7 @@ import { getMacroConfluence } from "../macroConfluence.js";
 import { fetchNextEarningsDate } from "../economicCalendar.js";
 import { INDEX_MOVING_EARNINGS, earningsEvent } from "../marketEvents.js";
 import { getLatestHeadlines } from "../../routes/news.js";
-import { fetchYahooHourlyBars } from "../intradayData.js";
+import { hourlyBars } from "../marketData.js";
 import type { TradeLockerClient } from "./tradelocker.js";
 import type { Bar } from "./strategy.js";
 import { latestSectorScan, semisLeadership } from "./sectorScan.js";
@@ -71,7 +71,7 @@ export interface AgentStatus {
   ms: number;
 }
 
-/** A connected broker account to read prices from (optional: Yahoo is the fallback). */
+/** A connected broker account to read prices from (optional: free market data is the fallback). */
 export interface BrokerSource {
   client: TradeLockerClient;
   acct: AutotradeAccount;
@@ -97,7 +97,8 @@ export const YAHOO_PROXIES: Record<CanonSymbol, string> = {
 export interface ContextSnapshot {
   at: number;
   /** Where each symbol's prices came from this run. */
-  priceSources?: Partial<Record<CanonSymbol, "broker" | "yahoo">>;
+  /** "broker" or the free source that served each symbol (e.g. "Twelve Data XAU/USD"). */
+  priceSources?: Partial<Record<CanonSymbol, string>>;
   agents: AgentStatus[];
   indexScores: Partial<Record<CanonSymbol, number | null>>;
   equityBreadth: number | null;
@@ -132,18 +133,18 @@ export interface IntermarketSeries {
   rates: { bars: Bar[]; scores: number[] } | null;
 }
 
-/** Hourly VIX, dollar and 10-year yield with their scores. range: Yahoo range string ("10d", "60d", "1y", "2y"). */
+/** Hourly VIX, dollar and 10-year yield with their scores. range: "10d", "60d", "1y", "2y". */
 export async function fetchIntermarketSeries(range: string): Promise<IntermarketSeries> {
-  const load = async (sym: string, score: (b: Bar[]) => number[]) => {
-    const raw = await fetchYahooHourlyBars(sym, range);
-    const bars: Bar[] = raw.map((b) => ({ t: Date.parse(b.date), o: b.open, h: b.high, l: b.low, c: b.close })).filter((b) => Number.isFinite(b.t));
-    return bars.length ? { bars, scores: score(bars) } : null;
+  const days = range === "2y" ? 730 : range === "1y" ? 365 : range.endsWith("d") ? Number(range.slice(0, -1)) || 10 : range === "1mo" ? 31 : 60;
+  const load = async (key: "VIX" | "DXY" | "US10Y", score: (b: Bar[]) => number[]) => {
+    try {
+      const { bars } = await hourlyBars(key, days);
+      return bars.length ? { bars, scores: score(bars) } : null;
+    } catch {
+      return null;
+    }
   };
-  const [vix, dollar, rates] = await Promise.all([
-    load(INTERMARKET_SYMBOLS.vix, vixScores),
-    load(INTERMARKET_SYMBOLS.dollar, dollarScores),
-    load(INTERMARKET_SYMBOLS.rates, ratesScores),
-  ]);
+  const [vix, dollar, rates] = await Promise.all([load("VIX", vixScores), load("DXY", dollarScores), load("US10Y", ratesScores)]);
   return { vix, dollar, rates };
 }
 
@@ -205,22 +206,20 @@ async function timed<T>(
   }
 }
 
-/** Hourly Yahoo bars for a CFD's stand-in, ~35 days. */
-async function yahooPrices(sym: CanonSymbol, now: number): Promise<Bar[]> {
-  const raw = await fetchYahooHourlyBars(YAHOO_PROXIES[sym], "60d");
-  return raw
-    .map((b) => ({ t: Date.parse(b.date), o: b.open, h: b.high, l: b.low, c: b.close }))
-    .filter((b) => Number.isFinite(b.t) && b.t >= now - 35 * 24 * HOUR && b.t + HOUR <= now);
+/** Hourly bars for a CFD from the free market-data chain, ~35 days. */
+async function freePrices(sym: CanonSymbol, now: number): Promise<{ bars: Bar[]; source: string }> {
+  const { bars, source } = await hourlyBars(sym, 35);
+  return { bars: bars.filter((b) => b.t >= now - 35 * 24 * HOUR && b.t + HOUR <= now), source };
 }
 
 /**
  * Hourly prices for every traded symbol, ~35 days: from the broker when an
- * account is connected (exact CFD prices), otherwise from Yahoo stand-ins, so
+ * account is connected (exact CFD prices), otherwise from free market data, so
  * the agents run whether or not anything is connected.
  */
 async function fetchPriceSeries(src: BrokerSource | null, now: number) {
   const out: Partial<Record<CanonSymbol, Bar[]>> = {};
-  const sources: Partial<Record<CanonSymbol, "broker" | "yahoo">> = {};
+  const sources: Partial<Record<CanonSymbol, string>> = {};
   const missing: string[] = [];
   await Promise.all(
     ALLOWED_SYMBOLS.map(async (sym) => {
@@ -236,14 +235,14 @@ async function fetchPriceSeries(src: BrokerSource | null, now: number) {
             }
           }
         } catch {
-          // fall through to Yahoo
+          // fall through to free market data
         }
       }
       try {
-        const bars = await yahooPrices(sym, now);
+        const { bars, source } = await freePrices(sym, now);
         if (bars.length > 30) {
           out[sym] = bars;
-          sources[sym] = "yahoo";
+          sources[sym] = source;
           return;
         }
       } catch {
@@ -264,7 +263,7 @@ async function runAgents(src: BrokerSource | null): Promise<ContextSnapshot> {
   const [priceData, interSeries, macro, news, calendar] = await Promise.all([
     fetchPriceSeries(src, now).catch(() => ({
       prices: {} as Partial<Record<CanonSymbol, Bar[]>>,
-      sources: {} as Partial<Record<CanonSymbol, "broker" | "yahoo">>,
+      sources: {} as Partial<Record<CanonSymbol, string>>,
       missing: [...ALLOWED_SYMBOLS] as string[],
     })),
     fetchIntermarketSeries("60d").catch(() => ({ vix: null, dollar: null, rates: null }) as IntermarketSeries),
@@ -359,7 +358,7 @@ async function runAgents(src: BrokerSource | null): Promise<ContextSnapshot> {
   return snap;
 }
 
-/** Combines TradeLocker prices and Yahoo intermarket series for the relationship monitor. */
+/** Combines TradeLocker/free prices and intermarket series for the relationship monitor. */
 export function seriesMapOf(prices: Partial<Record<CanonSymbol, Bar[]>>, inter: IntermarketSeries): SeriesMap {
   return {
     ...prices,
@@ -617,8 +616,8 @@ async function doRunAnalyst(kind: AnalystReport["kind"], src: BrokerSource | nul
       level: "info",
       title: `Daily brief: ${report.regime}`,
       body: first.slice(0, 180),
-      details: Object.values(snap.priceSources ?? {}).includes("yahoo")
-        ? ["Some prices are from Yahoo futures/FX (no broker prices yet), so levels can sit a few points off GenesisFX's CFD quotes."]
+      details: Object.values(snap.priceSources ?? {}).some((v) => v !== "broker")
+        ? ["Prices come from free market data (Twelve Data, Coinbase, CBOE) until a GenesisFX account is connected, so levels can sit a few points off GenesisFX's CFD quotes."]
         : undefined,
       sections: briefSections(report, {
         coordinator: Object.fromEntries(

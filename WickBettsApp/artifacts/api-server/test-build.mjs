@@ -37,6 +37,7 @@ const testEntries = {
   "crypto-strategy.test": path.resolve(artifactDir, "src/services/crypto/strategy.test.ts"),
   "trades-summary.test": path.resolve(artifactDir, "src/services/tradesSummary.test.ts"),
   "bot-mode.test": path.resolve(artifactDir, "src/services/botMode.test.ts"),
+  "market-data-parse.test": path.resolve(artifactDir, "src/services/marketDataParse.test.ts"),
 };
 
 await esbuild({

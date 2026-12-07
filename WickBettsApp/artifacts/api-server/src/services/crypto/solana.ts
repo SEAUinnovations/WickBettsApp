@@ -2,7 +2,7 @@
 // built-in crypto) and signing the transactions PumpPortal builds.
 // Pure except for the crypto calls; tested in solana.test.ts.
 
-import { createPrivateKey, createPublicKey, sign as edSign, type KeyObject } from "node:crypto";
+import { createPrivateKey, createPublicKey, generateKeyPairSync, sign as edSign, type KeyObject } from "node:crypto";
 
 const ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const INDEX = new Map([...ALPHABET].map((c, i) => [c, i]));
@@ -80,6 +80,17 @@ export function keypairFromSecret(secret: string): SolanaKeypair {
     throw new Error("Secret key's public half doesn't match; check you copied the whole key");
   }
   return { publicKey: base58Encode(pub), privateKey };
+}
+
+/**
+ * A brand-new Solana wallet. `secret` is the 64-byte secret key in base58,
+ * the same format Phantom/Solflare import ("Import private key").
+ */
+export function generateKeypair(): { secret: string; publicKey: string } {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const seed = privateKey.export({ format: "der", type: "pkcs8" }).subarray(-32);
+  const pub = publicKey.export({ format: "der", type: "spki" }).subarray(-32);
+  return { secret: base58Encode(Uint8Array.from([...seed, ...pub])), publicKey: base58Encode(Uint8Array.from(pub)) };
 }
 
 /** Reads a compact-u16 (Solana's short vector length). */
