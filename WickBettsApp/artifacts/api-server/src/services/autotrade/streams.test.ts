@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 process.env.TRADELOCKER_DEVELOPER_API_KEY = "dev-key-for-tests";
 
-const { parseFrame, encodeEvent, encodeConnect, jwtClaims, bareAccountId, applyStreamMessage, streamsHub } = await import("./streams.js");
+const { parseFrame, encodeEvent, encodeConnect, jwtClaims, bareAccountId, applyStreamMessage, streamsHub, setWsFactory } = await import("./streams.js");
 
 const jwt = (claims: object) =>
   `x.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.sig`;
@@ -63,9 +63,9 @@ test("hub: handshake, subscribe with ack, snapshot, lookup by bare id", async ()
     onmessage: any = null;
     onclose: any = null;
     onerror: any = null;
-    constructor(u: string, init: any) {
+    constructor(u: string, h: any) {
       url = u;
-      headers = init?.headers;
+      headers = h;
       queueMicrotask(() => {
         this.readyState = 1;
         this.push('0{"sid":"s","pingInterval":1000,"pingTimeout":60000}');
@@ -96,7 +96,7 @@ test("hub: handshake, subscribe with ack, snapshot, lookup by bare id", async ()
       this.onclose?.({ code: 1000 });
     }
   }
-  (globalThis as any).WebSocket = FakeWs;
+  setWsFactory((u, h) => new FakeWs(u, h) as any);
 
   streamsHub.register("demo|GenFX|me@example.com", {
     fetchTokens: async () => [{ accessToken: jwt({ brand: "GENFX", aid: "D#2682389" }), expireDate: new Date(Date.now() + 3_600_000).toISOString() }],
