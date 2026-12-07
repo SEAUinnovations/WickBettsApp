@@ -87,7 +87,7 @@ export async function claudeJson(opts: {
     signal: AbortSignal.timeout(opts.timeoutMs ?? 90_000),
   });
   const body = (await res.json().catch(() => null)) as
-    | { content?: Array<{ type: string; text?: string }>; error?: { message?: string } }
+    | { content?: Array<{ type: string; text?: string }>; error?: { message?: string }; stop_reason?: string }
     | null;
   if (!res.ok) {
     throw new AnthropicError(`Claude API ${res.status}: ${body?.error?.message ?? res.statusText}`, res.status);
@@ -96,7 +96,12 @@ export async function claudeJson(opts: {
     .filter((b) => b.type === "text" && typeof b.text === "string")
     .map((b) => b.text)
     .join("");
-  return extractJson(text);
+  const parsed = extractJson(text);
+  if (parsed === null) {
+    // Say why, so a cut-off or chatty reply is visible in the logs.
+    console.warn(`[claude] ${opts.model}: reply wasn't JSON (stop_reason ${body?.stop_reason ?? "?"}, ${text.length} chars): ${text.slice(0, 160).replace(/\s+/g, " ")}`);
+  }
+  return parsed;
 }
 
 /** Parses the outermost JSON object in a model reply, or returns null. */
