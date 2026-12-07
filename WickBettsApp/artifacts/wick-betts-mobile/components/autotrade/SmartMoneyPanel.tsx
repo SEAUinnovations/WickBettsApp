@@ -73,8 +73,29 @@ export function SmartMoneyPanel({ api }: { api: Api }) {
         <>
           <Text style={[s.small, { color: colors.mutedForeground, marginTop: 6 }]}>{sm.rules}</Text>
           <Text style={[s.small, { color: colors.mutedForeground }]}>
-            Find candidates on GMGN, Birdeye or Cielo leaderboards, or a KOL's public wallet. Leaderboard and KOL claims are just claims: the bot only trusts what it sees the wallet do.
+            The analyst finds candidate wallets itself every day (every 6 hours while fewer than 5 are tracked) from GMGN, Birdeye, Cielo and Kolscan leaderboards and KOLs' public wallets, and drops ones that fail the fact-check or stop trading. Leaderboard and KOL claims are just leads: the bot only trusts what it sees the wallet do. You can still add a wallet by hand below.
           </Text>
+          <View style={{ flexDirection: 'row', marginTop: 6 }}>
+            <Btn
+              label={busy ? 'Searching…' : 'Find wallets now'}
+              icon="search"
+              disabled={busy}
+              onPress={async () => {
+                setBusy(true);
+                setError('');
+                setNote('');
+                try {
+                  const r = await api<{ added: number; removed: number }>('/cryptobot/smart-money/discover', 'POST');
+                  setNote(`Analyst added ${r.added} wallet${r.added === 1 ? '' : 's'} to watch${r.removed ? ` and dropped ${r.removed}` : ''}.`);
+                  await load();
+                } catch (e) {
+                  setError(e instanceof Error ? e.message : 'Search failed');
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            />
+          </View>
 
           {sm.signals.length ? (
             <>
@@ -88,7 +109,7 @@ export function SmartMoneyPanel({ api }: { api: Api }) {
           ) : null}
 
           <Text style={[s.fieldLabel, { color: colors.mutedForeground, marginTop: 8 }]}>TRACKED WALLETS</Text>
-          {sm.wallets.length === 0 ? <Text style={[s.small, { color: colors.mutedForeground }]}>None yet. Add a wallet below to start fact-checking it.</Text> : null}
+          {sm.wallets.length === 0 ? <Text style={[s.small, { color: colors.mutedForeground }]}>None yet. The analyst adds wallets automatically (needs ANTHROPIC_API_KEY); tap Find wallets now to start right away.</Text> : null}
           {sm.wallets.map((w) => {
             const st = w.stats;
             return (

@@ -29,3 +29,98 @@ export function liveReadiness(i: {
 
 /** Which GenesisFX accounts trade in a mode. */
 export const accountTradesIn = (environment: string, mode: BotMode) => (mode === "live" ? environment === "live" : environment === "demo");
+
+// ── Track-record checks ("bubbles") before LIVE unlocks ──────────────────────
+// LIVE stays locked for a side until its demo/paper record proves itself.
+// Each check is a bubble in the app that fills in as it's met.
+
+export interface ReadinessCheck {
+  key: string;
+  label: string;
+  /** Current value, human-readable ("18 / 30"). */
+  value: string;
+  done: boolean;
+  /** 0..1 for the bubble fill. */
+  progress: number;
+}
+
+export const READINESS = {
+  futures: { minTrades: 30, minDays: 14, minWinRate: 0.4, minProfitFactor: 1.3, maxDrawdownPct: 10, minActiveLanes: 1 },
+  crypto: { minTrades: 50, minDays: 7, minProfitFactor: 1.2, maxDrawdownPct: 25 },
+} as const;
+
+const clamp01 = (n: number) => (Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0);
+
+/** Peak-to-trough drop of cumulative P&L, as % of the starting balance. */
+export function maxDrawdownPct(pnls: number[], start: number): number {
+  let eq = 0;
+  let peak = 0;
+  let dd = 0;
+  for (const p of pnls) {
+    eq += p;
+    peak = Math.max(peak, eq);
+    dd = Math.max(dd, peak - eq);
+  }
+  return start > 0 ? (dd / start) * 100 : 0;
+}
+
+function common(pnls: number[], firstAt: number | null, now: number, start: number, r: { minTrades: number; minDays: number; minProfitFactor: number; maxDrawdownPct: number }) {
+  const n = pnls.length;
+  const gross = pnls.filter((p) => p > 0).reduce((a, b) => a + b, 0);
+  const loss = -pnls.filter((p) => p < 0).reduce((a, b) => a + b, 0);
+  const pf = loss > 0 ? gross / loss : gross > 0 ? Infinity : 0;
+  const net = gross - loss;
+  const days = firstAt ? (now - firstAt) / 86_400_000 : 0;
+  const dd = maxDrawdownPct(pnls, start);
+  const checks: ReadinessCheck[] = [
+    { key: "trades", label: "Closed trades", value: `${n} / ${r.minTrades}`, done: n >= r.minTrades, progress: clamp01(n / r.minTrades) },
+    { key: "days", label: "Days of record", value: `${Math.floor(days)} / ${r.minDays}`, done: days >= r.minDays, progress: clamp01(days / r.minDays) },
+    { key: "net", label: "Net profit", value: `${net >= 0 ? "+" : ""}${net.toFixed(2)}`, done: n > 0 && net > 0, progress: n > 0 && net > 0 ? 1 : 0 },
+    {
+      key: "pf",
+      label: "Profit factor",
+      value: `${pf === Infinity ? "∞" : pf.toFixed(2)} / ${r.minProfitFactor}`,
+      done: n > 0 && pf >= r.minProfitFactor,
+      progress: clamp01(pf === Infinity ? 1 : pf / r.minProfitFactor),
+    },
+    {
+      key: "dd",
+      label: "Max drawdown",
+      value: `${dd.toFixed(1)}% (max ${r.maxDrawdownPct}%)`,
+      done: n > 0 && dd <= r.maxDrawdownPct,
+      progress: n === 0 ? 0 : dd <= r.maxDrawdownPct ? 1 : clamp01(r.maxDrawdownPct / dd),
+    },
+  ];
+  return { checks, n };
+}
+
+export function futuresChecks(trades: { pnl: number | null; closedAt: Date }[], startEquity: number, activeLanes: number, now = Date.now()): ReadinessCheck[] {
+  const r = READINESS.futures;
+  const sorted = [...trades].filter((t) => t.pnl !== null).sort((a, b) => a.closedAt.getTime() - b.closedAt.getTime());
+  const pnls = sorted.map((t) => t.pnl as number);
+  const { checks, n } = common(pnls, sorted[0]?.closedAt.getTime() ?? null, now, startEquity, r);
+  const wins = pnls.filter((p) => p > 0).length;
+  const wr = n ? wins / n : 0;
+  checks.splice(2, 0, { key: "winrate", label: "Win rate", value: `${Math.round(wr * 100)}% / ${r.minWinRate * 100}%`, done: n > 0 && wr >= r.minWinRate, progress: clamp01(wr / r.minWinRate) });
+  checks.push({ key: "lanes", label: "Proven strategies (ACTIVE)", value: `${activeLanes} / ${r.minActiveLanes}`, done: activeLanes >= r.minActiveLanes, progress: clamp01(activeLanes / r.minActiveLanes) });
+  return checks;
+}
+
+export function cryptoChecks(positions: { entrySol: number; solOut: number; closedAt: Date }[], paperStartSol: number, now = Date.now()): ReadinessCheck[] {
+  const sorted = [...positions].sort((a, b) => a.closedAt.getTime() - b.closedAt.getTime());
+  return common(
+    sorted.map((p) => p.solOut - p.entrySol),
+    sorted[0]?.closedAt.getTime() ?? null,
+    now,
+    paperStartSol,
+    READINESS.crypto,
+  ).checks;
+}
+
+/** Adds the track record to a side's readiness: setup alone no longer unlocks LIVE. */
+export function withTrackRecord(side: SideReadiness, checks: ReadinessCheck[], what: string): SideReadiness & { checks: ReadinessCheck[]; recordReady: boolean } {
+  const missing = checks.filter((c) => !c.done);
+  const recordReady = missing.length === 0;
+  if (!recordReady) return { ready: false, reason: `${what} record not proven yet (${missing.map((c) => c.label.toLowerCase()).join(", ")})`, checks, recordReady };
+  return { ...side, checks, recordReady };
+}

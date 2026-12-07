@@ -5,7 +5,7 @@ import { Router, type Request, type Response } from "express";
 import { and, desc, eq } from "drizzle-orm";
 import { db, cryptoBotSettingsTable, cryptoPositionsTable, cryptoResearchTable, cryptoTrackedWalletsTable, cryptoWalletSwapsTable, type CryptoPosition } from "../lib/db.js";
 import { backfillWallet, currentCopySignals, trackerStatus, walletLabels } from "../services/crypto/walletTracker.js";
-import { runDigest } from "../services/crypto/research.js";
+import { runDigest, runWalletDiscovery } from "../services/crypto/research.js";
 import { base58Decode } from "../services/crypto/solana.js";
 import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
 import { encryptSecret, hasEncryptionKey } from "../lib/secretBox.js";
@@ -543,6 +543,20 @@ router.get("/smart-money", async (_req: Request, res: Response) => {
     signals,
     rules: "A wallet is VERIFIED only by the round trips we watched it make: positive average return with t-statistic > 1.645 over 8+ round trips. Only verified wallets (or two watched wallets agreeing) can trigger a copy, never if the price already ran 30% past their entry.",
   });
+});
+
+// POST /smart-money/discover — ask the analyst to find wallets now (it also runs daily).
+router.post("/smart-money/discover", async (_req: Request, res: Response) => {
+  if (!hasAnthropicKey()) {
+    res.status(400).json({ error: "Add ANTHROPIC_API_KEY in Railway to let the analyst search for wallets." });
+    return;
+  }
+  const r = await runWalletDiscovery((kind, message) => logCryptoEvent(kind, message));
+  if (!r) {
+    res.status(409).json({ error: "The analyst is already searching, or the search failed; check the log." });
+    return;
+  }
+  res.json(r);
 });
 
 // POST /smart-money/wallets { address, label?, source? }

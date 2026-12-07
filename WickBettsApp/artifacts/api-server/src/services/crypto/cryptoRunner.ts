@@ -28,7 +28,7 @@ import type { Bar } from "../autotrade/strategy.js";
 import { isPumpMint, pairsForMints, trendingSolanaMints, type DexPair } from "./dexscreener.js";
 import { currentCopySignals, maybePollWallets, walletLabels } from "./walletTracker.js";
 import { tooLate, type CopySignal } from "./smartMoney.js";
-import { checkTokenRumors, maybeRunDigest, rumorBlocks } from "./research.js";
+import { checkTokenRumors, maybeDiscoverWallets, maybeRunDigest, rumorBlocks } from "./research.js";
 import { PumpFeed, buildTrade, type NewToken } from "./pumpportal.js";
 import { confirmTransaction, getSolBalance, getTransactionEffect, sendTransaction } from "./rpc.js";
 import { keypairFromSecret, signTransaction } from "./solana.js";
@@ -347,6 +347,7 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
     // Research side jobs (each self-throttled): watch smart-money wallets, daily edge digest.
     void maybePollWallets();
     void maybeRunDigest().catch(() => undefined);
+    void maybeDiscoverWallets((kind, message) => logCryptoEvent(kind, message)).catch(() => undefined);
     if (now - lastCryptoStatusAt > 10 * 60_000) {
       lastCryptoStatusAt = now;
       logger.info(

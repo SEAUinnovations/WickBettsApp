@@ -9,10 +9,24 @@ import { Ionicons } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { s, type Api } from './shared';
 
+export interface ReadinessCheck {
+  key: string;
+  label: string;
+  value: string;
+  done: boolean;
+  progress: number;
+}
+interface SideStatus {
+  ready: boolean;
+  reason: string | null;
+  /** Track-record bubbles; LIVE stays locked until all are met. */
+  checks?: ReadinessCheck[];
+  recordReady?: boolean;
+}
 export interface ModeStatus {
   mode: 'demo' | 'live';
-  futures: { ready: boolean; reason: string | null };
-  crypto: { ready: boolean; reason: string | null };
+  futures: SideStatus;
+  crypto: SideStatus;
   anyReady: boolean;
   accounts: { live: number; demo: number; liveOn: number; demoOn: number };
   cryptoOn: boolean;
@@ -141,7 +155,7 @@ export function ModeSwitch({ status, api, onChanged, fixes }: { status: ModeStat
         </View>
       </Animated.View>
       <Text style={[s.small, { color: colors.mutedForeground, textAlign: 'center', marginTop: 8 }]}>
-        {live ? 'REAL MONEY · tap DEMO to stop live trading' : status?.anyReady ? 'Press and hold LIVE to trade real money' : 'LIVE unlocks once a live account or bot wallet is set up'}
+        {live ? 'REAL MONEY · tap DEMO to stop live trading' : status?.anyReady ? 'Press and hold LIVE to trade real money' : 'LIVE unlocks when the demo/paper record fills every bubble below, then a live account or bot wallet is set up'}
       </Text>
       {status ? (
         <Text style={[s.small, { color: live ? LIVE : colors.mutedForeground, textAlign: 'center' }]}>{futuresLine} · {cryptoLine}</Text>
@@ -150,9 +164,10 @@ export function ModeSwitch({ status, api, onChanged, fixes }: { status: ModeStat
       {!live && status && (!status.futures.ready || !status.crypto.ready) ? (
         <View style={{ marginTop: 10 }}>
           <Text style={[s.section, { color: colors.mutedForeground, marginTop: 0 }]}>TO UNLOCK LIVE</Text>
-          <Step done={status.futures.ready} title="Futures (GenesisFX)" detail={status.futures.ready ? 'Ready' : fixText(status.futures.reason)} />
-          <Step done={status.crypto.ready} title="Crypto (pump.fun)" detail={status.crypto.ready ? 'Ready' : fixText(status.crypto.reason)} />
-          {fixes}
+          <Side title="Futures (GenesisFX) · demo record" side={status.futures} />
+          <Side title="Crypto (pump.fun) · paper record" side={status.crypto} />
+          {/* Setup steps only once a side's record has earned it. */}
+          {(status.futures.recordReady && !status.futures.ready) || (status.crypto.recordReady && !status.crypto.ready) ? fixes : null}
         </View>
       ) : null}
     </View>
@@ -162,11 +177,55 @@ export function ModeSwitch({ status, api, onChanged, fixes }: { status: ModeStat
 /** Plain-language next step for each lock reason. */
 function fixText(reason: string | null): string {
   if (!reason) return '';
+  if (/record not proven/.test(reason)) return reason;
   if (/no live GenesisFX/.test(reason)) return 'Connect your GenesisFX LIVE login under "Connect account" below (pick Live).';
   if (/AUTOTRADE_ALLOW_LIVE/.test(reason)) return 'Real-money futures is switched off on the server: set AUTOTRADE_ALLOW_LIVE=true in Railway.';
   if (/no bot wallet/.test(reason)) return 'Tap "Create bot wallet" below, then send SOL to its address.';
   if (/CRYPTO_ALLOW_LIVE/.test(reason)) return 'Real-SOL trading is switched off on the server: set CRYPTO_ALLOW_LIVE=true in Railway.';
   return reason;
+}
+
+/** One side: a row of bubbles that fill as each track-record check is met, then the setup step. */
+function Side({ title, side }: { title: string; side: SideStatus }) {
+  const colors = useColors();
+  const checks = side.checks ?? [];
+  const met = checks.filter((c) => c.done).length;
+  return (
+    <View style={{ marginTop: 8 }}>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+        <Text style={[s.small, { color: colors.foreground, fontFamily: 'Inter_700Bold' }]}>{title}</Text>
+        <Text style={[s.small, { color: side.ready ? DEMO : colors.mutedForeground }]}>{side.ready ? 'READY' : checks.length ? `${met}/${checks.length}` : ''}</Text>
+      </View>
+      {checks.length ? (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+          {checks.map((c) => (
+            <Bubble key={c.key} check={c} />
+          ))}
+        </View>
+      ) : null}
+      {side.recordReady === false || side.ready ? null : (
+        <Step done={false} title="Last step" detail={fixText(side.reason)} />
+      )}
+    </View>
+  );
+}
+
+function Bubble({ check }: { check: ReadinessCheck }) {
+  const colors = useColors();
+  const size = 38;
+  const fill = Math.round(Math.max(0, Math.min(1, check.progress)) * size);
+  return (
+    <View style={{ width: 74, alignItems: 'center' }} accessibilityLabel={`${check.label}: ${check.value}${check.done ? ', met' : ''}`}>
+      <View style={{ width: size, height: size, borderRadius: size / 2, overflow: 'hidden', borderWidth: 2, borderColor: check.done ? DEMO : colors.border, backgroundColor: 'rgba(148,163,184,0.08)', justifyContent: 'flex-end' }}>
+        <View style={{ height: fill, backgroundColor: check.done ? DEMO : 'rgba(52,211,153,0.35)' }} />
+        <View style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' }}>
+          {check.done ? <Ionicons name="checkmark" size={18} color="#05140E" /> : <Text style={{ color: colors.foreground, fontSize: 9, fontFamily: 'Inter_700Bold' }}>{Math.round(check.progress * 100)}%</Text>}
+        </View>
+      </View>
+      <Text style={{ color: colors.foreground, fontSize: 9, textAlign: 'center', marginTop: 3 }} numberOfLines={2}>{check.label}</Text>
+      <Text style={{ color: colors.mutedForeground, fontSize: 9, textAlign: 'center' }} numberOfLines={1}>{check.value}</Text>
+    </View>
+  );
 }
 
 function Step({ done, title, detail }: { done: boolean; title: string; detail: string }) {

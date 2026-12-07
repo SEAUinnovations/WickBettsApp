@@ -2,11 +2,11 @@
 // Mounted at /api/admin/mode behind requireAuth + requireAdmin.
 
 import { Router, type Request, type Response } from "express";
-import { eq } from "drizzle-orm";
-import { db, autotradeAccountsTable, cryptoBotSettingsTable, type AutotradeAccount } from "../lib/db.js";
+import { and, eq, inArray } from "drizzle-orm";
+import { db, autotradeAccountsTable, autotradeStrategiesTable, autotradeTradesTable, cryptoBotSettingsTable, cryptoPositionsTable, type AutotradeAccount } from "../lib/db.js";
 import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
 import { notifyAdmins } from "../utils/adminAlerts.js";
-import { getBotMode, liveReadiness, writeBotMode } from "../services/botMode.js";
+import { READINESS, cryptoChecks, futuresChecks, getBotMode, liveReadiness, withTrackRecord, writeBotMode } from "../services/botMode.js";
 import { liveTradingAllowed, logEvent } from "../services/autotrade/runner.js";
 import { cryptoLiveAllowed, loadCryptoSettings, logCryptoEvent } from "../services/crypto/cryptoRunner.js";
 
@@ -17,12 +17,40 @@ async function status() {
   const [mode, accounts, crypto] = await Promise.all([getBotMode(), db.select().from(autotradeAccountsTable), loadCryptoSettings()]);
   const live = (accounts as AutotradeAccount[]).filter((a) => a.environment === "live");
   const demo = (accounts as AutotradeAccount[]).filter((a) => a.environment === "demo");
-  const readiness = liveReadiness({
+  const setup = liveReadiness({
     futuresAllowLive: liveTradingAllowed(),
     liveAccounts: live.length,
     cryptoAllowLive: cryptoLiveAllowed(),
     walletConnected: Boolean(crypto.walletSecretCiphertext),
   });
+
+  // Track record: demo trades (futures) and closed paper positions (crypto).
+  const demoIds = demo.map((a) => a.id);
+  const [demoTrades, activeLanes, paper] = await Promise.all([
+    demoIds.length
+      ? db.select({ pnl: autotradeTradesTable.pnl, closedAt: autotradeTradesTable.closedAt }).from(autotradeTradesTable).where(inArray(autotradeTradesTable.accountId, demoIds))
+      : Promise.resolve([]),
+    demoIds.length
+      ? db
+          .select({ id: autotradeStrategiesTable.id })
+          .from(autotradeStrategiesTable)
+          .where(and(inArray(autotradeStrategiesTable.accountId, demoIds), eq(autotradeStrategiesTable.managed, true), eq(autotradeStrategiesTable.stage, "active")))
+      : Promise.resolve([]),
+    db
+      .select({ entrySol: cryptoPositionsTable.entrySol, solOut: cryptoPositionsTable.solOut, closedAt: cryptoPositionsTable.closedAt })
+      .from(cryptoPositionsTable)
+      .where(and(eq(cryptoPositionsTable.mode, "paper"), eq(cryptoPositionsTable.status, "closed"))),
+  ]);
+  const demoPnl = (demoTrades as { pnl: number | null }[]).reduce((a, t) => a + (t.pnl ?? 0), 0);
+  const demoEquity = demo.reduce((a, d) => a + (d.lastEquity ?? 0), 0);
+  const startEquity = demoEquity > 0 ? demoEquity - demoPnl : 10_000;
+  const futures = withTrackRecord(setup.futures, futuresChecks(demoTrades as any, startEquity, (activeLanes as unknown[]).length), "Demo");
+  const cryptoSide = withTrackRecord(
+    setup.crypto,
+    cryptoChecks((paper as any[]).filter((p) => p.closedAt), crypto.paperStartSol ?? 10),
+    "Paper",
+  );
+  const readiness = { futures, crypto: cryptoSide, anyReady: futures.ready || cryptoSide.ready, thresholds: READINESS };
   return {
     mode,
     ...readiness,
