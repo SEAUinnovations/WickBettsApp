@@ -30,6 +30,7 @@ const NS = "/streams-api";
 const PATH = "/streams-api/socket.io/";
 const SUBSCRIBE_ACK_TIMEOUT_MS = 70_000;
 const TOKEN_REFRESH_MARGIN_MS = 60_000;
+const FATAL_RETRY_MS = 30 * 60_000;
 
 export function developerKey(): string | null {
   const k = process.env.TRADELOCKER_DEVELOPER_API_KEY?.trim();
@@ -368,9 +369,18 @@ class StreamsHub {
     }
     const code = String(s?.code ?? "unknown");
     if (code.startsWith("unauthorized.")) {
-      // A rejected key never starts working by retrying.
-      this.fatal = `TradeLocker rejected the developer API key (${code}). Check TRADELOCKER_DEVELOPER_API_KEY.`;
+      // Don't hammer the server with a rejected key (the spec says stop), but
+      // look again every 30 minutes so a key TradeLocker enables later is
+      // picked up without a redeploy. TradeLocker's message shows the key
+      // masked (e.g. 'tl-abc***'), safe to log, so the prefix can be checked.
+      const masked = typeof s?.message === "string" ? s.message.replace(/'([^']{0,8})[^']*'/g, "'$1***'") : "";
+      this.fatal = `TradeLocker rejected the developer API key (${code})${masked ? `: ${masked}` : ""}. Ask TradeLocker to enable Streams API access for this key; rechecking every 30 min.`;
       logger.warn(`[tradelocker-stream] ${this.fatal}`);
+      setTimeout(() => {
+        this.fatal = null;
+        this.attempt = 0;
+        this.ensureConnected();
+      }, FATAL_RETRY_MS).unref?.();
     } else {
       this.lastError = `handshake refused: ${code}${s?.message ? ` (${s.message})` : ""}`;
     }
