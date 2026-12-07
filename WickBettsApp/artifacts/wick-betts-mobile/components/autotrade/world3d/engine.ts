@@ -37,11 +37,11 @@ export function project(p: V3, cam: Camera): Projected {
   // Yaw around Y.
   const x1 = x0 * cy - z0 * sy;
   const z1 = x0 * sy + z0 * cy;
-  // Pitch around X (looking down).
+  // Pitch around X: the camera sits above the target, looking down at it.
   const cp = Math.cos(cam.pitch);
   const sp = Math.sin(cam.pitch);
-  const y2 = y0 * cp - z1 * sp;
-  const z2 = y0 * sp + z1 * cp;
+  const y2 = y0 * cp + z1 * sp;
+  const z2 = -y0 * sp + z1 * cp;
   const depth = z2 + cam.dist;
   const s = cam.f / Math.max(0.1, depth);
   return { x: cam.cx + x1 * s, y: cam.cy - y2 * s, z: depth, s };
@@ -55,10 +55,104 @@ export function hexToRgb(hex: string): [number, number, number] {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
-export function shade(hex: string, k: number): string {
+export function shade(hex: string, k: number, fog?: { color: string; t: number }): string {
   const [r, g, b] = hexToRgb(hex);
-  const c = (v: number) => Math.max(0, Math.min(255, Math.round(v * k)));
-  return `rgb(${c(r)},${c(g)},${c(b)})`;
+  const f = fog ? hexToRgb(fog.color) : null;
+  const ft = fog ? Math.max(0, Math.min(1, fog.t)) : 0;
+  const c = (v: number, i: number) => {
+    const lit = v * k;
+    return Math.max(0, Math.min(255, Math.round(f ? lit + (f[i]! - lit) * ft : lit)));
+  };
+  return `rgb(${c(r, 0)},${c(g, 1)},${c(b, 2)})`;
+}
+
+// ── Transforms (for posing characters) ──────────────────────────────────────
+
+export type Xf = (p: V3) => V3;
+
+/** Rotate around a vertical axis through pivot. */
+export function rotY(a: number, pivot: V3 = [0, 0, 0]): Xf {
+  const c = Math.cos(a), s = Math.sin(a);
+  return ([x, y, z]) => {
+    const dx = x - pivot[0], dz = z - pivot[2];
+    return [pivot[0] + dx * c + dz * s, y, pivot[2] - dx * s + dz * c];
+  };
+}
+
+/** Swing around a sideways axis through pivot: + tips "down" toward −z (forward). */
+export function rotX(a: number, pivot: V3): Xf {
+  const c = Math.cos(a), s = Math.sin(a);
+  return ([x, y, z]) => {
+    const dy = y - pivot[1], dz = z - pivot[2];
+    return [x, pivot[1] + dy * c - dz * s, pivot[2] + dy * s + dz * c];
+  };
+}
+
+/** Tilt sideways around a front-back axis through pivot. */
+export function rotZ(a: number, pivot: V3): Xf {
+  const c = Math.cos(a), s = Math.sin(a);
+  return ([x, y, z]) => {
+    const dx = x - pivot[0], dy = y - pivot[1];
+    return [pivot[0] + dx * c - dy * s, pivot[1] + dx * s + dy * c, z];
+  };
+}
+
+export const compose = (...fs: Xf[]): Xf => (p) => fs.reduce((q, f) => f(q), p);
+
+/** Applies a transform to every point of a set of shapes. */
+export function transform(shapes: Shape[], f: Xf): Shape[] {
+  return shapes.map((s) => {
+    if (s.kind === "face") return { ...s, pts: s.pts.map(f) };
+    if (s.kind === "sphere") return { ...s, c: f(s.c) };
+    if (s.kind === "beam") return { ...s, a: f(s.a), b: f(s.b) };
+    return { ...s, p: f(s.p) };
+  });
+}
+
+/** Flat polygon in the XY plane at depth z (a face decal: eyes, lips, prints). */
+export function decal(pts2: Array<[number, number]>, z: number, color: string, id?: string, opacity?: number, bias = 0.35): Face {
+  return { kind: "face", pts: pts2.map(([x, y]) => [x, y, z] as V3), color, id, opacity, flat: true, bias };
+}
+
+export function ellipse2(cx: number, cy: number, rx: number, ry: number, n = 12, from = 0, to = Math.PI * 2): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  for (let i = 0; i < n; i++) {
+    const a = from + ((to - from) * i) / (to - from >= Math.PI * 2 - 1e-6 ? n : n - 1);
+    out.push([cx + Math.cos(a) * rx, cy + Math.sin(a) * ry]);
+  }
+  return out;
+}
+
+/** Extrudes a 2D outline (XY) between depths z0 (front) and z1 (back). */
+export function extrude(outline: Array<[number, number]>, z0: number, z1: number, color: string, id?: string, frontColor?: string): Face[] {
+  const front = outline.map(([x, y]) => [x, y, z0] as V3);
+  const back = outline.map(([x, y]) => [x, y, z1] as V3);
+  const faces: Face[] = [];
+  for (let i = 0; i < outline.length; i++) {
+    const j = (i + 1) % outline.length;
+    faces.push({ kind: "face", pts: [front[i]!, front[j]!, back[j]!, back[i]!], color, id });
+  }
+  faces.push({ kind: "face", pts: back, color, id });
+  faces.push({ kind: "face", pts: front, color: frontColor ?? color, id });
+  return faces;
+}
+
+/** Rounded rectangle outline (w × h, corner radius r) centered at (cx, cy). */
+export function roundedRect(cx: number, cy: number, w: number, h: number, r: number, seg = 3): Array<[number, number]> {
+  const pts: Array<[number, number]> = [];
+  const corners: Array<[number, number, number]> = [
+    [cx + w / 2 - r, cy + h / 2 - r, 0],
+    [cx - w / 2 + r, cy + h / 2 - r, Math.PI / 2],
+    [cx - w / 2 + r, cy - h / 2 + r, Math.PI],
+    [cx + w / 2 - r, cy - h / 2 + r, (3 * Math.PI) / 2],
+  ];
+  for (const [x, y, a0] of corners) {
+    for (let i = 0; i <= seg; i++) {
+      const a = a0 + (i / seg) * (Math.PI / 2);
+      pts.push([x + Math.cos(a) * r, y + Math.sin(a) * r]);
+    }
+  }
+  return pts;
 }
 
 export function mix(a: string, b: string, t: number): string {
@@ -85,6 +179,10 @@ export interface Face {
   flat?: boolean;
   /** Draw order layer: 0 = ground (always first), 1 = everything else. */
   layer?: number;
+  /** Shapes with the same group (a character) are sorted as one object. */
+  group?: string;
+  /** Pulls a part forward within its group (face details over the face). */
+  bias?: number;
 }
 export interface Sphere {
   kind: "sphere";
@@ -95,6 +193,8 @@ export interface Sphere {
   glow?: number;
   /** < 1 for see-through auras. */
   opacity?: number;
+  group?: string;
+  bias?: number;
 }
 export interface Beam {
   kind: "beam";
@@ -134,7 +234,7 @@ export function brightness(pts: V3[]): number {
   if (pts.length < 3) return 1;
   const n = normalize(cross(sub(pts[1]!, pts[0]!), sub(pts[2]!, pts[0]!)));
   const d = Math.abs(n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2]);
-  return 0.45 + 0.55 * d;
+  return 0.62 + 0.48 * d;
 }
 
 /** Ring of points around a vertical axis. */
@@ -217,20 +317,26 @@ export type DrawItem =
   | { kind: "line"; z: number; layer: number; x1: number; y1: number; x2: number; y2: number; stroke: string; width: number; opacity: number }
   | { kind: "text"; z: number; layer: number; x: number; y: number; text: string; fill: string; size: number; id?: string };
 
-/** Projects, lights and depth-sorts shapes (by layer, then farthest first). */
-export function buildDrawList(shapes: Shape[], cam: Camera): DrawItem[] {
-  const out: DrawItem[] = [];
+/**
+ * Projects, lights and depth-sorts shapes (by layer, then farthest first).
+ * Fog blends far faces toward the sky color for depth.
+ */
+export function buildDrawList(shapes: Shape[], cam: Camera, fog?: { color: string; near: number; far: number }): DrawItem[] {
+  const out: Array<DrawItem & { group?: string; bias?: number }> = [];
   for (const sh of shapes) {
     if (sh.kind === "face") {
       const pr = sh.pts.map((p) => project(p, cam));
       if (pr.some((p) => p.z < 0.5)) continue;
       const z = pr.reduce((s, p) => s + p.z, 0) / pr.length;
-      const fill = sh.flat ? sh.color : sh.color.startsWith("#") ? shade(sh.color, brightness(sh.pts)) : sh.color;
-      out.push({ kind: "poly", z, layer: sh.layer ?? 1, points: pr.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" "), fill, opacity: sh.opacity ?? 1, id: sh.id });
+      const fogT = fog ? (z - fog.near) / (fog.far - fog.near) : 0;
+      const fill = !sh.color.startsWith("#")
+        ? sh.color
+        : shade(sh.color, sh.flat ? 1 : brightness(sh.pts), fog ? { color: fog.color, t: fogT * 0.6 } : undefined);
+      out.push({ kind: "poly", z, layer: sh.layer ?? 1, points: pr.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" "), fill, opacity: sh.opacity ?? 1, id: sh.id, group: sh.group, bias: sh.bias });
     } else if (sh.kind === "sphere") {
       const p = project(sh.c, cam);
       if (p.z < 0.5) continue;
-      out.push({ kind: "circle", layer: 1, z: p.z - sh.r * 0.5, x: p.x, y: p.y, r: Math.max(1.5, sh.r * p.s), fill: sh.color, glow: sh.glow ?? 0, opacity: sh.opacity ?? 1, id: sh.id });
+      out.push({ kind: "circle", layer: 1, z: p.z - sh.r * 0.5, x: p.x, y: p.y, r: Math.max(1.5, sh.r * p.s), fill: sh.color, glow: sh.glow ?? 0, opacity: sh.opacity ?? 1, id: sh.id, group: sh.group, bias: sh.bias });
     } else if (sh.kind === "beam") {
       const a = project(sh.a, cam);
       const b = project(sh.b, cam);
@@ -242,6 +348,21 @@ export function buildDrawList(shapes: Shape[], cam: Camera): DrawItem[] {
       // Labels always draw on top of what's behind them at the same spot.
       out.push({ kind: "text", layer: 2, z: p.z, x: p.x, y: p.y, text: sh.text, fill: sh.color, size: Math.max(7, Math.min(12, sh.size * p.s * 0.04)), id: sh.id });
     }
+  }
+  // Grouped shapes (characters) sort as one object at their mean depth; inside
+  // a group, parts sort by their own depth minus their bias.
+  const sums = new Map<string, { s: number; n: number }>();
+  for (const it of out) {
+    if (!it.group) continue;
+    const g = sums.get(it.group) ?? { s: 0, n: 0 };
+    g.s += it.z;
+    g.n += 1;
+    sums.set(it.group, g);
+  }
+  for (const it of out) {
+    if (!it.group) continue;
+    const g = sums.get(it.group)!;
+    it.z = g.s / g.n + (it.z - (it.bias ?? 0)) * 0.001;
   }
   // Ground first, then objects back-to-front, then labels on top.
   return out.sort((a, b) => a.layer - b.layer || b.z - a.z);

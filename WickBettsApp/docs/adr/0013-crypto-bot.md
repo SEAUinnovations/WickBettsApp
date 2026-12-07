@@ -190,6 +190,31 @@ live from the same data as the rest of the screen:
 - **Controls:** drag to orbit, +/− to zoom, tap anything for its live
   details. It auto-orbits when idle.
 
+**Ashheads.** The owner's characters are the bots (`world3d/ashhead.ts`).
+Each is built in 3D from their 2D art: rounded-square head, knit beanie, big
+eyes (wide or "pool"), red lips (zipper or teeth), purple bud nose,
+sweatshirt, iced chain and crossbody bag. Brand prints from the 2D art are
+left off.
+
+- **Who's who:** one ashhead runs each GenesisFX account, on its booth, and
+  one runs the pump.fun launchpad.
+- **Mood:** set by the bot's live state and open P&L.
+
+  | Mood | Animation |
+  | --- | --- |
+  | Off | wanders around its spot |
+  | Trading | types at a floating chart screen |
+  | Open trades up | cheers and hops |
+  | Open trades down | slumps |
+  | Halted | hands on head |
+
+- **Facing:** working ashheads turn toward the camera.
+- **Info card:** tapping one shows its original 2D art (downscaled copies in
+  `assets/images/ashheads`).
+- **Sorting:** each character is depth-sorted as one object, with face
+  details biased forward. Platforms draw with the ground, so painter-sort
+  artifacts can't hide anyone.
+
 It's a hand-written engine (perspective projection, Lambert shading, painter
 sort) on `react-native-svg`. There's no WebGL and no new packages, so it
 runs on iOS, Android and web.

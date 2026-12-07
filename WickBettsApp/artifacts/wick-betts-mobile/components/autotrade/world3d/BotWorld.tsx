@@ -2,7 +2,7 @@
 // drawn live from the same data as the rest of the screen. Drag to orbit,
 // +/− to zoom, tap anything to see what it is doing.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { PanResponder, Platform, Pressable, Text, View, type LayoutChangeEvent } from 'react-native';
+import { Image, PanResponder, Platform, Pressable, Text, View, type LayoutChangeEvent } from 'react-native';
 import Svg, { Circle, Defs, Line, LinearGradient, Polygon, Rect, Stop, Text as SvgText } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
 import { Card, Tag } from '@/components/WickUI';
@@ -14,6 +14,11 @@ import { MODE_COLOR, buildScene, type Info, type WorldData, type WorldTrade } fr
 const HEIGHT = 360;
 const FPS = Platform.OS === 'web' ? 30 : 20;
 
+const ART = {
+  'ashhead-2': require('@/assets/images/ashheads/ashhead-2.jpg'),
+  'ashhead-7': require('@/assets/images/ashheads/ashhead-7.jpg'),
+} as const;
+
 export function BotWorld({ data, api }: { data: Omit<WorldData, 'trades'> | null; api: Api }) {
   const colors = useColors();
   const [open, setOpen] = useState(true);
@@ -21,7 +26,7 @@ export function BotWorld({ data, api }: { data: Omit<WorldData, 'trades'> | null
   const [t, setT] = useState(0);
   const [trades, setTrades] = useState<WorldTrade[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
-  const cam = useRef({ yaw: 0.35, pitch: 0.62, dist: 28 });
+  const cam = useRef({ yaw: 0.35, pitch: 0.62, dist: 30 });
   const lastTouch = useRef(0);
   const drag = useRef({ dx: 0, dy: 0 });
   const [, force] = useState(0);
@@ -80,9 +85,9 @@ export function BotWorld({ data, api }: { data: Omit<WorldData, 'trades'> | null
   );
 
   const world = data ? { ...data, trades } : null;
-  const scene = useMemo(() => (world ? buildScene(world, t) : null), [world, t]);
-  const camera: Camera = { ...cam.current, cx: width / 2, cy: HEIGHT * 0.54, f: Math.min(width, 520) * 1.25, target: [0, 0.6, 0] };
-  const items = scene ? buildDrawList(scene.shapes, camera) : [];
+  const scene = world ? buildScene(world, t, cam.current.yaw) : null;
+  const camera: Camera = { ...cam.current, cx: width / 2, cy: HEIGHT * 0.5, f: Math.min(width, 520) * 1.25, target: [0, 0.6, 0] };
+  const items = scene ? buildDrawList(scene.shapes, camera, { color: '#070B14', near: cam.current.dist - 6, far: cam.current.dist + 14 }) : [];
   const info: Info | null = selected && scene ? scene.info[selected] ?? null : null;
 
   const mode = data?.mode ?? 'demo';
@@ -156,23 +161,29 @@ export function BotWorld({ data, api }: { data: Omit<WorldData, 'trades'> | null
           <View style={{ position: 'absolute', right: 10, top: 10, gap: 6 }}>
             <RoundBtn icon="add" onPress={() => zoom(0.85)} />
             <RoundBtn icon="remove" onPress={() => zoom(1.18)} />
-            <RoundBtn icon="refresh" onPress={() => { cam.current = { yaw: 0.35, pitch: 0.62, dist: 28 }; setSelected(null); force((n) => n + 1); }} />
+            <RoundBtn icon="refresh" onPress={() => { cam.current = { yaw: 0.35, pitch: 0.62, dist: 30 }; setSelected(null); force((n) => n + 1); }} />
           </View>
 
           {info ? (
             <View style={{ position: 'absolute', left: 10, right: 10, bottom: 10, borderRadius: 14, padding: 12, backgroundColor: 'rgba(7,11,20,0.9)', borderWidth: 1, borderColor: info.tone === 'live' ? MODE_COLOR.live : info.tone === 'good' ? GREEN : info.tone === 'bad' ? '#F87171' : '#334155' }}>
-              <View style={[s.rowBetween, { marginBottom: 4 }]}>
-                <Text style={{ color: '#F8FAFC', fontFamily: 'Inter_700Bold', fontSize: 13, flex: 1 }} numberOfLines={1}>{info.title}</Text>
-                <Pressable onPress={() => setSelected(null)} accessibilityRole="button" accessibilityLabel="Close">
-                  <Ionicons name="close" size={16} color="#94A3B8" />
-                </Pressable>
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                {info.image ? <Image source={ART[info.image]} style={{ width: 64, height: 64, borderRadius: 10 }} /> : null}
+                <View style={{ flex: 1 }}>
+                  <View style={[s.rowBetween, { marginBottom: 4 }]}>
+                    <Text style={{ color: '#F8FAFC', fontFamily: 'Inter_700Bold', fontSize: 13, flex: 1 }} numberOfLines={1}>{info.title}</Text>
+                    <Pressable onPress={() => setSelected(null)} accessibilityRole="button" accessibilityLabel="Close">
+                      <Ionicons name="close" size={16} color="#94A3B8" />
+                    </Pressable>
+                  </View>
+                  {info.lines.slice(0, 7).map((l, i) => (
+                    <Text key={i} style={{ color: '#CBD5E1', fontSize: 11, lineHeight: 15 }} numberOfLines={2}>{l}</Text>
+                  ))}
+                </View>
               </View>
-              {info.lines.slice(0, 7).map((l, i) => (
-                <Text key={i} style={{ color: '#CBD5E1', fontSize: 11, lineHeight: 15 }} numberOfLines={2}>{l}</Text>
-              ))}
             </View>
           ) : (
             <View style={{ position: 'absolute', left: 12, bottom: 10, flexDirection: 'row', gap: 10, flexWrap: 'wrap' }}>
+              <Legend color="#FF7A00" text="ashhead = a bot (tap it)" />
               <Legend color="#22D3EE" text="agent online" />
               <Legend color="#4ADE80" text="trade up" />
               <Legend color="#F87171" text="trade down" />
