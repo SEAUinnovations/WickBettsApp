@@ -69,3 +69,16 @@ test("schedule: daily brief from 11:00 UTC on weekdays, then hourly updates unti
   assert.equal(analystDue(at("2026-12-09T21:30:00Z"), daily, Date.parse("2026-12-09T20:00:00Z")), null);
   assert.equal(analystDue(at("2026-12-12T12:00:00Z"), null, null), null); // Saturday
 });
+
+import { analystSlotDue } from "./analyst.js";
+
+test("analyst reports at New York open, end of day and Asia open (New York time)", () => {
+  const none = () => false;
+  assert.equal(analystSlotDue(new Date("2026-12-07T13:30:00Z"), none), "ny_open"); // Mon 08:30 NY
+  assert.equal(analystSlotDue(new Date("2026-12-07T16:00:00Z"), none), null); // 11:00
+  assert.equal(analystSlotDue(new Date("2026-12-07T22:10:00Z"), none), "eod"); // 17:10
+  assert.equal(analystSlotDue(new Date("2026-12-08T00:30:00Z"), none), "asia_open"); // 19:30
+  assert.equal(analystSlotDue(new Date("2026-12-13T00:30:00Z"), none), null); // Sat 19:30: no Asia open
+  assert.equal(analystSlotDue(new Date("2026-12-14T00:30:00Z"), none), "asia_open"); // Sun 19:30
+  assert.equal(analystSlotDue(new Date("2026-12-07T13:30:00Z"), (slot, d) => slot === "ny_open" && d === "2026-12-07"), null);
+});

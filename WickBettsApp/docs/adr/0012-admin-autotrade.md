@@ -571,3 +571,16 @@ settled bubbles (green wins, red losses) next to the open-trade orbs.
   tape). Each scores ±1 for the trade's side; the entry is blocked only when all of them are against
   it, otherwise the read is written on the order.
 - One position per symbol now also counts orders placed earlier in the same pass.
+
+## Addendum: analyst schedule, bell, force close
+
+- The AI analyst reports three times a day, New York time: the New York session open (08:00, weekdays,
+  strongest model), end of day (17:00, weekdays: recap of what worked) and the Asia session open (19:00,
+  Sun–Thu). The sector scan no longer runs on its own every 2 hours; it runs right before the New York
+  open and end-of-day reports and is part of them. Each report is pushed/emailed and listed in the bell.
+- The alerts card is replaced by a bell at the top of the screen: `GET /notifications` lists the last
+  3 days of orders, closes, suggestions, goal requests, halts, errors, pump.fun buys/sells, wallet
+  events and analyst reports, with an unread count; alert delivery settings sit at the bottom of it.
+- Force close: `POST /api/admin/trades/:id/close` closes one active trade at market (GenesisFX
+  `DELETE /trade/positions/{id}` with qty 0, or a full pump.fun sell); two-tap button on each trade.
+- Demo accounts get a 100-lot cap (migration 0029) so the risk % sizes trades; live keeps 0.1.

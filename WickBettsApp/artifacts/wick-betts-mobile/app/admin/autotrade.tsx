@@ -20,7 +20,7 @@ import {
 import { ContextCard } from '@/components/autotrade/ContextCard';
 import { AnalystCard } from '@/components/autotrade/AnalystCard';
 import { SectorCard } from '@/components/autotrade/SectorCard';
-import { AlertsCard } from '@/components/autotrade/AlertsCard';
+import { NotificationBell } from '@/components/autotrade/NotificationBell';
 import { RiskPreviewCard } from '@/components/autotrade/RiskPreviewCard';
 import { RiskSimulatorCard } from '@/components/autotrade/RiskSimulatorCard';
 import { TradesDashboardCard } from '@/components/autotrade/TradesDashboardCard';
@@ -186,7 +186,7 @@ export default function AdminAutotradeScreen() {
             <Text style={[styles.eyebrow, { color: colors.primary }]}>WICK BETTS / ADMIN</Text>
             <Text style={[styles.title, { color: colors.foreground }]}>Auto-trader</Text>
           </View>
-          <Tag>ADMIN</Tag>
+          <NotificationBell api={api} alerts={data?.alerts ?? null} busy={busy} />
         </View>
 
         <ModeSwitch
@@ -253,15 +253,9 @@ export default function AdminAutotradeScreen() {
             <Collapsible id="risk-sim" title="Risk simulator" defaultOpen={false}>
               <RiskSimulatorCard api={api} defaultEquity={data.accounts[0]?.lastEquity ?? null} maxRiskPct={data.limits.maxRiskPerTradePct} />
             </Collapsible>
-            <Collapsible id="alerts" title="Alerts" defaultOpen={false}>
-              <AlertsCard status={data.alerts} api={api} busy={busy} />
-            </Collapsible>
-            <Collapsible id="analyst" title="AI analyst" defaultOpen={false}>
-              <AnalystCard analyst={data.analyst} busy={busy} run={run} api={api} />
-            </Collapsible>
-            <Collapsible id="sectors" title="Sector scan" defaultOpen={false}>
-              <SectorCard scan={data.sectorScan} busy={busy} run={run} api={api} />
-            </Collapsible>
+            {/* AI analyst: reports at the New York open, end of day and the Asia open; the sector scan is part of it. */}
+            <AnalystCard analyst={data.analyst} busy={busy} run={run} api={api} />
+            <SectorCard scan={data.sectorScan} busy={busy} run={run} api={api} />
             <Collapsible id="context" title="Market context" defaultOpen={false}>
               <ContextCard context={data.context} symbols={data.symbols} busy={busy} run={run} api={api} />
             </Collapsible>

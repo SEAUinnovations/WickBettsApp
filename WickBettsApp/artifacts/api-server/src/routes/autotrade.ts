@@ -8,7 +8,7 @@ import { GRADING, PLAYBOOKS, REAL_RULES, SETTLE, realStats } from "../services/a
 import { classifyLoginError, explainLoginError, loginAttempts, type LoginAttempt, type LoginFailure } from "../services/autotrade/connectLogin.js";
 import { Router, type Request, type Response } from "express";
 import { randomUUID } from "node:crypto";
-import { desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import {
   db,
   autotradeAccountsTable,
@@ -58,7 +58,8 @@ import { oandaStatus } from "../services/autotrade/oanda.js";
 import { OFF_SESSION_MIN_WINRATE, activeSession } from "../services/autotrade/sessions.js";
 import { currentGoal, effectiveMultiplier, refreshMultiplier } from "../services/autotrade/goalsRunner.js";
 import { GOAL_RULES, maxAllowedMultiplier, weekStartNY } from "../services/autotrade/goals.js";
-import { autotradeGoalsTable } from "../lib/db.js";
+import { autotradeGoalsTable, autotradeAnalystReportsTable, cryptoEventsTable } from "../lib/db.js";
+import { ANALYST_SLOTS } from "../services/autotrade/analyst.js";
 import {
   agentSchedule,
   laneChecks,
@@ -1115,6 +1116,77 @@ router.delete("/goals/:accountId", async (req: Request, res: Response) => {
   if (g) await db.delete(autotradeGoalsTable).where(eq(autotradeGoalsTable.accountId, id));
   refreshMultiplier(id, null);
   res.json({ ok: true });
+});
+
+// ── Notifications (the bell) ────────────────────────────────────────────────
+// GET /api/admin/autotrade/notifications — what's worth knowing from the last
+// 3 days, newest first: orders, closes, suggestions, goal requests, halts,
+// errors, pump.fun buys/sells, wallet changes and the analyst's reports.
+const NOTIFY_FX: Record<string, { title: string; level: "info" | "warning" | "critical" | "good" }> = {
+  order_placed: { title: "Order placed", level: "info" },
+  order_failed: { title: "Order failed", level: "warning" },
+  position_closed: { title: "Position closed", level: "info" },
+  manual_close: { title: "Force-closed", level: "info" },
+  suggestion: { title: "Trade suggestion", level: "info" },
+  goal_request: { title: "Goal: permission needed", level: "warning" },
+  goal_met: { title: "Weekly goal met", level: "good" },
+  goal_decision: { title: "Goal decision", level: "info" },
+  halt: { title: "Bot halted", level: "critical" },
+  flatten: { title: "Positions flattened", level: "warning" },
+  error: { title: "Bot error", level: "warning" },
+  resume: { title: "Bot resumed", level: "info" },
+};
+const NOTIFY_CRYPTO: Record<string, { title: string; level: "info" | "warning" | "critical" | "good" }> = {
+  buy: { title: "pump.fun buy", level: "info" },
+  sell: { title: "pump.fun sell", level: "info" },
+  buy_failed: { title: "pump.fun buy failed", level: "warning" },
+  sell_failed: { title: "pump.fun sell failed", level: "warning" },
+  halt: { title: "Crypto bot halted", level: "critical" },
+  error: { title: "Crypto bot error", level: "warning" },
+  wallet: { title: "Wallet", level: "info" },
+};
+
+router.get("/notifications", async (_req: Request, res: Response) => {
+  const since = new Date(Date.now() - 3 * 86_400_000);
+  const [fx, crypto, reports, accounts] = await Promise.all([
+    db.select().from(autotradeEventsTable).where(and(gte(autotradeEventsTable.createdAt, since), inArray(autotradeEventsTable.kind, Object.keys(NOTIFY_FX)))).orderBy(desc(autotradeEventsTable.createdAt)).limit(80),
+    db.select().from(cryptoEventsTable).where(and(gte(cryptoEventsTable.createdAt, since), inArray(cryptoEventsTable.kind, Object.keys(NOTIFY_CRYPTO)))).orderBy(desc(cryptoEventsTable.createdAt)).limit(60),
+    db.select().from(autotradeAnalystReportsTable).where(gte(autotradeAnalystReportsTable.createdAt, since)).orderBy(desc(autotradeAnalystReportsTable.createdAt)).limit(10),
+    db.select({ id: autotradeAccountsTable.id, label: autotradeAccountsTable.label, environment: autotradeAccountsTable.environment }).from(autotradeAccountsTable),
+  ]);
+  const acctOf = new Map(accounts.map((a: any) => [a.id, a]));
+  const items = [
+    ...fx.map((e: any) => {
+      const meta = NOTIFY_FX[e.kind] ?? { title: e.kind, level: "info" as const };
+      const a = acctOf.get(e.accountId) as any;
+      return {
+        id: `fx:${e.id}`,
+        at: new Date(e.createdAt).getTime(),
+        source: "futures",
+        kind: e.kind,
+        level: meta.level,
+        title: `${meta.title}${e.symbol ? ` · ${e.symbol}` : ""}${a?.environment === "live" ? " · LIVE" : ""}`,
+        body: e.message,
+      };
+    }),
+    ...crypto.map((e: any) => {
+      const meta = NOTIFY_CRYPTO[e.kind] ?? { title: e.kind, level: "info" as const };
+      return { id: `cr:${e.id}`, at: new Date(e.createdAt).getTime(), source: "crypto", kind: e.kind, level: meta.level, title: `${meta.title}${e.symbol ? ` · ${e.symbol}` : ""}`, body: e.message };
+    }),
+    ...reports.map((r: any) => {
+      const d = r.data as { regime?: string; summary?: string; slot?: keyof typeof ANALYST_SLOTS; at?: number };
+      return {
+        id: `an:${r.id}`,
+        at: new Date(r.createdAt).getTime(),
+        source: "analyst",
+        kind: "analyst",
+        level: "info" as const,
+        title: `${d.slot ? ANALYST_SLOTS[d.slot].label : "Analyst"}: ${d.regime ?? "report"}`,
+        body: String(d.summary ?? "").split(/(?<=[.!?])\s/).slice(0, 2).join(" "),
+      };
+    }),
+  ].sort((a, b) => b.at - a.at).slice(0, 100);
+  res.json({ items });
 });
 
 export default router;

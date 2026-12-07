@@ -18,9 +18,9 @@ export function AnalystCard({ analyst, busy, run, api }: { analyst: Overview['an
         {report ? <Tag tone={Date.now() - report.at < 3 * 3_600_000 ? 'green' : 'muted'}>{report.regime}</Tag> : <Tag tone="muted">NO REPORT</Tag>}
       </View>
       <Text style={[s.small, { color: colors.mutedForeground }]}>
-        Reads price action first (trend, momentum, key levels, fair value gaps), then VIX, the dollar, yields and whether those relationships are holding, then the calendar and headlines. Daily brief on weekdays before the US open, then hourly updates. Its per-symbol view feeds the bot for 3 hours.
+        Reads price action first (trend, momentum, key levels, fair value gaps), then VIX, the dollar, yields and whether those relationships are holding, then the calendar and headlines. Reports three times a day (New York time): the New York session open (8:00), end of day (17:00, with what worked and what didn't) and the Asia session open (19:00). The New York and end-of-day reports include the sector scan below. Each report lands in the bell. Its per-symbol view feeds the bot for 3 hours.
       </Text>
-      <Chips options={['daily', 'intraday'] as const} value={view} onChange={setView} labels={{ daily: 'Daily brief', intraday: 'Latest update' }} />
+      <Chips options={['daily', 'intraday'] as const} value={view} onChange={setView} labels={{ daily: 'NY open brief', intraday: 'Latest report' }} />
 
       {report ? <ReportView report={report} /> : (
         <Text style={[s.small, { color: colors.mutedForeground, marginTop: 10 }]}>
