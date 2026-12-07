@@ -52,6 +52,7 @@ export async function claudeJson(opts: {
   system: string;
   user: string;
   maxTokens: number;
+  /** Ignored: current Claude models reject `temperature` (400 "deprecated for this model"). */
   temperature?: number;
   timeoutMs?: number;
   /** Images sent before the text in the user turn. */
@@ -70,7 +71,6 @@ export async function claudeJson(opts: {
     body: JSON.stringify({
       model: opts.model,
       max_tokens: opts.maxTokens,
-      temperature: opts.temperature ?? 0,
       system: opts.system,
       messages: [
         {
