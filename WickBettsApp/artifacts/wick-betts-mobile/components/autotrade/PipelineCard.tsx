@@ -40,6 +40,7 @@ interface Lane {
 }
 
 interface PipelineResponse {
+  session?: { active: 'ny' | 'asia' | null; offSessionMinWinRate: number };
   backupPrices?: { configured: boolean; host: string | null; lastUsedAt: number | null; uses: number; lastError: string | null };
   stream?: { enabled: boolean; connected: boolean; fatal: string | null; lastError: string | null; accounts: Array<{ account: string; subscribed: boolean }> };
   playbooks: Array<{ key: string; name: string; timeframe: string; backtestDays?: number }>;
@@ -127,6 +128,13 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
         Re-graded every 6 hours. Every lane with a backtest win rate of 30% or more (and not losing over 0.2R per trade after costs) trades on demo at half risk; only one position per symbol at a time.
       </Text>
 
+      {data?.session ? (
+        <Text style={[s.small, { color: data.session.active ? colors.primary : colors.mutedForeground, marginTop: 6 }]}>
+          {data.session.active
+            ? `SESSION: ${data.session.active === 'ny' ? 'New York' : 'Asia'} open, trading normally.`
+            : `SESSION: closed (trades in New York 8:00–17:00 and Asia 19:00–04:00 NY time). Setups are sent as suggestions; only lanes with ${Math.round(data.session.offSessionMinWinRate * 100)}%+ backtest wins trade. AI analyst paused to save cost.`}
+        </Text>
+      ) : null}
       {data?.stream ? (
         <Text style={[s.small, { color: data.stream.connected ? colors.primary : colors.mutedForeground, marginTop: 6 }]}>
           {!data.stream.enabled

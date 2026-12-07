@@ -521,3 +521,12 @@ OANDA (`OANDA_API_TOKEN`, practice or live host detected) is a backup price sour
 falls back to OANDA mid candles when that request fails (pause, ban, outage). Backup bars are tagged;
 the runner keeps managing and trailing open trades on them but takes no new entry until TradeLocker
 prices return, because OANDA's CFD prices sit a few points off GenesisFX's.
+
+## Addendum: trading sessions
+
+The GenesisFX bot trades fully only in the New York (08:00–17:00) and Asia (19:00–04:00) sessions,
+New York time, DST-aware (`services/autotrade/sessions.ts`, override with `AUTOTRADE_SESSIONS`).
+Outside them: the context agents, sector scan and AI analyst don't run (inference and paid API cost),
+lanes are scanned every 5 minutes instead of every minute, open trades are still managed and trailed,
+and a setup becomes a `suggestion` event + admin alert with entry, stop and target instead of an
+order, unless the lane's backtest win rate is 90% or more, in which case it trades as usual.

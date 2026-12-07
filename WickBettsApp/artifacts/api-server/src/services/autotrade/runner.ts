@@ -31,6 +31,7 @@ import {
 import { logger } from "../../lib/logger.js";
 import { tradeLockerStreamStatus } from "./streams.js";
 import { isBackup, oandaStatus } from "./oanda.js";
+import { OFF_SESSION_MIN_WINRATE, SESSION_LABEL, activeSession, type SessionName } from "./sessions.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { accountTradesIn, getBotMode } from "../botMode.js";
 import { alertFor } from "./alerts.js";
@@ -268,15 +269,20 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
     const priceAcct = enabled[0] ?? all[0] ?? null;
     const src: BrokerSource | null = priceAcct ? { client: clientFor(priceAcct), acct: priceAcct } : null;
 
-    try {
-      await ensureFreshContext(src);
-      agentSchedule.lastMarketError = null;
-    } catch (err) {
-      agentSchedule.lastMarketError = err instanceof Error ? err.message : String(err);
-      logger.warn({ err: agentSchedule.lastMarketError }, "[autotrade] context agents failed");
+    // Outside the New York and Asia sessions the agents and AI analyst rest
+    // (inference and paid data calls); the last snapshot stays in use.
+    const session = activeSession(now);
+    if (session) {
+      try {
+        await ensureFreshContext(src);
+        agentSchedule.lastMarketError = null;
+      } catch (err) {
+        agentSchedule.lastMarketError = err instanceof Error ? err.message : String(err);
+        logger.warn({ err: agentSchedule.lastMarketError }, "[autotrade] context agents failed");
+      }
+      await maybeRunSectorScan(contextBiasLookup).catch(() => undefined);
+      await maybeRunAnalyst(src).catch(() => undefined);
     }
-    await maybeRunSectorScan(contextBiasLookup).catch(() => undefined);
-    await maybeRunAnalyst(src).catch(() => undefined);
     agentSchedule.lastMarketTickAt = Date.now();
     checkDataHealth();
 
@@ -290,7 +296,7 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
       lastStatusLogAt = Date.now();
       const strats = await db.select({ accountId: autotradeStrategiesTable.accountId, enabled: autotradeStrategiesTable.enabled }).from(autotradeStrategiesTable).where(eq(autotradeStrategiesTable.managed, true));
       logger.info(
-        `[autotrade] status: mode ${mode}; ` +
+        `[autotrade] status: mode ${mode}; ${session ? SESSION_LABEL[session] : `off-session (suggestions only; lanes with ${OFF_SESSION_MIN_WINRATE * 100}%+ backtest wins still trade)`}; ` +
           (all.length
             ? all
                 .map((a: AutotradeAccount) => {
@@ -315,7 +321,7 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
       );
     }
     for (const acct of enabled.filter((a: AutotradeAccount) => accountTradesIn(a.environment, mode))) {
-      await tickAccount(acct, now).then(() => trackTickHealth(acct, true)).catch(async (err) => {
+      await tickAccount(acct, now, session).then(() => trackTickHealth(acct, true)).catch(async (err) => {
         const message = err instanceof Error ? err.message : String(err);
         trackTickHealth(acct, false, message);
         logger.error({ err, accountId: acct.id }, "[autotrade] tick failed");
@@ -335,7 +341,11 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
   }
 }
 
-async function tickAccount(acct: AutotradeAccount, now: Date): Promise<void> {
+/** Off-session, lanes are scanned every 5 minutes instead of every minute. */
+const OFF_SESSION_SCAN_MS = 5 * 60_000;
+const lastOffSessionScan = new Map<string, number>();
+
+async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionName | null = activeSession(now)): Promise<void> {
   if (acct.environment === "live" && !liveTradingAllowed()) {
     throw new Error("Live account skipped: set AUTOTRADE_ALLOW_LIVE=true to trade live");
   }
@@ -378,6 +388,11 @@ async function tickAccount(acct: AutotradeAccount, now: Date): Promise<void> {
       ),
     );
   if (strategies.length === 0) return;
+  if (!session) {
+    const last = lastOffSessionScan.get(acct.id) ?? 0;
+    if (now.getTime() - last < OFF_SESSION_SCAN_MS) return;
+    lastOffSessionScan.set(acct.id, now.getTime());
+  }
 
   let positions: TlPosition[] = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum);
   let tradesToday = await countTradesSince(acct.id, new Date(`${today}T00:00:00.000Z`));
@@ -389,6 +404,7 @@ async function tickAccount(acct: AutotradeAccount, now: Date): Promise<void> {
       dayStartEquity,
       positions,
       tradesToday,
+      session,
     });
     if (placed) {
       tradesToday++;
@@ -620,7 +636,7 @@ async function tickStrategy(
   strat: AutotradeStrategy,
   rules: RiskRules,
   client: TradeLockerClient,
-  ctx: { now: Date; equity: number; dayStartEquity: number; positions: TlPosition[]; tradesToday: number },
+  ctx: { now: Date; equity: number; dayStartEquity: number; positions: TlPosition[]; tradesToday: number; session?: SessionName | null },
 ): Promise<boolean> {
   const tfMs = timeframeMs(strat.timeframe);
   if (!tfMs) throw new Error(`Unknown timeframe "${strat.timeframe}" on ${strat.symbol}`);
@@ -675,6 +691,27 @@ async function tickStrategy(
   if (nowMs - barClose > tfMs) {
     await logEvent({ ...base, kind: "risk_block", message: "Signal is stale (bar closed over one bar ago); skipped" });
     return false;
+  }
+
+  // Outside the New York / Asia sessions: suggest, don't trade, unless this
+  // lane's backtest wins at least 90% of the time.
+  if (ctx.session === null) {
+    const winRate = Number((strat.stats as { winRate?: number } | null)?.winRate ?? 0);
+    if (!(winRate >= OFF_SESSION_MIN_WINRATE)) {
+      const stop = idea.side === "buy" ? idea.referencePrice - idea.stopDistance : idea.referencePrice + idea.stopDistance;
+      const tgtDist = idea.targetDistance ?? idea.stopDistance * strat.rewardRiskRatio;
+      const target = idea.side === "buy" ? idea.referencePrice + tgtDist : idea.referencePrice - tgtDist;
+      const d = (n: number) => Number(n.toPrecision(7));
+      await logEvent({
+        ...base,
+        kind: "suggestion",
+        message: `Off-session suggestion (${strat.playbook ?? strat.type} ${strat.timeframe}, backtest ${Math.round(winRate * 100)}% wins; needs ${OFF_SESSION_MIN_WINRATE * 100}% to auto-trade outside NY/Asia): ${idea.side.toUpperCase()} ~${d(idea.referencePrice)}, stop ${d(stop)}, target ${d(target)}. ${idea.reason}`,
+        entryPrice: idea.referencePrice,
+        stopLoss: d(stop),
+        takeProfit: d(target),
+      });
+      return false;
+    }
   }
 
   const onSymbol = ctx.positions.filter((p) => p.tradableInstrumentId === inst.ins.tradableInstrumentId).length;
