@@ -3,17 +3,18 @@
 // requireAdmin; members can't reach any of it. Broker passwords go in once,
 // are encrypted, and are never sent back.
 
-import { pipelineStatus, regradeSoon } from "../services/autotrade/pipelineRunner.js";
-import { GRADING, PLAYBOOKS } from "../services/autotrade/pipeline.js";
+import { HISTORY_DAYS, pipelineStatus, regradeSoon } from "../services/autotrade/pipelineRunner.js";
+import { GRADING, PLAYBOOKS, REAL_RULES, realStats } from "../services/autotrade/pipeline.js";
 import { classifyLoginError, explainLoginError, loginAttempts, type LoginAttempt, type LoginFailure } from "../services/autotrade/connectLogin.js";
 import { Router, type Request, type Response } from "express";
 import { randomUUID } from "node:crypto";
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import {
   db,
   autotradeAccountsTable,
   autotradeStrategiesTable,
   autotradeEventsTable,
+  autotradeTradesTable,
   autotradeBacktestsTable,
   type AutotradeAccount,
   type AutotradeStrategy,
@@ -650,9 +651,27 @@ function parseStrategy(b: any, base?: AutotradeStrategy) {
 router.get("/pipeline", async (_req: Request, res: Response) => {
   const accounts = await db.select().from(autotradeAccountsTable);
   const lanes = await db.select().from(autotradeStrategiesTable).where(eq(autotradeStrategiesTable.managed, true));
+  // Real trades: orders the bot placed, and closed trades from the journal.
+  const [orders, closed] = await Promise.all([
+    db
+      .select({ id: autotradeEventsTable.strategyId, n: sql<number>`count(*)::int` })
+      .from(autotradeEventsTable)
+      .where(eq(autotradeEventsTable.kind, "order_placed"))
+      .groupBy(autotradeEventsTable.strategyId),
+    db.select().from(autotradeTradesTable),
+  ]);
+  const taken = new Map(orders.map((o: { id: string | null; n: number }) => [o.id ?? "", o.n]));
+  const realFor = (id: string) =>
+    realStats(
+      closed
+        .filter((t: any) => t.strategyId === id)
+        .map((t: any) => ({ pnl: t.pnl, r: t.risk && t.exitPrice !== null ? ((t.side === "sell" ? -1 : 1) * (t.exitPrice - t.entryPrice)) / t.risk : null })),
+      taken.get(id) ?? 0,
+    );
   res.json({
-    playbooks: PLAYBOOKS.map((p) => ({ key: p.key, name: p.name, timeframe: p.timeframe, type: p.type })),
+    playbooks: PLAYBOOKS.map((p) => ({ key: p.key, name: p.name, timeframe: p.timeframe, type: p.type, backtestDays: HISTORY_DAYS[p.timeframe] })),
     grading: GRADING,
+    realRules: REAL_RULES,
     accounts: accounts.map((a: any) => ({
       id: a.id,
       label: a.label,
@@ -670,6 +689,7 @@ router.get("/pipeline", async (_req: Request, res: Response) => {
           trading: l.enabled,
           riskPct: l.riskPerTradePct,
           stats: l.stats,
+          real: realFor(l.id),
           gradedAt: l.gradedAt,
         })),
     })),

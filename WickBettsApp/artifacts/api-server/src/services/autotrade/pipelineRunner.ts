@@ -5,12 +5,14 @@
 // then trades the enabled rows exactly as before.
 
 import { and, eq, sql } from "drizzle-orm";
-import { db, autotradeAccountsTable, autotradeEventsTable, autotradeStrategiesTable, type AutotradeAccount, type AutotradeStrategy } from "../../lib/db.js";
+import { db, autotradeAccountsTable, autotradeEventsTable, autotradeStrategiesTable, autotradeTradesTable, type AutotradeAccount, type AutotradeStrategy } from "../../lib/db.js";
 import { logger } from "../../lib/logger.js";
 import { ALLOWED_SYMBOLS, SYMBOL_SPECS, type CanonSymbol } from "./symbols.js";
 import { effectiveRiskPct } from "./execution.js";
 import { clientFor, logEvent } from "./runner.js";
 import {
+  applyRealResults,
+  realStats,
   simulateMtfLane,
   PLAYBOOKS,
   TF_MS,
@@ -25,7 +27,7 @@ import {
 } from "./pipeline.js";
 
 const REGRADE_MS = 6 * 3_600_000;
-const HISTORY_DAYS: Record<"5m" | "15m" | "1H", number> = { "5m": 60, "15m": 90, "1H": 240 };
+export const HISTORY_DAYS: Record<"5m" | "15m" | "1H", number> = { "5m": 60, "15m": 90, "1H": 240 };
 
 const lastGraded = new Map<string, number>();
 const running = new Set<string>();
@@ -101,6 +103,21 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
       ).map((r: { id: string | null; n: number }) => [r.id ?? "", r.n]),
     );
 
+    // Closed real trades per lane (from the journal), to check the backtest against reality.
+    const closedReal = await db
+      .select({ strategyId: autotradeTradesTable.strategyId, pnl: autotradeTradesTable.pnl, side: autotradeTradesTable.side, entry: autotradeTradesTable.entryPrice, exit: autotradeTradesTable.exitPrice, risk: autotradeTradesTable.risk })
+      .from(autotradeTradesTable)
+      .where(eq(autotradeTradesTable.accountId, acct.id));
+    const realFor = (laneId: string) => {
+      const rows = closedReal
+        .filter((t: { strategyId: string | null }) => t.strategyId === laneId)
+        .map((t: { pnl: number | null; side: string; entry: number; exit: number | null; risk: number | null }) => ({
+          pnl: t.pnl,
+          r: t.risk && t.exit !== null ? ((t.side === "sell" ? -1 : 1) * (t.exit - t.entry)) / t.risk : null,
+        }));
+      return realStats(rows, realOrders.get(laneId) ?? 0);
+    };
+
     const graded: Array<{ lane: AutotradeStrategy; stats: LaneStats | null; stage: Stage; why: string }> = [];
     for (const sym of ALLOWED_SYMBOLS as readonly CanonSymbol[]) {
       const symLanes = lanes.filter((l) => l.symbol === sym);
@@ -134,7 +151,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
           const pb = playbookByKey(lane.playbook ?? "")!;
           const trades = pb.type === "mtf_pattern" ? await simulateMtfLane(bars, pb, { spread, symbol: sym }) : await simulateLane(bars, pb, { spread, symbol: sym });
           const stats = gradeLane(trades, now);
-          const { stage, why } = stageFor(stats);
+          const { stage, why } = applyRealResults(stageFor(stats), realFor(lane.id));
           graded.push({ lane, stats, stage, why });
         }
       }

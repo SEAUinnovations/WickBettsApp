@@ -290,17 +290,17 @@ export function gradeLane(trades: SimTrade[], now: number): LaneStats {
 export type Stage = "learning" | "probation" | "active" | "benched";
 
 export function stageFor(s: LaneStats): { stage: Stage; why: string } {
-  if (s.trades < GRADING.minTrades) return { stage: "learning", why: `${s.trades}/${GRADING.minTrades} trades so far` };
+  if (s.trades < GRADING.minTrades) return { stage: "learning", why: `backtest has ${s.trades}/${GRADING.minTrades} trades; not enough to judge` };
   if (s.recentTrades >= 5 && s.recentAvgR !== null && s.recentAvgR < GRADING.benchRecentAvgR) {
-    return { stage: "benched", why: `last 30 days ${s.recentAvgR.toFixed(2)}R per trade` };
+    return { stage: "benched", why: `backtest: last 30 days ${s.recentAvgR.toFixed(2)}R per trade` };
   }
-  if (s.avgR <= 0) return { stage: "benched", why: `loses on average (${s.avgR.toFixed(2)}R per trade)` };
-  if (s.score < GRADING.probationScore) return { stage: "benched", why: `edge ${s.score.toFixed(2)}R per trade (needs ${GRADING.probationScore})` };
+  if (s.avgR <= 0) return { stage: "benched", why: `backtest loses on average (${s.avgR.toFixed(2)}R per trade)` };
+  if (s.score < GRADING.probationScore) return { stage: "benched", why: `backtest edge ${s.score.toFixed(2)}R per trade (needs ${GRADING.probationScore})` };
   const pfOk = s.profitFactor === null || s.profitFactor >= GRADING.activeMinProfitFactor;
   if (s.score >= GRADING.activeScore && s.trades >= GRADING.activeMinTrades && pfOk) {
-    return { stage: "active", why: `edge ${s.score.toFixed(2)}R per trade over ${s.trades} trades` };
+    return { stage: "active", why: `backtest edge ${s.score.toFixed(2)}R per trade over ${s.trades} simulated trades` };
   }
-  return { stage: "probation", why: `edge ${s.score.toFixed(2)}R per trade; proving itself at half risk` };
+  return { stage: "probation", why: `backtest edge ${s.score.toFixed(2)}R per trade; now trading at half risk to prove it with real trades` };
 }
 
 /** Risk multiplier per stage; live accounts only trade active lanes. */
@@ -341,4 +341,40 @@ export function mtfEntry(thesis: Thesis, ltf: Bar[], entry: "bos" | "orb", symbo
     targetDistance: toTarget >= 2 * orb.stopDistance ? toTarget : orb.targetDistance,
     reason: `${orb.reason}, in line with the ${thesis.kind.replace(/_/g, " ")} thesis`,
   };
+}
+
+// ── Real (demo/live) trades ──────────────────────────────────────────────────
+
+export interface RealStats {
+  /** Orders the bot actually placed for this lane. */
+  taken: number;
+  closed: number;
+  wins: number;
+  pnl: number;
+  avgR: number | null;
+}
+
+export function realStats(trades: Array<{ pnl: number | null; r: number | null }>, taken: number): RealStats {
+  const rs = trades.map((t) => t.r).filter((r): r is number => r !== null && Number.isFinite(r));
+  return {
+    taken,
+    closed: trades.length,
+    wins: trades.filter((t) => (t.pnl ?? t.r ?? 0) > 0).length,
+    pnl: Number(trades.reduce((a, t) => a + (t.pnl ?? 0), 0).toFixed(2)),
+    avgR: rs.length ? Number((rs.reduce((a, b) => a + b, 0) / rs.length).toFixed(3)) : null,
+  };
+}
+
+export const REAL_RULES = { minClosed: 8, benchAvgR: -0.25 } as const;
+
+/**
+ * Real trades outrank the backtest once there are enough of them: a lane
+ * whose real trades lose on average is benched even if its replay looks good.
+ */
+export function applyRealResults(stage: { stage: Stage; why: string }, real: RealStats | null): { stage: Stage; why: string } {
+  if (!real || real.closed < REAL_RULES.minClosed || real.avgR === null) return stage;
+  if (real.avgR < REAL_RULES.benchAvgR && (stage.stage === "active" || stage.stage === "probation")) {
+    return { stage: "benched", why: `real trades losing: ${real.avgR.toFixed(2)}R avg over ${real.closed} closed (backtest said ${stage.stage})` };
+  }
+  return { stage: stage.stage, why: `${stage.why}; real trades ${real.avgR >= 0 ? "+" : ""}${real.avgR.toFixed(2)}R avg over ${real.closed}` };
 }

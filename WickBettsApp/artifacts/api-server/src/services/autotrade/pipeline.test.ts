@@ -66,3 +66,14 @@ test("stageFor benches a lane that loses on average even if recent trades won", 
   const trades = [...mk(Array.from({ length: 20 }, () => -1), 200).map((t) => ({ ...t, t: t.t - 100 * DAY })), ...mk([2, 2, 2, 2], 5)];
   assert.equal(stageFor(gradeLane(trades, NOW)).stage, "benched");
 });
+
+test("real trades: summary, and they bench a lane the backtest liked", async () => {
+  const { realStats, applyRealResults } = await import("./pipeline.js");
+  const losing = realStats(Array.from({ length: 8 }, (_, i) => ({ pnl: i < 2 ? 50 : -40, r: i < 2 ? 1.2 : -1 })), 9);
+  assert.equal(losing.closed, 8);
+  assert.equal(losing.taken, 9);
+  assert.equal(losing.wins, 2);
+  assert.equal(applyRealResults({ stage: "probation", why: "x" }, losing).stage, "benched");
+  // Too few real trades: the backtest decides.
+  assert.equal(applyRealResults({ stage: "probation", why: "x" }, realStats([{ pnl: -40, r: -1 }], 1)).stage, "probation");
+});
