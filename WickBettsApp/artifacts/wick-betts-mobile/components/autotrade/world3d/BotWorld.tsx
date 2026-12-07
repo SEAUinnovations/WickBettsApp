@@ -30,6 +30,7 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
   const [open, setOpen] = useState(true);
   const [width, setWidth] = useState(340);
   const [trades, setTrades] = useState<WorldTrade[]>([]);
+  const [recent, setRecent] = useState<WorldTrade[]>([]);
   const [today, setToday] = useState<DashToday | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const cam = useRef({ yaw: 0.35, pitch: 0.62, dist: 30 });
@@ -40,8 +41,9 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
   // Live trades for the orbs and coins.
   const loadTrades = useCallback(async () => {
     try {
-      const r = await api<{ rows: WorldTrade[]; today?: DashToday }>('/trades?filter=all');
+      const r = await api<{ rows: WorldTrade[]; recent?: WorldTrade[]; today?: DashToday }>('/trades?filter=all');
       setTrades(r.rows);
+      setRecent(r.recent ?? []);
       if (r.today) setToday(r.today);
     } catch {
       // keep the last good set
@@ -87,7 +89,7 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
     [],
   );
 
-  const world = data ? { ...data, trades } : null;
+  const world = data ? { ...data, trades, recent } : null;
   const scene = world ? buildScene(world, t, cam.current.yaw) : null;
   const camera: Camera = { ...cam.current, cx: width / 2, cy: HEIGHT * 0.5, f: Math.min(width, 520) * 1.25, target: [0, 0.6, 0] };
   const items = scene ? buildDrawList(scene.shapes, camera, { color: '#070B14', near: cam.current.dist - 6, far: cam.current.dist + 14 }) : [];

@@ -342,3 +342,12 @@ encrypted. The app shows the address with Copy and Solscan buttons.
 - Rumors can only block a buy, never trigger one. The specialist is told how to weigh smart money and fact-checks.
 
 **Migration:** 0027.
+
+## Addendum: the analyst finds wallets itself
+
+`runWalletDiscovery` (research.ts) uses Claude with web search to pull candidate wallet addresses
+from GMGN / Birdeye / Cielo / Kolscan leaderboards and KOLs' published wallets, daily (every 6h while
+fewer than 5 are tracked; also "Find wallets now"). Addresses are checked as 32-byte base58 keys and
+added as `watching` with source `analyst: <url>`; the claimed P&L is stored only as a lead. The
+analyst fills at most 20 of the 30 slots, and drops its own wallets once they're rejected by the
+on-chain fact-check or show no trades for 7 days. Verification is unchanged: only observed round trips.

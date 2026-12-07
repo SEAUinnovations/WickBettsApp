@@ -55,7 +55,7 @@ export function GoalOverlay({ api, hidden }: { api: Api; hidden?: boolean }) {
 
   const load = useCallback(async () => {
     try {
-      const j = await api<{ accounts: GoalAccount[] }>('/goals');
+      const j = await api<{ accounts: GoalAccount[] }>('/autotrade/goals');
       setAccounts(j.accounts);
       setPick((p) => p ?? (j.accounts.find((a) => a.enabled) ?? j.accounts[0])?.accountId ?? null);
     } catch {
@@ -164,10 +164,10 @@ export function GoalOverlay({ api, hidden }: { api: Api; hidden?: boolean }) {
             For the rest of this week. Daily loss limit and position limits don't change.{acct?.environment === 'live' ? ' This is a LIVE account: real money.' : ''}
           </Text>
           <View style={{ flexDirection: 'row', gap: 6, marginTop: 6 }}>
-            <Pressable disabled={busy} onPress={() => act(() => api(`/goals/${acct!.accountId}/decision`, 'POST', { approve: true }))} style={{ flex: 1, paddingVertical: 6, borderRadius: 8, backgroundColor: A, alignItems: 'center' }}>
+            <Pressable disabled={busy} onPress={() => act(() => api(`/autotrade/goals/${acct!.accountId}/decision`, 'POST', { approve: true }))} style={{ flex: 1, paddingVertical: 6, borderRadius: 8, backgroundColor: A, alignItems: 'center' }}>
               <Text style={{ color: '#0B1220', fontFamily: 'Inter_700Bold', fontSize: 11 }}>Approve</Text>
             </Pressable>
-            <Pressable disabled={busy} onPress={() => act(() => api(`/goals/${acct!.accountId}/decision`, 'POST', { approve: false }))} style={{ flex: 1, paddingVertical: 6, borderRadius: 8, borderWidth: 1, borderColor: '#475569', alignItems: 'center' }}>
+            <Pressable disabled={busy} onPress={() => act(() => api(`/autotrade/goals/${acct!.accountId}/decision`, 'POST', { approve: false }))} style={{ flex: 1, paddingVertical: 6, borderRadius: 8, borderWidth: 1, borderColor: '#475569', alignItems: 'center' }}>
               <Text style={{ color: '#E2E8F0', fontFamily: 'Inter_700Bold', fontSize: 11 }}>Deny</Text>
             </Pressable>
           </View>
@@ -187,7 +187,7 @@ export function GoalOverlay({ api, hidden }: { api: Api; hidden?: boolean }) {
         <Pressable
           disabled={busy || !draft}
           onPress={() => act(async () => {
-            await api(`/goals/${acct!.accountId}`, 'PUT', { targetUsd: Number(draft) });
+            await api(`/autotrade/goals/${acct!.accountId}`, 'PUT', { targetUsd: Number(draft) });
             setDraft('');
           })}
           style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: draft ? '#38BDF8' : '#1E293B' }}>

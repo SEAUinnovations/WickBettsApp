@@ -37,6 +37,9 @@ export interface WorldTrade {
   pnlUsd: number | null;
   pnlPct: number | null;
   pnlSol?: number;
+  /** Closed today: drawn as a settled bubble. */
+  closed?: boolean;
+  exitReason?: string | null;
 }
 
 export interface WorldData {
@@ -46,6 +49,8 @@ export interface WorldData {
   symbols: Record<string, { bias: number; confidence: number; drivers: string[] }>;
   regime: string | null;
   trades: WorldTrade[];
+  /** Today's closed trades. */
+  recent?: WorldTrade[];
   crypto: {
     enabled: boolean;
     feedConnected: boolean;
@@ -197,8 +202,10 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
       tone: a.environment === 'live' ? 'live' : activeNow ? 'good' : 'neutral',
       image: traits.image,
     };
-    // Their open trades orbit overhead.
+    // Their open trades orbit overhead; today's closed ones float lower, settled.
     mine.forEach((tr, k) => addOrb(shapes, info, tr, [home[0], 4.6, home[2]], k, mine.length, t));
+    const settled = (d.recent ?? []).filter((tr) => tr.source === 'genesisfx' && tr.account === a.label);
+    addSettled(shapes, info, settled, [home[0], 2.7, home[2]], 1.5, t);
   });
 
   // ── Crypto district ───────────────────────────────────────────────────────
@@ -256,6 +263,7 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
     shapes.push({ kind: 'label', p: [p[0], p[1] + 0.55, p[2]], text: `${pct >= 0 ? '+' : ''}${pct.toFixed(0)}%`, color: col, size: 28, id, minScale: 15 });
     info[id] = tradeInfo(tr);
   });
+  addSettled(shapes, info, (d.recent ?? []).filter((tr) => tr.source === 'pumpfun'), [pad[0], 1.4, pad[2]], 3.3, t);
   // GenesisFX crypto CFDs: their own small tower.
   const cfd = fxTrades.filter((tr) => tr.category === 'crypto');
   if (cfd.length) {
@@ -280,6 +288,21 @@ function tradeInfo(tr: WorldTrade): Info {
     tone: up ? 'good' : 'bad',
     chart: chartHref(tr),
   };
+}
+
+/** Today's closed trades: smaller, calmer bubbles in a slow ring, green for wins, red for losses. */
+function addSettled(shapes: Shape[], info: Record<string, Info>, list: WorldTrade[], center: V3, radius: number, t: number) {
+  list.slice(0, 16).forEach((tr, k) => {
+    const n = Math.min(16, list.length);
+    const ang = -t * 0.15 + (k / Math.max(1, n)) * Math.PI * 2;
+    const win = (tr.pnlUsd ?? tr.pnlSol ?? 0) >= 0;
+    const col = win ? '#22C55E' : '#EF4444';
+    const p: V3 = [center[0] + Math.cos(ang) * radius, center[1] + 0.12 * Math.sin(t * 1.2 + k), center[2] + Math.sin(ang) * radius];
+    const id = `trade:${tr.id}`;
+    shapes.push({ kind: 'sphere', c: p, r: 0.16 + Math.min(0.14, Math.abs(tr.pnlPct ?? 0) / 400), color: col, glow: 0.15, id });
+    const base = tradeInfo(tr);
+    info[id] = { ...base, title: `Closed · ${base.title}`, lines: [...base.lines, tr.exitReason ? `Exit: ${tr.exitReason}` : 'Closed today'] };
+  });
 }
 
 function addOrb(shapes: Shape[], info: Record<string, Info>, tr: WorldTrade, center: V3, k: number, n: number, t: number) {

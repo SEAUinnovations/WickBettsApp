@@ -10,7 +10,9 @@
 
 import { randomUUID } from "node:crypto";
 import { desc, eq } from "drizzle-orm";
-import { db, cryptoResearchTable } from "../../lib/db.js";
+import { db, cryptoResearchTable, cryptoTrackedWalletsTable } from "../../lib/db.js";
+import { base58Decode } from "./solana.js";
+import { backfillWallet } from "./walletTracker.js";
 import { hasAnthropicKey, extractJson } from "../../lib/anthropic.js";
 import { logger } from "../../lib/logger.js";
 
@@ -107,6 +109,124 @@ export async function maybeRunDigest(): Promise<void> {
   const [last] = await db.select({ at: cryptoResearchTable.createdAt }).from(cryptoResearchTable).where(eq(cryptoResearchTable.kind, "digest")).orderBy(desc(cryptoResearchTable.createdAt)).limit(1);
   if (last && Date.now() - new Date(last.at).getTime() < 24 * 3_600_000) return;
   void runDigest();
+}
+
+// ── Wallet discovery ─────────────────────────────────────────────────────────
+// The analyst finds candidate wallets itself (GMGN / Birdeye / Cielo / Kolscan
+// leaderboards, KOL wallets people publish). Their claimed P&L is never
+// trusted: each one joins as "watching" and is verified only by the round
+// trips the tracker sees it make on-chain. Wallets that prove unprofitable,
+// too fast to copy, or inactive are dropped to make room for new ones.
+
+export const DISCOVERY = {
+  /** Slots the analyst may fill; the rest stay free for wallets you add. */
+  maxAnalystWallets: 20,
+  maxTracked: 30,
+  /** Drop an analyst wallet with no swaps seen after this long. */
+  inactiveAfterMs: 7 * 86_400_000,
+  everyMs: 24 * 3_600_000,
+  /** Sooner while there are few wallets to watch. */
+  everyMsWhenFew: 6 * 3_600_000,
+  fewBelow: 5,
+} as const;
+
+const DISCOVERY_SYSTEM = `You find Solana wallets of consistently profitable memecoin traders for a copy-trading bot to WATCH (the bot verifies them itself from on-chain trades, so leaderboard numbers are only leads).
+Search public sources: GMGN, Birdeye, Cielo and Kolscan leaderboards or pages, Solscan/Dune dashboards, and KOLs who publicly share their trading wallet (X posts, Telegram, blogs).
+Rules: only full base58 Solana WALLET addresses (32–44 chars) that you actually saw on a page (never guess, complete or invent one); not token mints, programs, exchanges, bots' contract addresses or burn addresses. Prefer wallets with a long record of many trades and holding minutes to hours, not milliseconds (snipers can't be copied). Skip anything flagged as a scammer, insider or wash trader.
+Return only JSON: {"wallets":[{"address":"...","label":"short name or KOL handle","source":"url where you saw it","claim":"what the page claims, e.g. 30d PnL / win rate"}]} with at most 10 wallets.`;
+
+let discoveryRunning = false;
+
+export function validSolanaAddress(a: unknown): a is string {
+  if (typeof a !== "string" || a.length < 32 || a.length > 44) return false;
+  try {
+    return base58Decode(a).length === 32;
+  } catch {
+    return false;
+  }
+}
+
+type Log = (kind: string, message: string) => Promise<void>;
+
+/** Drops analyst-found wallets that proved bad or never traded. Returns how many were removed. */
+async function pruneAnalystWallets(log: Log): Promise<number> {
+  const rows = await db.select().from(cryptoTrackedWalletsTable);
+  let removed = 0;
+  for (const w of rows) {
+    if (!String(w.source ?? "").startsWith("analyst")) continue;
+    const st = (w.stats as { status?: string; rounds?: number; why?: string } | null) ?? null;
+    const idle = !w.lastSignature && Date.now() - new Date(w.addedAt).getTime() > DISCOVERY.inactiveAfterMs;
+    if (st?.status === "rejected" || idle) {
+      await db.delete(cryptoTrackedWalletsTable).where(eq(cryptoTrackedWalletsTable.address, w.address));
+      removed++;
+      await log("wallet", `Dropped ${w.label ?? w.address}: ${st?.status === "rejected" ? st.why ?? "failed the fact-check" : "no trades seen in 7 days"}`);
+    }
+  }
+  return removed;
+}
+
+export async function runWalletDiscovery(log: Log): Promise<{ added: number; removed: number } | null> {
+  if (!hasAnthropicKey() || discoveryRunning) return null;
+  discoveryRunning = true;
+  try {
+    const removed = await pruneAnalystWallets(log);
+    const rows = await db.select().from(cryptoTrackedWalletsTable);
+    const known = new Set(rows.map((r: { address: string }) => r.address));
+    const analystCount = rows.filter((r: { source: string | null }) => String(r.source ?? "").startsWith("analyst")).length;
+    const room = Math.min(DISCOVERY.maxAnalystWallets - analystCount, DISCOVERY.maxTracked - rows.length);
+    if (room <= 0) return { added: 0, removed };
+
+    const { json, sources } = await askWithWebSearch(
+      DISCOVERY_SYSTEM,
+      `Today is ${new Date().toISOString().slice(0, 10)}. Find up to 10 candidate wallets. Already tracking (skip these): ${[...known].join(", ") || "none"}.`,
+      8,
+      3000,
+    );
+    const found = Array.isArray((json as { wallets?: unknown[] } | null)?.wallets) ? ((json as { wallets: any[] }).wallets as any[]) : [];
+    const seenUrls = new Set(sources.map((x) => x.url));
+    let added = 0;
+    const accepted: { address: string; label: string | null; source: string | null; claim: string | null }[] = [];
+    for (const w of found) {
+      if (added >= room) break;
+      if (!validSolanaAddress(w?.address) || known.has(w.address)) continue;
+      const src = typeof w.source === "string" ? w.source.slice(0, 300) : null;
+      const label = typeof w.label === "string" ? w.label.slice(0, 60) : null;
+      const claim = typeof w.claim === "string" ? w.claim.slice(0, 200) : null;
+      await db
+        .insert(cryptoTrackedWalletsTable)
+        .values({ address: w.address, label, source: `analyst: ${src ?? "web search"}${src && !seenUrls.has(src) ? " (source not in search results)" : ""}`, enabled: true })
+        .onConflictDoNothing();
+      known.add(w.address);
+      accepted.push({ address: w.address, label, source: src, claim });
+      added++;
+      void backfillWallet(w.address).catch(() => undefined);
+      await log("wallet", `Analyst found ${label ?? w.address} (${claim ?? "no claim"}; ${src ?? "no source"}). Watching it; trusted only after its own on-chain round trips prove it.`);
+    }
+    await db.insert(cryptoResearchTable).values({
+      id: randomUUID(),
+      kind: "wallet_discovery",
+      subject: "Wallet discovery",
+      summary: `Added ${added} wallet${added === 1 ? "" : "s"} to watch; dropped ${removed}.`,
+      findings: accepted as any,
+      sources: sources as any,
+    });
+    return { added, removed };
+  } catch (err) {
+    logger.warn(`[crypto] wallet discovery failed: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  } finally {
+    discoveryRunning = false;
+  }
+}
+
+/** Daily, or every 6h while fewer than 5 wallets are tracked. */
+export async function maybeDiscoverWallets(log: Log): Promise<void> {
+  if (!hasAnthropicKey()) return;
+  const [last] = await db.select({ at: cryptoResearchTable.createdAt }).from(cryptoResearchTable).where(eq(cryptoResearchTable.kind, "wallet_discovery")).orderBy(desc(cryptoResearchTable.createdAt)).limit(1);
+  const tracked = (await db.select({ a: cryptoTrackedWalletsTable.address }).from(cryptoTrackedWalletsTable)).length;
+  const every = tracked < DISCOVERY.fewBelow ? DISCOVERY.everyMsWhenFew : DISCOVERY.everyMs;
+  if (last && Date.now() - new Date(last.at).getTime() < every) return;
+  void runWalletDiscovery(log);
 }
 
 // ── Token rumor check ────────────────────────────────────────────────────────

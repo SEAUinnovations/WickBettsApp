@@ -19,3 +19,32 @@ test("demo mode trades demo accounts only; live mode live only", () => {
   assert.equal(accountTradesIn("live", "live"), true);
   assert.equal(accountTradesIn("demo", "live"), false);
 });
+
+import { cryptoChecks, futuresChecks, maxDrawdownPct, withTrackRecord } from "./botModeRules.js";
+
+test("drawdown from cumulative P&L", () => {
+  assert.equal(maxDrawdownPct([100, -50, -100, 200], 1000), 15);
+});
+
+test("futures bubbles fill in as the demo record proves itself", () => {
+  const now = Date.parse("2026-12-31T00:00:00Z");
+  const start = Date.parse("2026-12-01T00:00:00Z");
+  const good = Array.from({ length: 40 }, (_, i) => ({ pnl: i % 2 ? 60 : -30, closedAt: new Date(start + i * 12 * 3_600_000) }));
+  const checks = futuresChecks(good, 10_000, 2, now);
+  assert.ok(checks.every((c) => c.done), JSON.stringify(checks.filter((c) => !c.done)));
+  const few = futuresChecks(good.slice(0, 10), 10_000, 0, now);
+  assert.equal(few.find((c) => c.key === "trades")!.done, false);
+  assert.equal(few.find((c) => c.key === "lanes")!.done, false);
+  const r = withTrackRecord({ ready: true, reason: null }, few, "Demo");
+  assert.equal(r.ready, false);
+  assert.match(r.reason!, /closed trades/);
+  assert.equal(withTrackRecord({ ready: true, reason: null }, checks, "Demo").ready, true);
+});
+
+test("crypto paper record", () => {
+  const now = Date.parse("2026-12-31T00:00:00Z");
+  const pos = Array.from({ length: 60 }, (_, i) => ({ entrySol: 0.1, solOut: i % 3 ? 0.08 : 0.2, closedAt: new Date(now - (60 - i) * 4 * 3_600_000) }));
+  const c = cryptoChecks(pos, 10, now);
+  assert.equal(c.find((x) => x.key === "trades")!.done, true);
+  assert.equal(c.find((x) => x.key === "pf")!.done, true);
+});

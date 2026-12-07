@@ -26,4 +26,4 @@ export async function writeBotMode(mode: BotMode): Promise<void> {
   cache = { at: Date.now(), mode };
 }
 
-export { accountTradesIn, liveReadiness, type SideReadiness } from "./botModeRules.js";
+export { accountTradesIn, liveReadiness, cryptoChecks, futuresChecks, withTrackRecord, READINESS, type SideReadiness, type ReadinessCheck } from "./botModeRules.js";
