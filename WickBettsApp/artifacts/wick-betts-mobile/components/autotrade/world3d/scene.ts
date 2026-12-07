@@ -11,6 +11,7 @@
 //   glow     DEMO green / LIVE red ring around the island
 
 import { biasColor, box, crystal, frustum, groundDisk, mix, prism, type Shape, type V3 } from './engine';
+import { TRAITS, ashhead, faceToward, moodPose, type Mood } from './ashhead';
 
 export interface WorldAccount {
   id: string;
@@ -58,7 +59,28 @@ export interface Info {
   title: string;
   lines: string[];
   tone: 'good' | 'bad' | 'neutral' | 'live';
+  /** Original 2D ashhead art to show in the card. */
+  image?: 'ashhead-2' | 'ashhead-7';
 }
+
+/** Where the camera is (set each frame); working characters turn toward it. */
+let VIEWER: V3 = [6, 0, -24];
+
+/** What a bot's ashhead is doing, from its state and open P&L. */
+export function moodOf(o: { active: boolean; halted: boolean; openPnl: number | null }): Mood {
+  if (o.halted) return 'halted';
+  if (!o.active) return 'idle';
+  if (o.openPnl === null) return 'trading';
+  return o.openPnl > 0 ? 'winning' : o.openPnl < 0 ? 'losing' : 'trading';
+}
+
+const MOOD_TEXT: Record<Mood, string> = {
+  idle: 'Bot off: wandering around',
+  trading: 'Trading: watching the chart',
+  winning: 'Open trades up: celebrating',
+  losing: 'Open trades down: sweating it',
+  halted: 'Halted: hands on head',
+};
 
 export const MODE_COLOR = { demo: '#34D399', live: '#FF5A36' } as const;
 const FUTURES = '#3B82F6';
@@ -76,7 +98,8 @@ const AGENT_LABEL: Record<string, string> = {
 const money = (n: number | null | undefined) =>
   n === null || n === undefined ? '—' : `${n >= 0 ? '+' : '−'}$${Math.abs(n).toLocaleString('en-US', { maximumFractionDigits: 2, minimumFractionDigits: 2 })}`;
 
-export function buildScene(d: WorldData, t: number): { shapes: Shape[]; info: Record<string, Info> } {
+export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: Shape[]; info: Record<string, Info> } {
+  VIEWER = [-30 * Math.sin(viewYaw), 0, -30 * Math.cos(viewYaw)];
   const shapes: Shape[] = [];
   const info: Record<string, Info> = {};
   const live = d.mode === 'live';
@@ -86,21 +109,21 @@ export function buildScene(d: WorldData, t: number): { shapes: Shape[]; info: Re
   // ── Island ────────────────────────────────────────────────────────────────
   const ground = [
     ...frustum([0, -2.2, 0], 6.5, 9.2, 2.2, 20, '#1E293B', undefined, false),
-    ...groundDisk([0, 0, 0], 9.2, 36, (a) => {
+    ...groundDisk([0, 0, 0], 9.2, 24, (a) => {
       const x = Math.cos(a);
       return x < -0.15 ? mix('#16233A', FUTURES, 0.22) : x > 0.15 ? mix('#1E1733', CRYPTO, 0.25) : '#1A2132';
     }),
   ];
   for (const f of ground) shapes.push({ ...f, layer: 0 });
   // Mode ring: glowing posts around the rim.
-  for (let i = 0; i < 28; i++) {
-    const a = (i / 28) * Math.PI * 2;
+  for (let i = 0; i < 20; i++) {
+    const a = (i / 20) * Math.PI * 2;
     const p: V3 = [Math.cos(a) * 9.2, 0.05, Math.sin(a) * 9.2];
     const twinkle = 0.5 + 0.5 * Math.sin(t * 3 + i);
     shapes.push({ kind: 'sphere', c: p, r: 0.12 + 0.06 * pulse, color: glow, glow: 0.5 + 0.5 * twinkle });
   }
-  shapes.push({ kind: 'label', p: [-5.2, 0.05, 7.4], text: 'FUTURES', color: mix(FUTURES, '#ffffff', 0.4), size: 60 });
-  shapes.push({ kind: 'label', p: [5.2, 0.05, 7.4], text: 'CRYPTO', color: mix(CRYPTO, '#ffffff', 0.4), size: 60 });
+  shapes.push({ kind: 'label', p: [-5.4, 0.05, -6.6], text: 'FUTURES', color: mix(FUTURES, '#ffffff', 0.4), size: 60 });
+  shapes.push({ kind: 'label', p: [5.4, 0.05, -6.6], text: 'CRYPTO', color: mix(CRYPTO, '#ffffff', 0.4), size: 60 });
 
   // ── Coordinator crystal ───────────────────────────────────────────────────
   const biases = Object.values(d.symbols);
@@ -123,7 +146,7 @@ export function buildScene(d: WorldData, t: number): { shapes: Shape[]; info: Re
   // ── Agent beacons on the rim (back half, facing the camera's default view) ─
   const agents = d.agents.length ? d.agents : Object.keys(AGENT_LABEL).map((name) => ({ name, status: 'unavailable' as const, detail: 'waiting for first run' }));
   agents.forEach((ag, i) => {
-    const a = Math.PI * (0.15 + (0.7 * i) / Math.max(1, agents.length - 1)) + Math.PI; // spread across the far side
+    const a = Math.PI * (0.12 + (0.76 * i) / Math.max(1, agents.length - 1)); // spread across the far side (+z)
     const base: V3 = [Math.cos(a) * 7.4, 0, Math.sin(a) * 7.4];
     const id = `agent:${ag.name}`;
     const col = ag.status === 'ok' ? '#22D3EE' : ag.status === 'unavailable' ? '#F59E0B' : '#EF4444';
@@ -135,53 +158,65 @@ export function buildScene(d: WorldData, t: number): { shapes: Shape[]; info: Re
     info[id] = { title: AGENT_LABEL[ag.name] ?? ag.name, lines: [`Status: ${ag.status}`, ag.detail], tone: ag.status === 'ok' ? 'good' : 'bad' };
   });
 
-  // ── Futures district ──────────────────────────────────────────────────────
+  // ── Futures district: one ashhead per GenesisFX account ─────────────────
   const fxTrades = d.trades.filter((tr) => tr.source === 'genesisfx');
   const futuresTrades = fxTrades.filter((tr) => tr.category === 'futures');
   const accounts = d.accounts.length ? d.accounts : null;
-  const towerSpots: V3[] = [[-4.6, 0, -1.2], [-3.2, 0, 1.6], [-6.2, 0, 1.4], [-5.6, 0, -3.6]];
+  const spots: V3[] = [[-4.4, 0, -1.6], [-3.4, 0, 2.0], [-6.4, 0, 0.6], [-5.4, 0, -4.4]];
   if (!accounts) {
-    shapes.push(...box([-4.6, 0, 0], 1.2, 2.2, 1.2, '#334155', 'fx:none'));
-    info['fx:none'] = { title: 'No GenesisFX account yet', lines: ['Connect a demo account below; it appears here as a tower.'], tone: 'neutral' };
+    shapes.push(...prism([-4.6, 0, 0], 1.3, 0.25, 10, '#1E3A5F', 'fx:none', '#25476F'));
+    shapes.push({ kind: 'label', p: [-4.6, 0.3, -1.6], text: 'connect GenesisFX', color: '#93C5FD', size: 30, id: 'fx:none', minScale: 12 });
+    info['fx:none'] = { title: 'No GenesisFX account yet', lines: ['Connect a demo account below and its ashhead shows up here.'], tone: 'neutral' };
   }
-  (accounts ?? []).slice(0, towerSpots.length).forEach((a, i) => {
-    const spot = towerSpots[i]!;
+  (accounts ?? []).slice(0, spots.length).forEach((a, i) => {
+    const home = spots[i]!;
     const id = `acct:${a.id}`;
     const activeNow = a.enabled && (live ? a.environment === 'live' : a.environment === 'demo') && !a.haltedReason;
-    const eq = a.lastEquity ?? 0;
-    const h = 1.6 + Math.min(3, Math.log10(Math.max(10, eq)) - 1) * 0.7;
-    const body = a.environment === 'live' ? '#C2410C' : '#0E7490';
-    shapes.push(...box(spot, 1.3, h, 1.3, activeNow ? body : mix(body, '#334155', 0.6), id));
-    const beacon = a.haltedReason ? '#F59E0B' : activeNow ? glow : '#64748B';
-    shapes.push({ kind: 'sphere', c: [spot[0], h + 0.35, spot[2]], r: 0.28, color: beacon, glow: activeNow ? 0.5 + 0.5 * pulse : 0.1, id });
-    shapes.push({ kind: 'label', p: [spot[0], 0.25, spot[2] + 1.1], text: a.label.slice(0, 18), color: '#E2E8F0', size: 32, id, minScale: 12 });
+    const mine = futuresTrades.filter((tr) => tr.account === a.label);
+    const openPnl = mine.length ? mine.reduce((sum, tr) => sum + (tr.pnlUsd ?? 0), 0) : null;
+    const mood = moodOf({ active: activeNow, halted: !!a.haltedReason, openPnl });
+    const traits = TRAITS[i % TRAITS.length]!;
+    // Booth: a low platform in the account's color, glowing when it trades.
+    const booth = a.environment === 'live' ? '#7C2D12' : '#134E4A';
+    shapes.push(...onGround(prism(home, 1.35, 0.22, 12, booth, id, activeNow ? mix(booth, glow, 0.35 + 0.25 * pulse) : mix(booth, '#334155', 0.4))));
+    const { pos, yaw, walking } = stationOrWander(home, mood, t, i, 0.22);
+    shapes.push(...ashhead({ id, pos, yaw, scale: 1.25, traits, pose: moodPose(mood, t, i, walking), t, seed: i, candles: mine.map((tr) => tr.pnlUsd ?? 0) }));
+    shapes.push({ kind: 'label', p: [home[0], 0.02, home[2] - 2.1], text: a.label.slice(0, 18), color: '#E2E8F0', size: 30, id, minScale: 12 });
     const today = a.lastEquity !== null && a.dayStartEquity !== null ? a.lastEquity - a.dayStartEquity : null;
     info[id] = {
       title: `${a.label} · ${a.environment.toUpperCase()}`,
       lines: [
-        activeNow ? 'Trading now' : a.haltedReason ? `Halted: ${a.haltedReason}` : a.enabled ? `On, but waiting for ${a.environment === 'live' ? 'LIVE' : 'DEMO'} mode` : 'Bot off',
+        MOOD_TEXT[mood],
+        activeNow ? 'Trading now' : a.haltedReason ? `Halted: ${a.haltedReason}` : a.enabled ? `On, waiting for ${a.environment === 'live' ? 'LIVE' : 'DEMO'} mode` : 'Bot off',
         `Equity ${a.lastEquity === null ? '—' : `${a.lastEquity.toLocaleString('en-US', { maximumFractionDigits: 2 })} ${a.currency ?? ''}`}`,
-        `Today ${money(today)}`,
+        `Today ${money(today)} · open ${money(openPnl)}`,
       ],
       tone: a.environment === 'live' ? 'live' : activeNow ? 'good' : 'neutral',
+      image: traits.image,
     };
-    // This account's futures trades orbit above it.
-    const mine = futuresTrades.filter((tr) => tr.account === a.label);
-    mine.forEach((tr, k) => addOrb(shapes, info, tr, [spot[0], h + 1.4, spot[2]], k, mine.length, t));
+    // Their open trades orbit overhead.
+    mine.forEach((tr, k) => addOrb(shapes, info, tr, [home[0], 4.6, home[2]], k, mine.length, t));
   });
 
   // ── Crypto district ───────────────────────────────────────────────────────
   const pad: V3 = [4.6, 0, 0.4];
   const c = d.crypto;
   const padId = 'pumpfun';
-  shapes.push(...prism(pad, 1.6, 0.35, 12, '#4C1D95', padId, '#6D28D9'));
-  shapes.push(...prism([pad[0], 0.35, pad[2]], 1.0, 0.15, 12, '#7C3AED', padId, c?.enabled ? mix('#7C3AED', glow, 0.4 + 0.3 * pulse) : '#5B21B6'));
-  shapes.push(...frustum([pad[0], 0.5, pad[2]], 0.28, 0.0, 1.6 + (c?.enabled ? 0.15 * pulse : 0), 6, '#E9D5FF', padId));
-  shapes.push({ kind: 'label', p: [pad[0], 0.2, pad[2] + 2.1], text: 'pump.fun bot', color: '#E9D5FF', size: 32, id: padId, minScale: 12 });
+  shapes.push(...onGround(prism(pad, 1.6, 0.35, 12, '#4C1D95', padId, '#6D28D9')));
+  shapes.push(...onGround(prism([pad[0], 0.35, pad[2]], 1.0, 0.15, 12, '#7C3AED', padId, c?.enabled ? mix('#7C3AED', glow, 0.4 + 0.3 * pulse) : '#5B21B6'), 0.7));
+  const pump = d.trades.filter((tr) => tr.source === 'pumpfun');
+  const cryptoPnl = pump.length ? pump.reduce((sum, tr) => sum + (tr.pnlPct ?? 0), 0) : null;
+  const cryptoMood = moodOf({ active: !!c?.enabled, halted: !!c?.halted, openPnl: cryptoPnl });
+  {
+    const { pos, yaw, walking } = stationOrWander([pad[0], 0.5, pad[2]], cryptoMood, t, 7, 0.0, 0.6);
+    shapes.push(...ashhead({ id: padId, pos, yaw, scale: 1.25, traits: TRAITS[1]!, pose: moodPose(cryptoMood, t, 7, walking), t, seed: 7, candles: pump.map((tr) => tr.pnlPct ?? 0) }));
+  }
+  shapes.push({ kind: 'label', p: [pad[0], 0.02, pad[2] - 2.3], text: 'pump.fun bot', color: '#E9D5FF', size: 32, id: padId, minScale: 12 });
   info[padId] = {
     title: `pump.fun bot · ${live ? 'real SOL' : 'paper'}`,
     lines: c
       ? [
+          MOOD_TEXT[cryptoMood],
           c.halted ? `Halted: ${c.halted}` : c.enabled ? 'On: screening launches and graduations' : 'Off',
           c.feedConnected ? `Live feed: ${c.launchesSeen} launches seen` : 'Live feed not connected',
           `Market: ${c.marketLabel ?? '—'}`,
@@ -189,6 +224,7 @@ export function buildScene(d: WorldData, t: number): { shapes: Shape[]; info: Re
         ]
       : ['Loading…'],
     tone: live ? 'live' : c?.enabled ? 'good' : 'neutral',
+    image: TRAITS[1]!.image,
   };
   // Sparks: fresh launches streaming in.
   if (c?.enabled && c.feedConnected) {
@@ -205,12 +241,11 @@ export function buildScene(d: WorldData, t: number): { shapes: Shape[]; info: Re
     }
   }
   // Open pump.fun positions orbit the pad; height follows P&L %.
-  const pump = d.trades.filter((tr) => tr.source === 'pumpfun');
   pump.forEach((tr, k) => {
     const ang = t * 0.5 + (k / Math.max(1, pump.length)) * Math.PI * 2;
     const pct = tr.pnlPct ?? 0;
-    const y = 1.3 + Math.max(-0.9, Math.min(3, pct / 30));
-    const p: V3 = [pad[0] + Math.cos(ang) * 2.4, y, pad[2] + Math.sin(ang) * 2.4];
+    const y = 2.2 + Math.max(-1.4, Math.min(3, pct / 30));
+    const p: V3 = [pad[0] + Math.cos(ang) * 2.5, y, pad[2] + Math.sin(ang) * 2.5];
     const id = `trade:${tr.id}`;
     const col = pct >= 0 ? '#FACC15' : '#F87171';
     shapes.push({ kind: 'beam', a: [p[0], 0.4, p[2]], b: p, color: col, width: 0.6, opacity: 0.25 });
@@ -253,4 +288,28 @@ function addOrb(shapes: Shape[], info: Record<string, Info>, tr: WorldTrade, cen
   shapes.push({ kind: 'sphere', c: p, r: 0.22 + Math.min(0.3, Math.abs(pct) / 10), color: col, glow: 0.5 + 0.5 * Math.sin(t * 3 + k), id });
   shapes.push({ kind: 'label', p: [p[0], p[1] + 0.5, p[2]], text: tr.symbol, color: col, size: 26, id, minScale: 18 });
   info[id] = tradeInfo(tr);
+}
+
+/**
+ * Where a character stands: at its station while working; strolling a small
+ * loop around it when the bot is off (facing the way it walks).
+ */
+function stationOrWander(home: V3, mood: Mood, t: number, seed: number, y = 0, radius = 0.9): { pos: V3; yaw: number; walking: boolean } {
+  const base: V3 = [home[0], y || home[1], home[2]];
+  if (mood !== 'idle') return { pos: base, yaw: faceToward(base, VIEWER), walking: false };
+  // Walk a bit, pause a bit (position holds while paused).
+  const T = t * 0.25 + seed * 0.31;
+  const laps = Math.floor(T / 2);
+  const cycle = T - laps * 2;
+  const moving = cycle < 1.3;
+  const a = seed + (laps * 1.3 + Math.min(cycle, 1.3)) * 1.4;
+  const pos: V3 = [base[0] + Math.cos(a) * radius, base[1], base[2] + Math.sin(a) * radius];
+  // Tangent of the loop = walking direction.
+  const dir: V3 = [pos[0] - Math.sin(a), pos[1], pos[2] + Math.cos(a)];
+  return { pos, yaw: moving ? faceToward(pos, dir) : faceToward(pos, VIEWER), walking: moving };
+}
+
+/** Platforms characters stand on: drawn with the ground so they never cover a character. */
+function onGround(faces: Shape[], layer = 0.6): Shape[] {
+  return faces.map((f) => (f.kind === 'face' ? { ...f, layer } : f));
 }
