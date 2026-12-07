@@ -3,6 +3,7 @@
 // +/− to zoom, tap anything to see what it is doing.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image, PanResponder, Platform, Pressable, Text, View, type LayoutChangeEvent } from 'react-native';
+import { useRouter } from 'expo-router';
 import Svg, { Circle, Defs, Line, LinearGradient, Polygon, Rect, Stop, Text as SvgText } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
 import { Card, Tag } from '@/components/WickUI';
@@ -21,6 +22,7 @@ const ART = {
 
 export function BotWorld({ data, api }: { data: Omit<WorldData, 'trades'> | null; api: Api }) {
   const colors = useColors();
+  const router = useRouter();
   const [open, setOpen] = useState(true);
   const [width, setWidth] = useState(340);
   const [t, setT] = useState(0);
@@ -178,6 +180,12 @@ export function BotWorld({ data, api }: { data: Omit<WorldData, 'trades'> | null
                   {info.lines.slice(0, 7).map((l, i) => (
                     <Text key={i} style={{ color: '#CBD5E1', fontSize: 11, lineHeight: 15 }} numberOfLines={2}>{l}</Text>
                   ))}
+                  {info.chart ? (
+                    <Pressable onPress={() => router.push(info.chart as never)} accessibilityRole="button" style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 6 }}>
+                      <Ionicons name="stats-chart" size={13} color="#FACC15" />
+                      <Text style={{ color: '#FACC15', fontSize: 12, fontFamily: 'Inter_700Bold' }}>Watch on chart</Text>
+                    </Pressable>
+                  ) : null}
                 </View>
               </View>
             </View>

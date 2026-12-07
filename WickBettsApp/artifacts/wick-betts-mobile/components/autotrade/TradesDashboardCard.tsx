@@ -3,9 +3,12 @@
 // Crypto = BTC/ETH/SOL CFDs plus pump.fun positions.
 import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Linking, Pressable, Text, View } from 'react-native';
+import { useRouter } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { Chips, GREEN, ORANGE, fmtPrice, s, type Api } from './shared';
+import { chartHref } from './chart/types';
 
 type Filter = 'all' | 'futures' | 'crypto';
 
@@ -52,6 +55,7 @@ const smallPrice = (n: number | null) => (n === null ? '—' : n < 0.001 ? n.toE
 
 export function TradesDashboardCard({ api }: { api: Api }) {
   const colors = useColors();
+  const router = useRouter();
   const [filter, setFilter] = useState<Filter>('all');
   const [data, setData] = useState<Dashboard | null>(null);
   const [error, setError] = useState('');
@@ -84,6 +88,11 @@ export function TradesDashboardCard({ api }: { api: Api }) {
       <View style={s.rowBetween}>
         <Text style={[s.cardTitle, { color: colors.foreground }]}>Trades & P&L</Text>
         {loading ? <ActivityIndicator size="small" color={colors.primary} /> : null}
+        <Pressable onPress={() => router.push('/admin/chart?kind=futures&symbol=XAUUSD' as never)} accessibilityRole="button"
+          style={{ flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderColor: colors.primary, borderRadius: 10, paddingHorizontal: 8, paddingVertical: 4 }}>
+          <Ionicons name="stats-chart" size={13} color={colors.primary} />
+          <Text style={{ color: colors.primary, fontSize: 12, fontFamily: 'Inter_600SemiBold' }}>Chart mode</Text>
+        </Pressable>
       </View>
 
       <Chips options={['all', 'futures', 'crypto'] as const} value={filter} onChange={setFilter}
@@ -130,11 +139,11 @@ export function TradesDashboardCard({ api }: { api: Api }) {
 
           {data.rows.length === 0 ? (
             <Text style={[s.small, { color: colors.mutedForeground, marginTop: 10 }]}>
-              No open {filter === 'all' ? '' : filter === 'futures' ? 'futures ' : 'crypto '}trades.
+              No open {filter === 'all' ? '' : filter === 'futures' ? 'futures ' : 'crypto '}trades. Tap a trade to watch it on the chart.
             </Text>
           ) : (
             data.rows.map((t) => (
-              <Pressable key={t.id} onPress={t.link ? () => void Linking.openURL(t.link!) : undefined}
+              <Pressable key={t.id} onPress={() => router.push(chartHref(t) as never)} accessibilityHint="Opens the live chart for this trade"
                 style={[s.subCard, { borderColor: t.live ? ORANGE : colors.border }]}>
                 <View style={s.rowBetween}>
                   <Text style={[s.small, { color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 13, flex: 1 }]} numberOfLines={1}>
@@ -151,6 +160,12 @@ export function TradesDashboardCard({ api }: { api: Api }) {
                   <View style={{ flexDirection: 'row', gap: 4, alignItems: 'center' }}>
                     {t.pnlPct !== null ? <Text style={[s.small, { color: tone(t.pnlPct) }]}>{t.pnlPct >= 0 ? '+' : ''}{t.pnlPct.toFixed(1)}%</Text> : null}
                     <Tag tone={t.category === 'crypto' ? 'purple' : 'muted'}>{t.category === 'crypto' ? 'CRYPTO' : 'FUTURES'}</Tag>
+                    <Ionicons name="stats-chart" size={13} color={colors.primary} />
+                    {t.link ? (
+                      <Pressable onPress={() => void Linking.openURL(t.link!)} hitSlop={8} accessibilityRole="link" accessibilityLabel="Open on DexScreener">
+                        <Ionicons name="open-outline" size={13} color={colors.mutedForeground} />
+                      </Pressable>
+                    ) : null}
                   </View>
                 </View>
               </Pressable>

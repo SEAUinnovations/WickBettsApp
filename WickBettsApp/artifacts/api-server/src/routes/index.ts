@@ -18,6 +18,7 @@ import autotradeRouter from "./autotrade.js"; // admin-only auto-trading; also s
 import cryptobotRouter from "./cryptobot.js"; // admin-only pump.fun bot; also starts its runner (off until turned on in the app)
 import tradesDashboardRouter from "./tradesDashboard.js"; // admin-only active trades + P&L
 import botModeRouter from "./botMode.js"; // admin-only DEMO/LIVE switch
+import chartRouter from "./chart.js"; // admin-only chart mode (candles + bot trades)
 import "../services/signalScanner.js"; // self-starting scheduler(s), side-effect import only — swing/LEAPS (2-day) + day-trade (daily)
 import "../services/emailDigestScheduler.js"; // self-starting weekly ops digest, side-effect import only
 import "../services/referralRewardScheduler.js"; // self-starting referral credit issuance, side-effect import only
@@ -34,6 +35,7 @@ router.use("/admin/autotrade", autotradeRouter); // before /admin so it isn't sh
 router.use("/admin/cryptobot", cryptobotRouter);
 router.use("/admin/trades", tradesDashboardRouter);
 router.use("/admin/mode", botModeRouter);
+router.use("/admin/chart", chartRouter);
 router.use("/admin", adminRouter);
 router.use("/community", communityRouter);
 router.use("/watchlist", watchlistRouter);
