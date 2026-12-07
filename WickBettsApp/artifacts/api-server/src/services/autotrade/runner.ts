@@ -32,8 +32,9 @@ import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { accountTradesIn, getBotMode } from "../botMode.js";
 import { alertFor } from "./alerts.js";
 import { decryptSecret } from "../../lib/secretBox.js";
-import { TradeLockerClient, type TlEnvironment, type TlPosition } from "./tradelocker.js";
+import { TradeLockerClient, type TlEnvironment, type TlInstrument, type TlPosition } from "./tradelocker.js";
 import { atr, closedBars, srZones, swingPivots, timeframeMs, type Bar } from "./strategy.js";
+import { evaluateMtf } from "./patterns.js";
 import { blackoutAt, contextVerdict, intermarketVeto, symbolView, type SymbolView } from "./context.js";
 import {
   currentAnalystReport,
@@ -47,6 +48,7 @@ import {
 import type { PlanContext, TradePlan } from "./tradePlan.js";
 import { maybeRunSectorScan } from "./sectorScan.js";
 import { trades247, type CanonSymbol } from "./symbols.js";
+import { maybeRunPipeline, regradeSoon } from "./pipelineRunner.js";
 import { effectiveRiskPct, evaluatorFor, resolveInstrument } from "./execution.js";
 import {
   bracketPrices,
@@ -101,6 +103,8 @@ export function forgetClient(accountId: string): void {
 type EventInput = Omit<typeof autotradeEventsTable.$inferInsert, "id" | "createdAt"> & { accountId: string; kind: string; message: string };
 
 export async function logEvent(e: EventInput, plan?: TradePlan | null): Promise<void> {
+  // Mirror to the server log so trading activity is visible in Railway.
+  logger.info(`[autotrade] ${e.kind}${e.symbol ? ` ${e.symbol}` : ""}: ${e.message}`);
   try {
     await db.insert(autotradeEventsTable).values({ id: randomUUID(), ...e });
   } catch (err) {
@@ -253,9 +257,28 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
     agentSchedule.lastMarketTickAt = Date.now();
     checkDataHealth();
 
+    // Strategy pipeline: re-grade one due account per tick (in the background).
+    await maybeRunPipeline(all).catch((err) => logger.warn(`[autotrade] pipeline: ${err instanceof Error ? err.message : String(err)}`));
+
     if (!autotradeEnabled()) return;
     // The DEMO ↔ LIVE switch: only accounts matching the current mode trade.
     const mode = await getBotMode().catch(() => "demo" as const);
+    if (Date.now() - lastStatusLogAt > 10 * 60_000) {
+      lastStatusLogAt = Date.now();
+      const strats = await db.select({ accountId: autotradeStrategiesTable.accountId, enabled: autotradeStrategiesTable.enabled }).from(autotradeStrategiesTable).where(eq(autotradeStrategiesTable.managed, true));
+      logger.info(
+        `[autotrade] status: mode ${mode}; ` +
+          (all.length
+            ? all
+                .map((a: AutotradeAccount) => {
+                  const on = strats.filter((x: { accountId: string; enabled: boolean }) => x.accountId === a.id && x.enabled).length;
+                  const why = !a.enabled ? "bot off" : !accountTradesIn(a.environment, mode) ? `waiting for ${a.environment} mode` : a.haltedReason ? `halted: ${a.haltedReason}` : on === 0 ? "no lanes qualified yet (pipeline grading)" : a.lastError ? `error: ${a.lastError}` : "trading";
+                  return `${a.label} (${a.environment}): ${why}, ${on} strategies on, equity ${a.lastEquity ?? "?"}`;
+                })
+                .join(" | ")
+            : "no GenesisFX accounts connected"),
+      );
+    }
     for (const acct of enabled.filter((a: AutotradeAccount) => accountTradesIn(a.environment, mode))) {
       await tickAccount(acct, now).then(() => trackTickHealth(acct, true)).catch(async (err) => {
         const message = err instanceof Error ? err.message : String(err);
@@ -308,7 +331,14 @@ async function tickAccount(acct: AutotradeAccount, now: Date): Promise<void> {
   const strategies = await db
     .select()
     .from(autotradeStrategiesTable)
-    .where(and(eq(autotradeStrategiesTable.accountId, acct.id), eq(autotradeStrategiesTable.enabled, true)));
+    .where(
+      and(
+        eq(autotradeStrategiesTable.accountId, acct.id),
+        eq(autotradeStrategiesTable.enabled, true),
+        // Only the pipeline's lanes trade; hand-made strategies are retired.
+        eq(autotradeStrategiesTable.managed, true),
+      ),
+    );
   if (strategies.length === 0) return;
 
   let positions: TlPosition[] = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum);
@@ -344,6 +374,19 @@ async function countTradesSince(accountId: string, since: Date): Promise<number>
 }
 
 /** Returns true if an order was sent. */
+
+// ── Pattern lanes (HTF thesis, 5m entry) ─────────────────────────────────────
+
+const playedTheses = new Map<string, number>();
+
+/** Evaluator for mtf_pattern lanes: thesis from broker bars on params.thesisTf, entry on the strategy's 5m bars. */
+async function mtfEvaluator(client: TradeLockerClient, acct: AutotradeAccount, ins: TlInstrument, strat: AutotradeStrategy, nowMs: number) {
+  const thesisTf = String((strat.params as Record<string, unknown> | null)?.thesisTf ?? "1H");
+  const htfMs = timeframeMs(thesisTf) ?? 3_600_000;
+  const htf = closedBars(await client.getBars(acct.brokerAccNum, ins, thesisTf, nowMs - 320 * htfMs, nowMs), htfMs, nowMs);
+  return { evaluate: (ltf: Bar[]) => evaluateMtf(htf, htfMs, ltf), warmup: 60, window: 200 };
+}
+
 async function tickStrategy(
   acct: AutotradeAccount,
   strat: AutotradeStrategy,
@@ -355,12 +398,19 @@ async function tickStrategy(
   if (!tfMs) throw new Error(`Unknown timeframe "${strat.timeframe}" on ${strat.symbol}`);
 
   const inst = await resolveInstrument(client, acct, strat.symbol, strat.contractSize);
-  const ev = evaluatorFor(strat);
   const nowMs = ctx.now.getTime();
+  const ev = strat.type === "mtf_pattern" ? await mtfEvaluator(client, acct, inst.ins, strat, nowMs) : evaluatorFor(strat);
   const bars = await client.getBars(acct.brokerAccNum, inst.ins, strat.timeframe, nowMs - (ev.window + 20) * tfMs * 2, nowMs);
   const closed = closedBars(bars, tfMs, nowMs).slice(-ev.window);
   const idea = ev.evaluate(closed);
   if (!idea) return false;
+  // Pattern lanes: one trade per HTF pattern, like the grading replay.
+  if (strat.type === "mtf_pattern") {
+    const key = `${strat.id}:${idea.reason.slice(0, 80)}`;
+    if (playedTheses.has(key)) return false;
+    playedTheses.set(key, nowMs);
+    for (const [k, at] of playedTheses) if (nowMs - at > 7 * 86_400_000) playedTheses.delete(k);
+  }
   if (strat.lastSignalBarTime !== null && idea.barTime <= strat.lastSignalBarTime) return false;
 
   // Record the bar first so a failure below never re-fires the same signal.
@@ -588,9 +638,35 @@ export function priceDigits(price: number): number {
   return 5;
 }
 
+
+// ── Demo starter ─────────────────────────────────────────────────────────────
+
+/**
+ * Once per demo account: turn the bot on and start the strategy pipeline,
+ * which grades the built-in playbooks and enables the ones with an edge.
+ * Marked with a "starter" event so turning the bot off later sticks. Never
+ * touches live accounts.
+ */
+export async function ensureDemoStarters(): Promise<void> {
+  const demos = (await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.environment, "demo"))) as AutotradeAccount[];
+  for (const acct of demos) {
+    const [done] = await db
+      .select({ id: autotradeEventsTable.id })
+      .from(autotradeEventsTable)
+      .where(and(eq(autotradeEventsTable.accountId, acct.id), eq(autotradeEventsTable.kind, "starter")))
+      .limit(1);
+    if (done) continue;
+    await db.update(autotradeAccountsTable).set({ enabled: true, updatedAt: new Date() }).where(eq(autotradeAccountsTable.id, acct.id));
+    const msg = "Demo started: bot on. The strategy pipeline is grading its playbooks on every symbol and will trade the ones with an edge.";
+    await logEvent({ accountId: acct.id, kind: "starter", message: msg });
+    regradeSoon({ ...acct, enabled: true });
+  }
+}
+
 // ── Scheduler ────────────────────────────────────────────────────────────────
 
 let started = false;
+let lastStatusLogAt = 0;
 
 export function startAutotradeRunner(): void {
   if (started) return;
@@ -608,6 +684,7 @@ export function startAutotradeRunner(): void {
   {
     const boot = setTimeout(async () => {
       try {
+        await ensureDemoStarters().catch((err) => logger.warn(`[autotrade] demo starter failed: ${err instanceof Error ? err.message : String(err)}`));
         const enabled = await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.enabled, true));
         if (enabled.length) {
           notifyAdmins({

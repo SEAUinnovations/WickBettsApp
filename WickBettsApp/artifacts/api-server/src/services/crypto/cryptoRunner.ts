@@ -62,6 +62,8 @@ export async function loadCryptoSettings(): Promise<CryptoBotSettings> {
 }
 
 export async function logCryptoEvent(kind: string, message: string, extra: { mint?: string; symbol?: string; payload?: unknown } = {}): Promise<void> {
+  // Mirror to the server log so bot activity is visible in Railway.
+  logger.info(`[crypto] ${kind}: ${message}`);
   try {
     await db.insert(cryptoEventsTable).values({
       id: randomUUID(),
@@ -324,6 +326,8 @@ export async function sellPosition(settings: CryptoBotSettings, pos: CryptoPosit
 
 let running = false;
 
+let lastCryptoStatusAt = 0;
+
 export async function runCryptoTick(now = Date.now()): Promise<void> {
   if (running) return;
   running = true;
@@ -337,6 +341,14 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
       (settings.mode === "paper" || (cryptoLiveAllowed() && Boolean(settings.walletSecretCiphertext)));
     if (on) feed.start();
     else feed.stop();
+    if (now - lastCryptoStatusAt > 10 * 60_000) {
+      lastCryptoStatusAt = now;
+      logger.info(
+        `[crypto] status: ${on ? `ON (${settings.mode})` : `OFF (${!settings.enabled ? "turned off" : !cryptoBotServerEnabled() ? "disabled on server" : settings.mode === "live" ? "live needs CRYPTO_ALLOW_LIVE and a wallet" : "?"})`}` +
+          `; launches seen ${scannerStats.launchesSeen}, screened ${scannerStats.screened}, passed rules ${scannerStats.passedRules}, specialist passes ${scannerStats.specialistVetoes}` +
+          `${settings.haltedReason ? `; halted: ${settings.haltedReason}` : ""}`,
+      );
+    }
     prune(now);
 
     // 1. Open positions: mark, then exits. Runs even when the bot is off, so

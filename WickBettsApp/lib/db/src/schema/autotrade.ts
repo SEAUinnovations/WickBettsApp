@@ -112,6 +112,16 @@ export const autotradeStrategiesTable = pgTable("autotrade_strategies", {
   commissionPerLot: real("commission_per_lot").notNull().default(0),
   /** Open time (ms) of the last bar acted on, so one cross = one trade. */
   lastSignalBarTime: bigint("last_signal_bar_time", { mode: "number" }),
+  /** Built-in pipeline lane (services/autotrade/pipeline.ts) rather than hand-made. */
+  managed: boolean("managed").notNull().default(false),
+  /** Pipeline playbook key, e.g. "smc_15m". */
+  playbook: text("playbook"),
+  /** learning | probation | active | benched (pipeline) or manual. */
+  stage: text("stage").notNull().default("manual"),
+  stageReason: text("stage_reason"),
+  /** LaneStats from the last grading. */
+  stats: jsonb("stats"),
+  gradedAt: timestamp("graded_at"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });

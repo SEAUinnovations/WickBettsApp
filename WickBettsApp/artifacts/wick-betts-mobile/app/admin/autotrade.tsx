@@ -1,6 +1,6 @@
 // Admin-only auto-trader (docs/adr/0012-admin-autotrade.md).
 // Connect your own GenesisFX (TradeLocker) demo or live account, set risk
-// rules, size trades with the risk calculator, add strategies (S/R + FVG +
+// rules, size trades with the risk calculator, watch the built-in strategy pipeline (S/R + FVG +
 // RSI confluence or EMA crossover), backtest them, and watch the
 // market-context agents and everything the bot does. Members never see this
 // screen, and the API behind it is requireAdmin.
@@ -28,7 +28,7 @@ import { CryptoBotCard, type CryptoOverview } from '@/components/autotrade/Crypt
 import { ModeSwitch, type ModeStatus } from '@/components/autotrade/ModeSwitch';
 import { WalletPanel } from '@/components/autotrade/WalletPanel';
 import { BotWorld } from '@/components/autotrade/world3d/BotWorld';
-import { StrategyEditor, StrategyRow } from '@/components/autotrade/StrategyCards';
+import { PipelineCard } from '@/components/autotrade/PipelineCard';
 
 interface Choice { id: string; accNum: string; name: string; currency: string | null; balance: number | null }
 
@@ -287,7 +287,7 @@ export default function AdminAutotradeScreen() {
   );
 }
 
-function AccountCard({ account: a, overview, mode, strategies, busy, armed, run, confirmTap, api }: {
+function AccountCard({ account: a, overview, mode, busy, armed, run, confirmTap, api }: {
   account: Account; overview: Overview; mode: 'demo' | 'live'; strategies: Strategy[]; busy: string | null; armed: string | null;
   run: Run; confirmTap: ConfirmTap; api: Api;
 }) {
@@ -295,7 +295,6 @@ function AccountCard({ account: a, overview, mode, strategies, busy, armed, run,
   const [showRules, setShowRules] = useState(false);
   const [showRisk, setShowRisk] = useState(false);
   const [rules, setRules] = useState<Record<string, string>>({});
-  const [adding, setAdding] = useState(false);
 
   const isLive = a.environment === 'live';
   const dd = a.dayStartEquity && a.lastEquity !== null ? ((a.lastEquity - a.dayStartEquity) / a.dayStartEquity) * 100 : null;
@@ -398,40 +397,7 @@ function AccountCard({ account: a, overview, mode, strategies, busy, armed, run,
         </>
       ) : null}
 
-      <Text style={[ui.section, { color: colors.mutedForeground }]}>STRATEGIES</Text>
-      {strategies.length === 0 ? (
-        <Text style={[ui.small, { color: colors.mutedForeground }]}>No strategies yet. Add one, backtest it, then enable it.</Text>
-      ) : null}
-      {strategies.map((st) => (
-        <StrategyRow
-          key={st.id}
-          s={st}
-          overview={overview}
-          accountRiskPct={a.riskPerTradePct}
-          backtest={overview.latestBacktest[st.id]}
-          busy={busy}
-          armed={armed}
-          run={run}
-          confirmTap={confirmTap}
-          api={api}
-        />
-      ))}
-
-      {adding ? (
-        <StrategyEditor
-          overview={overview}
-          saving={busy === `add-${a.id}`}
-          onCancel={() => setAdding(false)}
-          onSave={(body) => void run(`add-${a.id}`, async () => {
-            await api('/strategies', 'POST', { accountId: a.id, ...body });
-            setAdding(false);
-          })}
-        />
-      ) : (
-        <View style={ui.btnRow}>
-          <Btn label="New strategy" icon="add" onPress={() => setAdding(true)} />
-        </View>
-      )}
+      <PipelineCard api={api} accountId={a.id} />
     </Card>
   );
 }
@@ -591,10 +557,11 @@ function ConnectCard({ busy, run, api, disabled }: { busy: string | null; run: R
           label: form.label.trim() || `GenesisFX ${form.environment}`,
           brokerAccountId,
         });
+        const env = form.environment;
         setForm(empty);
         setChoices(null);
         setOpen(false);
-        setDone(`Connected.${r?.note ? ` ${r.note}.` : ''} The bot is off for this account until you turn it on.`);
+        setDone(`Connected.${r?.note ? ` ${r.note}.` : ''} ${env === 'demo' ? 'The demo bot is on, trading Gold, Nasdaq 100 and BTC on 15m. Change or pause it below.' : 'The LIVE bot stays off until you turn it on.'}`);
       } catch (e) {
         const err = e as Error & { status?: number; json?: { choices?: Choice[] } };
         if (err.status === 409 && err.json?.choices) {

@@ -366,3 +366,46 @@ this nothing checked them.
 6. For live: set `AUTOTRADE_ALLOW_LIVE=true`, connect the live login, and arm it by typing LIVE.
 
 *Not financial advice.*
+
+## Addendum: built-in strategy pipeline and TradeLocker rate limiting (Dec 2026)
+
+**Pipeline.** Hand-made strategies are retired: existing ones are switched off, and `POST /strategies` returns 410. The bot instead manages one lane per playbook × symbol.
+
+- **Playbooks:** S/R + FVG + RSI and EMA 9/21 trend cross, each on 15m and 1H.
+- **Symbols:** all 9 allowed symbols, so 36 lanes per account.
+- **Grading** (`pipeline.ts`, `pipelineRunner.ts`):
+  - Every 6 hours, each lane is replayed bar by bar on broker history: 90 days for 15m, 240 days for 1H.
+  - Simulated trades use the live signal code, fill at the next bar's open, check the stop before the target, and pay the spread.
+  - Each trade is scored in R. The lane's edge is a recency-weighted average (30-day half-life), shrunk toward 0 by 10 phantom zero-R trades.
+- **Stages:**
+  - learning: fewer than 15 trades.
+  - benched: edge below 0.05R, or the last 30 days average below −0.25R.
+  - probation: half risk, demo only.
+  - active: edge of at least 0.15R over 30+ trades with profit factor of at least 1.3; full risk, demo and live.
+- **One lane per symbol:** only the highest-scoring qualified lane trades a symbol. The runner trades only enabled managed lanes.
+- **Starting up:** connecting a demo account turns its bot on once (a `starter` event) and grades immediately. Live accounts are graded but never auto-enabled.
+- **Known gaps:**
+  - Grading ignores the market-context and SMA gates, which still apply at entry.
+  - Real fills are counted (order_placed per lane) but not yet scored separately from the replay.
+
+**Rate limiting.** TradeLocker is behind Cloudflare, which bans an IP that sends too many requests (error 1015, HTTP 429).
+
+- All requests to a TradeLocker host go through one queue with at least 650 ms between requests (`TRADELOCKER_MIN_GAP_MS`).
+- A 429 pauses that host for Retry-After, otherwise 1, 2, 4… minutes up to 15.
+- GET responses are cached and de-duplicated: state 15 s, positions 8 s, quotes 3 s, history ¼ bar (20 s–5 min), with request windows snapped to that bucket. Recent cached data is served while paused.
+
+### Pattern playbooks: higher-timeframe thesis, 5m entry
+
+These follow the desk's method: the trade thesis comes from 30m and higher, where chart patterns hold best, and execution is on low-timeframe price action.
+
+- **Thesis** (`patterns.ts`):
+  - Bullish patterns: double bottom, inverse head & shoulders, cup & handle. Bearish versions are found by mirroring the bars.
+  - Patterns come from swing pivots on 30m, 1H or 4H bars. Each has ATR-based shape rules.
+  - A pattern is confirmed by the first close through its neckline or rim. It lives for 12 thesis bars and dies on invalidation or when the target is reached.
+- **Entry:**
+  - After the HTF break, wait for a 5m pullback whose swing low holds above the invalidation (mirrored for shorts).
+  - Enter on the first 5m close through the preceding 5m swing high (break of structure).
+  - The stop goes just past the 5m swing. The target is the pattern's measured move, and the trade needs at least 2R.
+  - One trade per pattern.
+- **Pipeline:** three playbooks (`pattern_30m`, `pattern_1h`, `pattern_4h`) are graded on 60 days of 5m bars. Thesis bars are built from those same bars, so the replay can't see the future. Live trading fetches native thesis-timeframe bars from the broker.
+- **Grading change:** a lane must also average above 0R overall to leave the bench.

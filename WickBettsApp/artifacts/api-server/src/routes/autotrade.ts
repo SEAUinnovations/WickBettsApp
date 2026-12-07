@@ -3,6 +3,8 @@
 // requireAdmin; members can't reach any of it. Broker passwords go in once,
 // are encrypted, and are never sent back.
 
+import { pipelineStatus, regradeSoon } from "../services/autotrade/pipelineRunner.js";
+import { GRADING, PLAYBOOKS } from "../services/autotrade/pipeline.js";
 import { classifyLoginError, explainLoginError, loginAttempts, type LoginAttempt, type LoginFailure } from "../services/autotrade/connectLogin.js";
 import { Router, type Request, type Response } from "express";
 import { randomUUID } from "node:crypto";
@@ -56,6 +58,7 @@ import {
   clientFor,
   contextBiasLookup,
   forgetClient,
+  ensureDemoStarters,
   haltAndFlatten,
   logEvent,
   rulesOf,
@@ -282,8 +285,11 @@ router.post("/accounts", async (req: Request, res: Response) => {
     currency: chosen.currency,
     enabled: false,
   });
-  await logEvent({ accountId: id, kind: "connect", message: `Connected ${environment} account ${chosen.name} (bot off)${used.note ? `; ${used.note}` : ""}` });
+  await logEvent({ accountId: id, kind: "connect", message: `Connected ${environment} account ${chosen.name}${environment === "live" ? " (bot off)" : ""}${used.note ? `; ${used.note}` : ""}` });
+  // Demo accounts start right away; every account gets its strategy lanes graded now.
+  if (environment === "demo") await ensureDemoStarters().catch((err) => logger.warn(`[autotrade] demo starter failed: ${errMsg(err)}`));
   const row = await loadAccount(id);
+  if (environment === "live" && row) regradeSoon(row);
   res.status(201).json({ account: row && publicAccount(row), note: used.note });
 });
 
@@ -629,7 +635,55 @@ function parseStrategy(b: any, base?: AutotradeStrategy) {
 }
 
 // POST /api/admin/autotrade/strategies — { accountId, symbol, type?, ...settings }. Starts disabled.
-router.post("/strategies", async (req: Request, res: Response) => {
+// ── Strategy pipeline ────────────────────────────────────────────────────────
+
+// GET /api/admin/autotrade/pipeline — every lane per account with its grade.
+router.get("/pipeline", async (_req: Request, res: Response) => {
+  const accounts = await db.select().from(autotradeAccountsTable);
+  const lanes = await db.select().from(autotradeStrategiesTable).where(eq(autotradeStrategiesTable.managed, true));
+  res.json({
+    playbooks: PLAYBOOKS.map((p) => ({ key: p.key, name: p.name, timeframe: p.timeframe, type: p.type })),
+    grading: GRADING,
+    accounts: accounts.map((a: any) => ({
+      id: a.id,
+      label: a.label,
+      environment: a.environment,
+      status: pipelineStatus[a.id] ?? null,
+      lanes: lanes
+        .filter((l: any) => l.accountId === a.id)
+        .map((l: any) => ({
+          id: l.id,
+          symbol: l.symbol,
+          playbook: l.playbook,
+          timeframe: l.timeframe,
+          stage: l.stage,
+          reason: l.stageReason,
+          trading: l.enabled,
+          riskPct: l.riskPerTradePct,
+          stats: l.stats,
+          gradedAt: l.gradedAt,
+        })),
+    })),
+  });
+});
+
+// POST /api/admin/autotrade/pipeline/:accountId/regrade — grade again now.
+router.post("/pipeline/:accountId/regrade", async (req: Request, res: Response) => {
+  const acct = await loadAccount(String(req.params.accountId));
+  if (!acct) {
+    res.status(404).json({ error: "Account not found" });
+    return;
+  }
+  regradeSoon(acct);
+  res.json({ ok: true, message: "Grading started; results in a minute or two." });
+});
+
+router.post("/strategies", async (_req: Request, res: Response) => {
+  // Strategies are built in: the pipeline manages one lane per playbook × symbol.
+  res.status(410).json({ error: "Strategies are built into the bot now. See the strategy pipeline for what it trades." });
+});
+
+router.post("/strategies/manual", async (req: Request, res: Response) => {
   const b = req.body ?? {};
   const acct = await loadAccount(String(b.accountId ?? ""));
   if (!acct) {

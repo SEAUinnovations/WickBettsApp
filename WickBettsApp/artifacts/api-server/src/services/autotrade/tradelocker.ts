@@ -73,6 +73,76 @@ export class TradeLockerError extends Error {
 
 const REQUEST_TIMEOUT_MS = 15_000;
 
+// ── Rate limiting ────────────────────────────────────────────────────────────
+// TradeLocker sits behind Cloudflare, which bans an IP for a while (error
+// 1015, HTTP 429) when it sends too many requests. Every request from this
+// server to a TradeLocker host goes through one queue with a minimum gap, and
+// a 429 pauses that host for everyone (Retry-After, else 1, 2, 4… up to 15
+// minutes). While paused, reads are served from cache when possible.
+
+const MIN_GAP_MS = Math.max(200, Number(process.env.TRADELOCKER_MIN_GAP_MS) || 650);
+const MAX_COOLDOWN_MS = 15 * 60_000;
+
+interface HostGate {
+  next: number;
+  chain: Promise<void>;
+  cooldownUntil: number;
+  strikes: number;
+  lastOkAt: number;
+}
+const gates = new Map<string, HostGate>();
+
+function gateFor(host: string): HostGate {
+  let g = gates.get(host);
+  if (!g) {
+    g = { next: 0, chain: Promise.resolve(), cooldownUntil: 0, strikes: 0, lastOkAt: 0 };
+    gates.set(host, g);
+  }
+  return g;
+}
+
+/** Waits for this host's turn (one request every MIN_GAP_MS). */
+function takeTurn(g: HostGate): Promise<void> {
+  const turn = g.chain.then(async () => {
+    const wait = g.next - Date.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    g.next = Date.now() + MIN_GAP_MS;
+  });
+  g.chain = turn.catch(() => undefined);
+  return turn;
+}
+
+function noteRateLimited(g: HostGate, retryAfter: string | null): number {
+  g.strikes = Date.now() - g.lastOkAt > 30 * 60_000 ? 1 : g.strikes + 1;
+  const ra = Number(retryAfter);
+  const ms = Number.isFinite(ra) && ra > 0 ? ra * 1000 : Math.min(MAX_COOLDOWN_MS, 60_000 * 2 ** (g.strikes - 1));
+  g.cooldownUntil = Math.max(g.cooldownUntil, Date.now() + ms);
+  return ms;
+}
+
+/** When requests to this environment's host are paused by a rate limit (ms epoch), else null. */
+export function tradeLockerCooldown(env: TlEnvironment): number | null {
+  const g = gates.get(new URL(baseUrl(env)).host);
+  return g && g.cooldownUntil > Date.now() ? g.cooldownUntil : null;
+}
+
+/** How long cached GET responses stay fresh, by endpoint. 0 = never cache. */
+function cacheTtlMs(path: string, query?: Record<string, string | number>): number {
+  if (path.endsWith("/state")) return 15_000;
+  if (path.endsWith("/positions")) return 8_000;
+  if (path === "/trade/quotes") return 3_000;
+  if (path === "/auth/jwt/all-accounts") return 60_000;
+  if (path === "/trade/history") return historyTtlMs(String(query?.resolution ?? ""));
+  return 0;
+}
+
+function historyTtlMs(resolution: string): number {
+  const m = /^(\d+)([mHDW])$/.exec(resolution);
+  if (!m) return 30_000;
+  const unit = m[2] === "m" ? 60_000 : m[2] === "H" ? 3_600_000 : m[2] === "D" ? 86_400_000 : 604_800_000;
+  return Math.max(20_000, Math.min(300_000, (Number(m[1]) * unit) / 4));
+}
+
 export function baseUrl(env: TlEnvironment): string {
   return `https://${env === "live" ? "live" : "demo"}.tradelocker.com/backend-api`;
 }
@@ -83,6 +153,8 @@ export class TradeLockerClient {
   private tokenFetchedAt = 0;
   private config: Record<string, unknown> | null = null;
   private instrumentCache = new Map<string, TlInstrument[]>();
+  private getCache = new Map<string, { at: number; val: unknown }>();
+  private getInflight = new Map<string, Promise<unknown>>();
 
   constructor(private readonly creds: TlCredentials) {}
 
@@ -274,14 +346,19 @@ export class TradeLockerClient {
     fromMs: number,
     toMs: number,
   ): Promise<Bar[]> {
+    // Snap the window to the cache bucket so calls a few seconds apart share
+    // one request.
+    const bucket = historyTtlMs(resolution);
+    const to = Math.ceil(toMs / bucket) * bucket;
+    const from = Math.floor(fromMs / bucket) * bucket;
     const json = await this.call("GET", "/trade/history", {
       accNum,
       query: {
         tradableInstrumentId: ins.tradableInstrumentId,
         routeId: ins.infoRouteId,
         resolution,
-        from: fromMs,
-        to: toMs,
+        from,
+        to,
       },
     });
     const bars: any[] = json?.d?.barDetails ?? [];
@@ -368,6 +445,34 @@ export class TradeLockerClient {
     path: string,
     opts: { accNum?: string; query?: Record<string, string | number>; body?: unknown } = {},
   ): Promise<any> {
+    const ttl = method === "GET" ? cacheTtlMs(path, opts.query) : 0;
+    if (!ttl) return this.callFresh(method, path, opts);
+    const key = `${path}|${opts.accNum ?? ""}|${JSON.stringify(opts.query ?? {})}`;
+    const hit = this.getCache.get(key);
+    if (hit && Date.now() - hit.at < ttl) return hit.val;
+    const running = this.getInflight.get(key);
+    if (running) return running;
+    const p = this.callFresh(method, path, opts)
+      .then((val) => {
+        this.getCache.set(key, { at: Date.now(), val });
+        if (this.getCache.size > 500) this.getCache.delete(this.getCache.keys().next().value as string);
+        return val;
+      })
+      .catch((err) => {
+        // Rate limited: a recent answer beats none.
+        if (err instanceof TradeLockerError && err.status === 429 && hit && Date.now() - hit.at < MAX_COOLDOWN_MS) return hit.val;
+        throw err;
+      })
+      .finally(() => this.getInflight.delete(key));
+    this.getInflight.set(key, p);
+    return p;
+  }
+
+  private async callFresh(
+    method: string,
+    path: string,
+    opts: { accNum?: string; query?: Record<string, string | number>; body?: unknown },
+  ): Promise<any> {
     await this.ensureToken();
     try {
       return await this.raw(method, path, { ...opts, auth: true });
@@ -387,6 +492,14 @@ export class TradeLockerClient {
     opts: { accNum?: string; query?: Record<string, string | number>; body?: unknown; auth: boolean },
   ): Promise<any> {
     const url = new URL(baseUrl(this.creds.environment) + path);
+    const gate = gateFor(url.host);
+    if (gate.cooldownUntil > Date.now()) {
+      throw new TradeLockerError(
+        `TradeLocker rate limit: requests paused until ${new Date(gate.cooldownUntil).toISOString().slice(11, 19)} UTC`,
+        429,
+      );
+    }
+    await takeTurn(gate);
     for (const [k, v] of Object.entries(opts.query ?? {})) url.searchParams.set(k, String(v));
     const headers: Record<string, string> = { Accept: "application/json", "User-Agent": "WickBetts-AutoTrader/1.0" };
     if (opts.body !== undefined) headers["Content-Type"] = "application/json";
@@ -402,6 +515,14 @@ export class TradeLockerClient {
       body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
+    if (res.status === 429) {
+      const ms = noteRateLimited(gate, res.headers.get("retry-after"));
+      throw new TradeLockerError(
+        `TradeLocker rate-limited this server (Cloudflare 1015); pausing all TradeLocker requests for ${Math.round(ms / 1000)}s`,
+        429,
+      );
+    }
+    gate.lastOkAt = Date.now();
     const text = await res.text();
     let json: any = null;
     try {
