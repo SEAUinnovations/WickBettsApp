@@ -13,6 +13,7 @@ import { desc, eq } from "drizzle-orm";
 import { db, cryptoResearchTable, cryptoTrackedWalletsTable } from "../../lib/db.js";
 import { base58Decode } from "./solana.js";
 import { backfillWallet } from "./walletTracker.js";
+import { rumorBlockReason } from "./rumorRules.js";
 import { hasAnthropicKey, extractJson } from "../../lib/anthropic.js";
 import { logger } from "../../lib/logger.js";
 
@@ -242,7 +243,7 @@ export interface RumorCheck {
 
 const RUMOR_SYSTEM = `You fact-check what is being said about one Solana memecoin for a trading bot. Search X/Twitter, Telegram mentions, crypto news, DexScreener and Solscan pages for the token's name, ticker and mint address.
 List the main claims (narrative, partnerships, "KOL X bought", listings, dev doxxed, etc.). For each claim: "verified" only if a primary source (the project or person's own account, an on-chain record, a reputable outlet) confirms it, "false" if a credible source refutes it, otherwise "unverified". Treat anonymous hype, reposts and paid promotions as unverified.
-Red flags: impersonating a real brand/person, dev rug history, honeypot/freeze authority, bundled supply, paid shill campaigns.
+Red flags are ONLY concrete evidence of a scam: impersonating a real brand/person, the dev's rug history, a confirmed honeypot or active freeze/mint authority, bundled supply, paid shill campaigns, the dev dumping. Missing information is NOT a red flag: a pump.fun coin minutes old normally has no website, no X account, no news and no indexed DexScreener/Solscan page, and many coins share a ticker. Mention those in the summary, never in redFlags.
 Reply with JSON only: {"verdict":"verified"|"unverified"|"false"|"mixed"|"none","redFlags":[string],"claims":[{"claim":string,"status":"verified"|"unverified"|"false","sources":[url]}],"summary":string (2 sentences)}. Use "none" when nothing is being said about it.`;
 
 const rumorCalls: number[] = [];
@@ -291,8 +292,5 @@ export async function checkTokenRumors(t: { mint: string; name: string; symbol: 
 
 /** Rumors never trigger a buy; they can only block one. */
 export function rumorBlocks(check: RumorCheck | null): string | null {
-  if (!check) return null;
-  if (check.redFlags.length) return `red flags: ${check.redFlags.slice(0, 2).join("; ")}`;
-  if (check.verdict === "false") return "the main claims about it are false";
-  return null;
+  return rumorBlockReason(check);
 }
