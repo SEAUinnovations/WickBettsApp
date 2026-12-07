@@ -4,6 +4,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useClock } from './useClock';
 import { PnlOverlay, type DashToday } from './PnlOverlay';
+import { GoalOverlay } from './GoalOverlay';
 import { Image, PanResponder, Platform, Pressable, Text, View, type LayoutChangeEvent } from 'react-native';
 import { useRouter } from 'expo-router';
 import Svg, { Circle, Defs, Line, LinearGradient, Polygon, Rect, Stop, Text as SvgText } from 'react-native-svg';
@@ -161,6 +162,7 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
           </Svg>
 
           <PnlOverlay api={api} rows={trades} today={today} />
+          <GoalOverlay api={api} hidden={!!info} />
 
           <View style={{ position: 'absolute', right: 10, top: 10, gap: 6 }}>
             <RoundBtn icon="add" onPress={() => zoom(0.85)} />

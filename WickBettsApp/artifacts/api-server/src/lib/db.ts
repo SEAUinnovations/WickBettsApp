@@ -99,6 +99,8 @@ export {
   autotradeAnalystReportsTable,
   autotradeTradesTable,
   type AutotradeTrade,
+  autotradeGoalsTable,
+  type AutotradeGoal,
   // Admin-only crypto bot (docs/adr/0013-crypto-bot.md)
   cryptoBotSettingsTable,
   cryptoPositionsTable,

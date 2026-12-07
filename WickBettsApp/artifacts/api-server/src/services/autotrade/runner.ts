@@ -31,6 +31,8 @@ import {
 import { logger } from "../../lib/logger.js";
 import { tradeLockerStreamStatus } from "./streams.js";
 import { isBackup, oandaStatus } from "./oanda.js";
+import { goalMultiplier, updateGoal } from "./goalsRunner.js";
+import { RISK_LIMITS } from "./risk.js";
 import { OFF_SESSION_MIN_WINRATE, SESSION_LABEL, activeSession, type SessionName } from "./sessions.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { accountTradesIn, getBotMode } from "../botMode.js";
@@ -376,6 +378,11 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
   // Trail the stop on every open trade that's in profit.
   await trailOpenPositions(acct, client).catch((err) => logger.warn(`[autotrade] trailing stops for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`));
 
+  // Weekly goal: pace check, and a permission request when behind.
+  await updateGoal(acct, equity, rules.maxDailyLossPct, now, (e) => logEvent(e)).catch((err) =>
+    logger.warn(`[autotrade] weekly goal for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`),
+  );
+
   const strategies = await db
     .select()
     .from(autotradeStrategiesTable)
@@ -715,7 +722,9 @@ async function tickStrategy(
   }
 
   const onSymbol = ctx.positions.filter((p) => p.tradableInstrumentId === inst.ins.tradableInstrumentId).length;
-  const riskPct = effectiveRiskPct(acct, strat, ctx.equity);
+  // Weekly goal multiplier: >1 only after you approve a request; 0.5 once the goal is met.
+  const goalMult = goalMultiplier(acct.id);
+  const riskPct = Math.min(effectiveRiskPct(acct, strat, ctx.equity) * goalMult, RISK_LIMITS.maxRiskPerTradePct);
   const verdict = checkEntry(
     { ...rules, riskPerTradePct: riskPct },
     {
