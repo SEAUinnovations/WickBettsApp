@@ -183,3 +183,35 @@ export type AutotradeAccount = typeof autotradeAccountsTable.$inferSelect;
 export type AutotradeStrategy = typeof autotradeStrategiesTable.$inferSelect;
 export type AutotradeEvent = typeof autotradeEventsTable.$inferSelect;
 export type AutotradeBacktest = typeof autotradeBacktestsTable.$inferSelect;
+
+/** Closed GenesisFX trades the bot opened, for the trade journal (0024). */
+export const autotradeTradesTable = pgTable("autotrade_trades", {
+  id: text("id").primaryKey(),
+  accountId: text("account_id")
+    .notNull()
+    .references(() => autotradeAccountsTable.id, { onDelete: "cascade" }),
+  strategyId: text("strategy_id"),
+  positionId: text("position_id").notNull(),
+  symbol: text("symbol"),
+  side: text("side").notNull(),
+  lots: real("lots"),
+  entryPrice: real("entry_price").notNull(),
+  stopLoss: real("stop_loss"),
+  takeProfit: real("take_profit"),
+  exitPrice: real("exit_price"),
+  /** Initial risk in price units (entry to original stop). */
+  risk: real("risk"),
+  pnl: real("pnl"),
+  currency: text("currency"),
+  /** target | stop | trail | closed */
+  exitReason: text("exit_reason"),
+  /** True when exit/P&L were inferred from the last quote rather than the broker's fill. */
+  estimated: boolean("estimated").notNull().default(true),
+  why: text("why"),
+  meta: jsonb("meta"),
+  openedAt: timestamp("opened_at").notNull(),
+  closedAt: timestamp("closed_at").notNull(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+export type AutotradeTrade = typeof autotradeTradesTable.$inferSelect;

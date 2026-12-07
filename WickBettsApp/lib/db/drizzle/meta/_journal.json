@@ -169,6 +169,13 @@
       "when": 1796640000000,
       "tag": "0023_strategy_pipeline",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796650000000,
+      "tag": "0024_trade_journal",
+      "breakpoints": true
     }
   ]
 }
