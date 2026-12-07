@@ -14,6 +14,8 @@ import { currentCryptoContext, loadCryptoSettings } from "../services/crypto/cry
 import { closeOne, positionView } from "./cryptobot.js";
 import { getBotMode } from "../services/botMode.js";
 import { streamsHub } from "../services/autotrade/streams.js";
+import { tradovateClientFor } from "../services/autotrade/tradovateRunner.js";
+import { FUTURES_ROOT, lastFuturesPrice } from "../services/autotrade/databento.js";
 import { categoryOf, summarize, type DashboardTrade } from "../services/tradesSummary.js";
 
 const router = Router();
@@ -39,6 +41,38 @@ router.get("/", async (req: Request, res: Response) => {
         todayPnl: eq !== null && a.dayStartEquity !== null ? eq - a.dayStartEquity : null,
         currency: a.currency,
       });
+      if (a.provider === "tradovate") {
+        // Tradovate micro futures: P&L from the last Databento price × $/point.
+        try {
+          const tv = tradovateClientFor(a);
+          for (const p of await tv.getPositions(Number(a.brokerAccountId))) {
+            const name = await tv.contractName(p.contractId);
+            const sym = (Object.entries(FUTURES_ROOT).find(([, f]) => name.startsWith(f!.root))?.[0] ?? null) as keyof typeof FUTURES_ROOT | null;
+            const f = sym ? FUTURES_ROOT[sym]! : null;
+            const last = sym ? lastFuturesPrice(sym)?.price ?? null : null;
+            const pnl = f && last !== null && p.netPrice !== null ? (last - p.netPrice) * p.netPos * f.pointValue : null;
+            trades.push({
+              id: `${a.id}:tv${p.contractId}`,
+              category: "futures",
+              source: "genesisfx",
+              account: `${a.label} · Tradovate`,
+              live: a.environment === "live",
+              symbol: name,
+              name: f?.label ?? name,
+              side: p.netPos > 0 ? "long" : "short",
+              size: `${Math.abs(p.netPos)} contract${Math.abs(p.netPos) === 1 ? "" : "s"}`,
+              entry: p.netPrice ?? 0,
+              current: last,
+              pnlUsd: pnl,
+              pnlPct: pnl !== null && f && p.netPrice ? (pnl / (Math.abs(p.netPos) * p.netPrice * f.pointValue)) * 100 : null,
+              openedAt: null,
+            });
+          }
+        } catch (err) {
+          errors.push(`${a.label}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        return;
+      }
       try {
         const client = clientFor(a);
         const [positions, instruments] = await Promise.all([
@@ -200,6 +234,16 @@ router.post("/:id/close", async (req: Request, res: Response) => {
     const [acct] = await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.id, accountId));
     if (!acct || !positionId) {
       res.status(404).json({ error: "Trade not found" });
+      return;
+    }
+    if (acct.provider === "tradovate" && positionId.startsWith("tv")) {
+      try {
+        await tradovateClientFor(acct).closePosition(Number(acct.brokerAccountId), Number(positionId.slice(2)));
+        await logEvent({ accountId: acct.id, kind: "manual_close", message: `Tradovate contract ${positionId.slice(2)} force-closed by admin${acct.environment === "live" ? " (LIVE)" : ""}` });
+        res.json({ ok: true });
+      } catch (err) {
+        res.status(502).json({ error: `Tradovate didn't close it: ${errMsg(err)}. Close it in Tradovate if it's still open.` });
+      }
       return;
     }
     try {

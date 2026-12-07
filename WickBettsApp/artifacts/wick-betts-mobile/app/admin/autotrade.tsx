@@ -9,6 +9,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View, useWi
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import * as WebBrowser from 'expo-web-browser';
 import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
@@ -279,6 +280,7 @@ export default function AdminAutotradeScreen() {
             ))}
 
             <ConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} />
+            <TradovateConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} />
             {r && !r.encryptionKeySet ? (
               <Text style={[ui.small, { color: ORANGE }]}>The server has no encryption key for broker passwords: set CLERK_SECRET_KEY or AUTOTRADE_ENCRYPTION_KEY in Railway.</Text>
             ) : null}
@@ -334,7 +336,20 @@ function AccountCard({ account: a, overview, mode, busy, armed, run, confirmTap,
           <Tag tone={status === 'ON' ? 'green' : status === 'HALTED' ? 'orange' : 'muted'}>{status}</Tag>
         </View>
       </View>
-      <Text style={[ui.small, { color: colors.mutedForeground }]}>{a.email} · {a.server}</Text>
+      <Text style={[ui.small, { color: colors.mutedForeground }]}>
+        {(a as { provider?: string }).provider === 'tradovate' ? `Tradovate · ${(a as { brokerAccNum?: string }).brokerAccNum ?? ''} · CME micro futures` : `${a.email} · ${a.server}`}
+      </Text>
+      {(a as { provider?: string }).provider === 'tradovate' ? (
+        <View style={[ui.btnRow, { marginTop: 6 }]}>
+          <Btn label="Sign in with Tradovate" icon="log-in-outline" disabled={busy !== null}
+            onPress={() => void run(`tv-in-${a.id}`, async () => {
+              const r = await api<{ url: string }>('/tradovate/oauth/start', 'POST', { environment: a.environment, accountId: a.id });
+              await WebBrowser.openBrowserAsync(r.url);
+            })} />
+          <Btn label="Sign out" icon="log-out-outline" tone="danger" disabled={busy !== null}
+            onPress={() => confirmTap(`tv-out-${a.id}`, () => api(`/accounts/${a.id}/tradovate/signout`, 'POST'))} />
+        </View>
+      ) : null}
       <Text style={[ui.small, { color: colors.mutedForeground }]}>
         Risk per trade: {a.riskPerTradeAmount ? `${fmtMoney(a.riskPerTradeAmount, a.currency)} fixed` : `${a.riskPerTradePct}%`}
         {a.lastEquity ? ` ≈ ${fmtMoney(a.riskPerTradeAmount ?? (a.lastEquity * a.riskPerTradePct) / 100, a.currency)} now` : ''} · daily loss limit {a.maxDailyLossPct}%
@@ -652,6 +667,141 @@ function ConnectCard({ busy, run, api, disabled }: { busy: string | null; run: R
           <Btn label="Cancel" onPress={() => { setOpen(false); setChoices(null); setFormError(''); }} />
         </View>
       )}
+    </Card>
+  );
+}
+
+/**
+ * Connect a Tradovate account (regulated US futures broker). Needs Tradovate's
+ * API Access add-on (live account with $1,000+): its API key ID (cid) and secret.
+ * Trades CME micros on Databento real-time futures data.
+ */
+function TradovateConnectCard({ busy, run, api, disabled }: { busy: string | null; run: Run; api: Api; disabled: boolean }) {
+  const colors = useColors();
+  const [open, setOpen] = useState(false);
+  const empty = { label: '', environment: 'demo' as 'demo' | 'live', username: '', password: '', cid: '', sec: '', accountName: '' };
+  const [form, setForm] = useState(empty);
+  const [formError, setFormError] = useState('');
+  const [done, setDone] = useState('');
+  const set = (p: Partial<typeof empty>) => {
+    setForm((f) => ({ ...f, ...p }));
+    setFormError('');
+  };
+  const ready = form.username.trim().length > 0 && form.password.length > 0 && /^\d+$/.test(form.cid.trim()) && form.sec.trim().length > 0;
+  const [useKey, setUseKey] = useState(false);
+  const [oauth, setOauth] = useState<{ configured: boolean; redirectUri: string | null } | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    api<{ configured: boolean; redirectUri: string | null }>('/tradovate/oauth/config').then(setOauth).catch(() => setOauth(null));
+  }, [open, api]);
+  const signIn = () =>
+    run('connect-tradovate', async () => {
+      setFormError('');
+      try {
+        const r = await api<{ url: string }>('/tradovate/oauth/start', 'POST', { environment: form.environment, label: form.label.trim() || undefined });
+        await WebBrowser.openBrowserAsync(r.url);
+        setDone('Finish signing in on the Tradovate page. When it says Connected, come back and pull to refresh: your accounts appear below with the bot off.');
+        setOpen(false);
+      } catch (e) {
+        setFormError((e as Error).message);
+        throw e;
+      }
+    });
+
+  const submit = () =>
+    run('connect-tradovate', async () => {
+      setFormError('');
+      try {
+        const r = await api<{ databento: boolean; accounts: string[] }>('/accounts/tradovate', 'POST', {
+          environment: form.environment,
+          username: form.username.trim(),
+          password: form.password,
+          cid: Number(form.cid.trim()),
+          sec: form.sec.trim(),
+          accountName: form.accountName.trim() || undefined,
+          label: form.label.trim() || undefined,
+        });
+        setForm(empty);
+        setOpen(false);
+        setDone(
+          `Tradovate connected (accounts: ${r.accounts.join(', ')}). The bot starts OFF: turn it on in its card below.` +
+            (r.databento ? '' : ' Add DATABENTO_API_KEY in Railway for real-time futures data; the bot can\'t trade without it.'),
+        );
+      } catch (e) {
+        setFormError((e as Error).message);
+        throw e;
+      }
+    });
+
+  if (!open) {
+    return (
+      <View style={{ marginBottom: 14 }}>
+        {done ? <Text style={[ui.small, { color: GREEN, marginBottom: 6 }]}>{done}</Text> : null}
+        <View style={ui.btnRow}>
+          <Btn label="Connect Tradovate account" icon="link-outline" disabled={disabled} onPress={() => { setOpen(true); setDone(''); }} />
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <Card style={styles.card}>
+      <Text style={[ui.cardTitle, { color: colors.foreground }]}>Connect Tradovate (CME futures)</Text>
+      <Text style={[ui.small, { color: colors.mutedForeground, marginBottom: 10 }]}>
+        Trades micro futures (MNQ, MES, MYM, MGC, SIL) with the same proven strategies, sized by your risk %. Needs Tradovate's API Access add-on: in Tradovate go to Application Settings → API Access → Generate API Key, then copy the key ID (cid) and secret. Passwords and the secret are encrypted on the server and never shown again. Real-time prices come from Databento (DATABENTO_API_KEY in Railway).
+      </Text>
+      <Text style={[ui.fieldLabel, { color: colors.mutedForeground }]}>ENVIRONMENT</Text>
+      <View style={[ui.btnRow, { marginBottom: 6 }]}>
+        {(['demo', 'live'] as const).map((env) => (
+          <Pressable key={env} onPress={() => set({ environment: env })} accessibilityRole="radio" accessibilityState={{ selected: form.environment === env }}
+            style={[styles.pill, { borderColor: form.environment === env ? (env === 'live' ? ORANGE : colors.primary) : colors.border }]}>
+            <Text style={[ui.btnText, { color: form.environment === env ? (env === 'live' ? ORANGE : colors.primary) : colors.mutedForeground }]}>
+              {env === 'demo' ? 'DEMO (simulated)' : 'LIVE (real money)'}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+      {!useKey ? (
+        <>
+          <Btn label={busy === 'connect-tradovate' ? 'Opening Tradovate…' : 'Sign in with Tradovate'} icon="log-in-outline" tone="go"
+            disabled={busy !== null || (oauth !== null && !oauth.configured)} onPress={() => void signIn()} />
+          <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 6 }]}>
+            Opens Tradovate's own sign-in page; your password never touches this site. Sign out any time from the account card.
+          </Text>
+          {oauth && !oauth.configured ? (
+            <Text style={[ui.small, { color: ORANGE, marginTop: 6 }]}>
+              One-time setup: in Tradovate open Application Settings → API Access → OAuth Registration, set the Redirect URI to {oauth.redirectUri ?? 'https://<your API domain>/api/admin/autotrade/tradovate/oauth/callback'}, then put the client ID and secret in Railway as TRADOVATE_OAUTH_CLIENT_ID and TRADOVATE_OAUTH_CLIENT_SECRET.
+            </Text>
+          ) : null}
+          {formError ? <Text style={[ui.small, { color: colors.destructive, marginTop: 6 }]}>{formError}</Text> : null}
+          <Pressable onPress={() => setUseKey(true)} style={{ marginTop: 10 }} accessibilityRole="button">
+            <Text style={[ui.small, { color: colors.primary }]}>Use an API key instead</Text>
+          </Pressable>
+        </>
+      ) : null}
+      {useKey ? (
+      <>
+      <Field label="Tradovate username" placeholder="Your Tradovate login" value={form.username} onChange={(v) => set({ username: v })} />
+      <Field label="Password" kind="password" placeholder="Tradovate password" value={form.password} onChange={(v) => set({ password: v })} />
+      <Field label="API key ID (cid)" placeholder="e.g. 9658" value={form.cid} onChange={(v) => set({ cid: v.replace(/[^0-9]/g, '') })} />
+      <Field label="API secret (sec)" kind="password" placeholder="The long secret shown once when you made the key" value={form.sec} onChange={(v) => set({ sec: v })} />
+      <Field label="Account name" hint="optional" placeholder="Leave blank to use the first account" value={form.accountName} onChange={(v) => set({ accountName: v })} />
+      <Field label="Name in this app" hint="optional" placeholder={`Tradovate ${form.environment}`} value={form.label} onChange={(v) => set({ label: v })} />
+      {formError ? (
+        <View style={[styles.statusRow, { borderColor: colors.destructive, marginTop: 4 }]}>
+          <Ionicons name="alert-circle" size={16} color={colors.destructive} />
+          <Text style={[ui.small, { color: colors.destructive, flex: 1 }]}>{formError}</Text>
+        </View>
+      ) : null}
+      <View style={[ui.btnRow, { marginTop: 8 }]}>
+        <Btn label={busy === 'connect-tradovate' ? 'Signing in to Tradovate…' : 'Connect with API key'} icon="key-outline" disabled={busy !== null || !ready} onPress={() => void submit()} />
+        <Btn label="Back" onPress={() => setUseKey(false)} />
+      </View>
+      </>
+      ) : null}
+      <View style={[ui.btnRow, { marginTop: 8 }]}>
+        <Btn label="Cancel" onPress={() => { setOpen(false); setFormError(''); setUseKey(false); }} />
+      </View>
     </Card>
   );
 }
