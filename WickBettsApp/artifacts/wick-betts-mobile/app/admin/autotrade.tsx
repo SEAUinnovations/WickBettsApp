@@ -279,6 +279,7 @@ export default function AdminAutotradeScreen() {
             ))}
 
             <ConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} />
+            <TradovateConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} />
             {r && !r.encryptionKeySet ? (
               <Text style={[ui.small, { color: ORANGE }]}>The server has no encryption key for broker passwords: set CLERK_SECRET_KEY or AUTOTRADE_ENCRYPTION_KEY in Railway.</Text>
             ) : null}
@@ -652,6 +653,97 @@ function ConnectCard({ busy, run, api, disabled }: { busy: string | null; run: R
           <Btn label="Cancel" onPress={() => { setOpen(false); setChoices(null); setFormError(''); }} />
         </View>
       )}
+    </Card>
+  );
+}
+
+/**
+ * Connect a Tradovate account (regulated US futures broker). Needs Tradovate's
+ * API Access add-on (live account with $1,000+): its API key ID (cid) and secret.
+ * Trades CME micros on Databento real-time futures data.
+ */
+function TradovateConnectCard({ busy, run, api, disabled }: { busy: string | null; run: Run; api: Api; disabled: boolean }) {
+  const colors = useColors();
+  const [open, setOpen] = useState(false);
+  const empty = { label: '', environment: 'demo' as 'demo' | 'live', username: '', password: '', cid: '', sec: '', accountName: '' };
+  const [form, setForm] = useState(empty);
+  const [formError, setFormError] = useState('');
+  const [done, setDone] = useState('');
+  const set = (p: Partial<typeof empty>) => {
+    setForm((f) => ({ ...f, ...p }));
+    setFormError('');
+  };
+  const ready = form.username.trim().length > 0 && form.password.length > 0 && /^\d+$/.test(form.cid.trim()) && form.sec.trim().length > 0;
+
+  const submit = () =>
+    run('connect-tradovate', async () => {
+      setFormError('');
+      try {
+        const r = await api<{ databento: boolean; accounts: string[] }>('/accounts/tradovate', 'POST', {
+          environment: form.environment,
+          username: form.username.trim(),
+          password: form.password,
+          cid: Number(form.cid.trim()),
+          sec: form.sec.trim(),
+          accountName: form.accountName.trim() || undefined,
+          label: form.label.trim() || undefined,
+        });
+        setForm(empty);
+        setOpen(false);
+        setDone(
+          `Tradovate connected (accounts: ${r.accounts.join(', ')}). The bot starts OFF: turn it on in its card below.` +
+            (r.databento ? '' : ' Add DATABENTO_API_KEY in Railway for real-time futures data; the bot can\'t trade without it.'),
+        );
+      } catch (e) {
+        setFormError((e as Error).message);
+        throw e;
+      }
+    });
+
+  if (!open) {
+    return (
+      <View style={{ marginBottom: 14 }}>
+        {done ? <Text style={[ui.small, { color: GREEN, marginBottom: 6 }]}>{done}</Text> : null}
+        <View style={ui.btnRow}>
+          <Btn label="Connect Tradovate account" icon="link-outline" disabled={disabled} onPress={() => { setOpen(true); setDone(''); }} />
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <Card style={styles.card}>
+      <Text style={[ui.cardTitle, { color: colors.foreground }]}>Connect Tradovate (CME futures)</Text>
+      <Text style={[ui.small, { color: colors.mutedForeground, marginBottom: 10 }]}>
+        Trades micro futures (MNQ, MES, MYM, MGC, SIL) with the same proven strategies, sized by your risk %. Needs Tradovate's API Access add-on: in Tradovate go to Application Settings → API Access → Generate API Key, then copy the key ID (cid) and secret. Passwords and the secret are encrypted on the server and never shown again. Real-time prices come from Databento (DATABENTO_API_KEY in Railway).
+      </Text>
+      <Text style={[ui.fieldLabel, { color: colors.mutedForeground }]}>ENVIRONMENT</Text>
+      <View style={[ui.btnRow, { marginBottom: 6 }]}>
+        {(['demo', 'live'] as const).map((env) => (
+          <Pressable key={env} onPress={() => set({ environment: env })} accessibilityRole="radio" accessibilityState={{ selected: form.environment === env }}
+            style={[styles.pill, { borderColor: form.environment === env ? (env === 'live' ? ORANGE : colors.primary) : colors.border }]}>
+            <Text style={[ui.btnText, { color: form.environment === env ? (env === 'live' ? ORANGE : colors.primary) : colors.mutedForeground }]}>
+              {env === 'demo' ? 'DEMO (simulated)' : 'LIVE (real money)'}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+      <Field label="Tradovate username" placeholder="Your Tradovate login" value={form.username} onChange={(v) => set({ username: v })} />
+      <Field label="Password" kind="password" placeholder="Tradovate password" value={form.password} onChange={(v) => set({ password: v })} />
+      <Field label="API key ID (cid)" placeholder="e.g. 9658" value={form.cid} onChange={(v) => set({ cid: v.replace(/[^0-9]/g, '') })} />
+      <Field label="API secret (sec)" kind="password" placeholder="The long secret shown once when you made the key" value={form.sec} onChange={(v) => set({ sec: v })} />
+      <Field label="Account name" hint="optional" placeholder="Leave blank to use the first account" value={form.accountName} onChange={(v) => set({ accountName: v })} />
+      <Field label="Name in this app" hint="optional" placeholder={`Tradovate ${form.environment}`} value={form.label} onChange={(v) => set({ label: v })} />
+      {formError ? (
+        <View style={[styles.statusRow, { borderColor: colors.destructive, marginTop: 4 }]}>
+          <Ionicons name="alert-circle" size={16} color={colors.destructive} />
+          <Text style={[ui.small, { color: colors.destructive, flex: 1 }]}>{formError}</Text>
+        </View>
+      ) : null}
+      <View style={[ui.btnRow, { marginTop: 8 }]}>
+        <Btn label={busy === 'connect-tradovate' ? 'Signing in to Tradovate…' : 'Sign in & connect'} icon="log-in-outline" disabled={busy !== null || !ready} onPress={() => void submit()} />
+        <Btn label="Cancel" onPress={() => { setOpen(false); setFormError(''); }} />
+      </View>
     </Card>
   );
 }

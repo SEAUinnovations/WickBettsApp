@@ -54,6 +54,8 @@ import {
 import { factorsOf, readRelationships } from "../services/autotrade/relationships.js";
 import { latestSectorScan, publishIdea, runSectorScan } from "../services/autotrade/sectorScan.js";
 import { tradeLockerStreamStatus } from "../services/autotrade/streams.js";
+import { TradovateClient } from "../services/autotrade/tradovate.js";
+import { databentoStatus } from "../services/autotrade/databento.js";
 import { oandaStatus } from "../services/autotrade/oanda.js";
 import { OFF_SESSION_MIN_WINRATE, activeSession } from "../services/autotrade/sessions.js";
 import { currentGoal, effectiveMultiplier, refreshMultiplier } from "../services/autotrade/goalsRunner.js";
@@ -84,7 +86,7 @@ const DAY = 86_400_000;
 const HOUR = 3_600_000;
 
 function publicAccount(a: AutotradeAccount) {
-  const { passwordCiphertext: _omit, sessionCiphertext: _session, ...rest } = a;
+  const { passwordCiphertext: _omit, sessionCiphertext: _session, apiSecretCiphertext: _secret, ...rest } = a;
   return rest;
 }
 
@@ -221,6 +223,62 @@ router.post("/alerts/test", async (req: Request, res: Response) => {
 // Body: { label?, environment: "demo"|"live", server, email, password, brokerAccountId? }
 // Logs in to verify the credentials. If the login has several trading
 // accounts and none was picked, returns 409 with the list so the UI can ask.
+// POST /api/admin/autotrade/accounts/tradovate — { environment, username,
+// password, cid, sec, accountName?, label? }. Checks the login with Tradovate,
+// picks the account, and stores the password and API secret encrypted. The
+// bot starts OFF; trading futures data needs DATABENTO_API_KEY.
+router.post("/accounts/tradovate", async (req: Request, res: Response) => {
+  if (!hasEncryptionKey()) {
+    res.status(503).json({ error: "The server has no encryption key: set AUTOTRADE_ENCRYPTION_KEY (or CLERK_SECRET_KEY) in Railway." });
+    return;
+  }
+  const b = req.body ?? {};
+  const environment = b.environment === "live" ? "live" : b.environment === "demo" ? "demo" : null;
+  const username = typeof b.username === "string" ? b.username.trim() : "";
+  const password = typeof b.password === "string" ? b.password : "";
+  const cid = Number(b.cid);
+  const sec = typeof b.sec === "string" ? b.sec.trim() : "";
+  if (!environment || !username || !password || !Number.isFinite(cid) || cid <= 0 || !sec) {
+    res.status(400).json({ error: "Pick demo or live and fill in username, password, API key ID (cid) and API secret." });
+    return;
+  }
+  const client = new TradovateClient({ environment, username, password, cid, sec });
+  let accounts: Awaited<ReturnType<TradovateClient["listAccounts"]>>;
+  try {
+    accounts = await client.listAccounts();
+  } catch (err) {
+    res.status(400).json({ error: errMsg(err) });
+    return;
+  }
+  const wanted = typeof b.accountName === "string" && b.accountName.trim() ? b.accountName.trim() : null;
+  const chosen = (wanted ? accounts.find((a) => a.name === wanted) : null) ?? accounts.find((a) => a.active !== false) ?? accounts[0];
+  if (!chosen) {
+    res.status(400).json({ error: "That Tradovate login has no accounts." });
+    return;
+  }
+  const id = randomUUID();
+  await db.insert(autotradeAccountsTable).values({
+    id,
+    provider: "tradovate",
+    label: (typeof b.label === "string" && b.label.trim()) || `Tradovate ${environment} ${chosen.name}`,
+    environment,
+    server: "tradovate",
+    email: username,
+    passwordCiphertext: encryptSecret(password),
+    apiKeyId: String(cid),
+    apiSecretCiphertext: encryptSecret(sec),
+    brokerAccountId: String(chosen.id),
+    brokerAccNum: chosen.name,
+    currency: "USD",
+    enabled: false,
+    // Micro futures: whole contracts; the risk % sizes, this only caps a runaway order.
+    maxLotsPerOrder: 20,
+  } as any);
+  await logEvent({ accountId: id, kind: "connect", message: `Connected Tradovate ${environment} account ${chosen.name} (bot off). Trades CME micros (MNQ, MES, MYM, MGC, SIL) on Databento futures data.` });
+  const [row] = await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.id, id));
+  res.status(201).json({ account: publicAccount(row), accounts: accounts.map((a) => a.name), databento: Boolean(process.env.DATABENTO_API_KEY?.trim()) });
+});
+
 router.post("/accounts", async (req: Request, res: Response) => {
   if (!hasEncryptionKey()) {
     res.status(503).json({ error: "The server has no encryption key: set AUTOTRADE_ENCRYPTION_KEY (or CLERK_SECRET_KEY) in Railway." });
@@ -481,6 +539,10 @@ router.get("/accounts/:id/risk-preview", async (req: Request, res: Response) => 
     res.status(404).json({ error: "Account not found" });
     return;
   }
+  if (acct.provider === "tradovate") {
+    res.status(400).json({ error: "Risk preview covers GenesisFX CFDs. Tradovate sizes whole micro contracts: risk $ ÷ (stop points × $/point), shown on each order." });
+    return;
+  }
   const q = req.query as Record<string, string | undefined>;
   const riskOverride = q.riskPct !== undefined && q.riskPct !== "" ? Number(q.riskPct) : null;
   if (riskOverride !== null && !(riskOverride > 0 && riskOverride <= RISK_LIMITS.maxRiskPerTradePct)) {
@@ -686,6 +748,7 @@ router.get("/pipeline", async (_req: Request, res: Response) => {
     settle: SETTLE,
     realRules: REAL_RULES,
     stream: tradeLockerStreamStatus(),
+    futuresData: databentoStatus(),
     backupPrices: oandaStatus(),
     session: { active: activeSession(new Date()), offSessionMinWinRate: OFF_SESSION_MIN_WINRATE },
     accounts: accounts.map((a: any) => ({
@@ -961,7 +1024,7 @@ router.get("/backtests/:id", async (req: Request, res: Response) => {
 // POST /api/admin/autotrade/context/refresh — run the agents now. Prices come
 // from the first connected account, or Yahoo if none is connected.
 router.post("/context/refresh", async (_req: Request, res: Response) => {
-  const [acct] = await db.select().from(autotradeAccountsTable).orderBy(autotradeAccountsTable.createdAt).limit(1);
+  const [acct] = (await db.select().from(autotradeAccountsTable).orderBy(autotradeAccountsTable.createdAt)).filter((a: any) => a.provider !== "tradovate");
   try {
     res.json({ context: await refreshContext(acct ? { client: clientFor(acct), acct } : null) });
   } catch (err) {
@@ -975,7 +1038,7 @@ router.post("/context/refresh", async (_req: Request, res: Response) => {
 // the analyst now (broker prices if an account is connected, else Yahoo).
 router.post("/analyst/run", async (req: Request, res: Response) => {
   const kind = req.body?.kind === "daily" ? "daily" : "intraday";
-  const [acct] = await db.select().from(autotradeAccountsTable).orderBy(autotradeAccountsTable.createdAt).limit(1);
+  const [acct] = (await db.select().from(autotradeAccountsTable).orderBy(autotradeAccountsTable.createdAt)).filter((a: any) => a.provider !== "tradovate");
   try {
     res.json({ report: await runAnalyst(kind, acct ? { client: clientFor(acct), acct } : null) });
   } catch (err) {

@@ -34,6 +34,11 @@ import { isBackup, oandaStatus } from "./oanda.js";
 import { goalMultiplier, updateGoal } from "./goalsRunner.js";
 import { RISK_LIMITS } from "./risk.js";
 import { volumeBlocks, volumeConfluence } from "./volume.js";
+import { flattenTradovate, tickTradovateAccount } from "./tradovateRunner.js";
+import { databentoStatus } from "./databento.js";
+
+/** TradeLocker (GenesisFX) vs Tradovate accounts share the table. */
+export const isTradovate = (a: Pick<AutotradeAccount, "provider">) => a.provider === "tradovate";
 import { OFF_SESSION_MIN_WINRATE, SESSION_LABEL, activeSession, type SessionName } from "./sessions.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { accountTradesIn, getBotMode } from "../botMode.js";
@@ -92,6 +97,7 @@ const clients = new Map<string, { key: string; client: TradeLockerClient }>();
 
 /** Cached per account; rebuilt if the saved login changes. */
 export function clientFor(acct: AutotradeAccount): TradeLockerClient {
+  if (isTradovate(acct)) throw new Error(`${acct.label} is a Tradovate account (use tradovateClientFor)`);
   const key = `${acct.environment}|${acct.server}|${acct.email}|${acct.passwordCiphertext}`;
   const hit = clients.get(acct.id);
   if (hit && hit.key === key) return hit.client;
@@ -219,6 +225,7 @@ export function rulesOf(a: AutotradeAccount): RiskRules {
 
 /** Halts the account and closes every open position on it. */
 export async function haltAndFlatten(acct: AutotradeAccount, reason: string): Promise<void> {
+  if (isTradovate(acct)) return flattenTradovate(acct, reason);
   await db
     .update(autotradeAccountsTable)
     .set({ haltedReason: reason, haltedAt: new Date(), updatedAt: new Date() })
@@ -268,7 +275,9 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
   try {
     const all = await db.select().from(autotradeAccountsTable).orderBy(autotradeAccountsTable.createdAt);
     const enabled = all.filter((a: AutotradeAccount) => a.enabled);
-    const priceAcct = enabled[0] ?? all[0] ?? null;
+    // Context prices come from a TradeLocker account (Tradovate has no CFD prices).
+    const tl = all.filter((a: AutotradeAccount) => !isTradovate(a));
+    const priceAcct = tl.find((a: AutotradeAccount) => a.enabled) ?? tl[0] ?? null;
     const src: BrokerSource | null = priceAcct ? { client: clientFor(priceAcct), acct: priceAcct } : null;
 
     // Outside the New York and Asia sessions the agents and AI analyst rest
@@ -288,7 +297,7 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
     checkDataHealth();
 
     // Strategy pipeline: re-grade one due account per tick (in the background).
-    await maybeRunPipeline(all).catch((err) => logger.warn(`[autotrade] pipeline: ${err instanceof Error ? err.message : String(err)}`));
+    await maybeRunPipeline(all.filter((a: AutotradeAccount) => !isTradovate(a))).catch((err) => logger.warn(`[autotrade] pipeline: ${err instanceof Error ? err.message : String(err)}`));
 
     if (!autotradeEnabled()) return;
     // The DEMO ↔ LIVE switch: only accounts matching the current mode trade.
@@ -318,11 +327,16 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
             const o = oandaStatus();
             if (!o.configured) return "; backup prices: off";
             return o.lastUsedAt && Date.now() - o.lastUsedAt < 10 * 60_000 ? `; backup prices: OANDA used ${o.uses}x (TradeLocker history failing)` : "; backup prices: OANDA standing by";
+          })() +
+          (() => {
+            if (!all.some((a: AutotradeAccount) => isTradovate(a))) return "";
+            const d = databentoStatus();
+            return !d.configured ? "; futures data: DATABENTO_API_KEY not set" : d.connected ? `; futures data: Databento live (${Object.entries(d.contracts).map(([r, c]) => `${r}=${c}`).join(", ") || "mapping"})` : `; futures data: Databento down (${d.lastError ?? "connecting"})`;
           })(),
       );
     }
     for (const acct of enabled.filter((a: AutotradeAccount) => accountTradesIn(a.environment, mode))) {
-      await tickAccount(acct, now, session).then(() => trackTickHealth(acct, true)).catch(async (err) => {
+      await (isTradovate(acct) ? tickTradovateAccount(acct, now, session) : tickAccount(acct, now, session)).then(() => trackTickHealth(acct, true)).catch(async (err) => {
         const message = err instanceof Error ? err.message : String(err);
         trackTickHealth(acct, false, message);
         logger.error({ err, accountId: acct.id }, "[autotrade] tick failed");
@@ -1004,7 +1018,7 @@ export function priceDigits(price: number): number {
  * touches live accounts.
  */
 export async function ensureDemoStarters(): Promise<void> {
-  const demos = (await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.environment, "demo"))) as AutotradeAccount[];
+  const demos = ((await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.environment, "demo"))) as AutotradeAccount[]).filter((a) => !isTradovate(a));
   for (const acct of demos) {
     const [done] = await db
       .select({ id: autotradeEventsTable.id })

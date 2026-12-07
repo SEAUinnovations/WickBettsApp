@@ -594,3 +594,27 @@ XAUUSD, XAGUSD, GBPJPY, USDJPY and the index CFDs from OANDA. Twelve Data and Ya
 (Twelve Data is now mostly free for VIXY). VIX is VIXY scaled to CBOE's delayed VIX level, with that
 level written into the current hour so it never lags by Twelve Data's hour-long cache. These feed the
 context agents and analyst only; the bot's own trading prices still come from TradeLocker.
+
+## Addendum: Tradovate (second broker) on Databento futures data
+
+A second broker, Tradovate (regulated US futures), trades CME micros: NAS100→MNQ, SPX500→MES,
+US30→MYM, XAUUSD→MGC, XAGUSD→SIL. Accounts share `autotrade_accounts` with `provider = 'tradovate'`
+(migration 0030 adds `api_key_id` and the encrypted `api_secret_ciphertext`; brokerAccountId = the
+Tradovate account id, brokerAccNum = its name). Connect: `POST /accounts/tradovate` (username,
+password, API key ID `cid`, secret `sec`; Tradovate requires a live account with $1,000+ and the
+API Access add-on to issue them). The bot starts off.
+
+- Orders (`services/autotrade/tradovate.ts`): access token with renewal and time-penalty retry;
+  market entry + stop/target OCO via `order/placeOSO`; trailing via `order/modifyOrder`; force
+  close / daily-loss flatten via `order/liquidatePosition`.
+- Data (`services/autotrade/databento.ts`): Databento Live Raw API (TCP 13000, CRAM auth, JSON
+  encoding), `ohlcv-1m` for `ROOT.v.0` continuous contracts, replaying the last 24 h on connect, rolled
+  up to any timeframe; older bars from the Historical HTTP API. The symbol mapping gives the front
+  contract (e.g. MNQZ6) that orders route to. Needs `DATABENTO_API_KEY` (live license). We don't pay
+  CME's API data fee through Tradovate because prices come from Databento.
+- Strategy (`services/autotrade/tradovateRunner.ts`): no separate grading. It trades the playbooks
+  the pipeline already proved on the matching CFD (demo: active + probation, live: active only),
+  evaluated on real futures bars, with the same sessions/90% rule, SMA, volume, context, goal
+  multiplier, risk checks, daily loss limit and trailing. Size = floor(risk $ ÷ (stop points ×
+  $/point)), capped by max lots (20 by default); a trade is skipped if one contract is over budget.
+- Live Tradovate trading needs `AUTOTRADE_ALLOW_LIVE=true`, like GenesisFX.
