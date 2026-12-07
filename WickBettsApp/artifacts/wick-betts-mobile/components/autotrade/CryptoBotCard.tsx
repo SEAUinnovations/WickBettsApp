@@ -7,7 +7,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { Btn, Field, GREEN, ORANGE, fmtTime, s, type Api, type ConfirmTap, type Run } from './shared';
-import { PaperWalletPanel, WalletPanel, WalletSecurityPanel, type WalletInfo } from './WalletPanel';
+import { PaperWalletPanel, WalletPanel, type WalletInfo } from './WalletPanel';
+import { Collapsible } from './Collapsible';
 
 export interface CryptoPositionView {
   id: string;
@@ -161,7 +162,11 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap }: {
       <Text style={[s.small, { color: colors.mutedForeground }]}>
         Paper or real SOL follows the DEMO / LIVE switch at the top.{live && (!st.walletConnected || !data.server.liveAllowed) ? ` In LIVE it stays idle until it has ${[!st.walletConnected ? 'a bot wallet' : null, !data.server.liveAllowed ? 'CRYPTO_ALLOW_LIVE=true' : null].filter(Boolean).join(' and ')}.` : ''}
       </Text>
-      <PaperWalletPanel label={st.paperLabel} balanceSol={data.balances.paperSol} startSol={st.paperStartSol} api={api} run={run} busy={busy} />
+      <Collapsible id="paper-wallet" title={st.paperLabel || 'Paper wallet'} summary={`${data.balances.paperSol.toFixed(3)} SOL`}>
+        <PaperWalletPanel label={st.paperLabel} balanceSol={data.balances.paperSol} startSol={st.paperStartSol} api={api} run={run} busy={busy} />
+      </Collapsible>
+      <Collapsible id="bot-wallet" title={st.walletLabel || 'Bot wallet & security'}
+        summary={st.walletConnected ? (data.balances.liveSol === null ? 'connected' : `${data.balances.liveSol.toFixed(4)} SOL`) : 'not set up'}>
       <WalletPanel
         wallet={{ connected: st.walletConnected, publicKey: st.walletPublicKey }}
         info={walletInfo(st)}
@@ -173,7 +178,7 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap }: {
         armed={armed}
         confirmTap={confirmTap}
       />
-      <WalletSecurityPanel info={walletInfo(st)} api={api} run={run} busy={busy} />
+      </Collapsible>
 
       <View style={[s.btnRow, { marginTop: 6 }]}>
         <Toggle label="New launches" on={st.newLaunches} onPress={() => void save({ newLaunches: !st.newLaunches })} />
