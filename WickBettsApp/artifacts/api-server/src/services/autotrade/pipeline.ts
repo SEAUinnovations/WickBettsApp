@@ -260,8 +260,25 @@ export const GRADING = {
   /** …unless the backtest still loses more than this per trade after costs. */
   floorAvgR: -0.2,
   /** Bump when the rules change so every account is re-graded on the next tick. */
-  version: 3,
+  version: 4,
 } as const;
+
+/**
+ * A lane whose backtest wins at least 40% over 90–365 days of history is
+ * settled: it isn't backtested again (saves broker history calls). Its stage
+ * still moves with its real trades, and real losses can still bench it.
+ */
+export const SETTLE = { minWinRate: 0.4, minDays: 90, maxDays: 365 } as const;
+
+export function isSettled(stats: LaneStats | null | undefined, historyDays: number): boolean {
+  if (!stats) return false;
+  return (
+    historyDays >= SETTLE.minDays &&
+    historyDays <= SETTLE.maxDays &&
+    stats.trades >= GRADING.minTrades &&
+    stats.winRate >= SETTLE.minWinRate
+  );
+}
 
 export function gradeLane(trades: SimTrade[], now: number): LaneStats {
   const n = trades.length;
@@ -301,7 +318,8 @@ export function gradeLane(trades: SimTrade[], now: number): LaneStats {
   };
 }
 
-export type Stage = "learning" | "probation" | "active" | "benched";
+/** retired = benched for good: switched off, hidden, never backtested again. */
+export type Stage = "learning" | "probation" | "active" | "benched" | "retired";
 
 export function stageFor(s: LaneStats): { stage: Stage; why: string } {
   const win = `${Math.round(s.winRate * 100)}% wins`;

@@ -4,7 +4,7 @@
 // are encrypted, and are never sent back.
 
 import { HISTORY_DAYS, pipelineStatus, regradeSoon } from "../services/autotrade/pipelineRunner.js";
-import { GRADING, PLAYBOOKS, REAL_RULES, realStats } from "../services/autotrade/pipeline.js";
+import { GRADING, PLAYBOOKS, REAL_RULES, SETTLE, realStats } from "../services/autotrade/pipeline.js";
 import { classifyLoginError, explainLoginError, loginAttempts, type LoginAttempt, type LoginFailure } from "../services/autotrade/connectLogin.js";
 import { Router, type Request, type Response } from "express";
 import { randomUUID } from "node:crypto";
@@ -679,6 +679,7 @@ router.get("/pipeline", async (_req: Request, res: Response) => {
   res.json({
     playbooks: PLAYBOOKS.map((p) => ({ key: p.key, name: p.name, timeframe: p.timeframe, type: p.type, backtestDays: HISTORY_DAYS[p.timeframe] })),
     grading: GRADING,
+    settle: SETTLE,
     realRules: REAL_RULES,
     stream: tradeLockerStreamStatus(),
     backupPrices: oandaStatus(),
@@ -688,8 +689,10 @@ router.get("/pipeline", async (_req: Request, res: Response) => {
       label: a.label,
       environment: a.environment,
       status: pipelineStatus[a.id] ?? null,
+      retired: lanes.filter((l: any) => l.accountId === a.id && l.stage === "retired").length,
+      settled: lanes.filter((l: any) => l.accountId === a.id && l.stage !== "retired" && (l.stats as { settled?: boolean } | null)?.settled).length,
       lanes: lanes
-        .filter((l: any) => l.accountId === a.id)
+        .filter((l: any) => l.accountId === a.id && l.stage !== "retired")
         .map((l: any) => ({
           id: l.id,
           symbol: l.symbol,

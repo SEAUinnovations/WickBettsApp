@@ -556,3 +556,18 @@ The DEMO ↔ LIVE switch no longer unlocks a side on setup alone. Each side show
 Only then are the setup steps (connect a live login / create the bot wallet, server flags) shown.
 Thresholds: `READINESS` in `services/botModeRules.ts`. Bot World also shows today's closed trades as
 settled bubbles (green wins, red losses) next to the open-trade orbs.
+
+## Addendum: settled and retired lanes, volume confluence
+
+- Settled: a lane whose backtest wins ≥ 40% over 90–365 days of history (`SETTLE`) is not backtested
+  again; its stored stats are reused and its stage still moves with real trades. 5m history went
+  from 60 to 90 days so 5m lanes can settle.
+- Retired: a lane benched on evidence (backtest or real trades), or whose playbook was removed, is
+  switched off, hidden from the pipeline list and never graded again (the row stays so it isn't
+  re-seeded). GRADING.version 4 applies both on the next run.
+- Volume (`services/autotrade/volume.ts`): on the entry timeframe, relative volume of the signal bar
+  (direction-aware), a fixed-range volume profile over the last 120 bars (POC, 70% value area) and an
+  order-flow proxy (cumulative close-location delta over 20 bars; CFDs carry tick volume only, no
+  tape). Each scores ±1 for the trade's side; the entry is blocked only when all of them are against
+  it, otherwise the read is written on the order.
+- One position per symbol now also counts orders placed earlier in the same pass.

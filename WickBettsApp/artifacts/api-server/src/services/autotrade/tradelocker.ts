@@ -470,7 +470,12 @@ export class TradeLockerClient {
     }
     const bars: any[] = json?.d?.barDetails ?? [];
     return bars
-      .map((b) => ({ t: Number(b.t), o: Number(b.o), h: Number(b.h), l: Number(b.l), c: Number(b.c) }))
+      .map((b) => {
+        const bar: Bar & { v?: number } = { t: Number(b.t), o: Number(b.o), h: Number(b.h), l: Number(b.l), c: Number(b.c) };
+        const v = Number(b.v);
+        if (Number.isFinite(v) && v >= 0) bar.v = v; // tick volume, for volume confluence
+        return bar;
+      })
       .filter((b) => [b.t, b.o, b.h, b.l, b.c].every(Number.isFinite));
   }
 

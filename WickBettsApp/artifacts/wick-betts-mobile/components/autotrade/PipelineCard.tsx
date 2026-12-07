@@ -9,7 +9,7 @@ import { Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { Btn, Chips, GREEN, ORANGE, fmtTime, s, type Api } from './shared';
 
-type Stage = 'learning' | 'probation' | 'active' | 'benched';
+type Stage = 'learning' | 'probation' | 'active' | 'benched' | 'retired';
 
 interface Lane {
   id: string;
@@ -31,6 +31,7 @@ interface Lane {
     maxDrawdownR: number;
     lastTradeAt: number | null;
     realOrders?: number;
+    settled?: boolean;
   } | null;
   /** Trades the bot actually placed on this account for this lane. */
   real: { taken: number; closed: number; wins: number; pnl: number; avgR: number | null } | null;
@@ -49,12 +50,14 @@ interface PipelineResponse {
     label: string;
     environment: 'demo' | 'live';
     status: { at: number; lanes: number; trading: number; error: string | null; running: boolean } | null;
+    retired?: number;
+    settled?: number;
     lanes: Lane[];
   }>;
 }
 
-const STAGE_ORDER: Record<Stage, number> = { active: 0, probation: 1, learning: 2, benched: 3 };
-const STAGE_LABEL: Record<Stage, string> = { active: 'ACTIVE', probation: 'PROBATION', learning: 'LEARNING', benched: 'BENCHED' };
+const STAGE_ORDER: Record<Stage, number> = { active: 0, probation: 1, learning: 2, benched: 3, retired: 4 };
+const STAGE_LABEL: Record<Stage, string> = { active: 'ACTIVE', probation: 'PROBATION', learning: 'LEARNING', benched: 'BENCHED', retired: 'RETIRED' };
 
 export function PipelineCard({ api, accountId }: { api: Api; accountId: string }) {
   const colors = useColors();
@@ -120,12 +123,17 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
         <Text style={[s.section, { color: colors.mutedForeground, marginTop: 0 }]}>STRATEGY PIPELINE</Text>
         {acct?.status?.running ? <ActivityIndicator size="small" color={colors.primary} /> : null}
       </View>
+      {acct && (acct.settled || acct.retired) ? (
+        <Text style={[s.small, { color: colors.mutedForeground }]}>
+          {acct.settled ?? 0} settled (no more backtests) · {acct.retired ?? 0} retired (benched for good, hidden)
+        </Text>
+      ) : null}
       <Text style={[s.small, { color: colors.mutedForeground }]}>
         Two kinds of evidence, labelled on every lane: BACKTEST = the playbook replayed on past market data (no money involved), REAL = trades the bot actually placed on this account. Stages come from the backtest until a lane has 8 closed real trades; after that, losing real trades bench it even if the backtest looks good.
         Pattern playbooks take their thesis from 30m, 1H or 4H chart patterns (head & shoulders, double tops/bottoms, cup & handle) and enter on a 5m break of structure.
         All playbooks are replayed on every symbol over recent history and scored in R (profit ÷ risk), with recent trades counting more.
         A lane needs 15 backtest trades to be judged. Probation trades at half risk (demo only), active at full risk, benched lanes stop until they earn it back.
-        Re-graded every 6 hours. Every lane with a backtest win rate of 30% or more (and not losing over 0.2R per trade after costs) trades on demo at half risk; only one position per symbol at a time.
+        Re-graded every 6 hours, except settled lanes (backtest wins 40%+ over 90–365 days), which aren't backtested again; their real trades still move them. Benched lanes are retired for good and hidden. Every lane with a backtest win rate of 30% or more (and not losing over 0.2R per trade after costs) trades on demo at half risk; only one position per symbol at a time.
       </Text>
 
       {data?.session ? (
@@ -239,7 +247,7 @@ function LaneRow({ lane: l, name, days, onChart }: { lane: Lane; name: string; d
       </View>
       {st ? (
         <Text style={[s.small, { color: colors.mutedForeground, marginTop: 3 }]}>
-          <Text style={{ color: colors.primary, fontFamily: 'Inter_700Bold' }}>BACKTEST{days ? ` · ${days}d replay` : ''}: </Text>
+          <Text style={{ color: colors.primary, fontFamily: 'Inter_700Bold' }}>BACKTEST{days ? ` · ${days}d replay` : ''}{st.settled ? ' · SETTLED' : ''}: </Text>
           {st.trades} simulated trades · win {Math.round(st.winRate * 100)}% · avg {st.avgR >= 0 ? '+' : ''}{st.avgR.toFixed(2)}R · PF {st.profitFactor === null ? '∞' : st.profitFactor.toFixed(2)} · edge{' '}
           <Text style={{ color: st.score >= 0 ? GREEN : ORANGE }}>{st.score >= 0 ? '+' : ''}{st.score.toFixed(2)}R</Text>
           {st.recentAvgR !== null ? ` · 30d ${st.recentAvgR >= 0 ? '+' : ''}${st.recentAvgR.toFixed(2)}R (${st.recentTrades})` : ''}

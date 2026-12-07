@@ -59,7 +59,8 @@ export function parseCandles(json: any): Bar[] {
   const out: Bar[] = [];
   for (const c of Array.isArray(json?.candles) ? json.candles : []) {
     const m = c?.mid;
-    const b = { t: Date.parse(c?.time), o: Number(m?.o), h: Number(m?.h), l: Number(m?.l), c: Number(m?.c) };
+    const b: Bar & { v?: number } = { t: Date.parse(c?.time), o: Number(m?.o), h: Number(m?.h), l: Number(m?.l), c: Number(m?.c) };
+    if (Number.isFinite(Number(c?.volume))) b.v = Number(c.volume);
     if ([b.t, b.o, b.h, b.l, b.c].every(Number.isFinite)) out.push(b);
   }
   return out;

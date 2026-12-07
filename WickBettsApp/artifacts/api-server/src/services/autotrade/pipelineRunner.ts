@@ -23,12 +23,13 @@ import {
   riskScaleFor,
   simulateLane,
   stageFor,
+  isSettled,
   type LaneStats,
   type Stage,
 } from "./pipeline.js";
 
 const REGRADE_MS = 6 * 3_600_000;
-export const HISTORY_DAYS: Record<"5m" | "15m" | "1H", number> = { "5m": 60, "15m": 90, "1H": 240 };
+export const HISTORY_DAYS: Record<"5m" | "15m" | "1H", number> = { "5m": 90, "15m": 90, "1H": 240 };
 
 const lastGraded = new Map<string, number>();
 const running = new Set<string>();
@@ -121,17 +122,27 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
 
     // Lanes whose playbook was retired (e.g. the old 30-minute ORB) are switched off.
     for (const l of lanes.filter((x) => !playbookByKey(x.playbook ?? ""))) {
-      if (l.enabled || l.stage !== "benched") {
+      if (l.enabled || l.stage !== "retired") {
         await db
           .update(autotradeStrategiesTable)
-          .set({ enabled: false, stage: "benched", stageReason: "Retired playbook", updatedAt: new Date() })
+          .set({ enabled: false, stage: "retired", stageReason: "Retired playbook", updatedAt: new Date() })
           .where(eq(autotradeStrategiesTable.id, l.id));
       }
     }
 
-    const graded: Array<{ lane: AutotradeStrategy; stats: LaneStats | null; stage: Stage; why: string }> = [];
+    const graded: Array<{ lane: AutotradeStrategy; stats: LaneStats | null; stage: Stage; why: string; settled?: boolean; historyDays?: number }> = [];
+    // Retired lanes are done: never graded or backtested again.
+    const live = lanes.filter((l) => l.stage !== "retired" && playbookByKey(l.playbook ?? ""));
+    // Settled lanes keep their stored backtest; only real trades move them.
+    const storedOf = (l: AutotradeStrategy) => (l.stats as (LaneStats & { settled?: boolean; historyDays?: number }) | null) ?? null;
+    const settledLane = (l: AutotradeStrategy) => storedOf(l)?.settled === true;
+    for (const lane of live.filter(settledLane)) {
+      const stats = storedOf(lane)!;
+      const { stage, why } = applyRealResults(stageFor(stats), realFor(lane.id));
+      graded.push({ lane, stats, stage, why: `${why} (settled: backtest done)`, settled: true, historyDays: stats.historyDays });
+    }
     for (const sym of ALLOWED_SYMBOLS as readonly CanonSymbol[]) {
-      const symLanes = lanes.filter((l) => l.symbol === sym);
+      const symLanes = live.filter((l) => l.symbol === sym && !settledLane(l));
       if (!symLanes.length) continue;
       const ins = await client.findCanonical(acct.brokerAccountId, acct.brokerAccNum, sym).catch(() => null);
       if (!ins) {
@@ -163,8 +174,17 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
           const trades = pb.type === "mtf_pattern" ? await simulateMtfLane(bars, pb, { spread, symbol: sym }) : await simulateLane(bars, pb, { spread, symbol: sym });
           const stats = gradeLane(trades, now);
           const { stage, why } = applyRealResults(stageFor(stats), realFor(lane.id));
-          graded.push({ lane, stats, stage, why });
+          const settled = stage !== "benched" && isSettled(stats, HISTORY_DAYS[tf]);
+          graded.push({ lane, stats, stage, why: settled ? `${why} (settled: ${HISTORY_DAYS[tf]}d backtest ≥ 40% wins, no more backtests)` : why, settled, historyDays: HISTORY_DAYS[tf] });
         }
+      }
+    }
+
+    // Benched on evidence (backtest or real trades) → retired for good.
+    for (const g of graded) {
+      if (g.stage === "benched" && g.stats) {
+        g.stage = "retired";
+        g.why = `Retired: ${g.why}`;
       }
     }
 
@@ -186,7 +206,9 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
         .set({
           stage: g.stage,
           stageReason: why,
-          stats: g.stats ? ({ ...g.stats, realOrders: realOrders.get(g.lane.id) ?? 0, version: GRADING.version } as any) : g.lane.stats,
+          stats: g.stats
+            ? ({ ...g.stats, realOrders: realOrders.get(g.lane.id) ?? 0, version: GRADING.version, settled: g.settled === true, historyDays: g.historyDays ?? null } as any)
+            : g.lane.stats,
           gradedAt: new Date(),
           enabled: on,
           riskPerTradePct: on && scale < 1 ? Number((baseRisk * scale).toFixed(3)) : null,
@@ -222,14 +244,14 @@ export async function maybeRunPipeline(accounts: AutotradeAccount[]): Promise<vo
   for (const acct of accounts) {
     if (!lastGraded.has(acct.id)) {
       const rows = await db
-        .select({ gradedAt: autotradeStrategiesTable.gradedAt, stats: autotradeStrategiesTable.stats, playbook: autotradeStrategiesTable.playbook })
+        .select({ gradedAt: autotradeStrategiesTable.gradedAt, stats: autotradeStrategiesTable.stats, playbook: autotradeStrategiesTable.playbook, stage: autotradeStrategiesTable.stage })
         .from(autotradeStrategiesTable)
         .where(and(eq(autotradeStrategiesTable.accountId, acct.id), eq(autotradeStrategiesTable.managed, true)));
       const last = Math.max(0, ...rows.map((r: { gradedAt: Date | null }) => (r.gradedAt ? new Date(r.gradedAt).getTime() : 0)));
       // New playbooks or new grading rules since the last run: grade now.
       const stale =
         PLAYBOOKS.some((p) => !rows.some((r: { playbook: string | null }) => r.playbook === p.key)) ||
-        rows.some((r: { stats: unknown }) => (r.stats as { version?: number } | null)?.version !== GRADING.version && r.stats !== null);
+        rows.some((r: { stats: unknown; stage: string | null }) => r.stage !== "retired" && (r.stats as { version?: number } | null)?.version !== GRADING.version && r.stats !== null);
       lastGraded.set(acct.id, stale ? 0 : last);
     }
     if (Date.now() - (lastGraded.get(acct.id) ?? 0) >= REGRADE_MS) {
