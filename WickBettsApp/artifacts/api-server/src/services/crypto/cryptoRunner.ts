@@ -26,6 +26,9 @@ import { indexTrendScores } from "../autotrade/context.js";
 import { latestContext } from "../autotrade/contextAgents.js";
 import type { Bar } from "../autotrade/strategy.js";
 import { isPumpMint, pairsForMints, trendingSolanaMints, type DexPair } from "./dexscreener.js";
+import { currentCopySignals, maybePollWallets, walletLabels } from "./walletTracker.js";
+import { tooLate, type CopySignal } from "./smartMoney.js";
+import { checkTokenRumors, maybeRunDigest, rumorBlocks } from "./research.js";
 import { PumpFeed, buildTrade, type NewToken } from "./pumpportal.js";
 import { confirmTransaction, getSolBalance, getTransactionEffect, sendTransaction } from "./rpc.js";
 import { keypairFromSecret, signTransaction } from "./solana.js";
@@ -341,6 +344,9 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
       (settings.mode === "paper" || (cryptoLiveAllowed() && Boolean(settings.walletSecretCiphertext)));
     if (on) feed.start();
     else feed.stop();
+    // Research side jobs (each self-throttled): watch smart-money wallets, daily edge digest.
+    void maybePollWallets();
+    void maybeRunDigest().catch(() => undefined);
     if (now - lastCryptoStatusAt > 10 * 60_000) {
       lastCryptoStatusAt = now;
       logger.info(
@@ -394,7 +400,7 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
 
     // 3. Candidates.
     const { ctx, solUsd } = await currentCryptoContext();
-    const candidates: Array<{ strategy: CryptoStrategy; pair: DexPair; screen: Screen; launch?: NewToken }> = [];
+    const candidates: Array<{ strategy: CryptoStrategy; pair: DexPair; screen: Screen; launch?: NewToken; copy?: CopySignal }> = [];
 
     if (settings.newLaunches && ctx.size.new_launch > 0) {
       const due = [...launches.values()]
@@ -428,6 +434,49 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
           if (sc.ok) candidates.push({ strategy: "trending", pair, screen: sc });
         }
       }
+    }
+
+    // Smart money: tokens tracked wallets just bought. A verified wallet (or two
+    // watched wallets agreeing) makes a token a candidate even if our own
+    // screens missed it, but it still has to pass basic liquidity and must not
+    // have run more than 30% past their entry.
+    try {
+      const launchedAt = new Map([...launches.values()].map((t) => [t.mint, t.at]));
+      const signals = (await currentCopySignals(launchedAt)).filter((sg) => isPumpMint(sg.mint)).slice(0, 8);
+      if (signals.length) {
+        const pairs = await pairsForMints(signals.map((sg) => sg.mint));
+        const labels = await walletLabels(signals.flatMap((sg) => sg.wallets));
+        for (const sg of signals) {
+          const pair = pairs.get(sg.mint);
+          if (!pair) continue;
+          const who = sg.wallets.map((w) => labels.get(w) ?? w.slice(0, 4)).join(", ");
+          const existing = candidates.find((c) => c.pair.baseToken.address === sg.mint);
+          if (existing) {
+            existing.copy = sg;
+            existing.screen = { ...existing.screen, score: existing.screen.score + 20, reasons: [`smart money: ${sg.reason} (${who})`, ...existing.screen.reasons] };
+            continue;
+          }
+          if (tooLate(sg, pair.priceNative)) {
+            remember({ at: now, mint: sg.mint, symbol: pair.baseToken.symbol, strategy: "trending", ok: false, note: "smart-money buy, but price already ran >30% past their entry" });
+            continue;
+          }
+          const young = launches.has(sg.mint) || (pair.pairCreatedAt ? now - pair.pairCreatedAt < 60 * 60_000 : false);
+          const strategy: CryptoStrategy = young ? "new_launch" : "trending";
+          const launch = launches.get(sg.mint);
+          const sc = young && launch ? screenNewLaunch(pair, launch, now) : screenTrending(pair, now);
+          if (sc.ok || (sg.verified > 0 && (pair.liquidityUsd ?? 0) >= 8_000)) {
+            candidates.push({
+              strategy,
+              pair,
+              launch,
+              copy: sg,
+              screen: { ok: true, score: (sc.ok ? sc.score : 50) + 20, reasons: [`smart money: ${sg.reason} (${who})`, ...(sc.ok ? sc.reasons : [])], reject: null },
+            });
+          }
+        }
+      }
+    } catch (err) {
+      logger.warn(`[crypto] copy signals: ${err instanceof Error ? err.message : String(err)}`);
     }
 
     if (!candidates.length) return;
@@ -466,12 +515,24 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
         if (/positions open|trades today|daily loss|SOL free/.test(gate.reason)) break;
         continue;
       }
+      // Fact-check the chatter about it (budgeted). Rumors can block a buy, never make one.
+      const rumor = await checkTokenRumors({ mint: c.pair.baseToken.address, name: c.pair.baseToken.name, symbol: sym }).catch(() => null);
+      const blocked = rumorBlocks(rumor);
+      if (blocked) {
+        remember({ at: now, mint: c.pair.baseToken.address, symbol: sym, strategy: c.strategy, ok: false, note: `fact-check: ${blocked}` });
+        await logCryptoEvent("skip", `Fact-check blocked ${sym}: ${blocked}`, { mint: c.pair.baseToken.address, symbol: sym });
+        continue;
+      }
       const read = await reviewCandidate({
         strategy: c.strategy,
         pair: c.pair,
         screen: c.screen,
         context: ctx,
-        extra: c.launch ? { launchAgeMin: Math.round((now - c.launch.at) / 60_000), creatorBuySol: c.launch.initialBuySol } : undefined,
+        extra: {
+          ...(c.launch ? { launchAgeMin: Math.round((now - c.launch.at) / 60_000), creatorBuySol: c.launch.initialBuySol } : {}),
+          ...(c.copy ? { smartMoney: { reason: c.copy.reason, wallets: c.copy.wallets.length, verified: c.copy.verified, minutesAgo: Math.round((now - c.copy.firstBuyAt) / 60_000) } } : {}),
+          ...(rumor ? { rumorCheck: { verdict: rumor.verdict, summary: rumor.summary, claims: rumor.claims.slice(0, 4).map((x) => `${x.status}: ${x.claim}`) } } : {}),
+        },
       });
       if (!read.take) {
         scannerStats.specialistVetoes++;
@@ -501,7 +562,16 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
           solUsdAtEntry: solUsd,
           buySignature: fill.signature,
           sellSignatures: [],
-          meta: { screen: c.screen, specialist: read, context: { label: ctx.label, notes: ctx.notes }, marketCapUsd: c.pair.marketCap, liquidityUsd: c.pair.liquidityUsd, dexId: c.pair.dexId } as any,
+          meta: {
+            screen: c.screen,
+            specialist: read,
+            context: { label: ctx.label, notes: ctx.notes },
+            marketCapUsd: c.pair.marketCap,
+            liquidityUsd: c.pair.liquidityUsd,
+            dexId: c.pair.dexId,
+            ...(c.copy ? { copiedFrom: { wallets: c.copy.wallets, verified: c.copy.verified, reason: c.copy.reason } } : {}),
+            ...(rumor ? { rumor: { verdict: rumor.verdict, summary: rumor.summary } } : {}),
+          } as any,
         });
         openCount++;
         tradesToday++;
