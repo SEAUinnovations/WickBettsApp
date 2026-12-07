@@ -365,3 +365,7 @@ DEXTools' liquidity rule) while keeping the safety checks:
 Every status line now lists the five rules that rejected the most coins, so the next tightening or
 loosening is based on what the scanner actually saw. Rumor fact-checks, smart-money boosts, position
 limits and the daily loss limit are unchanged.
+- Rumor fact-check blocks only on concrete scam evidence (rug history, honeypot or active freeze/mint
+  authority, bundled supply, impersonation, paid shilling, dev dumping) or claims shown false.
+  Missing information (no site, socials, news or indexed pages, shared tickers), which is normal for
+  a coin minutes old, is noted but no longer blocks (`services/crypto/rumorRules.ts`).
