@@ -11,6 +11,7 @@ import { ALLOWED_SYMBOLS, SYMBOL_SPECS, type CanonSymbol } from "./symbols.js";
 import { effectiveRiskPct } from "./execution.js";
 import { clientFor, logEvent } from "./runner.js";
 import {
+  simulateMtfLane,
   PLAYBOOKS,
   TF_MS,
   gradeLane,
@@ -24,7 +25,7 @@ import {
 } from "./pipeline.js";
 
 const REGRADE_MS = 6 * 3_600_000;
-const HISTORY_DAYS: Record<"15m" | "1H", number> = { "15m": 90, "1H": 240 };
+const HISTORY_DAYS: Record<"5m" | "15m" | "1H", number> = { "5m": 60, "15m": 90, "1H": 240 };
 
 const lastGraded = new Map<string, number>();
 const running = new Set<string>();
@@ -58,7 +59,7 @@ export async function seedLanes(acct: AutotradeAccount): Promise<number> {
           ...(pb.ema ?? {}),
           rewardRiskRatio: pb.rewardRiskRatio,
           contractSize: SYMBOL_SPECS[sym].defaultContractSize,
-          params: {},
+          params: pb.thesisTf ? { thesisTf: pb.thesisTf } : {},
           useMarketContext: true,
           managed: true,
           playbook: pb.key,
@@ -116,7 +117,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
       } catch {
         /* no quote: grade without spread */
       }
-      for (const tf of ["15m", "1H"] as const) {
+      for (const tf of ["5m", "15m", "1H"] as const) {
         const tfLanes = symLanes.filter((l) => playbookByKey(l.playbook ?? "")?.timeframe === tf);
         if (!tfLanes.length) continue;
         let bars;
@@ -131,7 +132,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
         }
         for (const lane of tfLanes) {
           const pb = playbookByKey(lane.playbook ?? "")!;
-          const trades = await simulateLane(bars, pb, { spread });
+          const trades = pb.type === "mtf_pattern" ? await simulateMtfLane(bars, pb, { spread }) : await simulateLane(bars, pb, { spread });
           const stats = gradeLane(trades, now);
           const { stage, why } = stageFor(stats);
           graded.push({ lane, stats, stage, why });

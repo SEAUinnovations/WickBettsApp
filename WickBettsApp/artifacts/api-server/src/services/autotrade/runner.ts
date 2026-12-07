@@ -32,8 +32,9 @@ import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { accountTradesIn, getBotMode } from "../botMode.js";
 import { alertFor } from "./alerts.js";
 import { decryptSecret } from "../../lib/secretBox.js";
-import { TradeLockerClient, type TlEnvironment, type TlPosition } from "./tradelocker.js";
+import { TradeLockerClient, type TlEnvironment, type TlInstrument, type TlPosition } from "./tradelocker.js";
 import { atr, closedBars, srZones, swingPivots, timeframeMs, type Bar } from "./strategy.js";
+import { evaluateMtf } from "./patterns.js";
 import { blackoutAt, contextVerdict, intermarketVeto, symbolView, type SymbolView } from "./context.js";
 import {
   currentAnalystReport,
@@ -373,6 +374,19 @@ async function countTradesSince(accountId: string, since: Date): Promise<number>
 }
 
 /** Returns true if an order was sent. */
+
+// ── Pattern lanes (HTF thesis, 5m entry) ─────────────────────────────────────
+
+const playedTheses = new Map<string, number>();
+
+/** Evaluator for mtf_pattern lanes: thesis from broker bars on params.thesisTf, entry on the strategy's 5m bars. */
+async function mtfEvaluator(client: TradeLockerClient, acct: AutotradeAccount, ins: TlInstrument, strat: AutotradeStrategy, nowMs: number) {
+  const thesisTf = String((strat.params as Record<string, unknown> | null)?.thesisTf ?? "1H");
+  const htfMs = timeframeMs(thesisTf) ?? 3_600_000;
+  const htf = closedBars(await client.getBars(acct.brokerAccNum, ins, thesisTf, nowMs - 320 * htfMs, nowMs), htfMs, nowMs);
+  return { evaluate: (ltf: Bar[]) => evaluateMtf(htf, htfMs, ltf), warmup: 60, window: 200 };
+}
+
 async function tickStrategy(
   acct: AutotradeAccount,
   strat: AutotradeStrategy,
@@ -384,12 +398,19 @@ async function tickStrategy(
   if (!tfMs) throw new Error(`Unknown timeframe "${strat.timeframe}" on ${strat.symbol}`);
 
   const inst = await resolveInstrument(client, acct, strat.symbol, strat.contractSize);
-  const ev = evaluatorFor(strat);
   const nowMs = ctx.now.getTime();
+  const ev = strat.type === "mtf_pattern" ? await mtfEvaluator(client, acct, inst.ins, strat, nowMs) : evaluatorFor(strat);
   const bars = await client.getBars(acct.brokerAccNum, inst.ins, strat.timeframe, nowMs - (ev.window + 20) * tfMs * 2, nowMs);
   const closed = closedBars(bars, tfMs, nowMs).slice(-ev.window);
   const idea = ev.evaluate(closed);
   if (!idea) return false;
+  // Pattern lanes: one trade per HTF pattern, like the grading replay.
+  if (strat.type === "mtf_pattern") {
+    const key = `${strat.id}:${idea.reason.slice(0, 80)}`;
+    if (playedTheses.has(key)) return false;
+    playedTheses.set(key, nowMs);
+    for (const [k, at] of playedTheses) if (nowMs - at > 7 * 86_400_000) playedTheses.delete(k);
+  }
   if (strat.lastSignalBarTime !== null && idea.barTime <= strat.lastSignalBarTime) return false;
 
   // Record the bar first so a failure below never re-fires the same signal.

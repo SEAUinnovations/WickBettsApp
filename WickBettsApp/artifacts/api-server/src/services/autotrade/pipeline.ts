@@ -25,14 +25,18 @@ import {
   type Side,
   type TradeIdea,
 } from "./strategy.js";
+import { MTF_DEFAULTS, aggregate, detectThesis, ltfEntry, type Thesis } from "./patterns.js";
 
 // ── Playbooks ────────────────────────────────────────────────────────────────
 
 export interface Playbook {
   key: string;
   name: string;
-  type: "smc_confluence" | "ema_cross";
-  timeframe: "15m" | "1H";
+  type: "smc_confluence" | "ema_cross" | "mtf_pattern";
+  /** Timeframe the runner trades on (the entry timeframe for mtf_pattern). */
+  timeframe: "5m" | "15m" | "1H";
+  /** mtf_pattern: timeframe the chart-pattern thesis comes from. */
+  thesisTf?: "30m" | "1H" | "4H";
   /** Used when the idea has no structural target. */
   rewardRiskRatio: number;
   /** Columns for the autotrade_strategies row the runner trades from. */
@@ -40,6 +44,10 @@ export interface Playbook {
 }
 
 export const PLAYBOOKS: Playbook[] = [
+  // Higher-timeframe pattern thesis, 5m price-action entry (patterns.ts).
+  { key: "pattern_30m", name: "30m pattern → 5m entry", type: "mtf_pattern", timeframe: "5m", thesisTf: "30m", rewardRiskRatio: 2 },
+  { key: "pattern_1h", name: "1H pattern → 5m entry", type: "mtf_pattern", timeframe: "5m", thesisTf: "1H", rewardRiskRatio: 2 },
+  { key: "pattern_4h", name: "4H pattern → 5m entry", type: "mtf_pattern", timeframe: "5m", thesisTf: "4H", rewardRiskRatio: 2 },
   { key: "smc_15m", name: "S/R + FVG + RSI", type: "smc_confluence", timeframe: "15m", rewardRiskRatio: 2 },
   { key: "smc_1h", name: "S/R + FVG + RSI", type: "smc_confluence", timeframe: "1H", rewardRiskRatio: 2 },
   {
@@ -60,13 +68,14 @@ export const PLAYBOOKS: Playbook[] = [
   },
 ];
 
-export const TF_MS: Record<Playbook["timeframe"], number> = { "15m": 900_000, "1H": 3_600_000 };
+export const TF_MS: Record<"5m" | "15m" | "30m" | "1H" | "4H", number> = { "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1H": 3_600_000, "4H": 14_400_000 };
 
 export function playbookByKey(key: string): Playbook | null {
   return PLAYBOOKS.find((p) => p.key === key) ?? null;
 }
 
 export function evaluatorForPlaybook(pb: Playbook): { evaluate: (bars: Bar[]) => TradeIdea | null; warmup: number; window: number } {
+  if (pb.type === "mtf_pattern") throw new Error("mtf_pattern lanes use simulateMtfLane");
   if (pb.type === "smc_confluence") {
     const p = smcParamsFrom({}, "both");
     const warmup = smcWarmup(p);
@@ -114,36 +123,79 @@ export async function simulateLane(
       continue;
     }
     lastSignalBar = idea.barTime;
-    const dir = idea.side === "buy" ? 1 : -1;
-    const entry = bars[i + 1]!.o + (dir * opts.spread) / 2;
-    const stop = entry - dir * idea.stopDistance;
-    const target = entry + dir * (idea.targetDistance ?? idea.stopDistance * pb.rewardRiskRatio);
-    let j = i + 1;
-    let exit: number | null = null;
-    let outcome: SimTrade["outcome"] = "timeout";
-    for (; j < bars.length && j <= i + maxHold; j++) {
-      const b = bars[j]!;
-      const hitStop = dir === 1 ? b.l <= stop : b.h >= stop;
-      const hitTarget = dir === 1 ? b.h >= target : b.l <= target;
-      if (hitStop) {
-        exit = stop;
-        outcome = "stop";
-        break;
-      }
-      if (hitTarget) {
-        exit = target;
-        outcome = "target";
-        break;
-      }
+    const w = walkTrade(bars, i, idea, pb.rewardRiskRatio, opts.spread, maxHold);
+    if (!w) break;
+    out.push(w.trade);
+    i = Math.max(i + 1, w.exitIndex);
+  }
+  return out;
+}
+
+/** Fills at bar i+1's open and walks forward to stop / target / timeout. Null if still open at the end. */
+function walkTrade(bars: Bar[], i: number, idea: TradeIdea, rr: number, spread: number, maxHold: number): { trade: SimTrade; exitIndex: number } | null {
+  const dir = idea.side === "buy" ? 1 : -1;
+  const entry = bars[i + 1]!.o + (dir * spread) / 2;
+  const stop = entry - dir * idea.stopDistance;
+  const target = entry + dir * (idea.targetDistance ?? idea.stopDistance * rr);
+  let j = i + 1;
+  let exit: number | null = null;
+  let outcome: SimTrade["outcome"] = "timeout";
+  for (; j < bars.length && j <= i + maxHold; j++) {
+    const b = bars[j]!;
+    if (dir === 1 ? b.l <= stop : b.h >= stop) {
+      exit = stop;
+      outcome = "stop";
+      break;
     }
-    if (exit === null) {
-      // Still open at the end of the data: don't count it.
-      if (j >= bars.length) break;
-      exit = bars[Math.min(j, bars.length - 1)]!.c;
+    if (dir === 1 ? b.h >= target : b.l <= target) {
+      exit = target;
+      outcome = "target";
+      break;
     }
-    const r = ((exit - entry) * dir - opts.spread / 2) / idea.stopDistance;
-    out.push({ t: bars[i + 1]!.t, side: idea.side, r: Number(r.toFixed(3)), outcome, bars: j - i });
-    i = Math.max(i + 1, j);
+  }
+  if (exit === null) {
+    if (j >= bars.length) return null;
+    exit = bars[j]!.c;
+  }
+  const r = ((exit - entry) * dir - spread / 2) / idea.stopDistance;
+  return { trade: { t: bars[i + 1]!.t, side: idea.side, r: Number(r.toFixed(3)), outcome, bars: j - i }, exitIndex: j };
+}
+
+/**
+ * Replays an mtf_pattern lane on entry-timeframe bars: the thesis timeframe
+ * is built from the same bars, the thesis is re-detected at every thesis-bar
+ * close (using only bars closed by then), and 5m entries are checked bar by bar.
+ */
+export async function simulateMtfLane(ltf: Bar[], pb: Playbook, opts: { spread: number; maxHoldBars?: number } = { spread: 0 }): Promise<SimTrade[]> {
+  const ltfMs = TF_MS[pb.timeframe];
+  const htfMs = TF_MS[pb.thesisTf ?? "1H"];
+  const htfAll = aggregate(ltf, htfMs);
+  const out: SimTrade[] = [];
+  const maxHold = opts.maxHoldBars ?? 600;
+  let thesis: Thesis | null = null;
+  let hIdx = 0; // number of thesis bars closed so far
+  let lastSignalBar = -Infinity;
+  const played = new Set<number>();
+  let steps = 0;
+  for (let i = 60; i < ltf.length - 1; i++) {
+    if (++steps % 500 === 0) await new Promise((r) => setImmediate(r));
+    const closeT = ltf[i]!.t + ltfMs;
+    let changed = false;
+    while (hIdx < htfAll.length && htfAll[hIdx]!.t + htfMs <= closeT) {
+      hIdx++;
+      changed = true;
+    }
+    if (changed) thesis = detectThesis(htfAll.slice(Math.max(0, hIdx - 300), hIdx), htfMs, MTF_DEFAULTS);
+    if (!thesis || ltf[i]!.t >= thesis.expiresAt || played.has(thesis.confirmedAt)) continue;
+    const idea = ltfEntry(thesis, ltf.slice(Math.max(0, i - 199), i + 1), MTF_DEFAULTS);
+    if (!idea || idea.barTime <= lastSignalBar) continue;
+    lastSignalBar = idea.barTime;
+    const w = walkTrade(ltf, i, idea, pb.rewardRiskRatio, opts.spread, maxHold);
+    if (!w) break;
+    out.push(w.trade);
+    // One trade per thesis: the pattern has been played.
+    played.add(thesis.confirmedAt);
+    i = Math.max(i, w.exitIndex);
   }
   return out;
 }
@@ -225,6 +277,7 @@ export function stageFor(s: LaneStats): { stage: Stage; why: string } {
   if (s.recentTrades >= 5 && s.recentAvgR !== null && s.recentAvgR < GRADING.benchRecentAvgR) {
     return { stage: "benched", why: `last 30 days ${s.recentAvgR.toFixed(2)}R per trade` };
   }
+  if (s.avgR <= 0) return { stage: "benched", why: `loses on average (${s.avgR.toFixed(2)}R per trade)` };
   if (s.score < GRADING.probationScore) return { stage: "benched", why: `edge ${s.score.toFixed(2)}R per trade (needs ${GRADING.probationScore})` };
   const pfOk = s.profitFactor === null || s.profitFactor >= GRADING.activeMinProfitFactor;
   if (s.score >= GRADING.activeScore && s.trades >= GRADING.activeMinTrades && pfOk) {

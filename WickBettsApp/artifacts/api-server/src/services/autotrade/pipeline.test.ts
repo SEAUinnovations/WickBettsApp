@@ -61,3 +61,8 @@ test("riskScaleFor and pickPerSymbol", () => {
   ];
   assert.deepEqual([...pickPerSymbol(lanes)].map((l) => l.id), ["b"]);
 });
+
+test("stageFor benches a lane that loses on average even if recent trades won", () => {
+  const trades = [...mk(Array.from({ length: 20 }, () => -1), 200).map((t) => ({ ...t, t: t.t - 100 * DAY })), ...mk([2, 2, 2, 2], 5)];
+  assert.equal(stageFor(gradeLane(trades, NOW)).stage, "benched");
+});

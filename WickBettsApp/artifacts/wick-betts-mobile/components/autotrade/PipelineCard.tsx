@@ -72,7 +72,7 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
   }, [load]);
 
   const acct = data?.accounts.find((a) => a.id === accountId);
-  const names = new Map((data?.playbooks ?? []).map((p) => [p.key, p.name]));
+  const names = new Map((data?.playbooks ?? []).map((p) => [p.key, p.name.includes('→') ? p.name : `${p.name} · ${p.timeframe}`]));
   const lanes = [...(acct?.lanes ?? [])].sort((a, b) => STAGE_ORDER[a.stage] - STAGE_ORDER[b.stage] || (b.stats?.score ?? -9) - (a.stats?.score ?? -9));
   const counts = { active: 0, probation: 0, learning: 0, benched: 0 } as Record<Stage, number>;
   for (const l of lanes) counts[l.stage]++;
@@ -114,7 +114,8 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
         {acct?.status?.running ? <ActivityIndicator size="small" color={colors.primary} /> : null}
       </View>
       <Text style={[s.small, { color: colors.mutedForeground }]}>
-        Built-in playbooks are replayed on every symbol over recent history and scored in R (profit ÷ risk), with recent trades counting more.
+        Pattern playbooks take their thesis from 30m, 1H or 4H chart patterns (head & shoulders, double tops/bottoms, cup & handle) and enter on a 5m break of structure.
+        All playbooks are replayed on every symbol over recent history and scored in R (profit ÷ risk), with recent trades counting more.
         A lane needs {15} trades to be judged. Probation trades at half risk (demo only), active at full risk, benched lanes stop until they earn it back.
         Re-graded every 6 hours. One playbook per symbol trades at a time.
       </Text>
@@ -152,7 +153,7 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
               return (
                 <View key={k} style={[s.subCard, { borderColor: colors.border }]}>
                   <View style={s.rowBetween}>
-                    <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 13, flex: 1 }}>{names.get(k) ?? k} · {k.endsWith('1h') ? '1H' : '15m'}</Text>
+                    <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 13, flex: 1 }}>{names.get(k) ?? k}</Text>
                     <Text style={{ color: avg >= 0 ? GREEN : ORANGE, fontFamily: 'Inter_700Bold' }}>{avg >= 0 ? '+' : ''}{avg.toFixed(2)}R</Text>
                   </View>
                   <Text style={[s.small, { color: colors.mutedForeground }]}>
@@ -200,7 +201,7 @@ function LaneRow({ lane: l, name, onChart }: { lane: Lane; name: string; onChart
     <Pressable onPress={onChart} style={[s.subCard, { borderColor: l.trading ? GREEN : colors.border }]} accessibilityHint="Opens the chart">
       <View style={s.rowBetween}>
         <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 13, flex: 1 }} numberOfLines={1}>
-          {l.symbol} <Text style={{ color: colors.mutedForeground, fontFamily: 'Inter_400Regular' }}>{name} · {l.timeframe}</Text>
+          {l.symbol} <Text style={{ color: colors.mutedForeground, fontFamily: 'Inter_400Regular' }}>{name}</Text>
         </Text>
         <Tag tone={tone}>{STAGE_LABEL[l.stage]}{l.trading ? ' · ON' : ''}</Tag>
       </View>
