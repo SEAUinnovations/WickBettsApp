@@ -29,7 +29,7 @@ interface Split {
 const usd = (n: number) => `${n >= 0 ? '+' : '−'}$${Math.abs(n).toLocaleString('en-US', { maximumFractionDigits: Math.abs(n) >= 1000 ? 0 : 2 })}`;
 const tone = (n: number) => (n > 0 ? G : n < 0 ? R : MUTED);
 
-type Bucket = { pnlUsd: number; trades: number; wins: number; byBot: { genesisfx: number; tradovate: number; pumpfun: number } };
+type Bucket = { pnlUsd: number; trades: number; wins: number; byBot: { genesisfx: number; tradovate: number; pumpfun: number; optionslab?: number } };
 type Periods = Record<'day' | 'week' | 'month' | 'year' | 'all', { demo: Bucket; live: Bucket }>;
 const PERIOD_LABEL: Array<[keyof Periods, string]> = [['day', 'Today'], ['week', 'This week'], ['month', 'This month'], ['year', 'This year'], ['all', 'All time']];
 
@@ -119,7 +119,7 @@ export function PnlOverlay({ api, rows, today, mode = 'demo', defaultOpen = true
         {periods
           ? PERIOD_LABEL.map(([k, label]) => {
               const b = periods[k][mode];
-              const parts = [['FX', b.byBot.genesisfx], ['TV', b.byBot.tradovate], ['pump', b.byBot.pumpfun]].filter(([, v]) => v !== 0) as Array<[string, number]>;
+              const parts = [['FX', b.byBot.genesisfx], ['TV', b.byBot.tradovate], ['pump', b.byBot.pumpfun], ['0DTE lab', b.byBot.optionslab ?? 0]].filter(([, v]) => v !== 0) as Array<[string, number]>;
               return (
                 <View key={k} style={{ marginTop: 3 }}>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>

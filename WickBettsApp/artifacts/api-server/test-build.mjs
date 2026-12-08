@@ -65,6 +65,8 @@ const testEntries = {
   "desk-bus.test": path.resolve(artifactDir, "src/services/deskBus.test.ts"),
   "live-prices.test": path.resolve(artifactDir, "src/services/autotrade/livePrices.test.ts"),
   "oanda-stream.test": path.resolve(artifactDir, "src/services/autotrade/oandaStream.test.ts"),
+  "options-lanes.test": path.resolve(artifactDir, "src/services/alpaca/lanes.test.ts"),
+  "options-projection.test": path.resolve(artifactDir, "src/services/alpaca/projection.test.ts"),
 };
 
 await esbuild({

@@ -1,0 +1,171 @@
+// Options lab (Alpaca paper): 0DTE strategy lanes, their backtests on real
+// option prices, their paper trades, and a take-profit projection for every
+// open paper trade.
+
+import React, { useCallback, useEffect, useState } from 'react';
+import { Pressable, Text, View } from 'react-native';
+import Svg, { Circle, Line, Polyline, Text as SvgText } from 'react-native-svg';
+import { useColors } from '@/hooks/useColors';
+import { Btn, GREEN, ORANGE, s as ui, type Api, type Run } from './shared';
+
+interface Stats { trades: number; winRate: number; expectancyUsd: number; expectancyR: number; winningWeeks: number; weeks: number; consistency: number; totalUsd: number; maxDrawdownUsd: number }
+interface Lane {
+  id: string; underlying: string; stage: 'study' | 'paper' | 'proven' | 'retired'; label: string; score: number | null; note: string | null; generation: number;
+  backtest: { at: number; sessions: number; stats: Stats } | null; paper: Stats | null;
+}
+interface Trade {
+  id: string; laneId: string; day: string; contract: string; side: string; status: 'open' | 'closed' | 'failed';
+  entryPrice: number | null; exitPrice: number | null; pnlUsd: number | null; exitReason: string | null; trailStop: number | null; openedAt: string;
+  features: { reachProb?: number } | null;
+}
+interface Lab {
+  status: { configured: boolean; lastBacktestAt: number | null; lastLearnAt: number | null; lastError: string | null; running: boolean };
+  account: { equity: number; buyingPower: number; optionsLevel: number | null } | { error: string } | null;
+  lanes: Lane[]; trades: Trade[];
+  best: { id: string; underlying: string; score: number } | null;
+}
+
+const STAGE_COLOR: Record<string, string> = { proven: GREEN, paper: '#38BDF8', study: '#A78BFA', retired: '#64748B' };
+const money = (n: number) => `${n < 0 ? '−' : '+'}$${Math.abs(n).toFixed(0)}`;
+const r2 = (n: number) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}R`;
+
+export function OptionsLabCard({ adminApi, run, busy }: { adminApi: Api; run: Run; busy: string | null }) {
+  const colors = useColors();
+  const api: Api = useCallback(<T,>(p: string, m = 'GET', b?: unknown) => adminApi<T>(`/options-lab${p}`, m, b), [adminApi]);
+  const [d, setD] = useState<Lab | null>(null);
+  const [err, setErr] = useState('');
+  const [showRetired, setShowRetired] = useState(false);
+  const load = useCallback(() => api<Lab>('').then((x) => { setD(x); setErr(''); }).catch((e) => setErr((e as Error).message)), [api]);
+  useEffect(() => {
+    void load();
+    const id = setInterval(() => void load(), 30_000);
+    return () => clearInterval(id);
+  }, [load]);
+  const act = (key: string, path: string) => run(key, async () => {
+    try { await api(path, 'POST'); } catch (e) { setErr((e as Error).message); throw e; } finally { await load(); }
+  });
+
+  if (!d) return <Text style={[ui.small, { color: err ? colors.destructive : colors.mutedForeground }]}>{err || 'Loading the options lab…'}</Text>;
+  const acct = d.account && !('error' in d.account) ? d.account : null;
+  const lanes = d.lanes.filter((l) => showRetired || l.stage !== 'retired');
+  const open = d.trades.filter((t) => t.status === 'open' && t.entryPrice !== null);
+  const closed = d.trades.filter((t) => t.status === 'closed').slice(0, 12);
+  const laneLabel = (id: string) => d.lanes.find((l) => l.id === id)?.label ?? 'lane';
+
+  return (
+    <View>
+      {err ? <Text style={[ui.small, { color: colors.destructive }]}>{err}</Text> : null}
+      <Text style={[ui.small, { color: colors.mutedForeground }]}>
+        {d.status.configured
+          ? `Alpaca paper ${acct ? `· equity $${acct.equity.toLocaleString()} · options level ${acct.optionsLevel ?? '?'}` : d.account && 'error' in d.account ? `· ${d.account.error}` : ''}`
+          : 'Add ALPACA_API_KEY_ID and ALPACA_API_SECRET_KEY from your Alpaca PAPER account in Railway to start the lab.'}
+      </Text>
+      <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>
+        SPY and QQQ 0DTE lanes, entry ≤ $2.00, profits trailed like GenesisFX. Each lane is backtested on real 0DTE option prices, then paper traded; every night the most consistent (winning weeks first) are promoted, losers retired, and new variants bred from the best. The best proven lane sets the live 0DTE desk's rules.
+      </Text>
+      {d.best ? <Text style={[ui.small, { color: GREEN, marginTop: 4 }]}>Live desk follows: {laneLabel(d.best.id)}</Text> : null}
+      {d.status.lastError ? <Text style={[ui.small, { color: ORANGE }]}>Last error: {d.status.lastError}</Text> : null}
+      <View style={ui.btnRow}>
+        <Btn label={busy === 'lab-bt' ? 'Backtesting…' : 'Run backtests'} icon="time-outline" disabled={!!busy || !d.status.configured} onPress={() => act('lab-bt', '/backtest')} />
+        <Btn label={busy === 'lab-learn' ? 'Learning…' : 'Learn now'} icon="school-outline" disabled={!!busy || !d.status.configured} onPress={() => act('lab-learn', '/learn')} />
+      </View>
+
+      {open.length ? <Text style={[ui.fieldLabel, { color: colors.mutedForeground, marginTop: 10 }]}>OPEN PAPER TRADES · TAKE-PROFIT PROJECTION</Text> : null}
+      {open.map((t) => <OpenTrade key={t.id} t={t} api={api} lane={laneLabel(t.laneId)} />)}
+
+      <Text style={[ui.fieldLabel, { color: colors.mutedForeground, marginTop: 10 }]}>LANES</Text>
+      {lanes.map((l) => (
+        <View key={l.id} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 10, padding: 8, marginTop: 6 }}>
+          <Text style={[ui.small, { color: colors.foreground, fontFamily: 'Inter_600SemiBold' }]}>
+            <Text style={{ color: STAGE_COLOR[l.stage] }}>{l.stage.toUpperCase()}</Text> · {l.label}{l.generation ? ` · gen ${l.generation}` : ''}
+          </Text>
+          {l.backtest?.stats ? (
+            <Text style={[ui.small, { color: colors.mutedForeground }]}>
+              Backtest ({l.backtest.sessions} days, real prices): {l.backtest.stats.trades} trades · {Math.round(l.backtest.stats.winRate * 100)}% wins · {r2(l.backtest.stats.expectancyR)} · {Math.round(l.backtest.stats.winningWeeks * 100)}% winning weeks
+            </Text>
+          ) : null}
+          {l.paper ? (
+            <Text style={[ui.small, { color: l.paper.totalUsd >= 0 ? GREEN : colors.destructive }]}>
+              Paper: {l.paper.trades} trades · {Math.round(l.paper.winRate * 100)}% wins · {r2(l.paper.expectancyR)} · {Math.round(l.paper.winningWeeks * 100)}% of {l.paper.weeks} weeks up · {money(l.paper.totalUsd)}
+            </Text>
+          ) : null}
+          {l.note ? <Text style={[ui.small, { color: colors.mutedForeground }]}>{l.note}</Text> : null}
+        </View>
+      ))}
+      <Pressable onPress={() => setShowRetired((v) => !v)}>
+        <Text style={[ui.small, { color: colors.primary, marginTop: 6 }]}>{showRetired ? 'Hide retired lanes' : `Show retired lanes (${d.lanes.filter((l) => l.stage === 'retired').length})`}</Text>
+      </Pressable>
+
+      {closed.length ? <Text style={[ui.fieldLabel, { color: colors.mutedForeground, marginTop: 10 }]}>RECENT PAPER TRADES</Text> : null}
+      {closed.map((t) => (
+        <Text key={t.id} style={[ui.small, { color: (t.pnlUsd ?? 0) >= 0 ? GREEN : colors.destructive }]}>
+          {t.day} · {t.contract} · ${t.entryPrice?.toFixed(2)} → ${t.exitPrice?.toFixed(2)} · {money(t.pnlUsd ?? 0)} · {t.exitReason}
+          {t.features?.reachProb !== undefined ? ` · ${Math.round(t.features.reachProb * 100)}% reach at entry` : ''}
+        </Text>
+      ))}
+    </View>
+  );
+}
+
+interface Proj {
+  projection: { target: number; stop: number; points: Array<{ min: number; flat: number; spotForTarget: number | null }>; spotForTargetAtStop: number | null; reachProb: number; flatAtTimeStop: number; iv: number };
+  spot: number; bid: number | null; nowMin: number;
+  trade: Trade;
+}
+const hhmm = (m: number) => { const h = Math.floor(m / 60); const mm = m % 60; return `${h > 12 ? h - 12 : h}:${String(mm).padStart(2, '0')}${h >= 12 ? 'pm' : 'am'}`; };
+
+function OpenTrade({ t, api, lane }: { t: Trade; api: Api; lane: string }) {
+  const colors = useColors();
+  const [p, setP] = useState<Proj | null>(null);
+  useEffect(() => {
+    const load = () => api<Proj>(`/projection/${t.id}`).then(setP).catch(() => undefined);
+    void load();
+    const id = setInterval(load, 15_000);
+    return () => clearInterval(id);
+  }, [api, t.id]);
+  const entry = t.entryPrice ?? 0;
+  return (
+    <View style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 10, padding: 8, marginTop: 6 }}>
+      <Text style={[ui.small, { color: colors.foreground, fontFamily: 'Inter_600SemiBold' }]}>{t.contract} · in ${entry.toFixed(2)}{p?.bid ? ` · bid $${p.bid.toFixed(2)} (${(((p.bid - entry) / entry) * 100).toFixed(0)}%)` : ''}</Text>
+      <Text style={[ui.small, { color: colors.mutedForeground }]}>{lane}</Text>
+      {p ? <ProjectionChart p={p} entry={entry} /> : <Text style={[ui.small, { color: colors.mutedForeground }]}>Projecting…</Text>}
+      {p ? (
+        <Text style={[ui.small, { color: colors.mutedForeground }]}>
+          {p.projection.spotForTargetAtStop !== null ? `Needs ${p.trade.contract.slice(0, 3)} at ${p.projection.spotForTargetAtStop.toFixed(2)} (now ${p.spot.toFixed(2)}) by the time stop for the target · ${Math.round(p.projection.reachProb * 100)}% chance. ` : ''}
+          If price holds, worth ${p.projection.flatAtTimeStop.toFixed(2)} at the time stop (time decay).{t.trailStop && t.trailStop > entry * 0.5 + 1e-6 ? ` Trailing stop at $${t.trailStop.toFixed(2)}.` : ''}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+/** Value over time: target and (trailing) stop lines, the flat-price decay curve, entry and the live bid. */
+function ProjectionChart({ p, entry }: { p: Proj; entry: number }) {
+  const colors = useColors();
+  const W = 320, H = 130, L = 34, R = 8, T = 8, B = 18;
+  const pts = p.projection.points;
+  if (pts.length < 2) return null;
+  const x0 = pts[0]!.min, x1 = pts[pts.length - 1]!.min;
+  const vals = [p.projection.target, p.projection.stop, entry, ...pts.map((q) => q.flat), p.bid ?? entry];
+  const lo = Math.max(0, Math.min(...vals) * 0.9), hi = Math.max(...vals) * 1.05;
+  const X = (m: number) => L + ((m - x0) / Math.max(1, x1 - x0)) * (W - L - R);
+  const Y = (v: number) => T + (1 - (v - lo) / Math.max(1e-6, hi - lo)) * (H - T - B);
+  const hline = (v: number, c: string, label: string, dash?: string) => (
+    <>
+      <Line x1={L} x2={W - R} y1={Y(v)} y2={Y(v)} stroke={c} strokeWidth={1} strokeDasharray={dash} />
+      <SvgText x={2} y={Y(v) + 3} fontSize={8} fill={c}>{label}</SvgText>
+    </>
+  );
+  return (
+    <Svg width="100%" height={H} viewBox={`0 0 ${W} ${H}`}>
+      {hline(p.projection.target, GREEN, `$${p.projection.target.toFixed(2)}`, '4 3')}
+      {hline(p.projection.stop, colors.destructive, `$${p.projection.stop.toFixed(2)}`, '4 3')}
+      {hline(entry, colors.mutedForeground, `$${entry.toFixed(2)}`)}
+      <Polyline points={pts.map((q) => `${X(q.min)},${Y(q.flat)}`).join(' ')} fill="none" stroke="#A78BFA" strokeWidth={1.5} />
+      {p.bid ? <Circle cx={X(x0)} cy={Y(p.bid)} r={3.5} fill="#38BDF8" /> : null}
+      <SvgText x={L} y={H - 4} fontSize={8} fill={colors.mutedForeground}>{hhmm(x0)}</SvgText>
+      <SvgText x={W - R - 30} y={H - 4} fontSize={8} fill={colors.mutedForeground}>{hhmm(x1)}</SvgText>
+      <SvgText x={L + 4} y={T + 8} fontSize={8} fill="#A78BFA">if price holds (time decay)</SvgText>
+    </Svg>
+  );
+}

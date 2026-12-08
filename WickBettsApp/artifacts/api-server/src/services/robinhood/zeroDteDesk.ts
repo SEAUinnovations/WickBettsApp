@@ -15,6 +15,9 @@
 //           −50% stop, 15:30 ET time stop → close proposal (or close, in auto).
 //           No AI calls while watching, so watching costs nothing.
 
+import { bestProvenLane } from "../alpaca/lab.js";
+import { describeLane } from "../alpaca/lanes.js";
+import { trailStop } from "../autotrade/trailing.js";
 import { deskCheck } from "../deskBus.js";
 import { and, desc, eq, gte } from "drizzle-orm";
 import { db, brokerConnectionsTable, optionProposalsTable } from "../../lib/db.js";
@@ -112,7 +115,9 @@ export async function zeroDteTick(now = new Date()): Promise<void> {
     const today = nyDate(now.getTime());
     const bars = sessionBars((await yahooChart("^GSPC", "5m", "1d")).filter((b) => nyDate(b.t) === today));
     await watchOpen(bars, today, settings);
-    if (doneDay === today || minutes > ZERO_DTE.entryCutoffMin) return;
+    // Rules: the options lab's best PROVEN lane (paper-traded on Alpaca), else the defaults.
+    const rules = await liveRules();
+    if (doneDay === today || minutes > rules.cutoffMin) return;
     const already = await db.select({ id: optionProposalsTable.id, data: optionProposalsTable.data }).from(optionProposalsTable).where(and(eq(optionProposalsTable.action, "open"), gte(optionProposalsTable.createdAt, new Date(now.getTime() - 16 * 3_600_000))));
     if (already.some((r) => (r.data as any)?.kind === "0dte")) {
       doneDay = today;
@@ -120,7 +125,7 @@ export async function zeroDteTick(now = new Date()): Promise<void> {
     }
     // Only use completed 5m bars.
     const done = bars.filter((b) => b.t + 300_000 <= now.getTime());
-    const sig = orbSignal(done);
+    const sig = orbSignal(done, rules.cutoffMin, rules.orbMinutes);
     if (!sig) return;
     doneDay = today; // one signal a day, taken or not
     const gate = studyAllows(conn.zeroDteStudy as Study | null);
@@ -138,8 +143,29 @@ export async function zeroDteTick(now = new Date()): Promise<void> {
 
 const fmt = (m: number) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
 
+export interface LiveRules {
+  orbMinutes: number;
+  cutoffMin: number;
+  tpPct: number;
+  slPct: number;
+  timeStopMin: number;
+  priceCap: number;
+  source: string;
+}
+
+/** The live desk follows the lab's best proven lane when there is one. */
+export async function liveRules(): Promise<LiveRules> {
+  const lane = await bestProvenLane().catch(() => null);
+  if (lane) {
+    const p = lane.params;
+    return { orbMinutes: p.orbMinutes, cutoffMin: p.cutoffMin, tpPct: p.tpPct, slPct: p.slPct, timeStopMin: p.timeStopMin, priceCap: p.priceCap, source: `options lab: ${describeLane(lane.underlying, p)}` };
+  }
+  return { orbMinutes: ZERO_DTE.orbMinutes, cutoffMin: ZERO_DTE.entryCutoffMin, tpPct: ZERO_DTE.takeProfitPct, slPct: -ZERO_DTE.stopPct, timeStopMin: ZERO_DTE.timeStopMin, priceCap: ZERO_DTE.priceCap, source: "default rules (no proven lab lane yet)" };
+}
+
 async function proposeEntry(sig: NonNullable<ReturnType<typeof orbSignal>>, today: string, settings: ReturnType<typeof settingsOf>): Promise<void> {
-  const z = settings.zeroDte;
+  const rules = await liveRules();
+  const z = { ...settings.zeroDte, priceCap: Math.min(settings.zeroDte.priceCap, rules.priceCap) };
   const tools = ((await loadConnection()).tools as { read: string[] } | null) ?? (await discoverTools());
   const r = await claudeWithRobinhood({ system: ZSCOUT_SYSTEM, user: JSON.stringify({ underlying: z.underlying, type: sig.side, expiring: today, approxSpot: Number((sig.price * SCALE[z.underlying]).toFixed(2)) }), enable: tools.read, maxTokens: 4000 });
   const j = (r.json ?? {}) as { spot?: number; expiration?: string; contracts?: any[]; note?: string };
@@ -176,7 +202,7 @@ async function proposeEntry(sig: NonNullable<ReturnType<typeof orbSignal>>, toda
       limitPrice: limit,
       maxLossUsd: Number((limit * 100 * qty).toFixed(2)),
       reason: `SPX closed ${sig.side === "call" ? "above" : "below"} its opening range (${sig.rangeLow.toFixed(0)}–${sig.rangeHigh.toFixed(0)}) at ${fmt(sig.closeMin)} ET. Plan: +100% target, −50% stop, out by 15:30 ET. Study: ${(Number(study?.base.winRate ?? 0) * 100).toFixed(0)}% wins, $${Number(study?.base.expectancyUsd ?? 0).toFixed(0)}/contract expectancy.`,
-      zeroDte: { side: sig.side, strike: pick.strike, entrySpot: spot, iv, scale: SCALE[z.underlying], targetPx: limit * 2, stopPx: limit * 0.5 },
+      zeroDte: { side: sig.side, strike: pick.strike, entrySpot: spot, iv, scale: SCALE[z.underlying], tpPct: rules.tpPct, slPct: rules.slPct, timeStopMin: rules.timeStopMin, rules: rules.source, targetPx: limit * (1 + rules.tpPct / 100), stopPx: limit * (1 - rules.slPct / 100) },
     },
     settings,
   );
@@ -195,7 +221,25 @@ async function watchOpen(bars: Bar5[], today: string, settings: ReturnType<typeo
     const spot = last.c * z.scale;
     const value = zeroDtePrice(z.side, spot, z.strike, minsLeft, z.iv);
     const entry = Number(d.limitPrice);
-    const why = value >= entry * 2 ? `target hit (≈ $${value.toFixed(2)}, +${(((value - entry) / entry) * 100).toFixed(0)}%)` : value <= entry * 0.5 ? `stop hit (≈ $${value.toFixed(2)}, ${(((value - entry) / entry) * 100).toFixed(0)}%)` : nyMinutes(Date.now()) >= ZERO_DTE.timeStopMin ? `15:30 ET time stop (≈ $${value.toFixed(2)})` : null;
+    const tp = Number(z.tpPct) || 100;
+    const sl = Number(z.slPct) || 50;
+    const timeStop = Number(z.timeStopMin) || ZERO_DTE.timeStopMin;
+    // Trail profits exactly like GenesisFX (trailing.ts).
+    const risk = entry * (sl / 100);
+    const best = Math.max(Number(z.best) || entry, value);
+    let stop = Number(z.stop) || entry - risk;
+    const next = trailStop("buy", entry, risk, best, stop);
+    if (next !== null) stop = next;
+    if (best !== z.best || stop !== z.stop) {
+      d.zeroDte = { ...z, best, stop };
+      await db.update(optionProposalsTable).set({ data: d }).where(eq(optionProposalsTable.id, p.id));
+    }
+    const trailed = stop > entry - risk + 1e-9;
+    const why =
+      value >= entry * (1 + tp / 100) ? `target hit (≈ $${value.toFixed(2)}, +${(((value - entry) / entry) * 100).toFixed(0)}%)`
+      : value <= stop ? `${trailed ? "trailing stop" : "stop"} hit (≈ $${value.toFixed(2)}, ${(((value - entry) / entry) * 100).toFixed(0)}%)`
+      : nyMinutes(Date.now()) >= timeStop ? `time stop (≈ $${value.toFixed(2)})`
+      : null;
     if (!why) continue;
     await db.update(optionProposalsTable).set({ data: { ...d, exitProposed: true } }).where(eq(optionProposalsTable.id, p.id));
     await saveProposal("close", p.symbol, { kind: "0dte", contract: d.contract, position: { ref: d.candidate?.ref }, quantity: d.quantity, limitPrice: Number(Math.max(0.05, value * 0.95).toFixed(2)), reason: `0DTE ${why}. Model price from live SPX; Robinhood's mark may differ a little.` }, settings);

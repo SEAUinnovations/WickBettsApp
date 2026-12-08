@@ -275,7 +275,7 @@ export const GRADING = {
   /** …unless the backtest still loses more than this per trade after costs. */
   floorAvgR: -0.2,
   /** Bump when the rules change so every account is re-graded on the next tick. */
-  version: 5,
+  version: 6,
 } as const;
 
 /**
@@ -419,6 +419,23 @@ export function realStats(trades: Array<{ pnl: number | null; r: number | null }
 }
 
 export const REAL_RULES = { minClosed: 8, benchAvgR: -0.25 } as const;
+
+/**
+ * A settled lane (backtest done: ≥ 40% wins over 90–365 days) that is also
+ * profitable goes straight to active: positive average R, profit factor ≥ 1,
+ * not losing over the last 30 days, and real trades (once there are enough)
+ * not losing either. Benched stays benched.
+ */
+export function promoteSettled(stage: { stage: Stage; why: string }, stats: LaneStats, settled: boolean, real: RealStats | null): { stage: Stage; why: string } {
+  if (!settled || stage.stage !== "probation") return stage;
+  const pfOk = stats.profitFactor === null || stats.profitFactor >= 1;
+  const recentOk = !(stats.recentTrades >= 5 && stats.recentAvgR !== null && stats.recentAvgR < 0);
+  const realOk = !real || real.closed < REAL_RULES.minClosed || real.avgR === null || real.avgR >= 0;
+  if (stats.avgR > 0 && pfOk && recentOk && realOk) {
+    return { stage: "active", why: `settled and profitable: ${Math.round(stats.winRate * 100)}% wins, +${stats.avgR.toFixed(2)}R avg${real && real.closed >= REAL_RULES.minClosed && real.avgR !== null ? `, real trades ${real.avgR >= 0 ? "+" : ""}${real.avgR.toFixed(2)}R` : ""}: promoted to active` };
+  }
+  return stage;
+}
 
 /**
  * Real trades outrank the backtest once there are enough of them: a lane

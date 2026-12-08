@@ -89,3 +89,16 @@ test("30% backtest win rate unlocks demo trading unless it bleeds after costs", 
   const bleed = gradeLane(mk(Array.from({ length: 30 }, (_, i) => (i % 3 === 0 ? 1 : -1))), NOW);
   assert.equal(stageFor(bleed).stage, "benched");
 });
+
+test("settled and profitable lanes are promoted to active; unprofitable or benched are not", async () => {
+  const { promoteSettled } = await import("./pipeline.js");
+  const base = { trades: 40, wins: 18, winRate: 0.45, avgR: 0.2, profitFactor: 1.4, score: 0.1, weight: 30, recentAvgR: 0.1, recentTrades: 6, maxDrawdownR: 3, lastTradeAt: 0 };
+  const prob = { stage: "probation" as const, why: "x" };
+  assert.equal(promoteSettled(prob, base, true, null).stage, "active");
+  assert.match(promoteSettled(prob, base, true, null).why, /settled and profitable/);
+  assert.equal(promoteSettled(prob, base, false, null).stage, "probation", "not settled");
+  assert.equal(promoteSettled(prob, { ...base, avgR: -0.05 }, true, null).stage, "probation", "not profitable");
+  assert.equal(promoteSettled(prob, { ...base, recentAvgR: -0.3 }, true, null).stage, "probation", "losing lately");
+  assert.equal(promoteSettled(prob, base, true, { taken: 10, closed: 10, wins: 3, pnl: -50, avgR: -0.2 }).stage, "probation", "real trades losing");
+  assert.equal(promoteSettled({ stage: "benched", why: "x" }, base, true, null).stage, "benched");
+});

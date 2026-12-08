@@ -5,7 +5,7 @@
 
 import { Router, type Request, type Response } from "express";
 import { and, desc, eq, gte, lte } from "drizzle-orm";
-import { db, autotradeAccountsTable, autotradeStrategiesTable, autotradeTradesTable, cryptoPositionsTable } from "../lib/db.js";
+import { db, autotradeAccountsTable, autotradeStrategiesTable, autotradeTradesTable, cryptoPositionsTable, optionPaperTradesTable } from "../lib/db.js";
 import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
 import { EXITS } from "../services/crypto/strategy.js";
 import { playbookByKey } from "../services/autotrade/pipeline.js";
@@ -47,6 +47,9 @@ router.get("/periods", async (req: Request, res: Response) => {
     if (!p.closedAt) continue;
     rows.push({ closedAt: new Date(p.closedAt), pnlUsd: p.solUsdAtEntry ? (p.solOut - p.entrySol) * p.solUsdAtEntry : null, bot: "pumpfun", live: p.mode === "live" });
   }
+  // Options lab paper trades (Alpaca paper) count as demo/paper.
+  const lab = (await db.select({ closedAt: optionPaperTradesTable.closedAt, pnlUsd: optionPaperTradesTable.pnlUsd }).from(optionPaperTradesTable).where(eq(optionPaperTradesTable.status, "closed"))) as Array<{ closedAt: Date | null; pnlUsd: number | null }>;
+  for (const t of lab) if (t.closedAt) rows.push({ closedAt: new Date(t.closedAt), pnlUsd: t.pnlUsd, bot: "optionslab", live: false });
   res.json({ tz, at: new Date().toISOString(), periods: rollUp(rows, new Date(), tz) });
 });
 

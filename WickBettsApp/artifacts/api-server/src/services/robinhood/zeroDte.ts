@@ -101,10 +101,10 @@ export function sessionBars(bars: Bar5[]): Bar5[] {
 }
 
 /** First 5m close outside the 15-minute opening range, before the cutoff. Pure. */
-export function orbSignal(day: Bar5[], entryCutoffMin: number = ZERO_DTE.entryCutoffMin): { index: number; side: "call" | "put"; price: number; closeMin: number; rangeHigh: number; rangeLow: number } | null {
-  const orEnd = 9 * 60 + 30 + ZERO_DTE.orbMinutes;
+export function orbSignal(day: Bar5[], entryCutoffMin: number = ZERO_DTE.entryCutoffMin, orbMinutes: number = ZERO_DTE.orbMinutes): { index: number; side: "call" | "put"; price: number; closeMin: number; rangeHigh: number; rangeLow: number } | null {
+  const orEnd = 9 * 60 + 30 + orbMinutes;
   const orBars = day.filter((b) => nyMinutes(b.t) < orEnd);
-  if (orBars.length < ZERO_DTE.orbMinutes / 5) return null;
+  if (orBars.length < orbMinutes / 5) return null;
   const hi = Math.max(...orBars.map((b) => b.h));
   const lo = Math.min(...orBars.map((b) => b.l));
   for (let i = 0; i < day.length; i++) {

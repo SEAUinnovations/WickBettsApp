@@ -3,7 +3,7 @@
 
 export type Period = "day" | "week" | "month" | "year" | "all";
 export const PERIODS: Period[] = ["day", "week", "month", "year", "all"];
-export type Bot = "genesisfx" | "tradovate" | "pumpfun";
+export type Bot = "genesisfx" | "tradovate" | "pumpfun" | "optionslab";
 
 export interface ClosedPnl {
   closedAt: Date;
@@ -48,7 +48,7 @@ export function periodStarts(now: Date, tz: string): Record<Period, Date> {
   };
 }
 
-const empty = (): Bucket => ({ pnlUsd: 0, trades: 0, wins: 0, byBot: { genesisfx: 0, tradovate: 0, pumpfun: 0 } });
+const empty = (): Bucket => ({ pnlUsd: 0, trades: 0, wins: 0, byBot: { genesisfx: 0, tradovate: 0, pumpfun: 0, optionslab: 0 } });
 
 export function rollUp(rows: ClosedPnl[], now: Date, tz: string): Record<Period, { demo: Bucket; live: Bucket }> {
   const starts = periodStarts(now, tz);
