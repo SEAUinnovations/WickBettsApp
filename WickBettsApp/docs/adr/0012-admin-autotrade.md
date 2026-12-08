@@ -658,3 +658,10 @@ fallback.
 - **Aggressive** risk level, chosen by the admin for demo and live: 10% risk per trade minimum (a floor applied after every scale-down), −30% daily stop (three straight losers), 3 open positions (open risk ≤ the daily stop). Hard caps raised to 10% per trade and 30% daily. Migration 0033 puts every account on it.
 - **Live cap**: 5 orders per session (NY, Asia, or the off-session gap), `AUTOTRADE_LIVE_TRADES_PER_SESSION` to change. Demo has no cap. The Tradovate runner now also ignores the old UTC hours window.
 - **Desk bus** (services/deskBus.ts): every bot reports signals, orders and closes, and runners re-sync their open positions each tick. Before opening, each bot checks it: never against another bot's position on the same market (NAS100 / MNQ / QQQ are one market), at most 2 positions per market across bots, demo and live counted apart. Futures orders and signals are handed to the options desk as theses (ETF, entry, stop, target). GET /api/admin/autotrade/desk and the Desk section show it.
+
+## Addendum: live prices (Dec 2026)
+
+- TradeLocker still hasn't enabled Streams for the developer key, so live prices come from: the OANDA v20 pricing stream (free, the existing OANDA_API_TOKEN; OANDA_STREAM=false turns it off), Databento CME futures when DATABENTO_API_KEY is set, and GenesisFX quotes. livePrices.ts measures the gap between each stream and GenesisFX's quotes and shows streamed prices in GenesisFX terms. Orders always use GenesisFX's own quote.
+- Open positions are re-quoted from GenesisFX every 5 s (AUTOTRADE_FAST_MS) to trail stops at exact broker prices. The main tick runs 2 s after each minute, so closed-candle signals are acted on within seconds.
+- Breakouts through the previous 15-minute range on the stream send a heads-up (push and bell); entries still wait for the candle close, like the backtests.
+- Charts put the live price on the forming candle; the trades card shows live prices and recent breakouts.

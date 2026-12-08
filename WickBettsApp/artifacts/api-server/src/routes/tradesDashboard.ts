@@ -4,6 +4,7 @@
 //   Crypto  = GenesisFX BTC/ETH/SOL CFDs + pump.fun positions
 // Mounted at /api/admin/trades behind requireAuth + requireAdmin.
 
+import { livePrice } from "../services/autotrade/livePrices.js";
 import { Router, type Request, type Response } from "express";
 import { and, desc, eq, gte, inArray } from "drizzle-orm";
 import { db, autotradeAccountsTable, autotradeTradesTable, cryptoPositionsTable, type AutotradeAccount, type CryptoPosition } from "../lib/db.js";
@@ -95,7 +96,9 @@ router.get("/", async (req: Request, res: Response) => {
             side: /sell|short/i.test(p.side) ? "short" : "long",
             size: `${p.qty} lots`,
             entry: p.avgPrice,
-            current: null,
+            // Live price: GenesisFX's quote, or the stream adjusted to it.
+            current: sym ? livePrice(sym)?.price ?? null : null,
+            // Fresh from GenesisFX on each request (positions are re-quoted every few seconds).
             pnlUsd: p.unrealizedPl,
             pnlPct: p.unrealizedPl !== null && notional > 0 ? (p.unrealizedPl / notional) * 100 : null,
             openedAt: null,
