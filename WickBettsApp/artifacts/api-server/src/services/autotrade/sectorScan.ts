@@ -12,6 +12,7 @@
 // Ideas are suggestions only. "Send to Signals" files one as a Watching
 // signal for the normal admin review; nothing is published automatically.
 
+import { watchlist } from "../options/watchlist.js";
 import { randomUUID } from "node:crypto";
 import { desc, eq } from "drizzle-orm";
 import { db, autotradeAnalystReportsTable, signalsTable } from "../../lib/db.js";
@@ -247,7 +248,9 @@ async function doScan(): Promise<SectorScan> {
   const now = Date.now();
   const uni = await currentUniverse();
   const groupDefs: SectorGroup[] = uni.source === "fallback" ? SECTOR_GROUPS : buildSectorGroups(uni.top);
-  const tickers = [...uni.top.map((t) => t.ticker), ...ETF_UNIVERSE];
+  // The options watchlist (semis, cyber, banks, Dow industrials, big tech) is
+  // scanned too, so swing option ideas come from it as well as the top 25.
+  const tickers = [...new Set([...uni.top.map((t) => t.ticker), ...watchlist().filter((t) => t !== "SPY" && t !== "QQQ"), ...ETF_UNIVERSE])];
   const { bars, missing } = await fetchAll(tickers);
   if (!bars[BENCHMARK]) throw new Error("Couldn't load VOO, the benchmark; try again shortly");
 

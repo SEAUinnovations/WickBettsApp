@@ -6,7 +6,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useClock } from './useClock';
 import { PnlOverlay, type DashToday } from './PnlOverlay';
 import { GoalOverlay } from './GoalOverlay';
-import { Image, PanResponder, Platform, Pressable, Text, View, type LayoutChangeEvent } from 'react-native';
+import { MarketBoard } from './MarketBoard';
+import { Image, PanResponder, Platform, Pressable, ScrollView, Text, View, type LayoutChangeEvent } from 'react-native';
 import { useRouter } from 'expo-router';
 import Svg, { Circle, Defs, Line, LinearGradient, Polygon, Rect, Stop, Text as SvgText } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
@@ -16,7 +17,8 @@ import { GREEN, s, type Api } from '../shared';
 import { buildDrawList, type Camera } from './engine';
 import { MODE_COLOR, buildScene, type Info, type WorldData, type WorldOptions, type WorldTrade } from './scene';
 
-const HEIGHT = 360;
+/** Scene height: taller on wide screens. */
+const HEIGHT_FOR = (w: number) => (w >= 700 ? 620 : w >= 480 ? 540 : 480);
 const FPS = Platform.OS === 'web' ? 30 : 15;
 
 const ART = {
@@ -50,7 +52,8 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
   const [streaming, setStreaming] = useState(false);
   const [today, setToday] = useState<DashToday | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
-  const cam = useRef({ yaw: 0.35, pitch: 0.62, dist: 30 });
+  const [showBoard, setShowBoard] = useState(false);
+  const cam = useRef({ yaw: 0.35, pitch: 0.62, dist: 36 });
   const lastTouch = useRef(0);
   const drag = useRef({ dx: 0, dy: 0 });
   const [, force] = useState(0);
@@ -144,7 +147,8 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
 
   const world = data ? { ...data, trades, recent, options } : null;
   const scene = world ? buildScene(world, t, cam.current.yaw) : null;
-  const camera: Camera = { ...cam.current, cx: width / 2, cy: HEIGHT * 0.5, f: Math.min(width, 520) * 1.25, target: [0, 0.6, 0] };
+  const HEIGHT = HEIGHT_FOR(width);
+  const camera: Camera = { ...cam.current, cx: width / 2, cy: HEIGHT * 0.5, f: Math.min(width, 620) * 1.25, target: [0, 0.6, 0] };
   const items = scene ? buildDrawList(scene.shapes, camera, { color: '#070B14', near: cam.current.dist - 6, far: cam.current.dist + 14 }) : [];
   const info: Info | null = selected && scene ? scene.info[selected] ?? null : null;
 
@@ -156,7 +160,7 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
   };
   const zoom = (k: number) => {
     lastTouch.current = Date.now();
-    cam.current.dist = Math.max(14, Math.min(48, cam.current.dist * k));
+    cam.current.dist = Math.max(14, Math.min(64, cam.current.dist * k));
     force((n) => n + 1);
   };
 
@@ -175,7 +179,7 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
 
       {open ? (
         <>
-        <View onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)} style={{ height: HEIGHT }}>
+        <View onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)} style={{ height: HEIGHT, overflow: 'hidden' }}>
           {/* Drag layer: only the scene. Panels and buttons sit beside it, so a tap with a little finger movement isn't taken over by orbiting. */}
           <View {...pan.panHandlers} style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 }}>
           <Svg width={width} height={HEIGHT}>
@@ -221,16 +225,23 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
 
           </View>
           {/* Panels stack top-left; collapsed by default on phones. */}
-          <View style={{ position: 'absolute', left: 10, top: 10, gap: 8, maxWidth: width - 70 }} pointerEvents="box-none">
-            <PnlOverlay api={api} rows={trades} today={today} mode={data?.mode ?? 'demo'} defaultOpen={width >= 560} maxWidth={Math.min(236, width - 70)} />
+          <View style={{ position: 'absolute', left: 10, top: 10, bottom: 10, gap: 8, maxWidth: width - 70 }} pointerEvents="box-none">
+            <PnlOverlay api={api} rows={trades} today={today} mode={data?.mode ?? 'demo'} defaultOpen={width >= 560} maxWidth={Math.min(236, width - 70)} maxHeight={Math.round(HEIGHT * 0.55)} />
             <GoalOverlay api={api} hidden={!!info} maxWidth={Math.min(268, width - 70)} />
           </View>
 
           <View style={{ position: 'absolute', right: 10, top: 10, gap: 6 }}>
+            <RoundBtn icon="grid-outline" onPress={() => setShowBoard((v) => !v)} />
             <RoundBtn icon="add" onPress={() => zoom(0.85)} />
             <RoundBtn icon="remove" onPress={() => zoom(1.18)} />
-            <RoundBtn icon="refresh" onPress={() => { cam.current = { yaw: 0.35, pitch: 0.62, dist: 30 }; setSelected(null); force((n) => n + 1); }} />
+            <RoundBtn icon="refresh" onPress={() => { cam.current = { yaw: 0.35, pitch: 0.62, dist: 36 }; setSelected(null); force((n) => n + 1); }} />
           </View>
+
+          {showBoard ? (
+            <ScrollView style={{ position: 'absolute', left: 8, right: 8, top: 8, bottom: 8 }} contentContainerStyle={{ paddingBottom: 8 }}>
+              <MarketBoard api={api} width={width - 16} onClose={() => setShowBoard(false)} />
+            </ScrollView>
+          ) : null}
 
           {info ? (
             <View style={{ position: 'absolute', left: 10, right: 10, bottom: 10, borderRadius: 14, padding: 12, backgroundColor: 'rgba(7,11,20,0.9)', borderWidth: 1, borderColor: info.tone === 'live' ? MODE_COLOR.live : info.tone === 'good' ? GREEN : info.tone === 'bad' ? '#F87171' : '#334155' }}>

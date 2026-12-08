@@ -3,6 +3,7 @@
 // requireAdmin; members can't reach any of it. Broker passwords go in once,
 // are encrypted, and are never sent back.
 
+import { marketBoard } from "../services/marketBoard.js";
 import { streamsHub } from "../services/autotrade/streams.js";
 import { liveSnapshot } from "../services/autotrade/livePrices.js";
 import { oandaStreamStatus } from "../services/autotrade/oandaStream.js";
@@ -1228,6 +1229,15 @@ router.get("/live", (_req: Request, res: Response) => {
 router.post("/live/retry-tradelocker", (_req: Request, res: Response) => {
   streamsHub.retryNow();
   res.json({ ok: true });
+});
+
+// GET /api/admin/autotrade/market-board — sector heatmap, indexes, watchlist groups (2-min cache).
+router.get("/market-board", async (_req: Request, res: Response) => {
+  try {
+    res.json(await marketBoard());
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+  }
 });
 
 // GET /api/admin/autotrade/desk — what the bots are telling each other:

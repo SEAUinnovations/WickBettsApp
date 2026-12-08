@@ -673,3 +673,9 @@ fallback.
 - **Projection** (projection.ts): option value until the time stop if the underlying holds (theta), underlying level needed for the target at each time, and the chance of reaching it (driftless touch probability). Shown as a chart for open paper trades and usable as a lane filter.
 - **Live desk**: the Robinhood 0DTE desk follows the best proven lane's rules (cap still ≤ the desk's own cap).
 - **GenesisFX pipeline**: a settled lane (≥ 40% backtest wins over 90–365 days) that is also profitable (avg R > 0, PF ≥ 1, not losing over 30 days, real trades not losing) is promoted straight to active. Grading version 6.
+
+## Addendum: options watchlist and market board (Dec 2026)
+
+- **Options watchlist** (services/options/watchlist.ts): SPY/QQQ; semis (AMD, ARM, CRWV, INTC, MRVL, MU, NVDA, SMCI, SNDK, SOXL, TSM); cyber (ACN, CRWD, DDOG, NET, OKTA, PANW, SNOW); banks and Dow financials (JPM, GS, BAC, WFC, MS, C, AXP, V, TRV); Dow industrials (CAT, HON, MMM, BA); big tech (AAPL, ADBE, ASTS, AVGO, CRM, IBM, MDB, META, MSFT, MSTR, NBIS, NDAQ, NFLX, NOW, ORCL, PLTR, RBLX, RKLB, RKT, SPOT, SYM, T, TKO, TMUS, TSLA, TTWO, WMT). OPTIONS_WATCHLIST_EXTRA adds more.
+- The analyst's sector scan looks over the watchlist for swing option ideas. The options lab seeds a lane per ticker; single stocks trade on their expiry day (Fridays; SPY/QQQ/IWM daily; ALPACA_LAB_DAILY adds daily tickers), backtests look back 3× further for them, strike spacing follows price.
+- **Market board** in Bot World: S&P-style 1-day treemap (sectors → stocks sized by market cap, coloured by % change) from one Nasdaq screener request for all US listings (2-minute cache), index row from Yahoo, watchlist groups with leaders/laggards.

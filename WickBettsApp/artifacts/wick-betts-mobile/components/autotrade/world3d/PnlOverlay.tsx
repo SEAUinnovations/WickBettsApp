@@ -4,7 +4,7 @@
 //   Today  = GenesisFX equity change today + pump.fun realized today
 //   Month  = closed trades this month, from the trade journal
 import React, { useCallback, useEffect, useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import type { Api } from '../shared';
 
@@ -33,7 +33,7 @@ type Bucket = { pnlUsd: number; trades: number; wins: number; byBot: { genesisfx
 type Periods = Record<'day' | 'week' | 'month' | 'year' | 'all', { demo: Bucket; live: Bucket }>;
 const PERIOD_LABEL: Array<[keyof Periods, string]> = [['day', 'Today'], ['week', 'This week'], ['month', 'This month'], ['year', 'This year'], ['all', 'All time']];
 
-export function PnlOverlay({ api, rows, today, mode = 'demo', defaultOpen = true, maxWidth = 236 }: { api: Api; rows: DashRow[]; today: DashToday | null; mode?: 'demo' | 'live'; defaultOpen?: boolean; maxWidth?: number }) {
+export function PnlOverlay({ api, rows, today, mode = 'demo', defaultOpen = true, maxWidth = 236, maxHeight }: { api: Api; rows: DashRow[]; today: DashToday | null; mode?: 'demo' | 'live'; defaultOpen?: boolean; maxWidth?: number; maxHeight?: number }) {
   const [open, setOpen] = useState(defaultOpen);
   const [periods, setPeriods] = useState<Periods | null>(null);
   const loadPeriods = useCallback(async () => {
@@ -104,7 +104,7 @@ export function PnlOverlay({ api, rows, today, mode = 'demo', defaultOpen = true
   }
 
   return (
-    <View style={{ width: maxWidth, borderRadius: 14, padding: 10, backgroundColor: 'rgba(7,11,20,0.9)', borderWidth: 1, borderColor: '#1E293B' }}>
+    <View style={{ width: maxWidth, maxHeight, borderRadius: 14, padding: 10, backgroundColor: 'rgba(7,11,20,0.94)', borderWidth: 1, borderColor: '#1E293B', overflow: 'hidden' }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
         <Text style={{ color: '#F8FAFC', fontFamily: 'Inter_700Bold', fontSize: 12 }}>P&L</Text>
         <Text style={{ color: tone(totalToday), fontFamily: 'Inter_700Bold', fontSize: 12 }}>Today {usd(totalToday)}</Text>
@@ -112,6 +112,8 @@ export function PnlOverlay({ api, rows, today, mode = 'demo', defaultOpen = true
           <Ionicons name="chevron-up" size={18} color={MUTED} />
         </Pressable>
       </View>
+      {/* Scrolls inside its own box so it never runs over the scene or the legend. */}
+      <ScrollView style={{ flexGrow: 0 }} nestedScrollEnabled showsVerticalScrollIndicator>
       <Section title="FUTURES · GenesisFX" open={oF} today={tF} month={month ? month.futures : null} />
       <Section title="CRYPTO · pump.fun" open={oC} today={tC} month={month ? month.crypto : null} todayLabel="Today closed" />
       <View style={{ marginTop: 6, borderTopWidth: 1, borderTopColor: '#1E293B', paddingTop: 6 }}>
@@ -134,6 +136,7 @@ export function PnlOverlay({ api, rows, today, mode = 'demo', defaultOpen = true
             })
           : <Text style={{ color: MUTED, fontSize: 10 }}>…</Text>}
       </View>
+      </ScrollView>
     </View>
   );
 }

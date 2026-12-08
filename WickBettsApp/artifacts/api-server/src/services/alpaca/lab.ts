@@ -21,6 +21,7 @@ import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { nyClock } from "../autotrade/sessions.js";
 import { nyDate, nyMinutes, orbSignal, sessionBars, type Bar5 } from "../robinhood/zeroDte.js";
 import * as alpaca from "./client.js";
+import { dailyExpiry, isExpiryDay, strikeStep } from "../options/watchlist.js";
 import { projectTakeProfit, type Projection } from "./projection.js";
 import { trailStop } from "../autotrade/trailing.js";
 import { blendedScore, clampParams, describeLane, laneKey, laneStats, MAX_ENTRY_PRICE, MIN_ENTRY_PRICE, mutate, nextStage, replayDay, seedLanes, strikeWindow, type LaneParams, type LaneStats, type OptionBarsDay, type ReplayTrade, type Stage } from "./lanes.js";
@@ -28,7 +29,7 @@ import { blendedScore, clampParams, describeLane, laneKey, laneStats, MAX_ENTRY_
 export const LAB = {
   backtestSessions: Math.max(10, Number(process.env.ALPACA_LAB_SESSIONS) || 40),
   /** Active (non-retired) lanes kept at most. */
-  maxActive: 30,
+  maxActive: 90,
   childrenPerNight: 4,
   strikeStep: 1,
   /** Contracts per paper trade. */
@@ -52,20 +53,23 @@ function isoDayBounds(date: string): { start: string; end: string } {
 }
 
 async function sessionsFor(underlying: string, count: number): Promise<Array<{ date: string; bars: Bar5[]; options: OptionBarsDay }>> {
+  // Weekly-expiry tickers only have a 0DTE day once a week: look back further.
+  if (!dailyExpiry(underlying)) count = count * 3;
   const end = new Date();
   const start = new Date(end.getTime() - Math.ceil(count * 1.6 + 7) * 86_400_000);
   const all = await alpaca.stockBars(underlying, start.toISOString(), end.toISOString());
   const byDay = new Map<string, Bar5[]>();
   for (const b of all) (byDay.get(nyDate(b.t)) ?? byDay.set(nyDate(b.t), []).get(nyDate(b.t))!).push(b);
   const today = nyDate(Date.now());
-  const dates = [...byDay.keys()].filter((d) => d < today).sort().slice(-count);
+  const dates = [...byDay.keys()].filter((d) => d < today).sort().slice(-count).filter((d) => isExpiryDay(underlying, d));
   const out: Array<{ date: string; bars: Bar5[]; options: OptionBarsDay }> = [];
   for (const date of dates) {
     const key = `${underlying}:${date}`;
     let hit = dayCache.get(key);
     if (!hit) {
       const bars = byDay.get(date)!;
-      const strikes = strikeWindow(bars, LAB.strikeStep, 4);
+      const px = bars[bars.length - 1]?.c ?? 100;
+      const strikes = strikeWindow(bars, strikeStep(px), px * 0.02);
       const syms: Array<{ sym: string; strike: number; type: "call" | "put" }> = [];
       for (const k of strikes) for (const type of ["call", "put"] as const) syms.push({ sym: alpaca.occSymbol(underlying, date, type, k), strike: k, type });
       const { start: s, end: e } = isoDayBounds(date);
@@ -83,10 +87,11 @@ async function sessionsFor(underlying: string, count: number): Promise<Array<{ d
 
 // ── Lanes ───────────────────────────────────────────────────────────────────
 
+/** Adds any seed lane that isn't there yet (new watchlist tickers get theirs). */
 export async function ensureSeeded(): Promise<void> {
-  const any = await db.select({ id: optionLanesTable.id }).from(optionLanesTable).limit(1);
-  if (any.length) return;
+  const have = new Set(((await db.select().from(optionLanesTable)) as OptionLane[]).map((l) => laneKey(l.underlying, paramsOf(l))));
   for (const s of seedLanes()) {
+    if (have.has(laneKey(s.underlying, s.params))) continue;
     await db.insert(optionLanesTable).values({ id: randomUUID(), underlying: s.underlying, params: s.params as any, stage: "study", note: describeLane(s.underlying, s.params) });
   }
 }
@@ -217,7 +222,7 @@ export async function paperEntries(now = Date.now()): Promise<void> {
     const tradedToday = new Set(((await db.select({ laneId: optionPaperTradesTable.laneId }).from(optionPaperTradesTable).where(eq(optionPaperTradesTable.day, day))) as Array<{ laneId: string }>).map((r) => r.laneId));
     const chains = new Map<string, alpaca.ChainQuote[]>();
     for (const l of lanes) {
-      if (tradedToday.has(l.id)) continue;
+      if (tradedToday.has(l.id) || !isExpiryDay(l.underlying, day)) continue;
       const p = paramsOf(l);
       if (minutes > p.cutoffMin) continue;
       const bars = (await liveBars(l.underlying, now)).filter((b) => b.t + 300_000 <= now);
@@ -226,7 +231,7 @@ export async function paperEntries(now = Date.now()): Promise<void> {
       // Only act on a fresh signal (its candle closed in the last 10 minutes).
       if (now - (bars[sig.index]!.t + 300_000) > 10 * 60_000) continue;
       const ck = `${l.underlying}:${sig.side}`;
-      const ch = chains.get(ck) ?? (await alpaca.chain(l.underlying, day, sig.side));
+      const ch = chains.get(ck) ?? (await alpaca.chain(l.underlying, day, sig.side).catch(() => [] as alpaca.ChainQuote[]));
       chains.set(ck, ch);
       const pick = ch
         .filter((c) => c.ask >= MIN_ENTRY_PRICE && c.ask <= Math.min(p.priceCap, MAX_ENTRY_PRICE) && (sig.side === "call" ? c.strike >= sig.price - 0.5 : c.strike <= sig.price + 0.5))
@@ -372,6 +377,7 @@ export function startOptionsLab(): void {
     setTimeout(async () => {
       const any = await db.select({ id: optionLanesTable.id }).from(optionLanesTable).where(ne(optionLanesTable.stage, "retired")).limit(1).catch(() => [{ id: "?" }]);
       if (!any.length) void runLearn().catch(() => undefined);
+      else void ensureSeeded().then(() => backtestLanes()).catch(() => undefined); // new watchlist tickers
     }, 90_000).unref?.();
   }
   // Entries 5 s after each minute (candles close on the minute).
