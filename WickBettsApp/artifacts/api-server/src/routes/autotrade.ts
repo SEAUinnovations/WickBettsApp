@@ -3,6 +3,7 @@
 // requireAdmin; members can't reach any of it. Broker passwords go in once,
 // are encrypted, and are never sent back.
 
+import { streamsHub } from "../services/autotrade/streams.js";
 import { liveSnapshot } from "../services/autotrade/livePrices.js";
 import { oandaStreamStatus } from "../services/autotrade/oandaStream.js";
 import { breakouts } from "../services/autotrade/runner.js";
@@ -1220,7 +1221,13 @@ router.post("/tick", async (_req: Request, res: Response) => {
 // GET /api/admin/autotrade/live — live prices (in GenesisFX terms), stream
 // status and the latest breakouts.
 router.get("/live", (_req: Request, res: Response) => {
-  res.json({ prices: liveSnapshot(), oanda: oandaStreamStatus(), breakouts: breakouts.slice(0, 15) });
+  res.json({ prices: liveSnapshot(), oanda: oandaStreamStatus(), tradelocker: streamsHub.status(), breakouts: breakouts.slice(0, 15) });
+});
+
+// POST /api/admin/autotrade/live/retry-tradelocker — reconnect the TradeLocker stream now.
+router.post("/live/retry-tradelocker", (_req: Request, res: Response) => {
+  streamsHub.retryNow();
+  res.json({ ok: true });
 });
 
 // GET /api/admin/autotrade/desk — what the bots are telling each other:

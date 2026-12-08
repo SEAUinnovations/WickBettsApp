@@ -1,7 +1,7 @@
 // Live prices (GenesisFX terms), where they come from, and the latest breakouts.
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { ScrollView, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import { useColors } from '@/hooks/useColors';
 import { GREEN, ORANGE, s as ui, type Api } from './shared';
 
@@ -9,6 +9,7 @@ type P = { price: number; source: 'tradelocker' | 'oanda' | 'databento'; at: num
 interface Live {
   prices: Record<string, P>;
   oanda: { connected: boolean; host: string | null; instruments: string[]; polled?: string[]; lastError: string | null };
+  tradelocker?: { connected: boolean; fatal: string | null; lastError: string | null };
   breakouts: Array<{ symbol: string; dir: 'up' | 'down'; price: number; level: number; at: number }>;
 }
 const SRC: Record<string, string> = { tradelocker: 'GenesisFX', oanda: 'OANDA', databento: 'CME' };
@@ -17,6 +18,7 @@ const fmt = (n: number) => (Math.abs(n) >= 1000 ? n.toFixed(1) : Math.abs(n) >= 
 export function LivePricesStrip({ api }: { api: Api }) {
   const colors = useColors();
   const [d, setD] = useState<Live | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const load = useCallback(() => api<Live>('/autotrade/live').then(setD).catch(() => undefined), [api]);
   useEffect(() => {
     void load();
@@ -34,6 +36,26 @@ export function LivePricesStrip({ api }: { api: Api }) {
           {d.oanda.connected || d.oanda.polled?.length ? `Live: OANDA (${d.oanda.instruments.length} streamed, ${d.oanda.polled?.length ?? 0} every 3s), adjusted to GenesisFX prices` : `OANDA not connected${d.oanda.lastError ? `: ${d.oanda.lastError}` : ''}`}
         </Text>
       </View>
+      {d.tradelocker ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 3 }}>
+          <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: d.tradelocker.connected ? GREEN : ORANGE }} />
+          <Text style={[ui.small, { color: colors.mutedForeground, flex: 1 }]} numberOfLines={2}>
+            {d.tradelocker.connected ? 'TradeLocker stream connected (exact GenesisFX prices)' : d.tradelocker.fatal ? 'TradeLocker stream waiting for TradeLocker to enable Streams on your key' : `TradeLocker stream not connected${d.tradelocker.lastError ? `: ${d.tradelocker.lastError}` : ''}`}
+          </Text>
+          {!d.tradelocker.connected ? (
+            <Pressable
+              disabled={retrying}
+              onPress={async () => {
+                setRetrying(true);
+                await api('/autotrade/live/retry-tradelocker', 'POST').catch(() => undefined);
+                setTimeout(() => { setRetrying(false); void load(); }, 4_000);
+              }}
+              style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: colors.border }}>
+              <Text style={{ color: colors.foreground, fontSize: 10 }}>{retrying ? 'Retrying…' : 'Retry now'}</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
       {rows.length ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 12, paddingVertical: 4 }}>
           {rows.map(([sym, p]) => (
