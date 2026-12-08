@@ -108,6 +108,17 @@ export function poolFromLookup(json: unknown): string | null {
 }
 
 /** 20/50/100 SMA lines aligned to the bars (null until each has enough bars). */
+/** Puts the live price on the forming candle (or starts it), so charts move between polls. */
+export function withLiveBar<T extends Bar>(bars: T[], tfMs: number, price: number, now = Date.now()): T[] {
+  if (!(price > 0)) return bars;
+  const start = Math.floor(now / tfMs) * tfMs;
+  const out = [...bars];
+  const last = out[out.length - 1];
+  if (last && last.t === start) out[out.length - 1] = { ...last, c: price, h: Math.max(last.h, price), l: Math.min(last.l, price) };
+  else if (!last || last.t < start) out.push({ t: start, o: last?.c ?? price, h: Math.max(last?.c ?? price, price), l: Math.min(last?.c ?? price, price), c: price } as T);
+  return out;
+}
+
 export function smaOverlays(bars: Bar[]): Record<"20" | "50" | "100", Array<number | null>> {
   const closes = bars.map((b) => b.c);
   return { "20": sma(closes, 20), "50": sma(closes, 50), "100": sma(closes, 100) };

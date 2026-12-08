@@ -63,6 +63,8 @@ const testEntries = {
   "candles.test": path.resolve(artifactDir, "src/services/autotrade/candles.test.ts"),
   "pnl-periods.test": path.resolve(artifactDir, "src/services/pnlPeriods.test.ts"),
   "desk-bus.test": path.resolve(artifactDir, "src/services/deskBus.test.ts"),
+  "live-prices.test": path.resolve(artifactDir, "src/services/autotrade/livePrices.test.ts"),
+  "oanda-stream.test": path.resolve(artifactDir, "src/services/autotrade/oandaStream.test.ts"),
 };
 
 await esbuild({

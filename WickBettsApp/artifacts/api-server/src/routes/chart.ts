@@ -6,6 +6,7 @@
 //             position and its sell events, levels from the exit rules.
 // Mounted at /api/admin/chart behind requireAuth + requireAdmin.
 
+import { livePrice } from "../services/autotrade/livePrices.js";
 import { Router, type Request, type Response } from "express";
 import { and, asc, desc, eq, gte, inArray } from "drizzle-orm";
 import {
@@ -38,7 +39,7 @@ import {
   type ChartLevel,
   type ChartMarker,
   type ChartTf,
-  type OpenFuturesPosition,
+  type OpenFuturesPosition, withLiveBar
 } from "../services/chartData.js";
 
 const router = Router();
@@ -138,7 +139,12 @@ router.get("/futures", async (req: Request, res: Response) => {
     const all = (await db.select().from(autotradeAccountsTable)) as AutotradeAccount[];
     const wanted = typeof req.query.account === "string" ? all.filter((a) => a.id === req.query.account) : [];
     const ordered = [...wanted, ...all.filter((a) => a.environment === mode && !wanted.includes(a)), ...all.filter((a) => a.environment !== mode && !wanted.includes(a))];
-    const { bars, source, acct, notes } = await futuresBars(sym, tf, ordered);
+    const fb = await futuresBars(sym, tf, ordered);
+    const { source, acct, notes } = fb;
+    // Live: the forming candle follows the streamed price (in GenesisFX terms).
+    const lp = livePrice(sym);
+    const bars = lp ? withLiveBar(fb.bars, CHART_TF_MS[tf], lp.price) : fb.bars;
+    if (lp && lp.source !== "tradelocker") notes.push(`Live candle from the ${lp.source === "oanda" ? "OANDA" : "CME futures"} stream, adjusted to GenesisFX prices.`);
 
     // Open positions on that instrument (broker), for live levels.
     const open: OpenFuturesPosition[] = [];

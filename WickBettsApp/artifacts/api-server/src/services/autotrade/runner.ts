@@ -17,6 +17,8 @@
 //   account.enabled             per-account on/off in the admin screen ("Pause all" turns every one off)
 //   account.haltedReason        set by the daily loss limit or "Stop & flatten"
 
+import { onBreakout, setLive, type Breakout } from "./livePrices.js";
+import { startOandaStream } from "./oandaStream.js";
 import { deskCheck, dirOf, report, syncAccount } from "../deskBus.js";
 import { confluenceGate, volumeTags, type Tags } from "./confluence.js";
 import { candleTag } from "./candles.js";
@@ -292,6 +294,8 @@ export const agentSchedule = {
 export async function runAutotradeTick(now = new Date()): Promise<void> {
   if (running) return;
   running = true;
+  // Let a fast position pass finish first so two passes never move the same stop.
+  for (let i = 0; i < 25 && fastRunning; i++) await new Promise((r) => setTimeout(r, 200));
   try {
     const all = await db.select().from(autotradeAccountsTable).orderBy(autotradeAccountsTable.createdAt);
     const enabled = all.filter((a: AutotradeAccount) => a.enabled);
@@ -597,6 +601,7 @@ async function trailOpenPositions(acct: AutotradeAccount, client: TradeLockerCli
     const ins = instruments.find((i) => i.tradableInstrumentId === p.tradableInstrumentId);
     if (!ins) continue;
     const q = await client.getQuote(acct.brokerAccNum, ins);
+    if (st.symbol) setLive(st.symbol, (q.bid + q.ask) / 2, "tradelocker");
     const price = side === "buy" ? q.bid : q.ask;
     st.lastPrice = price;
     st.lastPl = p.unrealizedPl;
@@ -853,6 +858,7 @@ async function tickStrategy(
   }
 
   const quote = await client.getQuote(acct.brokerAccNum, inst.ins);
+  setLive(inst.symbol, (quote.bid + quote.ask) / 2, "tradelocker");
   const entry = idea.side === "buy" ? quote.ask : quote.bid;
   const targetDistance = idea.targetDistance ?? idea.stopDistance * strat.rewardRiskRatio;
   const { stopLoss, takeProfit } = bracketPrices(idea.side, entry, idea.stopDistance, targetDistance / idea.stopDistance);
@@ -1076,6 +1082,29 @@ export async function ensureDemoStarters(): Promise<void> {
   }
 }
 
+// ── Fast position pass + breakouts ──────────────────────────────────────────
+
+const FAST_MS = Math.max(2_000, Number(process.env.AUTOTRADE_FAST_MS) || 5_000);
+let fastRunning = false;
+/** Latest breakouts seen on the live stream, newest first. */
+export const breakouts: Breakout[] = [];
+
+/** Every few seconds: re-quote and trail open bot positions (skipped while the main tick runs). */
+async function fastPositionPass(): Promise<void> {
+  if (fastRunning || running) return;
+  fastRunning = true;
+  try {
+    const accts = (await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.enabled, true))) as AutotradeAccount[];
+    for (const a of accts) {
+      if (isTradovate(a) || a.haltedReason) continue;
+      if (![...trailState.keys()].some((k) => k.startsWith(`${a.id}:`))) continue;
+      await trailOpenPositions(a, clientFor(a)).catch((err) => logger.debug(`[autotrade] fast pass ${a.label}: ${err instanceof Error ? err.message : String(err)}`));
+    }
+  } finally {
+    fastRunning = false;
+  }
+}
+
 // ── Scheduler ────────────────────────────────────────────────────────────────
 
 let started = false;
@@ -1088,9 +1117,31 @@ export function startAutotradeRunner(): void {
     { intervalMs: TICK_MS, enabled: autotradeEnabled(), allowLive: liveTradingAllowed() },
     "[autotrade] runner started",
   );
-  setInterval(() => {
+  // Tick 2 seconds after each minute: candles close on the minute, so a
+  // signal on a freshly closed 5m/15m/1H candle is acted on within seconds.
+  setTimeout(() => {
     void runAutotradeTick().catch((err) => logger.error({ err }, "[autotrade] tick crashed"));
-  }, TICK_MS);
+    setInterval(() => {
+      void runAutotradeTick().catch((err) => logger.error({ err }, "[autotrade] tick crashed"));
+    }, TICK_MS);
+  }, TICK_MS - (Date.now() % TICK_MS) + 2_000);
+
+  // Open positions: GenesisFX quotes every few seconds keep trailing stops
+  // and exits at the broker's exact prices.
+  setInterval(() => void fastPositionPass(), FAST_MS);
+
+  // Live prices: OANDA stream (free) + breakout heads-ups.
+  startOandaStream();
+  onBreakout((b) => {
+    breakouts.unshift(b);
+    breakouts.length = Math.min(breakouts.length, 30);
+    notifyAdmins({
+      level: "info",
+      title: `${b.symbol} broke ${b.dir === "up" ? "above" : "below"} its 15m range`,
+      body: `Live ${b.dir === "up" ? "↑" : "↓"} ${Number(b.price.toPrecision(6))} through ${Number(b.level.toPrecision(6))} (range ${Number(b.rangeLow.toPrecision(6))}–${Number(b.rangeHigh.toPrecision(6))}). The bot checks its setups on this market as the candle closes.`,
+      dedupeKey: `breakout:${b.symbol}:${b.dir}`,
+    });
+  });
 
   // After a deploy or restart: resume right away (30s for migrations and the
   // DB pool to settle) instead of waiting a full interval, and tell the admins.

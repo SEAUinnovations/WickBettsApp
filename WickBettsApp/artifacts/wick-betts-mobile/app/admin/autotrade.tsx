@@ -33,6 +33,7 @@ import { PipelineCard } from '@/components/autotrade/PipelineCard';
 import { Collapsible } from '@/components/autotrade/Collapsible';
 import { OptionsDeskCard } from '@/components/autotrade/OptionsDeskCard';
 import { DeskCard } from '@/components/autotrade/DeskCard';
+import { LivePricesStrip } from '@/components/autotrade/LivePricesStrip';
 
 interface Choice { id: string; accNum: string; name: string; currency: string | null; balance: number | null }
 
@@ -251,6 +252,7 @@ export default function AdminAutotradeScreen() {
               <DeskCard api={api} />
             </Collapsible>
             <Collapsible id="trades" title="Trades & P&L">
+              <LivePricesStrip api={adminApi} />
               <TradesDashboardCard api={adminApi} />
             </Collapsible>
             <Collapsible id="crypto" title="Crypto bot · pump.fun"

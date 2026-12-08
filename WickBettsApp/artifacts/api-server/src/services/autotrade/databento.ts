@@ -14,6 +14,7 @@
 // (hist.databento.com, basic auth with the key), which serves delayed intraday
 // data; the live session fills the most recent 24 h.
 
+import { setLive } from "./livePrices.js";
 import net from "node:net";
 import { createHash } from "node:crypto";
 import { logger } from "../../lib/logger.js";
@@ -119,6 +120,9 @@ export function applyRecord(rec: any): void {
   const store = minuteBars.get(root) ?? new Map<number, VBar>();
   minuteBars.set(root, store);
   store.set(Math.floor(t / MIN) * MIN, { t: Math.floor(t / MIN) * MIN, o, h, l, c, v: Number(rec.volume) || 0 });
+  // Live price hub (shown in GenesisFX terms once compared with its quotes).
+  const canon = Object.entries(FUTURES_ROOT).find(([, f]) => f!.root === root)?.[0];
+  if (canon) setLive(canon, c, "databento");
   lastBarAt = Math.max(lastBarAt, t);
   // Keep ~3 days of minutes in memory.
   if (store.size > 4_500) {

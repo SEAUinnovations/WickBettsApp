@@ -3,6 +3,9 @@
 // requireAdmin; members can't reach any of it. Broker passwords go in once,
 // are encrypted, and are never sent back.
 
+import { liveSnapshot } from "../services/autotrade/livePrices.js";
+import { oandaStreamStatus } from "../services/autotrade/oandaStream.js";
+import { breakouts } from "../services/autotrade/runner.js";
 import { deskSnapshot } from "../services/deskBus.js";
 import { HISTORY_DAYS, pipelineStatus, regradeSoon } from "../services/autotrade/pipelineRunner.js";
 import { GRADING, PLAYBOOKS, REAL_RULES, SETTLE, realStats } from "../services/autotrade/pipeline.js";
@@ -1214,6 +1217,12 @@ router.post("/tick", async (_req: Request, res: Response) => {
 });
 
 // ── Weekly goal ──────────────────────────────────────────────────────────────
+// GET /api/admin/autotrade/live — live prices (in GenesisFX terms), stream
+// status and the latest breakouts.
+router.get("/live", (_req: Request, res: Response) => {
+  res.json({ prices: liveSnapshot(), oanda: oandaStreamStatus(), breakouts: breakouts.slice(0, 15) });
+});
+
 // GET /api/admin/autotrade/desk — what the bots are telling each other:
 // open positions per market across bots, and recent signals / orders / closes.
 router.get("/desk", (_req: Request, res: Response) => {
@@ -1398,6 +1407,15 @@ router.get("/notifications", async (_req: Request, res: Response) => {
       const meta = NOTIFY_CRYPTO[e.kind] ?? { title: e.kind, level: "info" as const };
       return { id: `cr:${e.id}`, at: new Date(e.createdAt).getTime(), source: "crypto", kind: e.kind, level: meta.level, title: `${meta.title}${e.symbol ? ` · ${e.symbol}` : ""}`, body: e.message };
     }),
+    ...breakouts.filter((b) => b.at >= since.getTime()).map((b) => ({
+      id: `bo:${b.symbol}:${b.at}`,
+      at: b.at,
+      source: "futures",
+      kind: "breakout",
+      level: "info" as const,
+      title: `${b.symbol} broke ${b.dir === "up" ? "above" : "below"} its 15m range`,
+      body: `Live ${Number(b.price.toPrecision(6))} through ${Number(b.level.toPrecision(6))} (${b.source === "oanda" ? "OANDA stream" : b.source === "databento" ? "CME futures" : "GenesisFX"}).`,
+    })),
     ...options.map((p: any) => {
       const d = p.data as { contract?: string; quantity?: number; limitPrice?: number; reason?: string; maxLossUsd?: number };
       const verb = p.action === "open" ? "Buy" : "Sell to close";
