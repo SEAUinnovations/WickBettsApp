@@ -1,6 +1,7 @@
 // "Bot world": a small interactive 3D island where the bots live and work,
 // drawn live from the same data as the rest of the screen. Drag to orbit,
 // +/− to zoom, tap anything to see what it is doing.
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useClock } from './useClock';
 import { PnlOverlay, type DashToday } from './PnlOverlay';
@@ -28,7 +29,17 @@ const ART = {
 export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'> | null; api: Api; paused?: boolean }) {
   const colors = useColors();
   const router = useRouter();
-  const [open, setOpen] = useState(true);
+  const [open, setOpenState] = useState(true);
+  // Remember minimized / open on this device, like the other sections.
+  useEffect(() => {
+    AsyncStorage.getItem('autotrade.section.botworld').then((v) => { if (v === '0' || v === '1') setOpenState(v === '1'); }).catch(() => undefined);
+  }, []);
+  const setOpen = (fn: (v: boolean) => boolean) =>
+    setOpenState((v) => {
+      const next = fn(v);
+      void AsyncStorage.setItem('autotrade.section.botworld', next ? '1' : '0').catch(() => undefined);
+      return next;
+    });
   const [width, setWidth] = useState(340);
   const [trades, setTrades] = useState<WorldTrade[]>([]);
   const [recent, setRecent] = useState<WorldTrade[]>([]);

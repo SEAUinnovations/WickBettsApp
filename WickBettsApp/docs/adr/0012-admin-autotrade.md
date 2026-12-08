@@ -637,3 +637,10 @@ fallback.
 - **Agents.** Thesis (code, from the AI analyst and sector scan) → Scout (Claude with Robinhood read tools only) → Quant (Black-Scholes in code: value by day at target/flat/stop, theta burn, breakevens, expected return; hard rules on DTE, delta, spread, OI, theta) → Strategist (Claude, no tools) → proposal → Executor (Claude with only the order-placing tools, one limit order). Position manager uses deterministic exit rules. Greeks and projections are code, not model output, so they are exact and repeatable.
 - **0DTE.** SPX same-day, entry ask ≤ $2.00 (hard ceiling), one trade a day on the 15-minute opening-range breakout, +100% / −50% / 15:30 ET exits. A nightly study replays ~60 sessions of real SPX 5-minute bars with Black-Scholes on trading-minute time and IV = 1.1 × prior-day VIX, broken down by price cap, entry hour and cutoff. Live 0DTE entries are refused unless the study's expectancy is positive over ≥ 15 trades and is under 4 days old. Exits are watched in code from live SPX (no AI calls while a position is open).
 - **Gates.** Default mode is propose (you approve each order). Auto needs `ROBINHOOD_AGENT_ALLOW_AUTO=true` plus an in-app confirm. 0DTE entry proposals expire after 10 minutes.
+
+## Addendum: proven confluences only (Dec 2026)
+
+- Each lane's backtest tags every trade with what each confluence said at entry: SMA stack (15m–1D, built from the lane's bars), volume overall, order flow (delta), fixed-range volume profile, relative volume, NY/Asia session.
+- A confluence is **proven** for a lane when trades it agreed with beat trades it disagreed with by ≥ 0.15R per trade, made money on their own, with ≥ 12 / ≥ 6 trades on each side. Live, proven confluences are required; unproven ones are written on the order but never block. Grading version 5 re-runs settled lanes once to measure this.
+- The account's old 07:00–20:00 UTC window no longer gates entries; the NY / Asia sessions do (it was blocking the whole Asia session).
+- Demo accounts: max open positions raised to at least 5 (still one per symbol) and trades per day to at least 15. Live accounts unchanged.

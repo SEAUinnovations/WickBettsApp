@@ -15,6 +15,7 @@
 //   active    → proven edge; trades at full risk (demo and live)
 //   benched   → edge gone or never there; stops trading, keeps being graded
 
+import { confluenceStats, type ConfluenceKey, type ConfluenceStat, type Tags } from "./confluence.js";
 import {
   evaluateEmaCross,
   evaluateSmcConfluence,
@@ -110,7 +111,12 @@ export interface SimTrade {
   r: number;
   outcome: "target" | "stop" | "trail" | "timeout";
   bars: number;
+  /** What each confluence said at entry (see confluence.ts). */
+  tags?: Tags;
 }
+
+/** Tags a backtest entry from the bars up to the signal bar. */
+export type Tagger = (window: Bar[], idea: TradeIdea) => Tags;
 
 /**
  * Replays a lane: at each closed bar with no open trade, ask the playbook for
@@ -121,7 +127,7 @@ export interface SimTrade {
 export async function simulateLane(
   bars: Bar[],
   pb: Playbook,
-  opts: { spread: number; maxHoldBars?: number; yieldEvery?: number; evaluator?: ReturnType<typeof evaluatorForPlaybook>; symbol?: string } = { spread: 0 },
+  opts: { spread: number; maxHoldBars?: number; yieldEvery?: number; evaluator?: ReturnType<typeof evaluatorForPlaybook>; symbol?: string; tag?: Tagger } = { spread: 0 },
 ): Promise<SimTrade[]> {
   const ev = opts.evaluator ?? evaluatorForPlaybook(pb, opts.symbol);
   const out: SimTrade[] = [];
@@ -141,7 +147,7 @@ export async function simulateLane(
     lastSignalBar = idea.barTime;
     const w = walkTrade(bars, i, idea, pb.rewardRiskRatio, opts.spread, maxHold);
     if (!w) break;
-    out.push(w.trade);
+    out.push(opts.tag ? { ...w.trade, tags: opts.tag(window, idea) } : w.trade);
     i = Math.max(i + 1, w.exitIndex);
   }
   return out;
@@ -191,7 +197,7 @@ function walkTrade(bars: Bar[], i: number, idea: TradeIdea, rr: number, spread: 
  * is built from the same bars, the thesis is re-detected at every thesis-bar
  * close (using only bars closed by then), and 5m entries are checked bar by bar.
  */
-export async function simulateMtfLane(ltf: Bar[], pb: Playbook, opts: { spread: number; maxHoldBars?: number; symbol?: string } = { spread: 0 }): Promise<SimTrade[]> {
+export async function simulateMtfLane(ltf: Bar[], pb: Playbook, opts: { spread: number; maxHoldBars?: number; symbol?: string; tag?: Tagger } = { spread: 0 }): Promise<SimTrade[]> {
   const ltfMs = TF_MS[pb.timeframe];
   const htfMs = TF_MS[pb.thesisTf ?? "1H"];
   const htfAll = aggregate(ltf, htfMs);
@@ -212,12 +218,13 @@ export async function simulateMtfLane(ltf: Bar[], pb: Playbook, opts: { spread: 
     }
     if (changed) thesis = detectThesis(htfAll.slice(Math.max(0, hIdx - 300), hIdx), htfMs, MTF_DEFAULTS);
     if (!thesis || ltf[i]!.t >= thesis.expiresAt || played.has(thesis.confirmedAt)) continue;
-    const idea = mtfEntry(thesis, ltf.slice(Math.max(0, i - 199), i + 1), pb.entry ?? "bos", opts.symbol ?? "", pb.orbMinutes);
+    const win = ltf.slice(Math.max(0, i - 199), i + 1);
+    const idea = mtfEntry(thesis, win, pb.entry ?? "bos", opts.symbol ?? "", pb.orbMinutes);
     if (!idea || idea.barTime <= lastSignalBar) continue;
     lastSignalBar = idea.barTime;
     const w = walkTrade(ltf, i, idea, pb.rewardRiskRatio, opts.spread, maxHold);
     if (!w) break;
-    out.push(w.trade);
+    out.push(opts.tag ? { ...w.trade, tags: opts.tag(win, idea) } : w.trade);
     // One trade per thesis: the pattern has been played.
     played.add(thesis.confirmedAt);
     i = Math.max(i, w.exitIndex);
@@ -242,6 +249,8 @@ export interface LaneStats {
   recentTrades: number;
   maxDrawdownR: number;
   lastTradeAt: number | null;
+  /** Per-confluence split: which ones are proven to help on this lane. */
+  confluence?: Partial<Record<ConfluenceKey, ConfluenceStat>>;
 }
 
 export const GRADING = {
@@ -260,7 +269,7 @@ export const GRADING = {
   /** …unless the backtest still loses more than this per trade after costs. */
   floorAvgR: -0.2,
   /** Bump when the rules change so every account is re-graded on the next tick. */
-  version: 4,
+  version: 5,
 } as const;
 
 /**
@@ -315,6 +324,7 @@ export function gradeLane(trades: SimTrade[], now: number): LaneStats {
     recentTrades: recent.length,
     maxDrawdownR: dd,
     lastTradeAt: n ? Math.max(...trades.map((t) => t.t)) : null,
+    ...(trades.some((t) => t.tags) ? { confluence: confluenceStats(trades) } : {}),
   };
 }
 

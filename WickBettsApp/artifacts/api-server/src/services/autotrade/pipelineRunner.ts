@@ -4,6 +4,9 @@
 // qualified lane per symbol at the risk its stage allows. The normal runner
 // then trades the enabled rows exactly as before.
 
+import { sessionTag, smaSeriesFrom, smaTag, volumeTags } from "./confluence.js";
+import type { Tagger } from "./pipeline.js";
+import type { Bar } from "./strategy.js";
 import { and, eq, sql } from "drizzle-orm";
 import { db, autotradeAccountsTable, autotradeEventsTable, autotradeStrategiesTable, autotradeTradesTable, type AutotradeAccount, type AutotradeStrategy } from "../../lib/db.js";
 import { logger } from "../../lib/logger.js";
@@ -135,7 +138,8 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     const live = lanes.filter((l) => l.stage !== "retired" && playbookByKey(l.playbook ?? ""));
     // Settled lanes keep their stored backtest; only real trades move them.
     const storedOf = (l: AutotradeStrategy) => (l.stats as (LaneStats & { settled?: boolean; historyDays?: number }) | null) ?? null;
-    const settledLane = (l: AutotradeStrategy) => storedOf(l)?.settled === true;
+    // Settled lanes without a confluence study get one more backtest to measure it.
+    const settledLane = (l: AutotradeStrategy) => storedOf(l)?.settled === true && !!storedOf(l)?.confluence;
     for (const lane of live.filter(settledLane)) {
       const stats = storedOf(lane)!;
       const { stage, why } = applyRealResults(stageFor(stats), realFor(lane.id));
@@ -171,7 +175,8 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
         }
         for (const lane of tfLanes) {
           const pb = playbookByKey(lane.playbook ?? "")!;
-          const trades = pb.type === "mtf_pattern" ? await simulateMtfLane(bars, pb, { spread, symbol: sym }) : await simulateLane(bars, pb, { spread, symbol: sym });
+          const tag = laneTagger(bars, TF_MS[tf]);
+          const trades = pb.type === "mtf_pattern" ? await simulateMtfLane(bars, pb, { spread, symbol: sym, tag }) : await simulateLane(bars, pb, { spread, symbol: sym, tag });
           const stats = gradeLane(trades, now);
           const { stage, why } = applyRealResults(stageFor(stats), realFor(lane.id));
           const settled = stage !== "benched" && isSettled(stats, HISTORY_DAYS[tf]);
@@ -236,6 +241,15 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
   } finally {
     running.delete(acct.id);
   }
+}
+
+/** Tags each backtest entry with what every confluence said, using only bars closed by then. */
+function laneTagger(bars: Bar[], tfMs: number): Tagger {
+  const series = smaSeriesFrom(bars, tfMs);
+  return (window, idea) => {
+    const at = idea.barTime + tfMs;
+    return { ...volumeTags(window, idea.side), sma: smaTag(series, at, idea.side), session: sessionTag(at) };
+  };
 }
 
 /** Called from the runner every minute: grades at most one due account per call. */

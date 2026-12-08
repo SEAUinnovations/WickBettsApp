@@ -17,6 +17,7 @@
 //   account.enabled             per-account on/off in the admin screen ("Pause all" turns every one off)
 //   account.haltedReason        set by the daily loss limit or "Stop & flatten"
 
+import { confluenceGate, volumeTags, type Tags } from "./confluence.js";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte, sql } from "drizzle-orm";
 import {
@@ -33,7 +34,7 @@ import { tradeLockerStreamStatus } from "./streams.js";
 import { isBackup, oandaStatus } from "./oanda.js";
 import { goalMultiplier, updateGoal } from "./goalsRunner.js";
 import { RISK_LIMITS } from "./risk.js";
-import { volumeBlocks, volumeConfluence } from "./volume.js";
+import { volumeConfluence } from "./volume.js";
 import { flattenTradovate, tickTradovateAccount } from "./tradovateRunner.js";
 import { databentoStatus } from "./databento.js";
 
@@ -752,16 +753,21 @@ async function tickStrategy(
       halted: !!acct.haltedReason,
     },
     ctx.now,
-    { trades247: trades247(inst.symbol) },
+    // Hours come from the NY / Asia sessions above, not the account's old UTC window.
+    { trades247: trades247(inst.symbol), ignoreHours: true },
   );
   if (!verdict.ok) {
     await logEvent({ ...base, kind: "risk_block", message: verdict.reason });
     return false;
   }
 
-  // 20/50/100 SMA confluence on 15m, 1H, 4H and 1D must back the trade.
+  // Confluences: 20/50/100 SMA stack (15m–1D), volume overall, order flow,
+  // fixed-range volume profile, relative volume, session. Each is read live,
+  // but only the ones this lane's backtest PROVED (trades with it beat trades
+  // against it) can block; the rest are noted on the order.
   const smaCfg = smaSettings(strat.params);
   let smaInfo: TradePlan["sma"] = null;
+  let smaLive: boolean | null = null;
   if (smaCfg.enabled) {
     const conf = await smaConfluenceLive(client, acct, inst.ins, nowMs);
     const v = smaGate(conf, idea.side, smaCfg.minScore);
@@ -770,21 +776,14 @@ async function tickStrategy(
       verdict: v.reason,
       states: conf.states.map((st) => ({ tf: st.tf, label: st.label, sma20: st.sma20, sma50: st.sma50, sma100: st.sma100 })),
     };
-    // Pattern lanes take reversal theses from the higher timeframe, which by
-    // design trade against the moving-average stack, so for them the SMAs are
-    // shown in the trade plan but don't block.
-    if (!v.ok && strat.type !== "mtf_pattern") {
-      await logEvent({ ...base, kind: "risk_block", message: v.reason });
-      return false;
-    }
+    smaLive = conf.coverage < 0.3 ? null : v.ok;
   }
-
-  // Volume confluence: relative volume, fixed-range volume profile, order-flow proxy.
-  // Blocks only when every read is against the trade; otherwise it's noted on the order.
   const vol = volumeConfluence(closed, idea.side);
-  const volBlock = volumeBlocks(vol);
-  if (volBlock) {
-    await logEvent({ ...base, kind: "risk_block", message: volBlock });
+  const liveTags: Tags = { ...volumeTags(closed, idea.side), sma: smaLive, session: ctx.session !== null };
+  const laneConf = (strat.stats as { confluence?: Parameters<typeof confluenceGate>[0] } | null)?.confluence;
+  const cg = confluenceGate(laneConf, liveTags);
+  if (!cg.ok) {
+    await logEvent({ ...base, kind: "risk_block", message: cg.reason });
     return false;
   }
 
@@ -872,7 +871,7 @@ async function tickStrategy(
       message:
         `${idea.side.toUpperCase()} ${sizing.lots} ${inst.symbol} @ ~${entry}, risking ~${sizing.riskAmount.toFixed(2)} ${inst.accountCurrency}` +
         contextNote +
-        `; ${vol.note}`,
+        `; ${vol.note}; ${cg.note}`,
       payload: { order: response, plan } as any,
     }, plan);
     ctx.placed?.add(inst.ins.tradableInstrumentId);

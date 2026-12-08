@@ -191,6 +191,8 @@ export default function AdminAutotradeScreen() {
           <NotificationBell api={api} alerts={data?.alerts ?? null} busy={busy} />
         </View>
 
+        <Collapsible id="mode" title="Mode · demo / live" summary={modeStatus ? (modeStatus.mode === 'live' ? 'LIVE' : 'demo') : null}
+          summaryColor={modeStatus?.mode === 'live' ? ORANGE : GREEN}>
         <ModeSwitch
           status={modeStatus}
           api={adminApi}
@@ -211,6 +213,7 @@ export default function AdminAutotradeScreen() {
             ) : null
           }
         />
+        </Collapsible>
 
         {error ? <Text style={[ui.error, { color: colors.destructive }]}>{error}</Text> : null}
 
@@ -259,8 +262,11 @@ export default function AdminAutotradeScreen() {
               <RiskSimulatorCard api={api} defaultEquity={data.accounts[0]?.lastEquity ?? null} maxRiskPct={data.limits.maxRiskPerTradePct} />
             </Collapsible>
             {/* AI analyst: reports at the New York open, end of day and the Asia open; the sector scan is part of it. */}
-            <AnalystCard analyst={data.analyst} busy={busy} run={run} api={api} />
-            <SectorCard scan={data.sectorScan} busy={busy} run={run} api={api} />
+            <Collapsible id="analyst" title="AI analyst & sector scan"
+              summary={data.analyst?.latest?.regime ? String(data.analyst.latest.regime).slice(0, 28) : null}>
+              <AnalystCard analyst={data.analyst} busy={busy} run={run} api={api} />
+              <SectorCard scan={data.sectorScan} busy={busy} run={run} api={api} />
+            </Collapsible>
             <Collapsible id="context" title="Market context" defaultOpen={false}>
               <ContextCard context={data.context} symbols={data.symbols} busy={busy} run={run} api={api} />
             </Collapsible>
@@ -283,8 +289,11 @@ export default function AdminAutotradeScreen() {
               </Collapsible>
             ))}
 
-            <ConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} />
-            <TradovateConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} />
+            <Collapsible id="connect" title="Connect brokers" defaultOpen={data.accounts.length === 0}
+              summary={`${data.accounts.length} connected`}>
+              <ConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} />
+              <TradovateConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} />
+            </Collapsible>
             {r && !r.encryptionKeySet ? (
               <Text style={[ui.small, { color: ORANGE }]}>The server has no encryption key for broker passwords: set CLERK_SECRET_KEY or AUTOTRADE_ENCRYPTION_KEY in Railway.</Text>
             ) : null}
@@ -434,7 +443,9 @@ function AccountCard({ account: a, overview, mode, busy, armed, run, confirmTap,
         </>
       ) : null}
 
-      <PipelineCard api={api} accountId={a.id} />
+      <Collapsible id={`pipeline-${a.id}`} title="Strategy pipeline & confluences">
+        <PipelineCard api={api} accountId={a.id} />
+      </Collapsible>
     </Card>
   );
 }

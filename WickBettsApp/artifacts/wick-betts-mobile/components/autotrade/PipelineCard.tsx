@@ -32,6 +32,8 @@ interface Lane {
     lastTradeAt: number | null;
     realOrders?: number;
     settled?: boolean;
+    /** Per-confluence backtest split; proven ones are required live. */
+    confluence?: Record<string, { with: { n: number; winRate: number; avgR: number }; against: { n: number; winRate: number; avgR: number }; edgeR: number; proven: boolean }>;
   } | null;
   /** Trades the bot actually placed on this account for this lane. */
   real: { taken: number; closed: number; wins: number; pnl: number; avgR: number | null } | null;
@@ -253,6 +255,7 @@ function LaneRow({ lane: l, name, days, onChart }: { lane: Lane; name: string; d
           {st.recentAvgR !== null ? ` · 30d ${st.recentAvgR >= 0 ? '+' : ''}${st.recentAvgR.toFixed(2)}R (${st.recentTrades})` : ''}
         </Text>
       ) : null}
+      {st?.confluence ? <ConfluenceLine conf={st.confluence} /> : null}
       <Text style={[s.small, { color: colors.mutedForeground, marginTop: 2 }]}>
         <Text style={{ color: l.real && l.real.taken ? GREEN : colors.mutedForeground, fontFamily: 'Inter_700Bold' }}>REAL: </Text>
         {!l.real || l.real.taken === 0
@@ -276,5 +279,24 @@ function LaneRow({ lane: l, name, days, onChart }: { lane: Lane; name: string; d
         <Ionicons name="stats-chart" size={13} color={colors.primary} />
       </View>
     </Pressable>
+  );
+}
+
+const CONF_LABEL: Record<string, string> = { sma: 'SMA stack', volume: 'volume', flow: 'order flow', profile: 'volume profile', rvol: 'RVOL', session: 'session' };
+
+/** Which confluences this lane's backtest proved (required live) and which it didn't (shown only). */
+function ConfluenceLine({ conf }: { conf: NonNullable<NonNullable<Lane['stats']>['confluence']> }) {
+  const colors = useColors();
+  const entries = Object.entries(conf).sort((a, b) => b[1].edgeR - a[1].edgeR);
+  const proven = entries.filter(([, c]) => c.proven);
+  const rest = entries.filter(([, c]) => !c.proven);
+  const fmt = ([k, c]: [string, { edgeR: number; with: { winRate: number }; against: { winRate: number } }]) =>
+    `${CONF_LABEL[k] ?? k} ${c.edgeR >= 0 ? '+' : ''}${c.edgeR.toFixed(2)}R (${Math.round(c.with.winRate * 100)}% vs ${Math.round(c.against.winRate * 100)}%)`;
+  return (
+    <Text style={[s.small, { color: colors.mutedForeground, marginTop: 2 }]}>
+      <Text style={{ color: proven.length ? GREEN : colors.mutedForeground, fontFamily: 'Inter_700Bold' }}>CONFLUENCES: </Text>
+      {proven.length ? <Text style={{ color: GREEN }}>required: {proven.map(fmt).join(' · ')}</Text> : 'none proven, so none block'}
+      {rest.length ? ` · not proven (shown only): ${rest.map(([k]) => CONF_LABEL[k] ?? k).join(', ')}` : ''}
+    </Text>
   );
 }
