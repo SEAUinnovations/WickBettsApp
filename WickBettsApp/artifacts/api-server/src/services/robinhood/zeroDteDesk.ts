@@ -15,6 +15,7 @@
 //           −50% stop, 15:30 ET time stop → close proposal (or close, in auto).
 //           No AI calls while watching, so watching costs nothing.
 
+import { deskCheck } from "../deskBus.js";
 import { and, desc, eq, gte } from "drizzle-orm";
 import { db, brokerConnectionsTable, optionProposalsTable } from "../../lib/db.js";
 import { logger } from "../../lib/logger.js";
@@ -151,6 +152,11 @@ async function proposeEntry(sig: NonNullable<ReturnType<typeof orbSignal>>, toda
   const pick = ok[0];
   if (!pick) {
     notifyAdmins({ level: "info", title: "0DTE signal: no contract under the cap", body: `No ${z.underlying} ${sig.side} expiring today with an ask ≤ $${z.priceCap.toFixed(2)}. ${j.note ?? ""}`.trim(), dedupeKey: `0dte-none:${today}` });
+    return;
+  }
+  const desk = deskCheck({ bot: "zerodte", accountId: "robinhood", live: true, symbol: z.underlying, dir: sig.side === "call" ? "long" : "short" });
+  if (!desk.ok) {
+    notifyAdmins({ level: "info", title: "0DTE signal skipped: desk conflict", body: desk.reason, dedupeKey: `0dte-desk:${today}` });
     return;
   }
   const minsLeft = ZERO_DTE.closeMin - nyClock(new Date()).minutes;

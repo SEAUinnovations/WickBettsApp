@@ -62,6 +62,7 @@ const testEntries = {
   "confluence.test": path.resolve(artifactDir, "src/services/autotrade/confluence.test.ts"),
   "candles.test": path.resolve(artifactDir, "src/services/autotrade/candles.test.ts"),
   "pnl-periods.test": path.resolve(artifactDir, "src/services/pnlPeriods.test.ts"),
+  "desk-bus.test": path.resolve(artifactDir, "src/services/deskBus.test.ts"),
 };
 
 await esbuild({

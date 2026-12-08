@@ -114,7 +114,7 @@ test("FX week: closed Saturday and early Sunday, open midweek", () => {
 
 test("validateRules rejects out-of-range settings", () => {
   assert.deepEqual(validateRules(rules), []);
-  assert.ok(validateRules({ ...rules, riskPerTradePct: 10 }).length > 0);
+  assert.ok(validateRules({ ...rules, riskPerTradePct: 12 }).length > 0); // over the 10% hard cap
   assert.ok(validateRules({ ...rules, maxOpenPositions: 1.5 }).length > 0);
   assert.ok(validateRules({ ...rules, sessionStartUtc: "7am" }).length > 0);
 });
@@ -153,7 +153,7 @@ test("risk preview explains when the minimum lot is too big", () => {
 test("money risk converts to % at current equity and is capped", () => {
   assert.equal(accountRiskPct(1, null, 10_000), 1);
   assert.equal(accountRiskPct(1, 150, 10_000), 1.5);
-  assert.equal(accountRiskPct(1, 500, 5_000), 5); // 10% asked, capped at 5%
+  assert.equal(accountRiskPct(1, 1_000, 5_000), 10); // 20% asked, capped at 10%
   assert.equal(accountRiskPct(2, 100, null), 2); // no equity yet → %
 });
 

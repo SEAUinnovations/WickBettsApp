@@ -232,6 +232,20 @@
       "when": 1796810000000,
       "tag": "0032_risk_profiles_goal_windows",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796900000000,
+      "tag": "0033_aggressive_risk",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796910000000,
+      "tag": "0034_options_daily_limits",
+      "breakpoints": true
     }
   ]
 }

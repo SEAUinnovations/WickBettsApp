@@ -21,7 +21,7 @@ test("expected $/day from lane edge, haircut by half", () => {
   assert.equal(expectedUsdPerDay([{ stats: null, days: 60, riskPct: 1 }], 10_000), 0);
 });
 
-test("boost cap: 2x, 5% hard cap, a third of the daily loss limit", () => {
+test("boost cap: 2x, the hard cap, a third of the daily loss limit", () => {
   assert.equal(maxAllowedMultiplier(1, 6), 2);
   assert.equal(maxAllowedMultiplier(1, 3), 1); // 3% daily → 1% per trade max
   assert.equal(maxAllowedMultiplier(0.5, 3), 2);

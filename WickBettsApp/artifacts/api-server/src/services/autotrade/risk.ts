@@ -28,8 +28,8 @@ export type Verdict = { ok: true } | { ok: false; reason: string };
 
 /** Hard ceilings, whatever is saved in the settings. */
 export const RISK_LIMITS = {
-  maxRiskPerTradePct: 5,
-  maxDailyLossPct: 20,
+  maxRiskPerTradePct: 10,
+  maxDailyLossPct: 30,
   maxOpenPositions: 10,
   maxTradesPerDay: 50,
   maxLotsPerOrder: 100,
@@ -38,7 +38,7 @@ export const RISK_LIMITS = {
 /**
  * The account's default risk % for a trade: a fixed money amount (if set)
  * converted at current equity, else the % setting. Capped at the hard limit,
- * so $500 on a $5,000 account risks 5%, not 10%.
+ * so $1,000 on a $5,000 account risks 10%, not 20%.
  */
 export function accountRiskPct(pct: number, amount: number | null | undefined, equity: number | null | undefined): number {
   const fromAmount = amount && amount > 0 && equity && equity > 0 ? (amount / equity) * 100 : null;
