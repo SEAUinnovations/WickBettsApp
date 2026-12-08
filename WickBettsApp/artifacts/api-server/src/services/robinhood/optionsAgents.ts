@@ -39,12 +39,15 @@ export interface OptionsSettings {
   mode: "propose" | "auto";
   /** Max premium per trade, USD (all contracts). */
   maxPremiumUsd: number;
+  /** Entries per New York trading day (0DTE included). */
   maxNewPerDay: number;
+  /** Exits per day; stop-loss and expiry exits always go through. */
+  maxExitsPerDay: number;
   maxOpen: number;
   /** Same-day SPX options: one trade a day, entry premium ≤ priceCap. */
   zeroDte: { enabled: boolean; priceCap: number; contracts: number; underlying: "SPX" | "XSP" | "SPY" };
 }
-export const DEFAULT_SETTINGS: OptionsSettings = { enabled: false, mode: "propose", maxPremiumUsd: 300, maxNewPerDay: 2, maxOpen: 4, zeroDte: { enabled: false, priceCap: 2, contracts: 1, underlying: "SPX" } };
+export const DEFAULT_SETTINGS: OptionsSettings = { enabled: false, mode: "propose", maxPremiumUsd: 300, maxNewPerDay: 5, maxExitsPerDay: 5, maxOpen: 10, zeroDte: { enabled: false, priceCap: 2, contracts: 1, underlying: "SPX" } };
 
 export function settingsOf(raw: unknown): OptionsSettings {
   const s = { ...DEFAULT_SETTINGS, ...((raw as Partial<OptionsSettings>) ?? {}) };
@@ -53,7 +56,8 @@ export function settingsOf(raw: unknown): OptionsSettings {
     mode: s.mode === "auto" ? "auto" : "propose",
     maxPremiumUsd: Math.max(20, Math.min(5_000, Number(s.maxPremiumUsd) || 300)),
     maxNewPerDay: Math.max(0, Math.min(10, Math.round(Number(s.maxNewPerDay) || 0))),
-    maxOpen: Math.max(1, Math.min(20, Math.round(Number(s.maxOpen) || 4))),
+    maxExitsPerDay: Math.max(1, Math.min(20, Math.round(Number(s.maxExitsPerDay) || 5))),
+    maxOpen: Math.max(1, Math.min(20, Math.round(Number(s.maxOpen) || 10))),
     zeroDte: {
       enabled: s.zeroDte?.enabled === true,
       // Hard ceiling of $2.00: past that, same-day decay eats the edge.
@@ -261,8 +265,7 @@ export async function runOptionsDesk(trigger: "schedule" | "manual"): Promise<Ru
 
     // 3. Quant
     const openCount = (sj.positions ?? []).length;
-    const placedToday = await db.select({ id: optionProposalsTable.id }).from(optionProposalsTable).where(and(eq(optionProposalsTable.action, "open"), eq(optionProposalsTable.status, "placed"), gte(optionProposalsTable.createdAt, new Date(today - 86_400_000))));
-    const room = Math.max(0, Math.min(settings.maxNewPerDay - placedToday.length, settings.maxOpen - openCount));
+    const room = Math.max(0, Math.min(settings.maxNewPerDay - (await placedTodayCount("open")), settings.maxOpen - openCount));
     const scored: Array<{ thesis: ThesisIn & { spot: number; target: number; stop: number }; cand: Candidate; proj: Projection }> = [];
     for (const th of theses) {
       const ch = sj.chains?.[th.ticker];
@@ -380,6 +383,15 @@ export async function executeProposal(id: string): Promise<{ placed: boolean; de
   const conn = await loadConnection();
   const tools = (conn.tools as { read: string[]; order: string[] } | null) ?? (await discoverTools());
   const d = p.data as any;
+  // Daily limits: entries, and exits (protective exits always allowed).
+  const limits = settingsOf(conn.settings);
+  if (p.action === "open" && (await placedTodayCount("open")) >= limits.maxNewPerDay) {
+    throw new Error(`Already ${limits.maxNewPerDay} options entries today; this one waits for tomorrow`);
+  }
+  const protective = /stop|−50|-50|expir|DTE|time stop|theta|horizon/i.test(String(d?.reason ?? ""));
+  if (p.action === "close" && !protective && (await placedTodayCount("close")) >= limits.maxExitsPerDay) {
+    throw new Error(`Already ${limits.maxExitsPerDay} options exits today; this take-profit waits for tomorrow (stop-loss and expiry exits still go through)`);
+  }
   const bot = d?.kind === "0dte" ? "zerodte" : "options";
   const optDir = (d?.candidate?.type ?? d?.position?.type ?? (/\d+C\b/.test(String(d?.contract)) ? "call" : "put")) === "call" ? "long" : "short";
   if (p.action === "open") {
@@ -401,6 +413,19 @@ export async function executeProposal(id: string): Promise<{ placed: boolean; de
   await db.update(optionProposalsTable).set({ status: placed ? "placed" : "failed", result: { ...j, raw: r.text.slice(0, 800) } as any, decidedAt: new Date() }).where(eq(optionProposalsTable.id, id));
   notifyAdmins({ level: placed ? "info" : "warning", title: `Options ${placed ? (p.action === "open" ? "BUY placed" : "SELL TO CLOSE placed") : "order not placed"}: ${d.quantity}× ${d.contract}`, body: `${d.limitPrice ? `Limit $${d.limitPrice}. ` : ""}${String(j.detail ?? r.text).slice(0, 300)}`, email: true, dedupeKey: `option-exec:${id}` });
   return { placed, detail: String(j.detail ?? "") };
+}
+
+/** Orders placed since midnight New York, by action. */
+async function placedTodayCount(action: "open" | "close"): Promise<number> {
+  const ny = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  const [y, m, d] = ny.split("-").map(Number) as [number, number, number];
+  const start = new Date(Date.UTC(y, m - 1, d, 12));
+  start.setUTCHours(start.getUTCHours() - Number(new Date(start).toLocaleString("en-US", { timeZone: "America/New_York", hour: "numeric", hourCycle: "h23" })));
+  const rows = await db
+    .select({ id: optionProposalsTable.id })
+    .from(optionProposalsTable)
+    .where(and(eq(optionProposalsTable.action, action), eq(optionProposalsTable.status, "placed"), gte(optionProposalsTable.decidedAt, start)));
+  return rows.length;
 }
 
 export async function declineProposal(id: string): Promise<void> {

@@ -10,7 +10,7 @@ import { Btn, Chips, GREEN, Metric, ORANGE, Stepper, fmtTime, s as ui, type Api,
 interface Stats { trades: number; winRate: number; avgPnlPct: number; expectancyUsd: number; profitFactor: number | null; maxDrawdownUsd: number; avgEntry: number }
 interface Study { at: number; days: number; model: string; base: Stats; byEntryHour: Record<string, Stats>; byCap: Record<string, Stats>; byCutoff: Record<string, Stats>; byExit: Record<string, number>; verdict: string }
 interface Settings {
-  enabled: boolean; mode: 'propose' | 'auto'; maxPremiumUsd: number; maxNewPerDay: number; maxOpen: number;
+  enabled: boolean; mode: 'propose' | 'auto'; maxPremiumUsd: number; maxNewPerDay: number; maxExitsPerDay: number; maxOpen: number;
   zeroDte: { enabled: boolean; priceCap: number; contracts: number; underlying: 'SPX' | 'XSP' | 'SPY' };
 }
 interface Row { day: number; atTarget: number; flat: number; atStop: number; thetaBurn: number }
@@ -97,7 +97,8 @@ export function OptionsDeskCard({ adminApi, run, busy, confirmTap }: { adminApi:
       {!st.autoAllowed ? <Text style={[ui.small, { color: colors.mutedForeground }]}>Auto mode stays locked until ROBINHOOD_AGENT_ALLOW_AUTO=true is set in Railway.</Text> : null}
       <View style={[ui.btnRow, { gap: 8 }]}>
         <Stepper label="MAX PREMIUM / TRADE" value={s.maxPremiumUsd} step={50} min={50} max={5000} format={(v) => `$${v}`} onChange={(v) => patch({ maxPremiumUsd: v })} />
-        <Stepper label="NEW / DAY" value={s.maxNewPerDay} step={1} min={0} max={10} format={String} onChange={(v) => patch({ maxNewPerDay: v })} />
+        <Stepper label="ENTRIES / DAY" value={s.maxNewPerDay} step={1} min={0} max={10} format={String} onChange={(v) => patch({ maxNewPerDay: v })} />
+        <Stepper label="EXITS / DAY" value={s.maxExitsPerDay} step={1} min={1} max={20} format={String} onChange={(v) => patch({ maxExitsPerDay: v })} />
         <Stepper label="MAX OPEN" value={s.maxOpen} step={1} min={1} max={20} format={String} onChange={(v) => patch({ maxOpen: v })} />
       </View>
       {st.lastRun ? (
