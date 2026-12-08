@@ -40,7 +40,6 @@ const RISK_FIELDS: Array<{ key: keyof Account; label: string; hint: string }> = 
   { key: 'riskPerTradeAmount', label: 'Or fixed risk per trade ($)', hint: 'blank = use the %' },
   { key: 'maxDailyLossPct', label: 'Max daily loss %', hint: 'halts and closes everything' },
   { key: 'maxOpenPositions', label: 'Max open positions', hint: 'whole number' },
-  { key: 'maxTradesPerDay', label: 'Max trades / day', hint: 'whole number' },
   { key: 'maxLotsPerOrder', label: 'Max lots / order', hint: 'hard cap' },
   { key: 'sessionStartUtc', label: 'Session start (UTC)', hint: 'HH:MM' },
   { key: 'sessionEndUtc', label: 'Session end (UTC)', hint: 'HH:MM' },
@@ -460,7 +459,6 @@ function RiskExample({ account: a, rules, maxPct }: { account: Account; rules: R
   const riskPct = Math.min(amt && amt > 0 ? (amt / eq) * 100 : pct, maxPct);
   const risk = (eq * riskPct) / 100;
   const daily = (eq * (Number(rules.maxDailyLossPct) || 0)) / 100;
-  const trades = Number(rules.maxTradesPerDay) || 0;
   return (
     <View style={[ui.subCard, { borderColor: colors.border }]}>
       <Text style={[ui.small, { color: colors.foreground }]}>
@@ -469,7 +467,7 @@ function RiskExample({ account: a, rules, maxPct }: { account: Account; rules: R
       </Text>
       <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>
         The bot stops for the day after losing {fmtMoney(daily, a.currency)}, about {risk > 0 ? Math.max(1, Math.floor(daily / risk)) : 0} full losses
-        {trades ? `; at most ${trades} trades a day` : ''}.
+; no limit on the number of trades.
       </Text>
     </View>
   );

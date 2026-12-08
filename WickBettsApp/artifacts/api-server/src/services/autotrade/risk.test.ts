@@ -89,7 +89,8 @@ test("checkEntry blocks each rule", () => {
   assert.ok(blocked({ equity: 9_650 }));
   assert.ok(blocked({ openPositionsOnSymbol: 1 }));
   assert.ok(blocked({ openPositions: 2 }));
-  assert.ok(blocked({ tradesToday: 3 }));
+  // No daily trade-count cap: many trades in a day is fine.
+  assert.ok(!blocked({ tradesToday: 300 }));
   assert.ok(blocked({ equity: 0 }));
   assert.ok(blocked({}, new Date("2026-12-09T21:00:00Z"))); // outside session
   assert.ok(blocked({}, new Date("2026-12-12T12:00:00Z"))); // Saturday

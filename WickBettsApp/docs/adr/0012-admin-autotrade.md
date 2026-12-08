@@ -643,4 +643,4 @@ fallback.
 - Each lane's backtest tags every trade with what each confluence said at entry: SMA stack (15m–1D, built from the lane's bars), volume overall, order flow (delta), fixed-range volume profile, relative volume, NY/Asia session.
 - A confluence is **proven** for a lane when trades it agreed with beat trades it disagreed with by ≥ 0.15R per trade, made money on their own, with ≥ 12 / ≥ 6 trades on each side. Live, proven confluences are required; unproven ones are written on the order but never block. Grading version 5 re-runs settled lanes once to measure this.
 - The account's old 07:00–20:00 UTC window no longer gates entries; the NY / Asia sessions do (it was blocking the whole Asia session).
-- Demo accounts: max open positions raised to at least 5 (still one per symbol) and trades per day to at least 15. Live accounts unchanged.
+- No daily trade-count cap (GenesisFX and Tradovate): the bot takes every qualifying setup the weekly goal needs. Risk is held by the daily loss limit, risk per trade, the open-position limit and one position per symbol. Demo accounts get 10 open positions; live accounts' open-position limit is unchanged.
