@@ -325,7 +325,7 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
           ? ['Not connected: sign in with Robinhood in the Options desk card.']
           : [
               waiting ? `${waiting} proposal${waiting > 1 ? 's' : ''} waiting for your approval` : o.open.length ? `${o.open.length} open position${o.open.length > 1 ? 's' : ''}` : on ? 'On: scanning for setups' : 'Desks off',
-              `Swing options ${o.enabled ? 'on' : 'off'} · 0DTE ${o.zeroDte ? 'on' : 'off'}`,
+              `Day & swing desk ${o.enabled ? 'on' : 'off'} · 0DTE (priority) ${o.zeroDte ? 'on' : 'off'}`,
               o.zeroDte ? `0DTE gate: ${o.gateOk ? 'open' : 'closed'} (${o.gateWhy})` : '0DTE: entries ≤ $2.00, study-gated',
               ...(o.lastNote ? [o.lastNote] : []),
             ],

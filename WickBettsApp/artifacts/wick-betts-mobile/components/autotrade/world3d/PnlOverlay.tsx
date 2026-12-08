@@ -121,7 +121,7 @@ export function PnlOverlay({ api, rows, today, mode = 'demo', defaultOpen = true
         {periods
           ? PERIOD_LABEL.map(([k, label]) => {
               const b = periods[k][mode];
-              const parts = [['FX', b.byBot.genesisfx], ['TV', b.byBot.tradovate], ['pump', b.byBot.pumpfun], ['0DTE lab', b.byBot.optionslab ?? 0]].filter(([, v]) => v !== 0) as Array<[string, number]>;
+              const parts = [['FX', b.byBot.genesisfx], ['TV', b.byBot.tradovate], ['pump', b.byBot.pumpfun], ['options lab', b.byBot.optionslab ?? 0]].filter(([, v]) => v !== 0) as Array<[string, number]>;
               return (
                 <View key={k} style={{ marginTop: 3 }}>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>

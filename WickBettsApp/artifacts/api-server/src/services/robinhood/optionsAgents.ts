@@ -3,7 +3,10 @@
 // multi-leg orders, so risk is capped at the premium paid).
 //
 //   1. Thesis      (code)   direction, target, stop and horizon per ticker, from
-//                            the AI analyst's views and the sector scan's ideas.
+//                            the other bots' hand-offs, proven day-trade and swing
+//                            lanes from the options lab, the AI analyst's views
+//                            and the sector scan's ideas. Any horizon: same-day
+//                            (0DTE desk, the priority), day trades and swings.
 //   2. Scout       (Claude + Robinhood read tools)  spot, buying power, open
 //                            option positions, and candidate contracts with Greeks.
 //   3. Quant       (code)   Black-Scholes projection of every candidate day by
@@ -21,6 +24,7 @@
 // Approve. "auto" places proposals itself and needs ROBINHOOD_AGENT_ALLOW_AUTO=true
 // on the server plus an in-app confirm. Runs only in US regular hours.
 
+import { provenLabSignals } from "../alpaca/lab.js";
 import { botName, deskCheck, ETF_OF, handoffs, report, type DeskNote } from "../deskBus.js";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte } from "drizzle-orm";
@@ -85,8 +89,16 @@ export interface ThesisIn {
 
 const ETF_FOR: Record<string, string> = { NAS100: "QQQ", SPX500: "SPY", US30: "DIA", XAUUSD: "GLD", XAGUSD: "SLV" };
 
-export function buildTheses(analyst: any, scan: any, now: number, desk: DeskNote[] = []): ThesisIn[] {
+export interface LabSignal { ticker: string; side: "call" | "put"; horizon: string; holdDays: number; spot: number; lane: string }
+
+export function buildTheses(analyst: any, scan: any, now: number, desk: DeskNote[] = [], lab: LabSignal[] = []): ThesisIn[] {
   const out: ThesisIn[] = [];
+  // Proven options-lab lanes (day trades and swings) that just signalled.
+  for (const x of lab) {
+    const bull = x.side === "call";
+    const move = x.horizon === "swing" ? 4 : 1;
+    out.push({ ticker: x.ticker, direction: bull ? "bull" : "bear", targetPct: bull ? move : -move, stopPct: bull ? -move / 2 : move / 2, horizonDays: Math.max(1, x.holdDays), probability: 0.55, why: `Options lab (proven ${x.horizon === "swing" ? "swing" : "day-trade"} lane): ${x.lane}` });
+  }
   // Hand-offs from the futures bots first: a qualified lane just traded or
   // signalled this market, with an entry, stop and target to plan around.
   for (const n of [...desk].reverse()) {
@@ -230,7 +242,8 @@ export async function runOptionsDesk(trigger: "schedule" | "manual"): Promise<Ru
 
     // 1. Theses
     const since = Date.now() - 4 * 3_600_000;
-    const theses = buildTheses(await currentAnalystReport(), await latestSectorScan(), Date.now(), [...handoffs(since, true), ...handoffs(since, false)]);
+    const lab = await provenLabSignals().catch(() => []);
+    const theses = buildTheses(await currentAnalystReport(), await latestSectorScan(), Date.now(), [...handoffs(since, true), ...handoffs(since, false)], lab);
     summary.theses = theses.length;
 
     // 2. Scout

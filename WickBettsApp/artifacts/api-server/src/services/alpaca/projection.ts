@@ -1,4 +1,5 @@
-// Take-profit projection for a 0DTE contract: what the option is worth at
+// Take-profit projection for an option (0DTE by default; day and swing
+// contracts pass the trading minutes left after today's close): what the option is worth at
 // each time until the lane's time stop if the underlying holds still (theta),
 // what underlying price it needs at each time to be at the target, and the
 // chance the underlying gets there in time. Used for the projection widget and
@@ -23,6 +24,8 @@ export interface ProjectionInput {
   slPct: number;
   /** Current (trailing) stop, if any. */
   stop?: number | null;
+  /** Trading minutes from today's close to the contract's expiry (0 = expires today). */
+  minutesAfterClose?: number;
 }
 
 export interface Projection {
@@ -37,11 +40,11 @@ export interface Projection {
   flatAtTimeStop: number;
 }
 
-const yearsLeft = (min: number) => Math.max(0.5, CLOSE_MIN - min) / TRADING_MIN_PER_YEAR;
+const yearsLeft = (min: number, extra = 0) => Math.max(0.5, CLOSE_MIN - min + extra) / TRADING_MIN_PER_YEAR;
 
 /** Underlying price at which the option is worth `value` at time `min` (bisection). */
-export function spotForValue(type: "call" | "put", value: number, strike: number, min: number, iv: number): number | null {
-  const f = (s: number) => zeroDtePrice(type, s, strike, CLOSE_MIN - min, iv) - value;
+export function spotForValue(type: "call" | "put", value: number, strike: number, min: number, iv: number, extra = 0): number | null {
+  const f = (s: number) => zeroDtePrice(type, s, strike, CLOSE_MIN - min + extra, iv) - value;
   let lo = strike * 0.7;
   let hi = strike * 1.3;
   if (f(lo) * f(hi) > 0) return null;
@@ -61,14 +64,17 @@ export function touchProb(spot: number, level: number, iv: number, years: number
 }
 
 export function projectTakeProfit(x: ProjectionInput): Projection {
-  const iv = impliedVol(x.type, x.price, x.spot, x.strike, yearsLeft(x.nowMin)) ?? 0.2;
+  const extra = Math.max(0, x.minutesAfterClose ?? 0);
+  const iv = impliedVol(x.type, x.price, x.spot, x.strike, yearsLeft(x.nowMin, extra)) ?? 0.2;
   const target = x.entry * (1 + x.tpPct / 100);
   const stop = x.stop ?? x.entry * (1 - x.slPct / 100);
   const points: Projection["points"] = [];
-  for (let m = x.nowMin; m <= x.timeStopMin; m += 5) {
-    points.push({ min: m, flat: zeroDtePrice(x.type, x.spot, x.strike, CLOSE_MIN - m, iv), spotForTarget: spotForValue(x.type, target, x.strike, m, iv) });
+  // timeStopMin may run past today's close (swing): minutes keep counting in trading time.
+  const step = Math.max(5, Math.ceil((x.timeStopMin - x.nowMin) / 72 / 5) * 5);
+  for (let m = x.nowMin; m <= x.timeStopMin; m += step) {
+    points.push({ min: m, flat: zeroDtePrice(x.type, x.spot, x.strike, CLOSE_MIN - m + extra, iv), spotForTarget: spotForValue(x.type, target, x.strike, m, iv, extra) });
   }
-  const atStop = spotForValue(x.type, target, x.strike, x.timeStopMin, iv);
+  const atStop = spotForValue(x.type, target, x.strike, x.timeStopMin, iv, extra);
   const horizon = Math.max(0, x.timeStopMin - x.nowMin) / TRADING_MIN_PER_YEAR;
   return {
     iv,
@@ -77,6 +83,6 @@ export function projectTakeProfit(x: ProjectionInput): Projection {
     points,
     spotForTargetAtStop: atStop,
     reachProb: atStop === null ? 0 : touchProb(x.spot, atStop, iv, horizon),
-    flatAtTimeStop: zeroDtePrice(x.type, x.spot, x.strike, CLOSE_MIN - x.timeStopMin, iv),
+    flatAtTimeStop: zeroDtePrice(x.type, x.spot, x.strike, CLOSE_MIN - x.timeStopMin + extra, iv),
   };
 }

@@ -1,9 +1,13 @@
-// 0DTE strategy lanes: variants of the opening-range-breakout 0DTE trade on
-// SPY / QQQ, each judged on REAL option prices (Alpaca history) and then on its
+// Options strategy lanes on real option prices, any horizon:
+//   0dte   (priority)  same-day contracts, opening-range breakout, entry ≤ $2.00
+//   day                next expiry out (1–7 days), same intraday signal, flat by the close
+//   swing              monthly contracts 3–6 weeks out, daily-chart breakout in
+//                      the trend, held up to N trading days
+// Each lane is judged on REAL option prices (Alpaca history) and then on its
 // own paper trades. Pure: no I/O. Tested in lanes.test.ts.
 //
 // Life of a lane:  study (backtest) → paper (trades on Alpaca paper) → proven
-// (eligible for the live desk) → retired. Every night lanes are re-scored with
+// (eligible for the live desks) → retired. Every night lanes are re-scored with
 // consistency first (winning weeks, not one lucky day), the best ones breed
 // variants, and losers retire.
 
@@ -12,82 +16,134 @@ import { trailStop } from "../autotrade/trailing.js";
 import { projectTakeProfit } from "./projection.js";
 import { watchlist } from "../options/watchlist.js";
 
+export type Horizon = "0dte" | "day" | "swing";
+export const HORIZONS: Horizon[] = ["0dte", "day", "swing"];
+export const HORIZON_LABEL: Record<Horizon, string> = { "0dte": "0DTE", day: "Day trade", swing: "Swing" };
+
 export interface LaneParams {
-  /** Opening range length, minutes. */
+  horizon: Horizon;
+  /** Opening range length, minutes (0dte / day). */
   orbMinutes: 15 | 30;
-  /** Max entry premium per share (hard ceiling $2.00). */
+  /** Max entry premium per share (0DTE: hard ceiling $2.00). */
   priceCap: number;
-  /** Last entry, minutes after midnight New York. */
+  /** Last entry, minutes after midnight New York (0dte / day). */
   cutoffMin: number;
   /** Take profit, % of entry. */
   tpPct: number;
   /** Stop, % of entry lost. */
   slPct: number;
-  /** Time stop, minutes after midnight New York. */
+  /** Time stop, minutes after midnight New York (0dte / day). */
   timeStopMin: number;
-  /** Minimum chance (%) the underlying reaches the target level by the time stop (projection.ts); 0 = off. */
+  /** Minimum chance (%) the underlying reaches the target level by the time stop (0dte); 0 = off. */
   minReachPct: number;
+  /** Swing: exit after this many trading days. */
+  holdDays: number;
 }
 
+/** 0DTE entries never above this (decay); other horizons have their own grids. */
 export const MAX_ENTRY_PRICE = 2.0;
 export const MIN_ENTRY_PRICE = 0.1;
 
-export const PARAM_GRID: { [K in keyof LaneParams]: Array<LaneParams[K]> } = {
-  orbMinutes: [15, 30],
-  priceCap: [0.5, 0.75, 1, 1.5, 2],
-  cutoffMin: [10 * 60 + 30, 11 * 60 + 30, 13 * 60],
-  tpPct: [50, 100, 150],
-  slPct: [30, 50],
-  timeStopMin: [15 * 60, 15 * 60 + 30, 15 * 60 + 50],
-  minReachPct: [0, 25, 40],
+type Grid = { [K in Exclude<keyof LaneParams, "horizon">]: Array<LaneParams[K]> };
+export const GRIDS: Record<Horizon, Grid> = {
+  "0dte": {
+    orbMinutes: [15, 30],
+    priceCap: [0.5, 0.75, 1, 1.5, 2],
+    cutoffMin: [10 * 60 + 30, 11 * 60 + 30, 13 * 60],
+    tpPct: [50, 100, 150],
+    slPct: [30, 50],
+    timeStopMin: [15 * 60, 15 * 60 + 30, 15 * 60 + 50],
+    minReachPct: [0, 25, 40],
+    holdDays: [0],
+  },
+  day: {
+    orbMinutes: [15, 30],
+    priceCap: [1, 2, 3, 4],
+    cutoffMin: [10 * 60 + 30, 11 * 60 + 30, 13 * 60, 14 * 60 + 30],
+    tpPct: [30, 50, 100],
+    slPct: [25, 40],
+    timeStopMin: [15 * 60, 15 * 60 + 30, 15 * 60 + 50],
+    minReachPct: [0],
+    holdDays: [0],
+  },
+  swing: {
+    orbMinutes: [15],
+    priceCap: [2, 3, 5, 8],
+    cutoffMin: [16 * 60],
+    tpPct: [40, 60, 100],
+    slPct: [30, 40, 50],
+    timeStopMin: [15 * 60 + 45],
+    minReachPct: [0],
+    holdDays: [5, 10, 15],
+  },
 };
+/** The 0DTE grid (kept for callers that predate horizons). */
+export const PARAM_GRID = GRIDS["0dte"];
 
 export function clampParams(p: Partial<LaneParams>): LaneParams {
-  const pick = <K extends keyof LaneParams>(k: K, v: unknown): LaneParams[K] => ((PARAM_GRID[k] as unknown[]).includes(v) ? (v as LaneParams[K]) : PARAM_GRID[k][Math.floor(PARAM_GRID[k].length / 2)]!);
-  const out = {
+  const horizon: Horizon = p.horizon === "day" || p.horizon === "swing" ? p.horizon : "0dte";
+  const g = GRIDS[horizon];
+  const pick = <K extends keyof Grid>(k: K, v: unknown): LaneParams[K] => ((g[k] as unknown[]).includes(v) ? (v as LaneParams[K]) : (g[k][Math.floor(g[k].length / 2)] as LaneParams[K]));
+  return {
+    horizon,
     orbMinutes: pick("orbMinutes", p.orbMinutes),
-    priceCap: Math.min(MAX_ENTRY_PRICE, pick("priceCap", p.priceCap)),
+    priceCap: horizon === "0dte" ? Math.min(MAX_ENTRY_PRICE, pick("priceCap", p.priceCap)) : pick("priceCap", p.priceCap),
     cutoffMin: pick("cutoffMin", p.cutoffMin),
     tpPct: pick("tpPct", p.tpPct),
     slPct: pick("slPct", p.slPct),
     timeStopMin: pick("timeStopMin", p.timeStopMin),
     minReachPct: p.minReachPct === undefined ? 0 : pick("minReachPct", p.minReachPct),
+    holdDays: pick("holdDays", p.holdDays),
   };
-  return out;
 }
 
 export function laneKey(underlying: string, p: LaneParams): string {
-  return `${underlying}|${p.orbMinutes}|${p.priceCap}|${p.cutoffMin}|${p.tpPct}|${p.slPct}|${p.timeStopMin}|${p.minReachPct}`;
+  return `${underlying}|${p.horizon}|${p.orbMinutes}|${p.priceCap}|${p.cutoffMin}|${p.tpPct}|${p.slPct}|${p.timeStopMin}|${p.minReachPct}|${p.holdDays}`;
 }
 
 const hhmm = (m: number) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
 export function describeLane(underlying: string, p: LaneParams): string {
-  return `${underlying} ${p.orbMinutes}m ORB, ≤$${p.priceCap.toFixed(2)}, entries to ${hhmm(p.cutoffMin)}, +${p.tpPct}% / −${p.slPct}% (trailing), out by ${hhmm(p.timeStopMin)}${p.minReachPct ? `, needs ≥${p.minReachPct}% reach chance` : ""}`;
+  if (p.horizon === "swing") {
+    return `${underlying} swing: daily breakout with the trend, monthly contract 3–6 weeks out ≤$${p.priceCap.toFixed(2)}, +${p.tpPct}% / −${p.slPct}% (trailing), out after ${p.holdDays} days`;
+  }
+  const what = p.horizon === "0dte" ? "0DTE" : "day trade (next expiry)";
+  return `${underlying} ${what}: ${p.orbMinutes}m ORB, ≤$${p.priceCap.toFixed(2)}, entries to ${hhmm(p.cutoffMin)}, +${p.tpPct}% / −${p.slPct}% (trailing), out by ${hhmm(p.timeStopMin)}${p.minReachPct ? `, needs ≥${p.minReachPct}% reach chance` : ""}`;
 }
 
-/** Starting population: a spread across the grid on SPY and QQQ. */
+/**
+ * Starting population. 0DTE is the priority: SPY and QQQ get six 0DTE
+ * variants each. Every watchlist ticker also gets a day-trade lane and a swing
+ * lane; tickers with weekly expiries get a 0DTE lane for their expiry day.
+ */
 export function seedLanes(): Array<{ underlying: string; params: LaneParams }> {
-  const base: LaneParams[] = [
-    { orbMinutes: 15, priceCap: 2, cutoffMin: 13 * 60, tpPct: 100, slPct: 50, timeStopMin: 15 * 60 + 30, minReachPct: 0 },
-    { orbMinutes: 15, priceCap: 1, cutoffMin: 11 * 60 + 30, tpPct: 100, slPct: 50, timeStopMin: 15 * 60 + 30, minReachPct: 25 },
-    { orbMinutes: 30, priceCap: 1.5, cutoffMin: 11 * 60 + 30, tpPct: 50, slPct: 30, timeStopMin: 15 * 60, minReachPct: 0 },
-    { orbMinutes: 15, priceCap: 0.75, cutoffMin: 10 * 60 + 30, tpPct: 150, slPct: 50, timeStopMin: 15 * 60 + 50, minReachPct: 0 },
-    { orbMinutes: 30, priceCap: 2, cutoffMin: 13 * 60, tpPct: 50, slPct: 50, timeStopMin: 15 * 60, minReachPct: 0 },
-    { orbMinutes: 15, priceCap: 1.5, cutoffMin: 10 * 60 + 30, tpPct: 50, slPct: 30, timeStopMin: 15 * 60, minReachPct: 0 },
+  const z = (x: Partial<LaneParams>) => clampParams({ horizon: "0dte", ...x });
+  const base0: LaneParams[] = [
+    z({ orbMinutes: 15, priceCap: 2, cutoffMin: 13 * 60, tpPct: 100, slPct: 50, timeStopMin: 15 * 60 + 30, minReachPct: 0 }),
+    z({ orbMinutes: 15, priceCap: 1, cutoffMin: 11 * 60 + 30, tpPct: 100, slPct: 50, timeStopMin: 15 * 60 + 30, minReachPct: 25 }),
+    z({ orbMinutes: 30, priceCap: 1.5, cutoffMin: 11 * 60 + 30, tpPct: 50, slPct: 30, timeStopMin: 15 * 60, minReachPct: 0 }),
+    z({ orbMinutes: 15, priceCap: 0.75, cutoffMin: 10 * 60 + 30, tpPct: 150, slPct: 50, timeStopMin: 15 * 60 + 50, minReachPct: 0 }),
+    z({ orbMinutes: 30, priceCap: 2, cutoffMin: 13 * 60, tpPct: 50, slPct: 50, timeStopMin: 15 * 60, minReachPct: 0 }),
+    z({ orbMinutes: 15, priceCap: 1.5, cutoffMin: 10 * 60 + 30, tpPct: 50, slPct: 30, timeStopMin: 15 * 60, minReachPct: 0 }),
   ];
-  // SPY and QQQ (daily expiries) get the full spread; every other watchlist
-  // ticker starts with the base lane and breeds from there if it earns it.
+  const day = clampParams({ horizon: "day", orbMinutes: 15, priceCap: 3, cutoffMin: 13 * 60, tpPct: 50, slPct: 40, timeStopMin: 15 * 60 + 30 });
+  const swing = clampParams({ horizon: "swing", priceCap: 5, tpPct: 60, slPct: 40, holdDays: 10 });
+  const others = watchlist().filter((t) => t !== "SPY" && t !== "QQQ");
   return [
-    ...["SPY", "QQQ"].flatMap((u) => base.map((params) => ({ underlying: u, params }))),
-    ...watchlist().filter((t) => t !== "SPY" && t !== "QQQ").map((u) => ({ underlying: u, params: base[0]! })),
+    ...["SPY", "QQQ"].flatMap((u) => [...base0.map((params) => ({ underlying: u, params })), { underlying: u, params: day }, { underlying: u, params: swing }]),
+    ...others.flatMap((u) => [
+      { underlying: u, params: base0[0]! },
+      { underlying: u, params: day },
+      { underlying: u, params: swing },
+    ]),
   ];
 }
 
-/** A child: one parameter moved to a neighboring grid value. */
+/** A child: one parameter moved to a neighbouring value on its horizon's grid. */
 export function mutate(p: LaneParams, rnd: () => number = Math.random): LaneParams {
-  const keys = Object.keys(PARAM_GRID) as Array<keyof LaneParams>;
+  const g = GRIDS[p.horizon];
+  const keys = (Object.keys(g) as Array<keyof Grid>).filter((k) => (g[k] as unknown[]).length > 1);
   const k = keys[Math.floor(rnd() * keys.length)]!;
-  const grid = PARAM_GRID[k] as number[];
+  const grid = g[k] as number[];
   const i = grid.indexOf(p[k] as number);
   let j = i < 0 ? Math.floor(grid.length / 2) : i + (rnd() < 0.5 ? -1 : 1);
   if (j < 0) j = 1;
@@ -99,6 +155,8 @@ export function mutate(p: LaneParams, rnd: () => number = Math.random): LanePara
 
 export interface ReplayTrade {
   date: string;
+  /** Swing trades: the day it closed. */
+  exitDate?: string;
   side: "call" | "put";
   contract: string;
   strike: number;
@@ -111,8 +169,8 @@ export interface ReplayTrade {
   pnlUsd: number;
   /** In units of the risk taken (stop distance × 100). */
   r: number;
-  /** Projected chance at entry of reaching the target by the time stop. */
-  reachProb: number;
+  /** Projected chance at entry of reaching the target by the time stop (0DTE). */
+  reachProb: number | null;
 }
 
 export interface OptionBarsDay {
@@ -144,8 +202,9 @@ export function replayDay(underlying: Bar5[], options: OptionBarsDay, p: LanePar
   const slip = (px: number) => Math.max(COST.minSlip, (px * COST.slipPct) / 100);
   const entry = pick.bars[pick.at]!.o + slip(pick.bars[pick.at]!.o);
   const entryMin = nyMinutes(entryT);
-  const proj = projectTakeProfit({ type: sig.side, strike: pick.strike, spot: sig.price, price: pick.bars[pick.at]!.o, entry, nowMin: entryMin, timeStopMin: p.timeStopMin, tpPct: p.tpPct, slPct: p.slPct });
-  if (p.minReachPct && proj.reachProb * 100 < p.minReachPct) return null;
+  // Reach chance only applies to same-day expiries (the projection prices to today's close).
+  const proj = p.horizon === "0dte" ? projectTakeProfit({ type: sig.side, strike: pick.strike, spot: sig.price, price: pick.bars[pick.at]!.o, entry, nowMin: entryMin, timeStopMin: p.timeStopMin, tpPct: p.tpPct, slPct: p.slPct }) : null;
+  if (proj && p.minReachPct && proj.reachProb * 100 < p.minReachPct) return null;
   const risk1 = entry * (p.slPct / 100);
   let stopPx = entry - risk1;
   let best = entry;
@@ -182,10 +241,123 @@ export function replayDay(underlying: Bar5[], options: OptionBarsDay, p: LanePar
   exit = Math.max(0, exit - slip(exit));
   const pnlUsd = (exit - entry) * 100 - COST.feesUsd;
   const risk = entry * 100 * (p.slPct / 100);
-  return { date: nyDate(entryT), side: sig.side, contract: pick.sym, strike: pick.strike, entryMin, entry: round2(entry), exit: round2(exit), exitMin, reason, pnlUsd: round2(pnlUsd), r: risk > 0 ? pnlUsd / risk : 0, reachProb: Math.round(proj.reachProb * 100) / 100 };
+  return { date: nyDate(entryT), side: sig.side, contract: pick.sym, strike: pick.strike, entryMin, entry: round2(entry), exit: round2(exit), exitMin, reason, pnlUsd: round2(pnlUsd), r: risk > 0 ? pnlUsd / risk : 0, reachProb: proj ? Math.round(proj.reachProb * 100) / 100 : null };
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
+
+// ── Swing: daily-chart signal, monthly contracts ───────────────────────────
+
+export function ema(values: number[], n: number): number[] {
+  const k = 2 / (n + 1);
+  const out: number[] = [];
+  values.forEach((v, i) => out.push(i === 0 ? v : v * k + out[i - 1]! * (1 - k)));
+  return out;
+}
+
+export const SWING = { breakoutDays: 20, trendEma: 50, exitDte: 7 } as const;
+
+/**
+ * Swing signal on daily bars at index i: the close breaks the prior 20-day
+ * high (calls) or low (puts) in the direction of the 50-day EMA.
+ */
+export function swingSignal(daily: Bar5[], i: number): { side: "call" | "put"; price: number } | null {
+  if (i < SWING.trendEma || i >= daily.length) return null;
+  const prior = daily.slice(i - SWING.breakoutDays, i);
+  const hi = Math.max(...prior.map((b) => b.h));
+  const lo = Math.min(...prior.map((b) => b.l));
+  const e = ema(daily.slice(0, i + 1).map((b) => b.c), SWING.trendEma)[i]!;
+  const c = daily[i]!.c;
+  if (c > hi && c > e) return { side: "call", price: c };
+  if (c < lo && c < e) return { side: "put", price: c };
+  return null;
+}
+
+/** Every swing signal in a daily series (one per breakout day). */
+export function swingSignals(daily: Bar5[]): Array<{ i: number; date: string; side: "call" | "put"; price: number }> {
+  const out: Array<{ i: number; date: string; side: "call" | "put"; price: number }> = [];
+  for (let i = SWING.trendEma; i < daily.length; i++) {
+    const s = swingSignal(daily, i);
+    if (s) out.push({ i, date: nyDate(daily[i]!.t), ...s });
+  }
+  return out;
+}
+
+/** Calendar days from a to b (YYYY-MM-DD). */
+const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T12:00:00Z`) - Date.parse(`${a}T12:00:00Z`)) / 86_400_000);
+
+/**
+ * One swing trade on daily option bars: bought at the open the day after the
+ * signal (nearest-to-money contract within the cap), then target, stop and the
+ * same trailing as GenesisFX on each day's range; out after holdDays trading
+ * days, or when the contract is down to 7 days to expiry.
+ */
+export function replaySwing(
+  signal: { date: string; side: "call" | "put"; price: number },
+  options: { [symbol: string]: { strike: number; type: "call" | "put"; expiry: string; bars: Bar5[] } },
+  p: LaneParams,
+): ReplayTrade | null {
+  const cands = Object.entries(options)
+    .filter(([, o]) => o.type === signal.side && (signal.side === "call" ? o.strike >= signal.price * 0.995 : o.strike <= signal.price * 1.005))
+    .map(([sym, o]) => ({ sym, ...o, at: o.bars.findIndex((b) => nyDate(b.t) > signal.date) }))
+    .filter((c) => c.at >= 0 && c.bars[c.at]!.o <= p.priceCap && c.bars[c.at]!.o >= MIN_ENTRY_PRICE)
+    .sort((a, b) => Math.abs(a.strike - signal.price) - Math.abs(b.strike - signal.price));
+  const pick = cands[0];
+  if (!pick) return null;
+  const slip = (px: number) => Math.max(COST.minSlip, (px * COST.slipPct) / 100);
+  const first = pick.bars[pick.at]!;
+  const entry = first.o + slip(first.o);
+  const risk1 = entry * (p.slPct / 100);
+  let stopPx = entry - risk1;
+  let best = entry;
+  const tpPx = entry * (1 + p.tpPct / 100);
+  let exitBar = pick.bars[pick.bars.length - 1]!;
+  let exit = exitBar.c;
+  let reason: ReplayTrade["reason"] = "close";
+  for (let i = pick.at; i < pick.bars.length; i++) {
+    const b = pick.bars[i]!;
+    const held = i - pick.at;
+    if (held >= p.holdDays || daysBetween(nyDate(b.t), pick.expiry) <= SWING.exitDte) {
+      exitBar = b;
+      exit = b.o;
+      reason = "time";
+      break;
+    }
+    if (b.l <= stopPx) {
+      exitBar = b;
+      exit = Math.min(stopPx, i > pick.at ? b.o : stopPx);
+      reason = stopPx > entry - risk1 + 1e-9 ? "trail" : "stop";
+      break;
+    }
+    if (b.h >= tpPx) {
+      exitBar = b;
+      exit = Math.max(tpPx, i > pick.at ? b.o : tpPx);
+      reason = "target";
+      break;
+    }
+    best = Math.max(best, b.h);
+    const next = trailStop("buy", entry, risk1, best, stopPx);
+    if (next !== null) stopPx = next;
+  }
+  exit = Math.max(0, exit - slip(exit));
+  const pnlUsd = (exit - entry) * 100 - COST.feesUsd;
+  const risk = entry * 100 * (p.slPct / 100);
+  return {
+    date: nyDate(first.t),
+    exitDate: nyDate(exitBar.t),
+    side: signal.side,
+    contract: pick.sym,
+    strike: pick.strike,
+    entryMin: 9 * 60 + 30,
+    entry: round2(entry),
+    exit: round2(exit),
+    exitMin: 16 * 60,
+    reason,
+    pnlUsd: round2(pnlUsd),
+    r: risk > 0 ? pnlUsd / risk : 0,
+    reachProb: null,
+  };
+}
 
 // ── Scoring: consistency first ─────────────────────────────────────────────
 
