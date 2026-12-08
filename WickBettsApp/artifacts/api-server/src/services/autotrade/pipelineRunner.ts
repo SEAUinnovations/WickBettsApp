@@ -29,6 +29,7 @@ import {
   simulateLane,
   stageFor,
   isSettled,
+  promoteSettled,
   type LaneStats,
   type Stage,
 } from "./pipeline.js";
@@ -144,7 +145,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     const settledLane = (l: AutotradeStrategy) => storedOf(l)?.settled === true && !!storedOf(l)?.confluence;
     for (const lane of live.filter(settledLane)) {
       const stats = storedOf(lane)!;
-      const { stage, why } = applyRealResults(stageFor(stats), realFor(lane.id));
+      const { stage, why } = promoteSettled(applyRealResults(stageFor(stats), realFor(lane.id)), stats, true, realFor(lane.id));
       graded.push({ lane, stats, stage, why: `${why} (settled: backtest done)`, settled: true, historyDays: stats.historyDays });
     }
     for (const sym of ALLOWED_SYMBOLS as readonly CanonSymbol[]) {
@@ -180,8 +181,9 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
           const tag = laneTagger(bars, TF_MS[tf]);
           const trades = pb.type === "mtf_pattern" ? await simulateMtfLane(bars, pb, { spread, symbol: sym, tag }) : await simulateLane(bars, pb, { spread, symbol: sym, tag });
           const stats = gradeLane(trades, now);
-          const { stage, why } = applyRealResults(stageFor(stats), realFor(lane.id));
-          const settled = stage !== "benched" && isSettled(stats, HISTORY_DAYS[tf]);
+          const graded0 = applyRealResults(stageFor(stats), realFor(lane.id));
+          const settled = graded0.stage !== "benched" && isSettled(stats, HISTORY_DAYS[tf]);
+          const { stage, why } = promoteSettled(graded0, stats, settled, realFor(lane.id));
           graded.push({ lane, stats, stage, why: settled ? `${why} (settled: ${HISTORY_DAYS[tf]}d backtest ≥ 40% wins, no more backtests)` : why, settled, historyDays: HISTORY_DAYS[tf] });
         }
       }

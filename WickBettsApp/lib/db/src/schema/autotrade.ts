@@ -299,3 +299,55 @@ export const optionProposalsTable = pgTable("option_proposals", {
 });
 
 export type OptionProposal = typeof optionProposalsTable.$inferSelect;
+
+// ── Options lab (Alpaca paper): 0DTE strategy lanes and their paper trades ──
+
+/** One 0DTE strategy variant: backtested on real option prices, then paper traded. */
+export const optionLanesTable = pgTable("option_lanes", {
+  id: text("id").primaryKey(),
+  /** SPY | QQQ */
+  underlying: text("underlying").notNull(),
+  /** LaneParams (services/alpaca/lanes.ts). */
+  params: jsonb("params").notNull(),
+  /** study | paper | proven | retired */
+  stage: text("stage").notNull().default("study"),
+  generation: integer("generation").notNull().default(0),
+  parentId: text("parent_id"),
+  /** Backtest on real 0DTE option bars. */
+  backtest: jsonb("backtest"),
+  /** Stats from this lane's actual paper trades. */
+  paper: jsonb("paper"),
+  score: real("score"),
+  note: text("note"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+export type OptionLane = typeof optionLanesTable.$inferSelect;
+
+export const optionPaperTradesTable = pgTable("option_paper_trades", {
+  id: text("id").primaryKey(),
+  laneId: text("lane_id").notNull(),
+  /** NY trading date YYYY-MM-DD. */
+  day: text("day").notNull(),
+  underlying: text("underlying").notNull(),
+  /** OCC contract symbol, e.g. SPY261208C00600000. */
+  contract: text("contract").notNull(),
+  side: text("side").notNull(),
+  qty: integer("qty").notNull().default(1),
+  /** open | closed | failed */
+  status: text("status").notNull().default("open"),
+  entryOrderId: text("entry_order_id"),
+  exitOrderId: text("exit_order_id"),
+  entryPrice: real("entry_price"),
+  exitPrice: real("exit_price"),
+  exitReason: text("exit_reason"),
+  pnlUsd: real("pnl_usd"),
+  /** Best bid seen and the trailing stop (same rules as GenesisFX, trailing.ts). */
+  bestPrice: real("best_price"),
+  trailStop: real("trail_stop"),
+  /** Features at entry (time, range size, distance, IV, delta, spread…) for learning. */
+  features: jsonb("features"),
+  openedAt: timestamp("opened_at").notNull().defaultNow(),
+  closedAt: timestamp("closed_at"),
+});
+export type OptionPaperTrade = typeof optionPaperTradesTable.$inferSelect;

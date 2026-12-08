@@ -105,6 +105,10 @@ export {
   type BrokerConnection,
   optionProposalsTable,
   type OptionProposal,
+  optionLanesTable,
+  type OptionLane,
+  optionPaperTradesTable,
+  type OptionPaperTrade,
   // Admin-only crypto bot (docs/adr/0013-crypto-bot.md)
   cryptoBotSettingsTable,
   cryptoPositionsTable,

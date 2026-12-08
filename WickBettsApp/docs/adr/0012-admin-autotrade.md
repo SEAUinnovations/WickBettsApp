@@ -665,3 +665,11 @@ fallback.
 - Open positions are re-quoted from GenesisFX every 5 s (AUTOTRADE_FAST_MS) to trail stops at exact broker prices. The main tick runs 2 s after each minute, so closed-candle signals are acted on within seconds.
 - Breakouts through the previous 15-minute range on the stream send a heads-up (push and bell); entries still wait for the candle close, like the backtests.
 - Charts put the live price on the forming candle; the trades card shows live prices and recent breakouts.
+
+## Addendum: options lab on Alpaca paper; settled lanes to active (Dec 2026)
+
+- **Options lab** (services/alpaca): 0DTE opening-range lanes on SPY and QQQ (Alpaca has no index option data yet, so SPX stays model-only). Each lane varies ORB length, entry cap (≤ $2.00 always), last entry time, target, stop, time stop and a minimum projected reach chance. Stages: study (backtest on real 0DTE option bars, history since Feb 2024) → paper (1 contract on Alpaca paper, limit at the ask) → proven (≥ 15 paper trades, ≥ 3 weeks, ≥ 60% winning weeks, positive expectancy) → retired. Nightly (16:30 ET) re-scoring is consistency-first, breeds up to 4 variants of the best lanes (population ≤ 30) and emails a day summary. Paper trades store features at entry for later analysis.
+- **Trailing**: lab backtests, lab paper trades and the live 0DTE desk trail profits with trailing.ts, the same rules as GenesisFX.
+- **Projection** (projection.ts): option value until the time stop if the underlying holds (theta), underlying level needed for the target at each time, and the chance of reaching it (driftless touch probability). Shown as a chart for open paper trades and usable as a lane filter.
+- **Live desk**: the Robinhood 0DTE desk follows the best proven lane's rules (cap still ≤ the desk's own cap).
+- **GenesisFX pipeline**: a settled lane (≥ 40% backtest wins over 90–365 days) that is also profitable (avg R > 0, PF ≥ 1, not losing over 30 days, real trades not losing) is promoted straight to active. Grading version 6.
