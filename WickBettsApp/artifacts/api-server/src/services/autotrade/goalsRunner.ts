@@ -7,7 +7,8 @@ import { randomUUID } from "node:crypto";
 import { and, desc, eq } from "drizzle-orm";
 import { db, autotradeGoalsTable, autotradeStrategiesTable, type AutotradeAccount, type AutotradeGoal } from "../../lib/db.js";
 import { effectiveRiskPct } from "./execution.js";
-import { GOAL_RULES, assessGoal, expectedUsdPerDay, shouldRequest, weekStartNY, type GoalAssessment } from "./goals.js";
+import { GOAL_RULES, assessGoal, expectedUsdPerDay, pacedMultiplier, shouldRequest, weekStartNY, windowEnd, type GoalAssessment, type GoalWindow } from "./goals.js";
+import { RISK_PROFILES, profileOf } from "./riskProfile.js";
 import { HISTORY_DAYS } from "./pipelineRunner.js";
 import type { LaneStats } from "./pipeline.js";
 
@@ -24,7 +25,7 @@ export function effectiveMultiplier(g: Pick<AutotradeGoal, "riskMultiplier" | "m
   return g.metAt ? Math.min(g.riskMultiplier, GOAL_RULES.protectMultiplier) : g.riskMultiplier;
 }
 
-/** This week's goal, rolling last week's target forward (risk reset to 1x). */
+/** The goal whose window is open now; when it closes, the same target and window roll forward (risk reset to 1x). */
 export async function currentGoal(accountId: string, now = new Date()): Promise<AutotradeGoal | null> {
   const week = weekStartNY(now);
   const [g] = await db
@@ -34,9 +35,14 @@ export async function currentGoal(accountId: string, now = new Date()): Promise<
     .orderBy(desc(autotradeGoalsTable.weekStart))
     .limit(1);
   if (!g) return null;
-  if (g.weekStart === week) return g;
+  if (g.endsAt ? now.getTime() < g.endsAt.getTime() : g.weekStart === week) return g;
   if (g.weekStart > week) return null;
-  const row = { id: randomUUID(), accountId, weekStart: week, targetUsd: g.targetUsd, riskMultiplier: 1 };
+  if (g.weekStart === week && g.endsAt) {
+    // Window closed mid-week (weekend gap); the next one starts Monday.
+    return null;
+  }
+  const win = (g.window as GoalWindow) ?? "week";
+  const row = { id: randomUUID(), accountId, weekStart: week, targetUsd: g.targetUsd, riskMultiplier: 1, window: win, endsAt: windowEnd(now, win), autoMaxMultiplier: g.autoMaxMultiplier };
   await db.insert(autotradeGoalsTable).values(row).onConflictDoNothing();
   const [fresh] = await db
     .select()
@@ -76,7 +82,11 @@ export async function updateGoal(acct: AutotradeAccount, equity: number, maxDail
     equity,
   );
   const baseRiskPct = effectiveRiskPct(acct, null, equity);
-  const a = assessGoal({ now, targetUsd: g.targetUsd, startEquity: g.startEquity!, equity, expectedUsdPerDay: edge, currentMultiplier: mult, baseRiskPct, maxDailyLossPct });
+  const a = assessGoal({ now, targetUsd: g.targetUsd, startEquity: g.startEquity!, equity, expectedUsdPerDay: edge, currentMultiplier: mult, baseRiskPct, maxDailyLossPct, endsAt: g.endsAt });
+  // Agents pace size on their own inside the window, up to what you allowed
+  // when setting the goal (and what the risk profile and rules permit).
+  const autoMax = Math.min(g.autoMaxMultiplier ?? 1, RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)].goalAutoMax, a.maxMultiplier);
+  let riskMultiplier = g.riskMultiplier;
 
   const patch: Partial<AutotradeGoal> = { assessment: a as unknown as AutotradeGoal["assessment"], updatedAt: now };
   if (a.status === "met" && !g.metAt) {
@@ -84,8 +94,18 @@ export async function updateGoal(acct: AutotradeAccount, equity: number, maxDail
     if (g.requestStatus === "pending") patch.requestStatus = null;
     await log({ accountId: acct.id, kind: "goal_met", message: a.note });
   }
+  if (!g.metAt && a.status !== "met") {
+    const paced = Number(pacedMultiplier(a, g.riskMultiplier, autoMax).toFixed(2));
+    // Never undo a boost you approved by hand; pacing only moves within the auto range.
+    if (Math.abs(paced - g.riskMultiplier) >= 0.1 && (g.riskMultiplier <= autoMax || paced > g.riskMultiplier)) {
+      riskMultiplier = paced;
+      patch.riskMultiplier = paced;
+      await log({ accountId: acct.id, kind: "goal_adjust", message: `Goal pacing: size ${paced > g.riskMultiplier ? "up" : "down"} to ${paced}x (${(baseRiskPct * paced).toFixed(2)}% per trade). ${a.note}` });
+    }
+  }
   const prevMult = (g.request as { multiplier?: number } | null)?.multiplier ?? null;
-  if (!g.metAt && shouldRequest(a, mult, { status: g.requestStatus, requestedAt: g.requestedAt, decidedAt: g.decidedAt, multiplier: prevMult }, now)) {
+  // Ask only for more than the agents may take on their own.
+  if (!g.metAt && shouldRequest(a, Math.max(riskMultiplier, autoMax), { status: g.requestStatus, requestedAt: g.requestedAt, decidedAt: g.decidedAt, multiplier: prevMult }, now)) {
     const m = a.recommendedMultiplier!;
     patch.requestStatus = "pending";
     patch.requestedAt = now;
@@ -97,7 +117,7 @@ export async function updateGoal(acct: AutotradeAccount, equity: number, maxDail
     });
   }
   await db.update(autotradeGoalsTable).set(patch).where(eq(autotradeGoalsTable.id, g.id));
-  multipliers.set(acct.id, effectiveMultiplier({ riskMultiplier: g.riskMultiplier, metAt: patch.metAt ?? g.metAt }));
+  multipliers.set(acct.id, effectiveMultiplier({ riskMultiplier, metAt: patch.metAt ?? g.metAt }));
   return a;
 }
 

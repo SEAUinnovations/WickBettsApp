@@ -40,6 +40,60 @@ export function weekStartNY(now: Date): string {
   return `${monday.getFullYear()}-${p(monday.getMonth() + 1)}-${p(monday.getDate())}`;
 }
 
+// ── Goal windows ────────────────────────────────────────────────────────────
+
+export type GoalWindow = "week" | "2weeks" | "month";
+export const GOAL_WINDOWS: GoalWindow[] = ["week", "2weeks", "month"];
+export const WINDOW_LABEL: Record<GoalWindow, string> = { week: "this week", "2weeks": "2 weeks", month: "this month" };
+
+/** UTC instant of a wall-clock time in New York. */
+export function nyToUtc(y: number, m: number, d: number, hh: number, mm = 0): Date {
+  const guess = Date.UTC(y, m - 1, d, hh, mm);
+  const asNy = new Date(new Date(guess).toLocaleString("en-US", { timeZone: "America/New_York" }));
+  const asUtc = new Date(new Date(guess).toLocaleString("en-US", { timeZone: "UTC" }));
+  return new Date(guess + (asUtc.getTime() - asNy.getTime()));
+}
+
+/** When a goal set now for this window closes: Friday 17:00 New York (this or next week), or the month's last weekday 17:00. */
+export function windowEnd(now: Date, w: GoalWindow): Date {
+  const [y, m, d] = weekStartNY(now).split("-").map(Number) as [number, number, number];
+  if (w === "week" || w === "2weeks") {
+    const fri = new Date(Date.UTC(y, m - 1, d + 4 + (w === "2weeks" ? 7 : 0)));
+    return nyToUtc(fri.getUTCFullYear(), fri.getUTCMonth() + 1, fri.getUTCDate(), 17);
+  }
+  const ny = new Date(now.toLocaleString("en-US", { timeZone: "America/New_York" }));
+  const last = new Date(Date.UTC(ny.getFullYear(), ny.getMonth() + 1, 0));
+  while (last.getUTCDay() === 0 || last.getUTCDay() === 6) last.setUTCDate(last.getUTCDate() - 1);
+  const end = nyToUtc(last.getUTCFullYear(), last.getUTCMonth() + 1, last.getUTCDate(), 17);
+  // Already past this month's close: next month's.
+  return end.getTime() > now.getTime() ? end : windowEnd(new Date(end.getTime() + 3 * 86_400_000), "month");
+}
+
+/** Trading days (Mon–Fri, Friday until 17:00 NY) between now and the deadline, fractional. */
+export function tradingDaysUntil(now: Date, end: Date): number {
+  const step = 3_600_000;
+  let hours = 0;
+  for (let t = now.getTime(); t < end.getTime(); t += step) {
+    const { minutes, weekday } = nyClock(new Date(t));
+    if (weekday >= 1 && weekday <= 4) hours++;
+    else if (weekday === 5 && minutes < 17 * 60) hours++;
+  }
+  return hours / 24;
+}
+
+/**
+ * Agents' own sizing inside the window, up to the boost you allowed when
+ * setting the goal: behind → the multiplier that closes the gap (capped);
+ * comfortably ahead → ease back toward 1x; met → protect at half.
+ */
+export function pacedMultiplier(a: GoalAssessment, current: number, autoMax: number): number {
+  if (a.status === "met") return Math.min(current, GOAL_RULES.protectMultiplier);
+  if (autoMax <= 1) return current;
+  if (a.status === "behind" && a.recommendedMultiplier !== null) return Math.min(autoMax, Math.max(1, a.recommendedMultiplier));
+  if (a.status === "on_track" && a.projectedUsd >= a.targetUsd * 1.3) return Math.max(1, Number((current - 0.25).toFixed(2)));
+  return current;
+}
+
 /** Trading days left this week including today (week closes Friday 17:00 New York), fractional. */
 export function tradingDaysLeft(now: Date): number {
   const { minutes, weekday } = nyClock(now);
@@ -102,8 +156,11 @@ export function assessGoal(x: {
   currentMultiplier: number;
   baseRiskPct: number;
   maxDailyLossPct: number;
+  /** Goal deadline; defaults to this Friday's close. */
+  endsAt?: Date | null;
 }): GoalAssessment {
-  const daysLeft = tradingDaysLeft(x.now);
+  const daysLeft = x.endsAt ? tradingDaysUntil(x.now, x.endsAt) : tradingDaysLeft(x.now);
+  const by = x.endsAt ? `by ${x.endsAt.toLocaleDateString("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric" })}` : "by Friday's close";
   const progressUsd = x.equity - x.startEquity;
   const remainingUsd = Math.max(0, x.targetUsd - progressUsd);
   const projectedUsd = progressUsd + Math.max(0, x.expectedUsdPerDay) * daysLeft;
@@ -123,7 +180,7 @@ export function assessGoal(x: {
     };
   }
   if (projectedUsd >= x.targetUsd * GOAL_RULES.onTrackShare) {
-    return { ...base, status: "on_track", recommendedMultiplier: null, note: `On track: ${money(progressUsd)} so far, about ${money(projectedUsd)} projected by Friday's close.` };
+    return { ...base, status: "on_track", recommendedMultiplier: null, note: `On track: ${money(progressUsd)} so far, about ${money(projectedUsd)} projected ${by}.` };
   }
   // Multiplier on the per-day expectancy needed to close the gap in the days left.
   const perUnit = x.expectedUsdPerDay / Math.max(0.01, x.currentMultiplier);

@@ -5,6 +5,8 @@
 // then trades the enabled rows exactly as before.
 
 import { sessionTag, smaSeriesFrom, smaTag, volumeTags } from "./confluence.js";
+import { candleTag } from "./candles.js";
+import { RISK_PROFILES, profileOf } from "./riskProfile.js";
 import type { Tagger } from "./pipeline.js";
 import type { Bar } from "./strategy.js";
 import { and, eq, sql } from "drizzle-orm";
@@ -195,17 +197,18 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
 
     // Best qualified lane per symbol trades; everything else is switched off.
     const env = acct.environment === "live" ? "live" : "demo";
+    const prof = RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)];
     // Every qualifying lane is switched on; the risk rules still allow only
     // one open position per symbol, so the first setup to fire takes it.
-    const pickedIds = new Set(graded.filter((g) => riskScaleFor(g.stage, env as "demo" | "live") > 0).map((g) => g.lane.id));
+    const pickedIds = new Set(graded.filter((g) => riskScaleFor(g.stage, env as "demo" | "live", prof.probation) > 0).map((g) => g.lane.id));
     const baseRisk = effectiveRiskPct(acct, null, acct.lastEquity);
     let trading = 0;
     const changes: string[] = [];
     for (const g of graded) {
       const on = pickedIds.has(g.lane.id);
-      const scale = riskScaleFor(g.stage, env);
+      const scale = riskScaleFor(g.stage, env, prof.probation);
       if (on) trading++;
-      const why = on ? g.why : riskScaleFor(g.stage, env) > 0 ? `${g.why}; another playbook on ${g.lane.symbol} scores higher` : env === "live" && g.stage === "probation" ? `${g.why}; live trades active lanes only` : g.why;
+      const why = on ? g.why : riskScaleFor(g.stage, env, prof.probation) > 0 ? `${g.why}; another playbook on ${g.lane.symbol} scores higher` : env === "live" && g.stage === "probation" ? `${g.why}; live trades active lanes only` : g.why;
       await db
         .update(autotradeStrategiesTable)
         .set({
@@ -248,7 +251,7 @@ function laneTagger(bars: Bar[], tfMs: number): Tagger {
   const series = smaSeriesFrom(bars, tfMs);
   return (window, idea) => {
     const at = idea.barTime + tfMs;
-    return { ...volumeTags(window, idea.side), sma: smaTag(series, at, idea.side), session: sessionTag(at) };
+    return { ...volumeTags(window, idea.side), sma: smaTag(series, at, idea.side), session: sessionTag(at), candles: candleTag(window, idea.side) };
   };
 }
 

@@ -222,7 +222,7 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
           </View>
           {/* Panels stack top-left; collapsed by default on phones. */}
           <View style={{ position: 'absolute', left: 10, top: 10, gap: 8, maxWidth: width - 70 }} pointerEvents="box-none">
-            <PnlOverlay api={api} rows={trades} today={today} defaultOpen={width >= 560} maxWidth={Math.min(236, width - 70)} />
+            <PnlOverlay api={api} rows={trades} today={today} mode={data?.mode ?? 'demo'} defaultOpen={width >= 560} maxWidth={Math.min(236, width - 70)} />
             <GoalOverlay api={api} hidden={!!info} maxWidth={Math.min(268, width - 70)} />
           </View>
 

@@ -51,7 +51,9 @@ export const autotradeAccountsTable = pgTable("autotrade_accounts", {
   riskPerTradeAmount: real("risk_per_trade_amount"),
   /** Halts and flattens once equity is this % below the day's starting equity. */
   maxDailyLossPct: real("max_daily_loss_pct").notNull().default(3),
-  maxOpenPositions: integer("max_open_positions").notNull().default(1),
+  maxOpenPositions: integer("max_open_positions").notNull().default(6),
+  /** low | moderate | high: sets sizing and how selective the bot is (riskProfile.ts). */
+  riskProfile: text("risk_profile").notNull().default("moderate"),
   maxTradesPerDay: integer("max_trades_per_day").notNull().default(3),
   /** Hard cap on lots per order, whatever the sizing math says. */
   maxLotsPerOrder: real("max_lots_per_order").notNull().default(0.1),
@@ -234,6 +236,12 @@ export const autotradeGoalsTable = pgTable("autotrade_goals", {
   /** Monday of the goal week, New York date (YYYY-MM-DD). */
   weekStart: text("week_start").notNull(),
   targetUsd: real("target_usd").notNull(),
+  /** week | 2weeks | month */
+  window: text("window").notNull().default("week"),
+  /** Deadline (Friday 17:00 NY, or the month's last weekday). */
+  endsAt: timestamp("ends_at"),
+  /** How far the agents may raise size on their own to keep pace (1 = ask first). */
+  autoMaxMultiplier: real("auto_max_multiplier").notNull().default(1),
   startEquity: real("start_equity"),
   /** Applied to every lane's risk this week. 1 = normal; >1 only after approval. */
   riskMultiplier: real("risk_multiplier").notNull().default(1),

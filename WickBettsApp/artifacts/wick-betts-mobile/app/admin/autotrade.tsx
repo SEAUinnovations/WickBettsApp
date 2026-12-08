@@ -15,7 +15,7 @@ import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { API_BASE } from '@/lib/apiUrl';
 import {
-  Btn, Field, GREEN, Metric, ORANGE, fmtMoney, fmtTime, s as ui,
+  Btn, Chips, Field, GREEN, Metric, ORANGE, fmtMoney, fmtTime, s as ui,
   type Account, type Api, type ConfirmTap, type Overview, type Run, type Strategy,
 } from '@/components/autotrade/shared';
 import { ContextCard } from '@/components/autotrade/ContextCard';
@@ -404,6 +404,25 @@ function AccountCard({ account: a, overview, mode, busy, armed, run, confirmTap,
       {!a.enabled && isLive && !overview.runner.allowLive ? (
         <Text style={[ui.small, { color: ORANGE, marginTop: 6 }]}>Locked: set AUTOTRADE_ALLOW_LIVE=true in Railway to allow live trading.</Text>
       ) : null}
+
+      <Text style={[ui.fieldLabel, { color: colors.mutedForeground, marginTop: 10 }]}>RISK LEVEL</Text>
+      <Chips
+        options={['low', 'moderate', 'high'] as const}
+        value={a.riskProfile ?? 'moderate'}
+        labels={{ low: 'Low', moderate: 'Moderate', high: 'High' }}
+        onChange={(v) => {
+          if (v === (a.riskProfile ?? 'moderate')) return;
+          const go = () => api(`/accounts/${a.id}`, 'PATCH', { riskProfile: v });
+          // Raising risk on a live account takes a second tap.
+          if (isLive && v === 'high') confirmTap(`profile-${a.id}`, go);
+          else void run(`profile-${a.id}`, go);
+        }}
+      />
+      {(() => {
+        const p = overview.riskProfiles?.find((x) => x.key === (a.riskProfile ?? 'moderate'));
+        return p ? <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>{p.summary}</Text> : null;
+      })()}
+      {armed === `profile-${a.id}` ? <Text style={[ui.small, { color: ORANGE }]}>LIVE account: tap High again to confirm.</Text> : null}
 
       <Disclosure label="RISK CALCULATOR · SIZE & STOP PER SYMBOL" open={showRisk} onToggle={() => setShowRisk((v) => !v)} />
       {showRisk ? (

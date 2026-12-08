@@ -18,6 +18,8 @@
 //   account.haltedReason        set by the daily loss limit or "Stop & flatten"
 
 import { confluenceGate, volumeTags, type Tags } from "./confluence.js";
+import { candleTag } from "./candles.js";
+import { RISK_PROFILES, profileOf } from "./riskProfile.js";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte, sql } from "drizzle-orm";
 import {
@@ -779,9 +781,10 @@ async function tickStrategy(
     smaLive = conf.coverage < 0.3 ? null : v.ok;
   }
   const vol = volumeConfluence(closed, idea.side);
-  const liveTags: Tags = { ...volumeTags(closed, idea.side), sma: smaLive, session: ctx.session !== null };
+  const liveTags: Tags = { ...volumeTags(closed, idea.side), sma: smaLive, session: ctx.session !== null, candles: candleTag(closed, idea.side) };
   const laneConf = (strat.stats as { confluence?: Parameters<typeof confluenceGate>[0] } | null)?.confluence;
-  const cg = confluenceGate(laneConf, liveTags);
+  const prof = RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)];
+  const cg = confluenceGate(laneConf, liveTags, { minEdgeR: prof.confluenceMinEdgeR, alwaysRequire: prof.alwaysRequire });
   if (!cg.ok) {
     await logEvent({ ...base, kind: "risk_block", message: cg.reason });
     return false;
@@ -886,6 +889,7 @@ async function tickStrategy(
 const STRATEGY_LABELS: Record<string, string> = {
   ema_cross: "EMA cross",
   smc_confluence: "Support/resistance + fair value gap + RSI confluence",
+  candle_confluence: "Candlestick pattern at a key level, confirmed",
 };
 
 /** Nearest support/resistance zones (2+ touches) around a price, from the strategy's bars. */

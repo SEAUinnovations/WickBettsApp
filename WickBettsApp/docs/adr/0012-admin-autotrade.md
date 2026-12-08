@@ -644,3 +644,11 @@ fallback.
 - A confluence is **proven** for a lane when trades it agreed with beat trades it disagreed with by ≥ 0.15R per trade, made money on their own, with ≥ 12 / ≥ 6 trades on each side. Live, proven confluences are required; unproven ones are written on the order but never block. Grading version 5 re-runs settled lanes once to measure this.
 - The account's old 07:00–20:00 UTC window no longer gates entries; the NY / Asia sessions do (it was blocking the whole Asia session).
 - No daily trade-count cap (GenesisFX and Tradovate): the bot takes every qualifying setup the weekly goal needs. Risk is held by the daily loss limit, risk per trade, the open-position limit and one position per symbol. Demo accounts get 10 open positions; live accounts' open-position limit is unchanged.
+
+## Addendum: risk profiles, goal windows, candlesticks, P&L periods, trade emails (Dec 2026)
+
+- **Risk profiles** (riskProfile.ts): Low 0.5% / −2% day / 3 open, active lanes only, SMA stack always required; Moderate (default) 1% / −4% / 6, probation lanes at half size on demo, confluences proven at ≥0.15R required; High 2% / −6% / 10, probation at full size on demo (half on live), only confluences proven at ≥0.3R block. Picking one writes its numbers into the account rules. Demo accounts were moved to Moderate; live accounts keep their numbers until a profile is picked.
+- **Goal windows**: this week, 2 weeks or this month (deadline Friday 17:00 ET or the month's last weekday). Pace is measured against trading days left. Agents raise or lower size on their own up to the multiplier you allow when setting the goal (capped by the profile: Low none, Moderate 1.5x, High 2x, and by the rules); more than that still needs approval.
+- **Candlesticks** (candles.ts): 24 patterns with meanings, scored on context (move into them, a key level: S/R zone, VAH/VAL/POC, SMA20/50; size; relative volume). Used as a measured confluence ("candles") and as the "Candles at key levels" playbook on 5m/15m/1H, which only trades where its backtest qualifies, entering on the confirming candle.
+- **P&L periods**: GET /api/admin/journal/periods: realized P&L today, this week, month, year and all time, every bot, demo/paper and live apart.
+- **Trade emails**: every entry and exit emails (futures, Tradovate, pump.fun paper and live, options orders).

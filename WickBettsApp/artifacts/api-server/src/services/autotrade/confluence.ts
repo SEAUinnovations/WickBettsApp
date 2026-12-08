@@ -14,7 +14,7 @@ import { maConfluence, maSeries, maStateAt, smaGate, SMA_TFS, SMA_TF_MS, type Ma
 import { volumeConfluence, type VBar } from "./volume.js";
 import { activeSession } from "./sessions.js";
 
-export const CONFLUENCES = ["sma", "volume", "flow", "profile", "rvol", "session"] as const;
+export const CONFLUENCES = ["sma", "volume", "flow", "profile", "rvol", "session", "candles"] as const;
 export type ConfluenceKey = (typeof CONFLUENCES)[number];
 export type Tags = Partial<Record<ConfluenceKey, boolean | null>>;
 
@@ -25,6 +25,7 @@ export const CONFLUENCE_LABEL: Record<ConfluenceKey, string> = {
   profile: "Fixed-range volume profile",
   rvol: "Relative volume",
   session: "NY / Asia session",
+  candles: "Candlestick pattern at a key level",
 };
 
 export const PROOF = {
@@ -78,8 +79,16 @@ function round(s: { n: number; winRate: number; avgR: number }) {
 export function confluenceGate(
   stats: Partial<Record<ConfluenceKey, ConfluenceStat>> | null | undefined,
   live: Tags,
+  opts: { minEdgeR?: number; alwaysRequire?: ConfluenceKey[] } = {},
 ): { ok: true; note: string } | { ok: false; reason: string } {
-  const proven = CONFLUENCES.filter((k) => stats?.[k]?.proven);
+  for (const k of opts.alwaysRequire ?? []) {
+    if (live[k] === false) return { ok: false, reason: `${CONFLUENCE_LABEL[k]} is against this trade (required on the Low risk setting)` };
+  }
+  const minEdge = opts.minEdgeR ?? PROOF.minEdgeR;
+  const proven = CONFLUENCES.filter((k) => {
+    const c = stats?.[k];
+    return !!c && c.with.n >= PROOF.minWith && c.against.n >= PROOF.minAgainst && c.edgeR >= minEdge && c.with.avgR >= PROOF.minWithAvgR;
+  });
   const against = proven.filter((k) => live[k] === false);
   if (against.length) {
     const k = against[0]!;

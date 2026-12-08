@@ -15,6 +15,7 @@
 //   active    → proven edge; trades at full risk (demo and live)
 //   benched   → edge gone or never there; stops trading, keeps being graded
 
+import { CANDLE_EVALUATOR } from "./candles.js";
 import { confluenceStats, type ConfluenceKey, type ConfluenceStat, type Tags } from "./confluence.js";
 import {
   evaluateEmaCross,
@@ -35,7 +36,7 @@ import { trailStop } from "./trailing.js";
 export interface Playbook {
   key: string;
   name: string;
-  type: "smc_confluence" | "ema_cross" | "mtf_pattern" | "orb_retest";
+  type: "smc_confluence" | "ema_cross" | "mtf_pattern" | "orb_retest" | "candle_confluence";
   /** Timeframe the runner trades on (the entry timeframe for mtf_pattern). */
   timeframe: "5m" | "15m" | "1H";
   /** mtf_pattern: timeframe the chart-pattern thesis comes from. */
@@ -61,6 +62,10 @@ export const PLAYBOOKS: Playbook[] = [
   { key: "orb_15m", name: "15m opening range break & retest", type: "orb_retest", timeframe: "5m", orbMinutes: 15, rewardRiskRatio: 2 },
   { key: "orb_1h", name: "1H opening range break & retest", type: "orb_retest", timeframe: "5m", orbMinutes: 60, rewardRiskRatio: 2 },
   { key: "pattern_1h_orb", name: "1H pattern + 15m ORB retest", type: "mtf_pattern", timeframe: "5m", thesisTf: "1H", entry: "orb", orbMinutes: 15, rewardRiskRatio: 2 },
+  // Candlestick patterns read in context (candles.ts): at a key level, after the move they reverse, confirmed.
+  { key: "candles_5m", name: "Candles at key levels", type: "candle_confluence", timeframe: "5m", rewardRiskRatio: 2 },
+  { key: "candles_15m", name: "Candles at key levels", type: "candle_confluence", timeframe: "15m", rewardRiskRatio: 2 },
+  { key: "candles_1h", name: "Candles at key levels", type: "candle_confluence", timeframe: "1H", rewardRiskRatio: 2 },
   { key: "smc_15m", name: "S/R + FVG + RSI", type: "smc_confluence", timeframe: "15m", rewardRiskRatio: 2 },
   { key: "smc_1h", name: "S/R + FVG + RSI", type: "smc_confluence", timeframe: "1H", rewardRiskRatio: 2 },
   {
@@ -93,6 +98,7 @@ export function evaluatorForPlaybook(pb: Playbook, symbol = ""): { evaluate: (ba
     const p = orbParams(pb.orbMinutes);
     return { evaluate: (b) => evaluateOrbRetest(b, symbol, p), warmup: 60, window: 150 };
   }
+  if (pb.type === "candle_confluence") return CANDLE_EVALUATOR;
   if (pb.type === "smc_confluence") {
     const p = smcParamsFrom({}, "both");
     const warmup = smcWarmup(p);
@@ -345,9 +351,9 @@ export function stageFor(s: LaneStats): { stage: Stage; why: string } {
 }
 
 /** Risk multiplier per stage; live accounts only trade active lanes. */
-export function riskScaleFor(stage: Stage, environment: "demo" | "live"): number {
+export function riskScaleFor(stage: Stage, environment: "demo" | "live", probation: { demo: number; live: number } = { demo: 0.5, live: 0 }): number {
   if (stage === "active") return 1;
-  if (stage === "probation") return environment === "demo" ? 0.5 : 0;
+  if (stage === "probation") return probation[environment];
   return 0;
 }
 
