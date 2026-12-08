@@ -8,7 +8,7 @@ import { GREEN, ORANGE, s as ui, type Api } from './shared';
 type P = { price: number; source: 'tradelocker' | 'oanda' | 'databento'; at: number; corrected: boolean } | null;
 interface Live {
   prices: Record<string, P>;
-  oanda: { connected: boolean; host: string | null; instruments: string[]; lastError: string | null };
+  oanda: { connected: boolean; host: string | null; instruments: string[]; polled?: string[]; lastError: string | null };
   breakouts: Array<{ symbol: string; dir: 'up' | 'down'; price: number; level: number; at: number }>;
 }
 const SRC: Record<string, string> = { tradelocker: 'GenesisFX', oanda: 'OANDA', databento: 'CME' };
@@ -29,9 +29,9 @@ export function LivePricesStrip({ api }: { api: Api }) {
   return (
     <View style={{ marginBottom: 8 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-        <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: d.oanda.connected ? GREEN : ORANGE }} />
+        <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: d.oanda.connected || d.oanda.polled?.length ? GREEN : ORANGE }} />
         <Text style={[ui.small, { color: colors.mutedForeground }]}>
-          {d.oanda.connected ? `Live: OANDA stream (${d.oanda.instruments.length} markets), adjusted to GenesisFX prices` : `OANDA stream not connected${d.oanda.lastError ? `: ${d.oanda.lastError}` : ''}`}
+          {d.oanda.connected || d.oanda.polled?.length ? `Live: OANDA (${d.oanda.instruments.length} streamed, ${d.oanda.polled?.length ?? 0} every 3s), adjusted to GenesisFX prices` : `OANDA not connected${d.oanda.lastError ? `: ${d.oanda.lastError}` : ''}`}
         </Text>
       </View>
       {rows.length ? (

@@ -14,7 +14,7 @@ import { setLive, touchSource } from "./livePrices.js";
 const API_HOSTS = ["https://api-fxpractice.oanda.com", "https://api-fxtrade.oanda.com"];
 const SILENCE_MS = 30_000;
 
-const status = { connected: false, host: null as string | null, instruments: [] as string[], lastPriceAt: null as number | null, prices: 0, lastError: null as string | null, reconnects: 0 };
+const status = { connected: false, host: null as string | null, instruments: [] as string[], polled: [] as string[], lastPriceAt: null as number | null, prices: 0, lastError: null as string | null, reconnects: 0 };
 export function oandaStreamStatus() {
   return { ...status };
 }
@@ -56,13 +56,58 @@ async function discover(token: string): Promise<{ api: string; account: string; 
       const list = await getJson(`${api}/v3/accounts/${account}/instruments`, token);
       const offered = new Set<string>((list?.instruments ?? []).map((i: any) => String(i.name)));
       const instruments = [...symbolOf.keys()].filter((i) => offered.has(i));
-      if (!instruments.length) throw new Error("this OANDA account offers none of our instruments");
+      // The rest (e.g. indices and metals on a forex-only account) are polled
+      // from the candles endpoint, which isn't limited to the account's list.
+      startPolling(api, token, [...symbolOf.keys()].filter((i) => !offered.has(i)));
+      if (!instruments.length) throw new Error("this OANDA account can't stream any of our instruments (polling them instead)");
       return { api, account, instruments };
     } catch (err) {
       lastErr = err;
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+}
+
+// ── Fallback: near-real-time polling for what the account can't stream ─────
+
+const POLL_MS = Math.max(1_000, Number(process.env.OANDA_POLL_MS) || 3_000);
+let polling: ReturnType<typeof setInterval> | null = null;
+
+/** Latest mid from a 5-second candle; pure parser, exported for tests. */
+export function parseLatestCandle(json: any): { price: number; at: number } | null {
+  const c = (json?.candles ?? []).filter((x: any) => x?.mid?.c).at(-1);
+  if (!c) return null;
+  const price = Number(c.mid.c);
+  return price > 0 ? { price, at: Date.parse(String(c.time)) || Date.now() } : null;
+}
+
+function startPolling(api: string, token: string, instruments: string[]): void {
+  status.polled = instruments;
+  if (polling || !instruments.length) return;
+  let busy = false;
+  polling = setInterval(() => {
+    if (busy) return;
+    busy = true;
+    void Promise.all(
+      instruments.map(async (ins) => {
+        try {
+          const j = await getJson(`${api}/v3/instruments/${ins}/candles?granularity=S5&count=2&price=M`, token);
+          const p = parseLatestCandle(j);
+          const sym = symbolOf.get(ins);
+          if (p && sym) {
+            setLive(sym, p.price, "oanda");
+            status.prices++;
+            status.lastPriceAt = Date.now();
+          }
+        } catch {
+          /* next poll */
+        }
+      }),
+    ).finally(() => {
+      busy = false;
+    });
+  }, POLL_MS);
+  logger.info(`[oanda-stream] polling ${instruments.length} instruments every ${POLL_MS / 1000}s (not streamable on this account)`);
 }
 
 let started = false;

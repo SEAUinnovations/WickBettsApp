@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseStreamLine } from "./oandaStream.js";
+import { parseLatestCandle, parseStreamLine } from "./oandaStream.js";
 import { withLiveBar } from "../chartData.js";
 
 test("OANDA stream lines: prices become mids for our symbols; heartbeats and others are skipped", () => {
@@ -19,4 +19,10 @@ test("live candle: updates the forming bar or starts the next one", () => {
   assert.equal(next.length, 2);
   assert.deepEqual(next[1], { t: 60_000, o: 10, h: 10, l: 8, c: 8 });
   assert.equal(bars.length, 1, "input untouched");
+});
+
+test("polled 5-second candles give the latest mid", () => {
+  const p = parseLatestCandle({ candles: [{ time: "2026-12-08T15:00:00Z", mid: { c: "3780.1" } }, { time: "2026-12-08T15:00:05Z", mid: { c: "3780.6" } }] });
+  assert.deepEqual(p, { price: 3780.6, at: Date.parse("2026-12-08T15:00:05Z") });
+  assert.equal(parseLatestCandle({ candles: [] }), null);
 });
