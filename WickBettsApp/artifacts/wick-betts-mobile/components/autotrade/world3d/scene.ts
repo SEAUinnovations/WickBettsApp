@@ -127,6 +127,7 @@ const money = (n: number | null | undefined) =>
   n === null || n === undefined ? '—' : `${n >= 0 ? '+' : '−'}$${Math.abs(n).toLocaleString('en-US', { maximumFractionDigits: 2, minimumFractionDigits: 2 })}`;
 
 export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: Shape[]; info: Record<string, Info> } {
+  resetClaims();
   VIEWER = [-30 * Math.sin(viewYaw), 0, -30 * Math.cos(viewYaw)];
   const shapes: Shape[] = [];
   const info: Record<string, Info> = {};
@@ -394,7 +395,54 @@ const STROLL_R = 9.6;
  * stroll around the island on the outer path, and come back, pausing now and
  * then. The walk cycle only plays while the position is really changing.
  */
-function stationOrWander(home: V3, mood: Mood, t: number, seed: number, y = 0, _radius = 0.9): { pos: V3; yaw: number; walking: boolean } {
+// ── No collisions ──────────────────────────────────────────────────────────
+// Every bot claims its spot each frame. A bot whose route would bring it
+// within BOT_GAP of a bot already placed waits: it holds the last point of its
+// route that was clear (looking back up to 8 s), standing still, until the way
+// is clear. Stations are far enough apart that a bot at home never overlaps.
+
+/** Minimum distance between two bots' centres (body + a little air). */
+export const BOT_GAP = 1.9;
+const claims: V3[] = [];
+
+/** Called at the start of every frame. */
+export function resetClaims(): void {
+  claims.length = 0;
+}
+
+/** Where every bot stood in the last frame (tests). */
+export const lastClaims = (): V3[] => claims.map((c) => [...c] as V3);
+
+const clear = (p: V3) => claims.every((c) => Math.hypot(c[0] - p[0], c[2] - p[2]) >= BOT_GAP);
+
+function stationOrWander(home: V3, mood: Mood, t: number, seed: number, y = 0, radius = 0.9): { pos: V3; yaw: number; walking: boolean } {
+  const want = routeAt(home, mood, t, seed, y, radius);
+  if (clear(want.pos)) {
+    claims.push(want.pos);
+    return want;
+  }
+  // Blocked: wait at the last clear point of the route, facing the way.
+  for (let back = 0.25; back <= 8; back += 0.25) {
+    const earlier = routeAt(home, mood, t - back, seed, y, radius);
+    if (clear(earlier.pos)) {
+      claims.push(earlier.pos);
+      return { pos: earlier.pos, yaw: earlier.yaw, walking: false };
+    }
+  }
+  // Nowhere clear on the route: step aside from home.
+  const base: V3 = [home[0], y || home[1], home[2]];
+  for (const a of [0, 1.57, 3.14, 4.71, 0.79, 2.36, 3.93, 5.5]) {
+    const p: V3 = [base[0] + Math.cos(a) * BOT_GAP, base[1], base[2] + Math.sin(a) * BOT_GAP];
+    if (clear(p)) {
+      claims.push(p);
+      return { pos: p, yaw: faceToward(p, VIEWER), walking: false };
+    }
+  }
+  claims.push(base);
+  return { pos: base, yaw: faceToward(base, VIEWER), walking: false };
+}
+
+function routeAt(home: V3, mood: Mood, t: number, seed: number, y = 0, _radius = 0.9): { pos: V3; yaw: number; walking: boolean } {
   const base: V3 = [home[0], y || home[1], home[2]];
   if (mood !== 'idle') return { pos: base, yaw: faceToward(base, VIEWER), walking: false };
   const speed = 1.1; // world units per second
