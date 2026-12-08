@@ -140,12 +140,12 @@ export interface AlpacaBar {
 const toBar = (b: any): AlpacaBar => ({ t: Date.parse(b.t), o: Number(b.o), h: Number(b.h), l: Number(b.l), c: Number(b.c), v: Number(b.v) || 0 });
 
 /** 5-minute bars for option contracts (history since Feb 2024). */
-export async function optionBars(symbols: string[], startIso: string, endIso: string): Promise<Record<string, AlpacaBar[]>> {
+export async function optionBars(symbols: string[], startIso: string, endIso: string, timeframe: "5Min" | "1Day" = "5Min"): Promise<Record<string, AlpacaBar[]>> {
   const out: Record<string, AlpacaBar[]> = {};
   for (let i = 0; i < symbols.length; i += 100) {
     let token: string | null = null;
     for (let page = 0; page < 20; page++) {
-      const q = new URLSearchParams({ symbols: symbols.slice(i, i + 100).join(","), timeframe: "5Min", start: startIso, end: endIso, limit: "10000" });
+      const q = new URLSearchParams({ symbols: symbols.slice(i, i + 100).join(","), timeframe, start: startIso, end: endIso, limit: "10000" });
       if (token) q.set("page_token", token);
       const j = await call<{ bars?: Record<string, any[]>; next_page_token?: string | null }>(DATA, `/v1beta1/options/bars?${q}`);
       for (const [s, bars] of Object.entries(j.bars ?? {})) (out[s] ??= []).push(...bars.map(toBar));
@@ -157,11 +157,11 @@ export async function optionBars(symbols: string[], startIso: string, endIso: st
 }
 
 /** 5-minute stock/ETF bars (SPY, QQQ). */
-export async function stockBars(symbol: string, startIso: string, endIso: string): Promise<AlpacaBar[]> {
+export async function stockBars(symbol: string, startIso: string, endIso: string, timeframe: "5Min" | "1Day" = "5Min"): Promise<AlpacaBar[]> {
   const out: AlpacaBar[] = [];
   let token: string | null = null;
   for (let page = 0; page < 30; page++) {
-    const q = new URLSearchParams({ symbols: symbol, timeframe: "5Min", start: startIso, end: endIso, limit: "10000", feed: STOCK_FEED, adjustment: "raw" });
+    const q = new URLSearchParams({ symbols: symbol, timeframe, start: startIso, end: endIso, limit: "10000", feed: STOCK_FEED, adjustment: "raw" });
     if (token) q.set("page_token", token);
     const j = await call<{ bars?: Record<string, any[]>; next_page_token?: string | null }>(DATA, `/v2/stocks/bars?${q}`);
     out.push(...(j.bars?.[symbol] ?? []).map(toBar));

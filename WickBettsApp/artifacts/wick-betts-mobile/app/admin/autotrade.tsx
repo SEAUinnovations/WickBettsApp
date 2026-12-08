@@ -261,7 +261,7 @@ export default function AdminAutotradeScreen() {
               summaryColor={crypto ? (crypto.today.pnlSol >= 0 ? GREEN : colors.destructive) : undefined}>
               <CryptoBotCard data={crypto} api={adminApi} run={run} busy={busy} armed={armed} confirmTap={confirmTap} />
             </Collapsible>
-            <Collapsible id="options-lab" title="Options lab · 0DTE paper (Alpaca)" defaultOpen={false}>
+            <Collapsible id="options-lab" title="Options lab · paper (Alpaca)" defaultOpen={false}>
               <OptionsLabCard adminApi={adminApi} run={run} busy={busy} />
             </Collapsible>
             <Collapsible id="options-desk" title="Options desk · Robinhood" defaultOpen={false}>

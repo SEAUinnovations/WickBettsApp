@@ -46,3 +46,45 @@ export function isExpiryDay(ticker: string, date: string): boolean {
 export function strikeStep(price: number): number {
   return price < 30 ? 0.5 : price < 150 ? 1 : price < 400 ? 2.5 : 5;
 }
+
+// ── Expiries ───────────────────────────────────────────────────────────────
+
+const addDays = (date: string, n: number) => {
+  const d = new Date(`${date}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+};
+const dow = (date: string) => new Date(`${date}T12:00:00Z`).getUTCDay();
+
+/** Next expiry strictly after `date` (day trades: 1–7 days out). */
+export function nextExpiry(ticker: string, date: string): string {
+  let d = addDays(date, 1);
+  if (dailyExpiry(ticker)) {
+    while (dow(d) === 0 || dow(d) === 6) d = addDays(d, 1);
+    return d;
+  }
+  while (dow(d) !== 5) d = addDays(d, 1);
+  return d;
+}
+
+/** Third Friday of the month (standard monthly expiry). */
+export function thirdFriday(year: number, month1: number): string {
+  const first = new Date(Date.UTC(year, month1 - 1, 1, 12));
+  const offset = (5 - first.getUTCDay() + 7) % 7;
+  return new Date(Date.UTC(year, month1 - 1, 1 + offset + 14, 12)).toISOString().slice(0, 10);
+}
+
+/** Swing contracts: the first monthly expiry at least `minDays` calendar days out. */
+export function swingExpiry(date: string, minDays = 21): string {
+  const d = new Date(`${date}T12:00:00Z`);
+  for (let k = 0; k < 4; k++) {
+    const m = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + k, 1));
+    const tf = thirdFriday(m.getUTCFullYear(), m.getUTCMonth() + 1);
+    if ((Date.parse(`${tf}T12:00:00Z`) - d.getTime()) / 86_400_000 >= minDays) return tf;
+  }
+  return thirdFriday(d.getUTCFullYear(), d.getUTCMonth() + 3);
+}
+
+export function calendarDaysBetween(a: string, b: string): number {
+  return Math.round((Date.parse(`${b}T12:00:00Z`) - Date.parse(`${a}T12:00:00Z`)) / 86_400_000);
+}

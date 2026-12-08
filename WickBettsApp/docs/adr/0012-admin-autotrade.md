@@ -679,3 +679,18 @@ fallback.
 - **Options watchlist** (services/options/watchlist.ts): SPY/QQQ; semis (AMD, ARM, CRWV, INTC, MRVL, MU, NVDA, SMCI, SNDK, SOXL, TSM); cyber (ACN, CRWD, DDOG, NET, OKTA, PANW, SNOW); banks and Dow financials (JPM, GS, BAC, WFC, MS, C, AXP, V, TRV); Dow industrials (CAT, HON, MMM, BA); big tech (AAPL, ADBE, ASTS, AVGO, CRM, IBM, MDB, META, MSFT, MSTR, NBIS, NDAQ, NFLX, NOW, ORCL, PLTR, RBLX, RKLB, RKT, SPOT, SYM, T, TKO, TMUS, TSLA, TTWO, WMT). OPTIONS_WATCHLIST_EXTRA adds more.
 - The analyst's sector scan looks over the watchlist for swing option ideas. The options lab seeds a lane per ticker; single stocks trade on their expiry day (Fridays; SPY/QQQ/IWM daily; ALPACA_LAB_DAILY adds daily tickers), backtests look back 3× further for them, strike spacing follows price.
 - **Market board** in Bot World: S&P-style 1-day treemap (sectors → stocks sized by market cap, coloured by % change) from one Nasdaq screener request for all US listings (2-minute cache), index row from Yahoo, watchlist groups with leaders/laggards.
+
+## Addendum: options lab on every horizon (Dec 2026)
+
+The options bot is not a 0DTE-only bot. 0DTE stays the priority strategy, but lanes now carry a horizon:
+
+- **0DTE** (priority): same-day contracts, opening-range breakout, entry ≤ $2.00, flat by 15:55. Six variants each on SPY and QQQ, one per weekly-expiry ticker; its two best lanes breed every night.
+- **Day trade**: the same intraday signal on the next expiry (1–7 days out), entry up to $4, flat by 15:55. One lane per watchlist ticker.
+- **Swing**: daily chart, close through the 20-day high/low in the direction of the 50-day EMA, monthly contract at least 21 days out, entry up to $8, held 5/10/15 trading days, out at 7 days to expiry. Checked once a day at 15:45 ET, one position per lane. Backtested on daily option bars.
+
+Each horizon has its own parameter grid; mutation never changes a lane's horizon. All horizons trail exactly like GenesisFX. Paper exits run only in market hours so overnight swings aren't stopped on stale quotes. The projection widget works for any expiry (trading minutes to expiry; swings project to the last holding day). Legacy lanes without a horizon read as 0DTE, so nothing existing changes key.
+
+Hand-offs: the best proven 0DTE lane still sets the live 0DTE desk's rules; proven day-trade and swing lanes that signalled in the last day become theses for the Robinhood options desk (multi-agent), which already plans multi-day holds.
+
+UI: "Options lab · paper (Alpaca)", with a horizon filter (0DTE marked as the priority) next to the sector groups.
+

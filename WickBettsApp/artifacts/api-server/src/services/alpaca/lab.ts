@@ -1,17 +1,22 @@
-// The options lab: runs the 0DTE lanes (lanes.ts) end to end on Alpaca paper.
+// The options lab: runs the options lanes (lanes.ts) end to end on Alpaca
+// paper, on every horizon. 0DTE is the priority strategy; day trades (next
+// expiry, flat by the close) and swings (monthly contracts, held days) learn
+// the same way.
 //
-//   Backtest  (nightly, and for new lanes)  replays the last ~40 sessions on
-//             real SPY/QQQ 0DTE option bars from Alpaca.
-//   Paper     (live, 09:30–16:00 ET)  each paper/proven lane takes its own ORB
-//             signal once a day: 1 contract, limit at the ask, its own target,
-//             stop and time stop, checked every 10 seconds; everything open is
-//             closed by 15:55 (0DTE).
+//   Backtest  (nightly, and for new lanes)  replays recent sessions on real
+//             option bars from Alpaca: 5-minute bars for 0DTE and day lanes,
+//             daily bars for swing lanes.
+//   Paper     (live)  0DTE and day lanes take their own ORB signal once a day
+//             (09:45 to their cutoff) and are flat by 15:55; swing lanes check
+//             the daily chart at 15:45 and hold up to their day limit. One
+//             contract, limit at the ask, its own target, stop and time stop,
+//             checked every 10 seconds in market hours, trailing like GenesisFX.
 //   Learn     (16:30 ET)  re-scores every lane on its real paper trades
 //             (consistency first), promotes / demotes / retires, breeds
 //             variants of the best, and backtests the new ones.
 // Paper trades are recorded with the features at entry so later analysis can
-// find what separates the winners. The best proven lane drives the live 0DTE
-// desk's rules (zeroDteDesk.ts).
+// find what separates the winners. The best proven 0DTE lane drives the live
+// 0DTE desk's rules (zeroDteDesk.ts).
 
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, ne } from "drizzle-orm";
@@ -21,21 +26,25 @@ import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { nyClock } from "../autotrade/sessions.js";
 import { nyDate, nyMinutes, orbSignal, sessionBars, type Bar5 } from "../robinhood/zeroDte.js";
 import * as alpaca from "./client.js";
-import { dailyExpiry, isExpiryDay, strikeStep } from "../options/watchlist.js";
+import { calendarDaysBetween, dailyExpiry, isExpiryDay, nextExpiry, strikeStep, swingExpiry } from "../options/watchlist.js";
 import { projectTakeProfit, type Projection } from "./projection.js";
 import { trailStop } from "../autotrade/trailing.js";
-import { blendedScore, clampParams, describeLane, laneKey, laneStats, MAX_ENTRY_PRICE, MIN_ENTRY_PRICE, mutate, nextStage, replayDay, seedLanes, strikeWindow, type LaneParams, type LaneStats, type OptionBarsDay, type ReplayTrade, type Stage } from "./lanes.js";
+import { blendedScore, clampParams, describeLane, HORIZON_LABEL, laneKey, laneStats, MAX_ENTRY_PRICE, MIN_ENTRY_PRICE, mutate, nextStage, replayDay, replaySwing, seedLanes, strikeWindow, SWING, swingSignal, swingSignals, type Horizon, type LaneParams, type LaneStats, type OptionBarsDay, type ReplayTrade, type Stage } from "./lanes.js";
 
 export const LAB = {
   backtestSessions: Math.max(10, Number(process.env.ALPACA_LAB_SESSIONS) || 40),
   /** Active (non-retired) lanes kept at most. */
-  maxActive: 90,
+  maxActive: 320,
   childrenPerNight: 4,
   strikeStep: 1,
   /** Contracts per paper trade. */
   qty: 1,
   entryFillTimeoutMs: 2 * 60_000,
   flattenMin: 15 * 60 + 55,
+  /** Swing entries are checked once a day, near the close. */
+  swingEntryMin: 15 * 60 + 45,
+  /** Swing backtest: most recent signals replayed per ticker. */
+  swingSignals: 30,
 } as const;
 
 const status = { lastBacktestAt: null as number | null, lastLearnAt: null as number | null, lastError: null as string | null, running: false };
@@ -52,26 +61,31 @@ function isoDayBounds(date: string): { start: string; end: string } {
   return { start: `${date}T13:00:00Z`, end: `${date}T21:30:00Z` };
 }
 
-async function sessionsFor(underlying: string, count: number): Promise<Array<{ date: string; bars: Bar5[]; options: OptionBarsDay }>> {
+/**
+ * Intraday sessions with that day's option bars: 0DTE lanes use contracts
+ * expiring that day (expiry days only), day lanes the next expiry after it.
+ */
+async function sessionsFor(underlying: string, count: number, horizon: "0dte" | "day" = "0dte"): Promise<Array<{ date: string; bars: Bar5[]; options: OptionBarsDay }>> {
   // Weekly-expiry tickers only have a 0DTE day once a week: look back further.
-  if (!dailyExpiry(underlying)) count = count * 3;
+  if (horizon === "0dte" && !dailyExpiry(underlying)) count = count * 3;
   const end = new Date();
   const start = new Date(end.getTime() - Math.ceil(count * 1.6 + 7) * 86_400_000);
   const all = await alpaca.stockBars(underlying, start.toISOString(), end.toISOString());
   const byDay = new Map<string, Bar5[]>();
   for (const b of all) (byDay.get(nyDate(b.t)) ?? byDay.set(nyDate(b.t), []).get(nyDate(b.t))!).push(b);
   const today = nyDate(Date.now());
-  const dates = [...byDay.keys()].filter((d) => d < today).sort().slice(-count).filter((d) => isExpiryDay(underlying, d));
+  const dates = [...byDay.keys()].filter((d) => d < today).sort().slice(-count).filter((d) => horizon === "day" || isExpiryDay(underlying, d));
   const out: Array<{ date: string; bars: Bar5[]; options: OptionBarsDay }> = [];
   for (const date of dates) {
-    const key = `${underlying}:${date}`;
+    const key = `${underlying}:${date}:${horizon}`;
+    const expiry = horizon === "0dte" ? date : nextExpiry(underlying, date);
     let hit = dayCache.get(key);
     if (!hit) {
       const bars = byDay.get(date)!;
       const px = bars[bars.length - 1]?.c ?? 100;
       const strikes = strikeWindow(bars, strikeStep(px), px * 0.02);
       const syms: Array<{ sym: string; strike: number; type: "call" | "put" }> = [];
-      for (const k of strikes) for (const type of ["call", "put"] as const) syms.push({ sym: alpaca.occSymbol(underlying, date, type, k), strike: k, type });
+      for (const k of strikes) for (const type of ["call", "put"] as const) syms.push({ sym: alpaca.occSymbol(underlying, expiry, type, k), strike: k, type });
       const { start: s, end: e } = isoDayBounds(date);
       const ob = await alpaca.optionBars(syms.map((x) => x.sym), s, e).catch(() => ({}) as Record<string, alpaca.AlpacaBar[]>);
       const options: OptionBarsDay = {};
@@ -83,6 +97,60 @@ async function sessionsFor(underlying: string, count: number): Promise<Array<{ d
     if (Object.keys(hit.options).length) out.push({ date, ...hit });
   }
   return out;
+}
+
+type SwingSetup = { signal: { date: string; side: "call" | "put"; price: number }; options: Parameters<typeof replaySwing>[1] };
+const swingCache = new Map<string, SwingSetup>();
+
+/** Daily bars for the last ~14 months (enough for the 50-day trend and a year of signals). */
+async function dailyBars(underlying: string, endIso = new Date().toISOString()): Promise<Bar5[]> {
+  const start = new Date(Date.parse(endIso) - 420 * 86_400_000).toISOString();
+  return alpaca.stockBars(underlying, start, endIso, "1Day");
+}
+
+/**
+ * Swing setups: each recent daily signal with the daily bars of monthly
+ * contracts 3–6 weeks out, from at the money to six strikes out.
+ */
+async function swingSetupsFor(underlying: string): Promise<SwingSetup[]> {
+  const daily = await dailyBars(underlying);
+  const today = nyDate(Date.now());
+  const sigs = swingSignals(daily).filter((x) => calendarDaysBetween(x.date, today) >= 3).slice(-LAB.swingSignals);
+  const out: SwingSetup[] = [];
+  for (const sig of sigs) {
+    const key = `${underlying}:${sig.date}:swing`;
+    let hit = swingCache.get(key);
+    if (!hit) {
+      const expiry = swingExpiry(sig.date);
+      const step = strikeStep(sig.price);
+      const atm = Math.round(sig.price / step) * step;
+      const strikes = Array.from({ length: 7 }, (_, j) => Math.round((sig.side === "call" ? atm + j * step : atm - j * step) * 100) / 100).filter((k) => k > 0);
+      const syms = strikes.map((k) => ({ sym: alpaca.occSymbol(underlying, expiry, sig.side, k), strike: k }));
+      const end = new Date(Math.min(Date.now(), Date.parse(`${expiry}T21:00:00Z`))).toISOString();
+      const ob = await alpaca.optionBars(syms.map((x) => x.sym), `${sig.date}T13:00:00Z`, end, "1Day").catch(() => ({}) as Record<string, alpaca.AlpacaBar[]>);
+      const options: SwingSetup["options"] = {};
+      for (const x of syms) if (ob[x.sym]?.length) options[x.sym] = { strike: x.strike, type: sig.side, expiry, bars: ob[x.sym]! };
+      hit = { signal: { date: sig.date, side: sig.side, price: sig.price }, options };
+      if (Object.keys(options).length) swingCache.set(key, hit);
+      if (swingCache.size > 3000) swingCache.delete(swingCache.keys().next().value!);
+    }
+    if (Object.keys(hit.options).length) out.push(hit);
+  }
+  return out;
+}
+
+/** A swing lane's backtest: one position at a time, signals in date order. */
+function replaySwingLane(setups: SwingSetup[], p: LaneParams): ReplayTrade[] {
+  const trades: ReplayTrade[] = [];
+  let busyUntil = "";
+  for (const s of setups) {
+    if (s.signal.date < busyUntil) continue;
+    const t = replaySwing(s.signal, s.options, p);
+    if (!t) continue;
+    trades.push(t);
+    busyUntil = t.exitDate ?? t.date;
+  }
+  return trades;
 }
 
 // ── Lanes ───────────────────────────────────────────────────────────────────
@@ -106,18 +174,24 @@ export async function backtestLanes(only?: string[]): Promise<number> {
     return l.stage === "study" || Date.now() - at > 7 * 86_400_000;
   });
   if (!lanes.length) return 0;
+  // Group by ticker and horizon so each data set is fetched once.
   const byU = new Map<string, OptionLane[]>();
-  for (const l of lanes) (byU.get(l.underlying) ?? byU.set(l.underlying, []).get(l.underlying)!).push(l);
-  for (const [u, ls] of byU) {
-    const sessions = await sessionsFor(u, LAB.backtestSessions);
+  for (const l of lanes) {
+    const k = `${l.underlying}|${paramsOf(l).horizon}`;
+    (byU.get(k) ?? byU.set(k, []).get(k)!).push(l);
+  }
+  for (const [k, ls] of byU) {
+    const [u, horizon] = k.split("|") as [string, Horizon];
+    const sessions = horizon === "swing" ? [] : await sessionsFor(u, LAB.backtestSessions, horizon);
+    const setups = horizon === "swing" ? await swingSetupsFor(u).catch(() => [] as SwingSetup[]) : [];
     for (const l of ls) {
       const p = paramsOf(l);
-      const trades = sessions.map((s) => replayDay(s.bars, s.options, p)).filter((t): t is ReplayTrade => t !== null);
+      const trades = horizon === "swing" ? replaySwingLane(setups, p) : sessions.map((s) => replayDay(s.bars, s.options, p)).filter((t): t is ReplayTrade => t !== null);
       const stats = laneStats(trades);
       const paper = (l.paper as LaneStats | null) ?? null;
       await db
         .update(optionLanesTable)
-        .set({ backtest: { at: Date.now(), sessions: sessions.length, stats, recent: trades.slice(-10) } as any, score: blendedScore(stats, paper), updatedAt: new Date() })
+        .set({ backtest: { at: Date.now(), sessions: horizon === "swing" ? setups.length : sessions.length, stats, recent: trades.slice(-10) } as any, score: blendedScore(stats, paper), updatedAt: new Date() })
         .where(eq(optionLanesTable.id, l.id));
     }
   }
@@ -172,7 +246,9 @@ async function breed(): Promise<string[]> {
   const room = Math.min(LAB.childrenPerNight, LAB.maxActive - active.length);
   if (room <= 0) return [];
   const seen = new Set(lanes.map((l) => laneKey(l.underlying, paramsOf(l))));
-  const parents = active.filter((l) => (l.score ?? 0) > 0).sort((a, b) => (b.score ?? 0) - (a.score ?? 0)).slice(0, 3);
+  // 0DTE is the priority: its two best lanes breed every night, plus the best day-trade and swing lanes.
+  const ranked = active.filter((l) => (l.score ?? 0) > 0).sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+  const parents = [...ranked.filter((l) => paramsOf(l).horizon === "0dte").slice(0, 2), ...(["day", "swing"] as const).flatMap((h) => ranked.filter((l) => paramsOf(l).horizon === h).slice(0, 1))];
   const born: string[] = [];
   for (let i = 0; born.length < room && i < room * 6 && parents.length; i++) {
     const parent = parents[i % parents.length]!;
@@ -187,10 +263,30 @@ async function breed(): Promise<string[]> {
   return born;
 }
 
-/** The lane the live desk should follow: the highest-scoring proven lane. */
-export async function bestProvenLane(): Promise<{ id: string; underlying: string; params: LaneParams; score: number } | null> {
-  const [l] = await db.select().from(optionLanesTable).where(eq(optionLanesTable.stage, "proven")).orderBy(desc(optionLanesTable.score)).limit(1);
+/** The lane a live desk should follow: the highest-scoring proven lane on a horizon (0DTE by default). */
+export async function bestProvenLane(horizon: Horizon = "0dte"): Promise<{ id: string; underlying: string; params: LaneParams; score: number } | null> {
+  const proven = (await db.select().from(optionLanesTable).where(eq(optionLanesTable.stage, "proven")).orderBy(desc(optionLanesTable.score))) as OptionLane[];
+  const l = proven.find((x) => paramsOf(x).horizon === horizon);
   return l ? { id: l.id, underlying: l.underlying, params: paramsOf(l), score: l.score ?? 0 } : null;
+}
+
+/**
+ * Day-trade and swing signals from PROVEN lanes in the last day, for the
+ * Robinhood options desk to plan around (its Thesis agent). 0DTE is left to
+ * the live 0DTE desk, which follows the best proven 0DTE lane directly.
+ */
+export async function provenLabSignals(sinceMs = 24 * 3_600_000): Promise<Array<{ ticker: string; side: "call" | "put"; horizon: Horizon; holdDays: number; spot: number; tpPct: number; slPct: number; lane: string }>> {
+  const proven = ((await db.select().from(optionLanesTable).where(eq(optionLanesTable.stage, "proven"))) as OptionLane[]).filter((l) => paramsOf(l).horizon !== "0dte");
+  if (!proven.length) return [];
+  const byId = new Map(proven.map((l) => [l.id, l]));
+  const trades = (await db.select().from(optionPaperTradesTable).where(inArray(optionPaperTradesTable.laneId, proven.map((l) => l.id))).orderBy(desc(optionPaperTradesTable.openedAt)).limit(40)) as OptionPaperTrade[];
+  return trades
+    .filter((t) => t.contract !== "-" && Date.now() - t.openedAt.getTime() < sinceMs && Number((t.features as { spot?: number } | null)?.spot) > 0)
+    .map((t) => {
+      const l = byId.get(t.laneId)!;
+      const p = paramsOf(l);
+      return { ticker: t.underlying, side: t.side as "call" | "put", horizon: p.horizon, holdDays: p.horizon === "swing" ? p.holdDays : 1, spot: Number((t.features as { spot: number }).spot), tpPct: p.tpPct, slPct: p.slPct, lane: describeLane(l.underlying, p) };
+    });
 }
 
 // ── Paper trading ───────────────────────────────────────────────────────────
@@ -209,38 +305,110 @@ async function liveBars(underlying: string, now: number): Promise<Bar5[]> {
 let entryBusy = false;
 let exitBusy = false;
 
-/** Every minute in the session: each paper/proven lane takes its first signal of the day. */
+/** Trading minutes from today's close to an expiry's close (weekdays only). */
+function minutesAfterClose(day: string, expiry: string): number {
+  let n = 0;
+  const d = new Date(`${day}T12:00:00Z`);
+  while (d.toISOString().slice(0, 10) < expiry) {
+    d.setUTCDate(d.getUTCDate() + 1);
+    if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6) n++;
+  }
+  return n * 390;
+}
+
+/** Weekdays from a to b (a excluded). */
+function tradingDaysBetween(a: string, b: string): number {
+  return Math.round(minutesAfterClose(a, b) / 390);
+}
+
+type Pick = alpaca.ChainQuote;
+const nearest = (ch: Pick[], side: "call" | "put", spot: number, cap: number, band: number) =>
+  ch
+    .filter((c) => c.ask >= MIN_ENTRY_PRICE && c.ask <= cap && (side === "call" ? c.strike >= spot - band : c.strike <= spot + band))
+    .sort((a, b) => Math.abs(a.strike - spot) - Math.abs(b.strike - spot))[0];
+
+async function recordEntry(l: OptionLane, p: LaneParams, day: string, side: "call" | "put", pick: Pick | undefined, features: Record<string, unknown>, why: string, skip?: string): Promise<void> {
+  const id = randomUUID();
+  const label = HORIZON_LABEL[p.horizon];
+  if (!pick || skip) {
+    await db.insert(optionPaperTradesTable).values({ id, laneId: l.id, day, underlying: l.underlying, contract: pick?.symbol ?? "-", side, status: "failed", exitReason: skip ?? `no ${side} at or under $${p.priceCap.toFixed(2)}`, features: features as any });
+    return;
+  }
+  try {
+    const o = await alpaca.placeOrder({ symbol: pick.symbol, qty: LAB.qty, side: "buy", limitPrice: pick.ask, clientId: `lab-${id}` });
+    await db.insert(optionPaperTradesTable).values({ id, laneId: l.id, day, underlying: l.underlying, contract: pick.symbol, side, qty: LAB.qty, status: "open", entryOrderId: o.id, entryPrice: o.filledAvgPrice, features: features as any });
+    notifyAdmins({ level: "info", title: `Paper ${label} buy: ${pick.symbol} @ ≤$${pick.ask.toFixed(2)}`, body: `${describeLane(l.underlying, p)}. ${why}`, email: process.env.ALPACA_LAB_EMAIL_EACH === "true", dedupeKey: `lab-buy:${id}` });
+  } catch (err) {
+    await db.insert(optionPaperTradesTable).values({ id, laneId: l.id, day, underlying: l.underlying, contract: pick.symbol, side, status: "failed", exitReason: (err instanceof Error ? err.message : String(err)).slice(0, 200), features: features as any });
+  }
+}
+
+/**
+ * Every minute in the session. 0DTE and day lanes: the first fresh ORB signal
+ * of the day (0DTE on expiry days only). Swing lanes: the daily chart at
+ * 15:45, one position per lane at a time.
+ */
 export async function paperEntries(now = Date.now()): Promise<void> {
   if (entryBusy || !alpaca.alpacaConfigured()) return;
   const { minutes, weekday } = nyClock(new Date(now));
-  if (weekday < 1 || weekday > 5 || minutes < 9 * 60 + 45 || minutes > 14 * 60) return;
+  const swingTime = minutes >= LAB.swingEntryMin && minutes < LAB.flattenMin;
+  if (weekday < 1 || weekday > 5 || minutes < 9 * 60 + 45 || (minutes > 14 * 60 + 30 && !swingTime)) return;
   entryBusy = true;
   try {
     const day = nyDate(now);
     const lanes = (await db.select().from(optionLanesTable).where(inArray(optionLanesTable.stage, ["paper", "proven"]))) as OptionLane[];
     if (!lanes.length) return;
     const tradedToday = new Set(((await db.select({ laneId: optionPaperTradesTable.laneId }).from(optionPaperTradesTable).where(eq(optionPaperTradesTable.day, day))) as Array<{ laneId: string }>).map((r) => r.laneId));
+    const openLanes = new Set(((await db.select({ laneId: optionPaperTradesTable.laneId }).from(optionPaperTradesTable).where(eq(optionPaperTradesTable.status, "open"))) as Array<{ laneId: string }>).map((r) => r.laneId));
     const chains = new Map<string, alpaca.ChainQuote[]>();
+    const chainFor = async (u: string, expiry: string, side: "call" | "put") => {
+      const ck = `${u}:${expiry}:${side}`;
+      const ch = chains.get(ck) ?? (await alpaca.chain(u, expiry, side).catch(() => [] as alpaca.ChainQuote[]));
+      chains.set(ck, ch);
+      return ch;
+    };
+    const dailyCache = new Map<string, Bar5[]>();
     for (const l of lanes) {
-      if (tradedToday.has(l.id) || !isExpiryDay(l.underlying, day)) continue;
+      if (tradedToday.has(l.id)) continue;
       const p = paramsOf(l);
+      if (p.horizon === "swing") {
+        if (!swingTime || openLanes.has(l.id)) continue;
+        const daily = dailyCache.get(l.underlying) ?? (await dailyBars(l.underlying, new Date(now).toISOString()).catch(() => [] as Bar5[]));
+        dailyCache.set(l.underlying, daily);
+        const last = daily.length - 1;
+        if (last < 0 || nyDate(daily[last]!.t) !== day) continue;
+        const sig = swingSignal(daily, last);
+        if (!sig) continue;
+        tradedToday.add(l.id);
+        const expiry = swingExpiry(day);
+        const pick = nearest(await chainFor(l.underlying, expiry, sig.side), sig.side, sig.price, p.priceCap, sig.price * 0.005);
+        const features = {
+          horizon: "swing",
+          expiry,
+          dte: calendarDaysBetween(day, expiry),
+          spot: sig.price,
+          ...(pick ? { strike: pick.strike, distancePct: ((pick.strike - sig.price) / sig.price) * 100, bid: pick.bid, ask: pick.ask, spreadPct: pick.mid > 0 ? ((pick.ask - pick.bid) / pick.mid) * 100 : null, iv: pick.iv, delta: pick.delta, theta: pick.theta } : {}),
+        };
+        await recordEntry(l, p, day, sig.side, pick, features, `${l.underlying} closed ${sig.side === "call" ? "above its 20-day high" : "below its 20-day low"} with the ${SWING.trendEma}-day trend; ${expiry} expiry.`);
+        continue;
+      }
+      // 0DTE and day trades: opening-range breakout.
+      if (p.horizon === "0dte" && !isExpiryDay(l.underlying, day)) continue;
       if (minutes > p.cutoffMin) continue;
       const bars = (await liveBars(l.underlying, now)).filter((b) => b.t + 300_000 <= now);
       const sig = orbSignal(bars, p.cutoffMin, p.orbMinutes);
       if (!sig) continue;
       // Only act on a fresh signal (its candle closed in the last 10 minutes).
       if (now - (bars[sig.index]!.t + 300_000) > 10 * 60_000) continue;
-      const ck = `${l.underlying}:${sig.side}`;
-      const ch = chains.get(ck) ?? (await alpaca.chain(l.underlying, day, sig.side).catch(() => [] as alpaca.ChainQuote[]));
-      chains.set(ck, ch);
-      const pick = ch
-        .filter((c) => c.ask >= MIN_ENTRY_PRICE && c.ask <= Math.min(p.priceCap, MAX_ENTRY_PRICE) && (sig.side === "call" ? c.strike >= sig.price - 0.5 : c.strike <= sig.price + 0.5))
-        .sort((a, b) => Math.abs(a.strike - sig.price) - Math.abs(b.strike - sig.price))[0];
       tradedToday.add(l.id);
-      const id = randomUUID();
+      const expiry = p.horizon === "0dte" ? day : nextExpiry(l.underlying, day);
+      const cap = p.horizon === "0dte" ? Math.min(p.priceCap, MAX_ENTRY_PRICE) : p.priceCap;
+      const pick = nearest(await chainFor(l.underlying, expiry, sig.side), sig.side, sig.price, cap, 0.5);
       // Projection: chance the underlying reaches the target level by the time stop.
-      const proj = pick ? projectTakeProfit({ type: sig.side, strike: pick.strike, spot: sig.price, price: pick.mid || pick.ask, entry: pick.ask, nowMin: minutes, timeStopMin: p.timeStopMin, tpPct: p.tpPct, slPct: p.slPct }) : null;
+      const proj = pick ? projectTakeProfit({ type: sig.side, strike: pick.strike, spot: sig.price, price: pick.mid || pick.ask, entry: pick.ask, nowMin: minutes, timeStopMin: p.timeStopMin, tpPct: p.tpPct, slPct: p.slPct, minutesAfterClose: minutesAfterClose(day, expiry) }) : null;
       const features = {
+        horizon: p.horizon,
+        expiry,
         signalMin: sig.closeMin,
         rangeHigh: sig.rangeHigh,
         rangeLow: sig.rangeLow,
@@ -250,21 +418,8 @@ export async function paperEntries(now = Date.now()): Promise<void> {
         minutesLeft: 16 * 60 - minutes,
         ...(proj ? { reachProb: Math.round(proj.reachProb * 100) / 100, spotForTarget: proj.spotForTargetAtStop, flatAtTimeStop: proj.flatAtTimeStop } : {}),
       };
-      if (!pick) {
-        await db.insert(optionPaperTradesTable).values({ id, laneId: l.id, day, underlying: l.underlying, contract: "-", side: sig.side, status: "failed", exitReason: `no ${sig.side} at or under $${p.priceCap.toFixed(2)}`, features: features as any });
-        continue;
-      }
-      if (proj && p.minReachPct && proj.reachProb * 100 < p.minReachPct) {
-        await db.insert(optionPaperTradesTable).values({ id, laneId: l.id, day, underlying: l.underlying, contract: pick.symbol, side: sig.side, status: "failed", exitReason: `skipped: ${Math.round(proj.reachProb * 100)}% chance to reach the target by the time stop (lane needs ${p.minReachPct}%)`, features: features as any });
-        continue;
-      }
-      try {
-        const o = await alpaca.placeOrder({ symbol: pick.symbol, qty: LAB.qty, side: "buy", limitPrice: pick.ask, clientId: `lab-${id}` });
-        await db.insert(optionPaperTradesTable).values({ id, laneId: l.id, day, underlying: l.underlying, contract: pick.symbol, side: sig.side, qty: LAB.qty, status: "open", entryOrderId: o.id, entryPrice: o.filledAvgPrice, features: features as any });
-        notifyAdmins({ level: "info", title: `Paper 0DTE buy: ${pick.symbol} @ ≤$${pick.ask.toFixed(2)}`, body: `${describeLane(l.underlying, p)}. ${l.underlying} closed ${sig.side === "call" ? "above" : "below"} its ${p.orbMinutes}m range (${sig.rangeLow.toFixed(2)}–${sig.rangeHigh.toFixed(2)}).`, email: process.env.ALPACA_LAB_EMAIL_EACH === "true", dedupeKey: `lab-buy:${id}` });
-      } catch (err) {
-        await db.insert(optionPaperTradesTable).values({ id, laneId: l.id, day, underlying: l.underlying, contract: pick.symbol, side: sig.side, status: "failed", exitReason: (err instanceof Error ? err.message : String(err)).slice(0, 200), features: features as any });
-      }
+      const skip = pick && proj && p.minReachPct && proj.reachProb * 100 < p.minReachPct ? `skipped: ${Math.round(proj.reachProb * 100)}% chance to reach the target by the time stop (lane needs ${p.minReachPct}%)` : undefined;
+      await recordEntry(l, p, day, sig.side, pick, features, `${l.underlying} closed ${sig.side === "call" ? "above" : "below"} its ${p.orbMinutes}m range (${sig.rangeLow.toFixed(2)}–${sig.rangeHigh.toFixed(2)}).`, skip);
     }
   } catch (err) {
     status.lastError = err instanceof Error ? err.message : String(err);
@@ -274,9 +429,12 @@ export async function paperEntries(now = Date.now()): Promise<void> {
   }
 }
 
-/** Every 10 seconds: fills, targets, stops, time stops, end-of-day flatten. */
+/** Every 10 seconds in market hours: fills, targets, stops, time stops, end-of-day flatten (0DTE and day trades). */
 export async function paperExits(now = Date.now()): Promise<void> {
   if (exitBusy || !alpaca.alpacaConfigured()) return;
+  const clock = nyClock(new Date(now));
+  // Quotes outside the session are stale: positions held overnight (swings) wait for the open.
+  if (clock.weekday < 1 || clock.weekday > 5 || clock.minutes < 9 * 60 + 30 || clock.minutes >= 16 * 60) return;
   exitBusy = true;
   try {
     const open = (await db.select().from(optionPaperTradesTable).where(eq(optionPaperTradesTable.status, "open"))) as OptionPaperTrade[];
@@ -302,7 +460,7 @@ export async function paperExits(now = Date.now()): Promise<void> {
       if (o.filledAvgPrice !== null && o.filledQty > 0) {
         const pnl = (o.filledAvgPrice - (t.entryPrice ?? 0)) * 100 * t.qty;
         await db.update(optionPaperTradesTable).set({ status: "closed", exitPrice: o.filledAvgPrice, pnlUsd: Math.round(pnl * 100) / 100, closedAt: new Date() }).where(eq(optionPaperTradesTable.id, t.id));
-        notifyAdmins({ level: pnl >= 0 ? "info" : "warning", title: `Paper 0DTE ${pnl >= 0 ? "win" : "loss"}: ${t.contract} ${pnl >= 0 ? "+" : "−"}$${Math.abs(pnl).toFixed(0)}`, body: `${t.exitReason}: in $${(t.entryPrice ?? 0).toFixed(2)}, out $${o.filledAvgPrice.toFixed(2)}.`, email: process.env.ALPACA_LAB_EMAIL_EACH === "true", dedupeKey: `lab-exit:${t.id}` });
+        notifyAdmins({ level: pnl >= 0 ? "info" : "warning", title: `Paper ${HORIZON_LABEL[(lanes.has(t.laneId) ? paramsOf(lanes.get(t.laneId)!) : clampParams({})).horizon]} ${pnl >= 0 ? "win" : "loss"}: ${t.contract} ${pnl >= 0 ? "+" : "−"}$${Math.abs(pnl).toFixed(0)}`, body: `${t.exitReason}: in $${(t.entryPrice ?? 0).toFixed(2)}, out $${o.filledAvgPrice.toFixed(2)}.`, email: process.env.ALPACA_LAB_EMAIL_EACH === "true", dedupeKey: `lab-exit:${t.id}` });
       }
     }
     // 3. Decide exits for filled, not-yet-exiting trades.
@@ -325,9 +483,17 @@ export async function paperExits(now = Date.now()): Promise<void> {
         await db.update(optionPaperTradesTable).set({ bestPrice: best, trailStop: stop }).where(eq(optionPaperTradesTable.id, t.id));
       }
       const trailed = stop > entry - risk + 1e-9;
+      const today = nyDate(now);
+      const expiry = alpaca.parseOcc(t.contract)?.expiry ?? today;
+      const swingOut =
+        p.horizon !== "swing" ? null
+        : calendarDaysBetween(today, expiry) <= SWING.exitDte && minutes >= p.timeStopMin ? `${SWING.exitDte} days to expiry`
+        : tradingDaysBetween(t.day, today) >= p.holdDays && minutes >= p.timeStopMin ? `held ${p.holdDays} trading days`
+        : null;
       const why =
-        minutes >= LAB.flattenMin ? "end-of-day flatten (0DTE)"
-        : minutes >= p.timeStopMin ? "time stop"
+        p.horizon !== "swing" && minutes >= LAB.flattenMin ? `end-of-day flatten (${HORIZON_LABEL[p.horizon]})`
+        : p.horizon !== "swing" && minutes >= p.timeStopMin ? "time stop"
+        : swingOut ? swingOut
         : bid > 0 && bid >= entry * (1 + p.tpPct / 100) ? `target +${p.tpPct}%`
         : bid > 0 && bid <= stop ? (trailed ? `trailing stop (locked ${stop >= entry ? "+" : ""}${(((stop - entry) / entry) * 100).toFixed(0)}%)` : `stop −${p.slPct}%`)
         : null;
@@ -344,7 +510,7 @@ export async function paperExits(now = Date.now()): Promise<void> {
 }
 
 /** Projection widget data for an open paper trade (or the latest one). */
-export async function projectionFor(tradeId: string): Promise<{ trade: OptionPaperTrade; projection: Projection; spot: number; bid: number | null; nowMin: number } | null> {
+export async function projectionFor(tradeId: string): Promise<{ trade: OptionPaperTrade; projection: Projection; spot: number; bid: number | null; nowMin: number; horizon: Horizon; expiry: string } | null> {
   const [t] = (await db.select().from(optionPaperTradesTable).where(eq(optionPaperTradesTable.id, tradeId))) as OptionPaperTrade[];
   if (!t || t.contract === "-" || t.entryPrice === null) return null;
   const [l] = (await db.select().from(optionLanesTable).where(eq(optionLanesTable.id, t.laneId))) as OptionLane[];
@@ -356,9 +522,14 @@ export async function projectionFor(tradeId: string): Promise<{ trade: OptionPap
   const spot = bars[bars.length - 1]?.c ?? Number((t.features as { spot?: number } | null)?.spot ?? 0);
   const q = (await alpaca.latestQuotes([t.contract]).catch(() => ({}) as Record<string, { bid: number; ask: number }>))[t.contract];
   const mid = q && q.bid > 0 && q.ask > 0 ? (q.bid + q.ask) / 2 : t.entryPrice;
+  const today = nyDate(now);
+  const after = minutesAfterClose(today, occ.expiry);
   const nowMin = Math.min(Math.max(nyMinutes(now), 9 * 60 + 30), p.timeStopMin - 5);
-  const projection = projectTakeProfit({ type: occ.type, strike: occ.strike, spot, price: mid, entry: t.entryPrice, nowMin, timeStopMin: p.timeStopMin, tpPct: p.tpPct, slPct: p.slPct, stop: t.trailStop });
-  return { trade: t, projection, spot, bid: q?.bid ?? null, nowMin };
+  // Swing: project to the last holding day's time stop (trading minutes past today's close).
+  const daysLeft = p.horizon === "swing" ? Math.max(0, p.holdDays - tradingDaysBetween(t.day, today)) : 0;
+  const timeStopMin = p.timeStopMin + daysLeft * 390;
+  const projection = projectTakeProfit({ type: occ.type, strike: occ.strike, spot, price: mid, entry: t.entryPrice, nowMin: p.horizon === "swing" ? Math.min(Math.max(nyMinutes(now), 9 * 60 + 30), 16 * 60) : nowMin, timeStopMin, tpPct: p.tpPct, slPct: p.slPct, stop: t.trailStop, minutesAfterClose: after });
+  return { trade: t, projection, spot, bid: q?.bid ?? null, nowMin, horizon: p.horizon, expiry: occ.expiry };
 }
 
 // ── Schedule ────────────────────────────────────────────────────────────────
