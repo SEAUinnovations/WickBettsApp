@@ -208,13 +208,21 @@ export class TradeLockerClient {
     this.setTokens(json);
   }
 
-  /** One Streams API token per account of this login (sent without the developer key). */
+  /**
+   * One Streams API token per account of this login. TradeLocker support asks
+   * for the developer key on this call too, like every other; if it's ever
+   * refused with the key, retry once without it.
+   */
   async fetchAccountTokens(): Promise<{ accessToken: string; expireDate: string; accountId?: string }[]> {
-    const json = await this.raw("POST", "/auth/jwt/accounts/tokens", {
-      body: { email: this.creds.email, password: this.creds.password, server: this.creds.server },
-      auth: false,
-      noDeveloperKey: true,
-    });
+    const body = { email: this.creds.email, password: this.creds.password, server: this.creds.server };
+    let json: any;
+    try {
+      json = await this.raw("POST", "/auth/jwt/accounts/tokens", { body, auth: false });
+    } catch (err) {
+      json = await this.raw("POST", "/auth/jwt/accounts/tokens", { body, auth: false, noDeveloperKey: true }).catch(() => {
+        throw err;
+      });
+    }
     return Array.isArray(json?.data) ? json.data : [];
   }
 

@@ -25,7 +25,9 @@ export function setWsFactory(f: WsFactory): void {
   wsFactory = f;
 }
 
-export const STREAMS_URL = process.env.TRADELOCKER_STREAMS_URL ?? "https://api.tradelocker.com";
+// Production serves demo and live accounts. api-dev is TradeLocker's staging
+// environment (staging accounts and tokens only), so it's never used.
+export const STREAMS_URL = /api-dev\./i.test(process.env.TRADELOCKER_STREAMS_URL ?? "") ? "https://api.tradelocker.com" : (process.env.TRADELOCKER_STREAMS_URL ?? "https://api.tradelocker.com");
 const NS = "/streams-api";
 const PATH = "/streams-api/socket.io/";
 const SUBSCRIBE_ACK_TIMEOUT_MS = 70_000;
@@ -273,6 +275,13 @@ class StreamsHub {
       if (bareAccountId(a.aid) === bareId && a.subscribed && a.synced) return a;
     }
     return null;
+  }
+
+  /** Try again now (e.g. once TradeLocker confirms Streams is enabled) instead of waiting for the 30-minute recheck. */
+  retryNow(): void {
+    this.fatal = null;
+    this.attempt = 0;
+    this.ensureConnected();
   }
 
   status() {
