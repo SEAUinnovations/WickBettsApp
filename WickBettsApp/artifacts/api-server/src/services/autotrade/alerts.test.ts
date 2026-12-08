@@ -71,3 +71,14 @@ test("arming live trading warns; signals and risk blocks don't alert", () => {
   assert.equal(alertFor({ kind: "risk_block", message: "x" }, live), null);
   assert.equal(alertFor({ kind: "order_failed", symbol: "NAS100", side: "sell", message: "rejected" }, demo)?.level, "warning");
 });
+
+test("every closed trade emails, win or loss", () => {
+  const acct = { id: "a", label: "Genesis", environment: "demo" as const };
+  const win = alertFor({ accountId: "a", kind: "position_closed", symbol: "XAUUSD", message: "Closed long XAUUSD at ≈3800 (target): +2.00R, +40.00 USD" }, acct)!;
+  assert.equal(win.email, true);
+  assert.equal(win.title, "Demo closed XAUUSD");
+  const loss = alertFor({ accountId: "a", kind: "position_closed", symbol: "NAS100", message: "Closed short NAS100 at ≈26600 (stop): -1.00R, -20.00 USD" }, acct)!;
+  assert.equal(loss.title, "Demo closed NAS100 (loss)");
+  const tdv = alertFor({ accountId: "a", kind: "position_closed", symbol: "MES", message: "MESZ6 closed (stop) ~7200.00, −$25.00 (estimated from the last price)" }, { ...acct, environment: "live" })!;
+  assert.equal(tdv.title, "LIVE closed MES (loss)");
+});
