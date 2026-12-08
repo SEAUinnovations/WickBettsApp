@@ -67,6 +67,7 @@ const testEntries = {
   "oanda-stream.test": path.resolve(artifactDir, "src/services/autotrade/oandaStream.test.ts"),
   "options-lanes.test": path.resolve(artifactDir, "src/services/alpaca/lanes.test.ts"),
   "options-projection.test": path.resolve(artifactDir, "src/services/alpaca/projection.test.ts"),
+  "market-board.test": path.resolve(artifactDir, "src/services/marketBoard.test.ts"),
 };
 
 await esbuild({

@@ -6,7 +6,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useClock } from './useClock';
 import { PnlOverlay, type DashToday } from './PnlOverlay';
 import { GoalOverlay } from './GoalOverlay';
-import { Image, PanResponder, Platform, Pressable, Text, View, type LayoutChangeEvent } from 'react-native';
+import { MarketBoard } from './MarketBoard';
+import { Image, PanResponder, Platform, Pressable, ScrollView, Text, View, type LayoutChangeEvent } from 'react-native';
 import { useRouter } from 'expo-router';
 import Svg, { Circle, Defs, Line, LinearGradient, Polygon, Rect, Stop, Text as SvgText } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
@@ -50,6 +51,7 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
   const [streaming, setStreaming] = useState(false);
   const [today, setToday] = useState<DashToday | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const [showBoard, setShowBoard] = useState(false);
   const cam = useRef({ yaw: 0.35, pitch: 0.62, dist: 30 });
   const lastTouch = useRef(0);
   const drag = useRef({ dx: 0, dy: 0 });
@@ -227,10 +229,17 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
           </View>
 
           <View style={{ position: 'absolute', right: 10, top: 10, gap: 6 }}>
+            <RoundBtn icon="grid-outline" onPress={() => setShowBoard((v) => !v)} />
             <RoundBtn icon="add" onPress={() => zoom(0.85)} />
             <RoundBtn icon="remove" onPress={() => zoom(1.18)} />
             <RoundBtn icon="refresh" onPress={() => { cam.current = { yaw: 0.35, pitch: 0.62, dist: 30 }; setSelected(null); force((n) => n + 1); }} />
           </View>
+
+          {showBoard ? (
+            <ScrollView style={{ position: 'absolute', left: 8, right: 8, top: 8, bottom: 8 }} contentContainerStyle={{ paddingBottom: 8 }}>
+              <MarketBoard api={api} width={width - 16} onClose={() => setShowBoard(false)} />
+            </ScrollView>
+          ) : null}
 
           {info ? (
             <View style={{ position: 'absolute', left: 10, right: 10, bottom: 10, borderRadius: 14, padding: 12, backgroundColor: 'rgba(7,11,20,0.9)', borderWidth: 1, borderColor: info.tone === 'live' ? MODE_COLOR.live : info.tone === 'good' ? GREEN : info.tone === 'bad' ? '#F87171' : '#334155' }}>

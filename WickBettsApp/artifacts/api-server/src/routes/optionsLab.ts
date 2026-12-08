@@ -7,6 +7,7 @@ import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
 import * as alpaca from "../services/alpaca/client.js";
 import { backtestLanes, bestProvenLane, ensureSeeded, LAB, labStatus, projectionFor, runLearn, startOptionsLab } from "../services/alpaca/lab.js";
 import { clampParams, describeLane, PROMOTION, type LaneParams } from "../services/alpaca/lanes.js";
+import { groupOf, WATCH_GROUP_LABEL } from "../services/options/watchlist.js";
 
 const router = Router();
 startOptionsLab();
@@ -20,10 +21,10 @@ router.get("/", async (_req: Request, res: Response) => {
   const st = labStatus();
   const account = st.configured ? await alpaca.account().catch((e) => ({ error: errMsg(e) })) : null;
   const lanes = ((await db.select().from(optionLanesTable)) as OptionLane[])
-    .map((l) => ({ ...l, params: clampParams(l.params as Partial<LaneParams>), label: describeLane(l.underlying, clampParams(l.params as Partial<LaneParams>)) }))
+    .map((l) => ({ ...l, group: groupOf(l.underlying), params: clampParams(l.params as Partial<LaneParams>), label: describeLane(l.underlying, clampParams(l.params as Partial<LaneParams>)) }))
     .sort((a, b) => (STAGE_ORDER[a.stage] ?? 9) - (STAGE_ORDER[b.stage] ?? 9) || (b.score ?? 0) - (a.score ?? 0));
   const trades = (await db.select().from(optionPaperTradesTable).orderBy(desc(optionPaperTradesTable.openedAt)).limit(40)) as OptionPaperTrade[];
-  res.json({ status: st, account, lanes, trades, best: await bestProvenLane(), rules: { promotion: PROMOTION, lab: LAB } });
+  res.json({ status: st, account, lanes, trades, best: await bestProvenLane(), groups: WATCH_GROUP_LABEL, rules: { promotion: PROMOTION, lab: LAB } });
 });
 
 router.post("/learn", async (_req: Request, res: Response) => {

@@ -10,7 +10,7 @@ import { Btn, GREEN, ORANGE, s as ui, type Api, type Run } from './shared';
 
 interface Stats { trades: number; winRate: number; expectancyUsd: number; expectancyR: number; winningWeeks: number; weeks: number; consistency: number; totalUsd: number; maxDrawdownUsd: number }
 interface Lane {
-  id: string; underlying: string; stage: 'study' | 'paper' | 'proven' | 'retired'; label: string; score: number | null; note: string | null; generation: number;
+  id: string; underlying: string; group?: string; stage: 'study' | 'paper' | 'proven' | 'retired'; label: string; score: number | null; note: string | null; generation: number;
   backtest: { at: number; sessions: number; stats: Stats } | null; paper: Stats | null;
 }
 interface Trade {
@@ -23,6 +23,7 @@ interface Lab {
   account: { equity: number; buyingPower: number; optionsLevel: number | null } | { error: string } | null;
   lanes: Lane[]; trades: Trade[];
   best: { id: string; underlying: string; score: number } | null;
+  groups?: Record<string, string>;
 }
 
 const STAGE_COLOR: Record<string, string> = { proven: GREEN, paper: '#38BDF8', study: '#A78BFA', retired: '#64748B' };
@@ -35,6 +36,7 @@ export function OptionsLabCard({ adminApi, run, busy }: { adminApi: Api; run: Ru
   const [d, setD] = useState<Lab | null>(null);
   const [err, setErr] = useState('');
   const [showRetired, setShowRetired] = useState(false);
+  const [group, setGroup] = useState<string>('all');
   const load = useCallback(() => api<Lab>('').then((x) => { setD(x); setErr(''); }).catch((e) => setErr((e as Error).message)), [api]);
   useEffect(() => {
     void load();
@@ -47,7 +49,7 @@ export function OptionsLabCard({ adminApi, run, busy }: { adminApi: Api; run: Ru
 
   if (!d) return <Text style={[ui.small, { color: err ? colors.destructive : colors.mutedForeground }]}>{err || 'Loading the options lab…'}</Text>;
   const acct = d.account && !('error' in d.account) ? d.account : null;
-  const lanes = d.lanes.filter((l) => showRetired || l.stage !== 'retired');
+  const lanes = d.lanes.filter((l) => (showRetired || l.stage !== 'retired') && (group === 'all' || l.group === group));
   const open = d.trades.filter((t) => t.status === 'open' && t.entryPrice !== null);
   const closed = d.trades.filter((t) => t.status === 'closed').slice(0, 12);
   const laneLabel = (id: string) => d.lanes.find((l) => l.id === id)?.label ?? 'lane';
@@ -73,7 +75,14 @@ export function OptionsLabCard({ adminApi, run, busy }: { adminApi: Api; run: Ru
       {open.length ? <Text style={[ui.fieldLabel, { color: colors.mutedForeground, marginTop: 10 }]}>OPEN PAPER TRADES · TAKE-PROFIT PROJECTION</Text> : null}
       {open.map((t) => <OpenTrade key={t.id} t={t} api={api} lane={laneLabel(t.laneId)} />)}
 
-      <Text style={[ui.fieldLabel, { color: colors.mutedForeground, marginTop: 10 }]}>LANES</Text>
+      <Text style={[ui.fieldLabel, { color: colors.mutedForeground, marginTop: 10 }]}>LANES · {d.lanes.filter((l) => l.stage === 'proven').length} proven · {d.lanes.filter((l) => l.stage === 'paper').length} paper · {d.lanes.filter((l) => l.stage === 'study').length} study</Text>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+        {[['all', 'All'], ...Object.entries(d.groups ?? {})].map(([k, label]) => (
+          <Pressable key={k} onPress={() => setGroup(k)} style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: group === k ? colors.primary : colors.border }}>
+            <Text style={{ color: group === k ? colors.primary : colors.mutedForeground, fontSize: 10 }}>{label}</Text>
+          </Pressable>
+        ))}
+      </View>
       {lanes.map((l) => (
         <View key={l.id} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 10, padding: 8, marginTop: 6 }}>
           <Text style={[ui.small, { color: colors.foreground, fontFamily: 'Inter_600SemiBold' }]}>

@@ -10,6 +10,7 @@
 import { nyDate, nyMinutes, orbSignal, sessionBars, type Bar5 } from "../robinhood/zeroDte.js";
 import { trailStop } from "../autotrade/trailing.js";
 import { projectTakeProfit } from "./projection.js";
+import { watchlist } from "../options/watchlist.js";
 
 export interface LaneParams {
   /** Opening range length, minutes. */
@@ -74,7 +75,12 @@ export function seedLanes(): Array<{ underlying: string; params: LaneParams }> {
     { orbMinutes: 30, priceCap: 2, cutoffMin: 13 * 60, tpPct: 50, slPct: 50, timeStopMin: 15 * 60, minReachPct: 0 },
     { orbMinutes: 15, priceCap: 1.5, cutoffMin: 10 * 60 + 30, tpPct: 50, slPct: 30, timeStopMin: 15 * 60, minReachPct: 0 },
   ];
-  return ["SPY", "QQQ"].flatMap((u) => base.map((params) => ({ underlying: u, params })));
+  // SPY and QQQ (daily expiries) get the full spread; every other watchlist
+  // ticker starts with the base lane and breeds from there if it earns it.
+  return [
+    ...["SPY", "QQQ"].flatMap((u) => base.map((params) => ({ underlying: u, params }))),
+    ...watchlist().filter((t) => t !== "SPY" && t !== "QQQ").map((u) => ({ underlying: u, params: base[0]! })),
+  ];
 }
 
 /** A child: one parameter moved to a neighboring grid value. */

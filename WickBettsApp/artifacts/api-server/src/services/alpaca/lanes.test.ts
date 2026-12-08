@@ -35,7 +35,9 @@ test("params stay on the grid and never above $2.00", () => {
     p = mutate(p, () => (r = (r * 9301 + 49297) % 233280 / 233280));
     for (const k of Object.keys(PARAM_GRID) as Array<keyof LaneParams>) assert.ok((PARAM_GRID[k] as number[]).includes(p[k] as number), k);
   }
-  assert.equal(seedLanes().length, 12);
+  const seeds = seedLanes();
+  assert.equal(seeds.filter((x) => x.underlying === "SPY").length, 6);
+  assert.ok(seeds.some((x) => x.underlying === "NVDA") && seeds.some((x) => x.underlying === "JPM") && seeds.some((x) => x.underlying === "CAT"));
 });
 
 test("replay on real-style option bars: breakout up, call under the cap hits its target", () => {
