@@ -136,8 +136,8 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
 
   // ── Island ────────────────────────────────────────────────────────────────
   const ground = [
-    ...frustum([0, -2.2, 0], 6.5, 9.2, 2.2, 20, '#1E293B', undefined, false),
-    ...groundDisk([0, 0, 0], 9.2, 24, (a) => {
+    ...frustum([0, -2.2, 0], ISLAND_R * 0.7, ISLAND_R, 2.2, 24, '#1E293B', undefined, false),
+    ...groundDisk([0, 0, 0], ISLAND_R, 32, (a) => {
       const x = Math.cos(a);
       return x < -0.15 ? mix('#16233A', FUTURES, 0.22) : x > 0.15 ? mix('#1E1733', CRYPTO, 0.25) : '#1A2132';
     }),
@@ -146,7 +146,7 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
   // Mode ring: glowing posts around the rim.
   for (let i = 0; i < 20; i++) {
     const a = (i / 20) * Math.PI * 2;
-    const p: V3 = [Math.cos(a) * 9.2, 0.05, Math.sin(a) * 9.2];
+    const p: V3 = [Math.cos(a) * ISLAND_R, 0.05, Math.sin(a) * ISLAND_R];
     const twinkle = 0.5 + 0.5 * Math.sin(t * 3 + i);
     shapes.push({ kind: 'sphere', c: p, r: 0.12 + 0.06 * pulse, color: glow, glow: 0.5 + 0.5 * twinkle });
   }
@@ -383,19 +383,65 @@ function addOrb(shapes: Shape[], info: Record<string, Info>, tr: WorldTrade, cen
  * Where a character stands: at its station while working; strolling a small
  * loop around it when the bot is off (facing the way it walks).
  */
-function stationOrWander(home: V3, mood: Mood, t: number, seed: number, y = 0, radius = 0.9): { pos: V3; yaw: number; walking: boolean } {
+/** Island radius (the platform the bots live on). */
+const ISLAND_R = 12.5;
+/** Ring path the bots stroll on when idle. */
+const STROLL_R = 9.6;
+
+/**
+ * Where a bot is. Busy bots (trading, winning, halted…) stand at their station.
+ * Idle bots actually go somewhere: they walk out from their station, take a
+ * stroll around the island on the outer path, and come back, pausing now and
+ * then. The walk cycle only plays while the position is really changing.
+ */
+function stationOrWander(home: V3, mood: Mood, t: number, seed: number, y = 0, _radius = 0.9): { pos: V3; yaw: number; walking: boolean } {
   const base: V3 = [home[0], y || home[1], home[2]];
   if (mood !== 'idle') return { pos: base, yaw: faceToward(base, VIEWER), walking: false };
-  // Walk a bit, pause a bit (position holds while paused).
-  const T = t * 0.25 + seed * 0.31;
-  const laps = Math.floor(T / 2);
-  const cycle = T - laps * 2;
-  const moving = cycle < 1.3;
-  const a = seed + (laps * 1.3 + Math.min(cycle, 1.3)) * 1.4;
-  const pos: V3 = [base[0] + Math.cos(a) * radius, base[1], base[2] + Math.sin(a) * radius];
-  // Tangent of the loop = walking direction.
-  const dir: V3 = [pos[0] - Math.sin(a), pos[1], pos[2] + Math.cos(a)];
-  return { pos, yaw: moving ? faceToward(pos, dir) : faceToward(pos, VIEWER), walking: moving };
+  const speed = 1.1; // world units per second
+  const homeA = Math.atan2(base[2], base[0]);
+  const ring = (a: number): V3 => [Math.cos(a) * STROLL_R, base[1], Math.sin(a) * STROLL_R];
+  const exit = ring(homeA);
+  const out = Math.hypot(exit[0] - base[0], exit[2] - base[2]);
+  // Each bot strolls a different stretch of the ring, alternating direction.
+  const arc = 1.4 + ((seed * 0.37) % 1) * 1.6; // radians along the ring
+  const dirSign = seed % 2 === 0 ? 1 : -1;
+  const along = arc * STROLL_R;
+  const pause = 3;
+  const legs = [out, pause, along, pause, along, pause, out, pause * 2];
+  const period = legs.reduce((a, b) => a + b / (b === pause || b === pause * 2 ? 1 : speed), 0);
+  let k = ((t + seed * 7.3) % period + period) % period;
+  const lerp = (a: V3, b: V3, f: number): V3 => [a[0] + (b[0] - a[0]) * f, a[1], a[2] + (b[2] - a[2]) * f];
+  const walk = (from: V3, to: V3, len: number) => {
+    const f = Math.min(1, k / (len / speed));
+    const pos = lerp(from, to, f);
+    return { pos, yaw: faceToward(pos, to), walking: f < 1 };
+  };
+  // 1. out to the path
+  if (k < out / speed) return walk(base, exit, out);
+  k -= out / speed;
+  if (k < pause) return { pos: exit, yaw: faceToward(exit, VIEWER), walking: false };
+  k -= pause;
+  // 2. along the ring
+  const ringLeg = (from: number, to: number) => {
+    const f = Math.min(1, k / (along / speed));
+    const a = from + (to - from) * f;
+    const pos = ring(a);
+    const ahead = ring(a + Math.sign(to - from) * 0.2);
+    return { pos, yaw: faceToward(pos, ahead), walking: f < 1 };
+  };
+  const farA = homeA + dirSign * arc;
+  if (k < along / speed) return ringLeg(homeA, farA);
+  k -= along / speed;
+  if (k < pause) return { pos: ring(farA), yaw: faceToward(ring(farA), VIEWER), walking: false };
+  k -= pause;
+  // 3. back along the ring
+  if (k < along / speed) return ringLeg(farA, homeA);
+  k -= along / speed;
+  if (k < pause) return { pos: exit, yaw: faceToward(exit, VIEWER), walking: false };
+  k -= pause;
+  // 4. home again, then rest at the station
+  if (k < out / speed) return walk(exit, base, out);
+  return { pos: base, yaw: faceToward(base, VIEWER), walking: false };
 }
 
 /** Platforms characters stand on: drawn with the ground so they never cover a character. */
