@@ -17,8 +17,8 @@
 
 import type { ConfluenceKey } from "./confluence.js";
 
-export type RiskProfile = "low" | "moderate" | "high";
-export const RISK_PROFILE_KEYS: RiskProfile[] = ["low", "moderate", "high"];
+export type RiskProfile = "low" | "moderate" | "high" | "aggressive";
+export const RISK_PROFILE_KEYS: RiskProfile[] = ["low", "moderate", "high", "aggressive"];
 
 export interface ProfileSpec {
   label: string;
@@ -33,6 +33,8 @@ export interface ProfileSpec {
   alwaysRequire: ConfluenceKey[];
   /** Largest goal multiplier the agents may apply on their own. */
   goalAutoMax: number;
+  /** Floor on risk per trade, after every scale-down (context, probation, goal protection). */
+  minRiskPct?: number;
   summary: string;
 }
 
@@ -70,8 +72,27 @@ export const RISK_PROFILES: Record<RiskProfile, ProfileSpec> = {
     goalAutoMax: 2,
     summary: "2% a trade, stop the day at −6%. Promising lanes at full size; only strongly proven confluences block. More trades, bigger swings.",
   },
+  aggressive: {
+    label: "Aggressive",
+    riskPerTradePct: 10,
+    maxDailyLossPct: 30,
+    // 3 × 10% open at once = the daily stop: open risk never exceeds it.
+    maxOpenPositions: 3,
+    probation: { demo: 1, live: 1 },
+    confluenceMinEdgeR: 0.15,
+    alwaysRequire: [],
+    goalAutoMax: 1,
+    minRiskPct: 10,
+    summary: "10% a trade minimum (the hard cap), stop the day at −30% (three straight losers), 3 open at most. Proven confluences required. Three losses in a row cost about 27% of the account.",
+  },
 };
 
 export function profileOf(v: unknown): RiskProfile {
-  return v === "low" || v === "high" ? v : "moderate";
+  return v === "low" || v === "high" || v === "aggressive" ? v : "moderate";
+}
+
+/** Final risk % for an order: the profile's floor, never above the hard cap. */
+export function floorRisk(pct: number, profile: unknown, cap: number): number {
+  const min = RISK_PROFILES[profileOf(profile)].minRiskPct ?? 0;
+  return Math.min(cap, Math.max(min, pct));
 }

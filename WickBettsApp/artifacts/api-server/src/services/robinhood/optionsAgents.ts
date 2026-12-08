@@ -21,6 +21,7 @@
 // Approve. "auto" places proposals itself and needs ROBINHOOD_AGENT_ALLOW_AUTO=true
 // on the server plus an in-app confirm. Runs only in US regular hours.
 
+import { botName, deskCheck, ETF_OF, handoffs, report, type DeskNote } from "../deskBus.js";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte } from "drizzle-orm";
 import { db, brokerConnectionsTable, optionProposalsTable, type OptionProposal } from "../../lib/db.js";
@@ -80,8 +81,18 @@ export interface ThesisIn {
 
 const ETF_FOR: Record<string, string> = { NAS100: "QQQ", SPX500: "SPY", US30: "DIA", XAUUSD: "GLD", XAGUSD: "SLV" };
 
-export function buildTheses(analyst: any, scan: any, now: number): ThesisIn[] {
+export function buildTheses(analyst: any, scan: any, now: number, desk: DeskNote[] = []): ThesisIn[] {
   const out: ThesisIn[] = [];
+  // Hand-offs from the futures bots first: a qualified lane just traded or
+  // signalled this market, with an entry, stop and target to plan around.
+  for (const n of [...desk].reverse()) {
+    const etf = ETF_OF[n.market];
+    if (!etf || !n.dir) continue;
+    const entry = Number(n.entry) || 0;
+    const targetPct = entry && n.target ? ((n.target - entry) / entry) * 100 : n.dir === "long" ? 1.2 : -1.2;
+    const stopPct = entry && n.stop ? ((n.stop - entry) / entry) * 100 : n.dir === "long" ? -0.6 : 0.6;
+    out.push({ ticker: etf, direction: n.dir === "long" ? "bull" : "bear", targetPct, stopPct, horizonDays: 3, probability: n.kind === "order" ? 0.55 : 0.5, why: `${botName(n.bot)} ${n.kind === "order" ? "took" : "signalled"} ${n.symbol} ${n.dir}: ${n.reason.slice(0, 140)}` });
+  }
   if (analyst && now - Number(analyst.at) < 8 * 3_600_000) {
     for (const [sym, v] of Object.entries((analyst.symbols ?? {}) as Record<string, any>)) {
       const etf = ETF_FOR[sym];
@@ -214,7 +225,8 @@ export async function runOptionsDesk(trigger: "schedule" | "manual"): Promise<Ru
     if (!tools.read.length) throw new Error("Robinhood's MCP server listed no read tools");
 
     // 1. Theses
-    const theses = buildTheses(await currentAnalystReport(), await latestSectorScan(), Date.now());
+    const since = Date.now() - 4 * 3_600_000;
+    const theses = buildTheses(await currentAnalystReport(), await latestSectorScan(), Date.now(), [...handoffs(since, true), ...handoffs(since, false)]);
     summary.theses = theses.length;
 
     // 2. Scout
@@ -368,6 +380,16 @@ export async function executeProposal(id: string): Promise<{ placed: boolean; de
   const conn = await loadConnection();
   const tools = (conn.tools as { read: string[]; order: string[] } | null) ?? (await discoverTools());
   const d = p.data as any;
+  const bot = d?.kind === "0dte" ? "zerodte" : "options";
+  const optDir = (d?.candidate?.type ?? d?.position?.type ?? (/\d+C\b/.test(String(d?.contract)) ? "call" : "put")) === "call" ? "long" : "short";
+  if (p.action === "open") {
+    // Robinhood is real money: check it against the live futures bots.
+    const desk = deskCheck({ bot, accountId: "robinhood", live: true, symbol: p.symbol, dir: optDir });
+    if (!desk.ok) {
+      await db.update(optionProposalsTable).set({ status: "declined", result: { detail: desk.reason } as any, decidedAt: new Date() }).where(eq(optionProposalsTable.id, id));
+      throw new Error(desk.reason);
+    }
+  }
   const order =
     p.action === "open"
       ? `BUY TO OPEN ${d.quantity} contract(s) of ${d.contract} (ref: ${d.candidate?.ref ?? "look it up"}), LIMIT ${d.limitPrice} per share, good for day.`
@@ -375,6 +397,7 @@ export async function executeProposal(id: string): Promise<{ placed: boolean; de
   const r = await claudeWithRobinhood({ system: EXECUTOR_SYSTEM, user: order, enable: [...tools.read, ...tools.order.filter((n) => /place|submit|order/i.test(n) && !/cancel/i.test(n))], maxTokens: 2500 });
   const j = (r.json ?? {}) as { placed?: boolean; orderId?: string | null; detail?: string };
   const placed = j.placed === true;
+  if (placed) report({ bot, accountId: "robinhood", live: true, kind: p.action === "open" ? "order" : "close", symbol: p.symbol, dir: optDir, reason: String(d.reason ?? d.contract).slice(0, 200) });
   await db.update(optionProposalsTable).set({ status: placed ? "placed" : "failed", result: { ...j, raw: r.text.slice(0, 800) } as any, decidedAt: new Date() }).where(eq(optionProposalsTable.id, id));
   notifyAdmins({ level: placed ? "info" : "warning", title: `Options ${placed ? (p.action === "open" ? "BUY placed" : "SELL TO CLOSE placed") : "order not placed"}: ${d.quantity}× ${d.contract}`, body: `${d.limitPrice ? `Limit $${d.limitPrice}. ` : ""}${String(j.detail ?? r.text).slice(0, 300)}`, email: true, dedupeKey: `option-exec:${id}` });
   return { placed, detail: String(j.detail ?? "") };

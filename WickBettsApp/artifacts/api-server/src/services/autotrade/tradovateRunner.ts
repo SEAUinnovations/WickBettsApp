@@ -7,6 +7,8 @@
 // SMA / volume / market-context gates, risk % sizing, daily loss limit,
 // weekly goal multiplier, trailing stop from the first profit, journal.
 
+import { deskCheck, syncAccount } from "../deskBus.js";
+import { floorRisk } from "./riskProfile.js";
 import { randomUUID } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
 import { db, autotradeAccountsTable, autotradeStrategiesTable, autotradeTradesTable, type AutotradeAccount, type AutotradeStrategy } from "../../lib/db.js";
@@ -23,13 +25,13 @@ import { blackoutAt, contextVerdict, intermarketVeto, symbolView } from "./conte
 import { inputsAt, latestContext } from "./contextAgents.js";
 import { effectiveRiskPct, evaluatorFor } from "./execution.js";
 import { checkEntry, dailyDrawdownPct, dailyLossBreached, utcDate } from "./risk.js";
-import { OFF_SESSION_MIN_WINRATE, type SessionName } from "./sessions.js";
+import { LIVE_TRADES_PER_SESSION, OFF_SESSION_MIN_WINRATE, SESSION_LABEL, sessionWindowStart, type SessionName } from "./sessions.js";
 import { goalMultiplier, updateGoal } from "./goalsRunner.js";
 import { RISK_LIMITS } from "./risk.js";
 import type { CanonSymbol } from "./symbols.js";
 import { FUTURES_ROOT, contractFor, futuresBars, lastFuturesPrice, startDatabento } from "./databento.js";
 import { TradovateClient, contractsFor, toTick, type TvEnvironment, type TvPosition } from "./tradovate.js";
-import { logEvent, rulesOf } from "./runner.js";
+import { countTradesSince, logEvent, rulesOf } from "./runner.js";
 
 // ── Clients ─────────────────────────────────────────────────────────────────
 
@@ -155,6 +157,18 @@ export async function tickTradovateAccount(acct: AutotradeAccount, now: Date, se
     .where(eq(autotradeAccountsTable.id, acct.id));
 
   let positions = await client.getPositions(accountId);
+  // Tell the desk bus what this account holds (MNQZ6 → NAS100 etc.).
+  try {
+    const held: Array<{ symbol: string; dir: "long" | "short" }> = [];
+    for (const p of positions.filter((x) => x.netPos !== 0)) {
+      const name = await client.contractName(p.contractId);
+      const sym = Object.entries(FUTURES_ROOT).find(([, f]) => name.startsWith(f!.root))?.[0];
+      if (sym) held.push({ symbol: sym, dir: p.netPos > 0 ? "long" : "short" });
+    }
+    syncAccount("tradovate", acct.id, acct.environment === "live", held);
+  } catch {
+    /* desk view only; trading continues */
+  }
   await manageOpen(acct, client, positions);
 
   if (!acct.haltedReason && dailyLossBreached(rules, equity, dayStartEquity)) {
@@ -169,12 +183,15 @@ export async function tickTradovateAccount(acct: AutotradeAccount, now: Date, se
   const lanes = await lanesFor(acct.environment as TvEnvironment);
   const nowMs = now.getTime();
   let tradesToday = 0;
+  // Live: at most LIVE_TRADES_PER_SESSION orders per session.
+  let sessionTrades = acct.environment === "live" ? await countTradesSince(acct.id, sessionWindowStart(now)) : 0;
   const placed = new Set<string>();
   for (const lane of lanes) {
     try {
-      const did = await tickLane(acct, client, lane, { now, nowMs, equity, dayStartEquity, positions, tradesToday, session, placed, rules });
+      const did = await tickLane(acct, client, lane, { now, nowMs, equity, dayStartEquity, positions, tradesToday, sessionTrades, session, placed, rules });
       if (did) {
         tradesToday++;
+        sessionTrades++;
         positions = await client.getPositions(accountId);
       }
     } catch (err) {
@@ -187,7 +204,7 @@ async function tickLane(
   acct: AutotradeAccount,
   client: TradovateClient,
   lane: AutotradeStrategy,
-  ctx: { now: Date; nowMs: number; equity: number; dayStartEquity: number; positions: TvPosition[]; tradesToday: number; session: SessionName | null; placed: Set<string>; rules: ReturnType<typeof rulesOf> },
+  ctx: { now: Date; nowMs: number; equity: number; dayStartEquity: number; positions: TvPosition[]; tradesToday: number; sessionTrades: number; session: SessionName | null; placed: Set<string>; rules: ReturnType<typeof rulesOf> },
 ): Promise<boolean> {
   const sym = lane.symbol as CanonSymbol;
   const fut = FUTURES_ROOT[sym];
@@ -247,10 +264,19 @@ async function tickLane(
     }
   }
 
+  const desk = deskCheck({ bot: "tradovate", accountId: acct.id, live: acct.environment === "live", symbol: sym, dir: idea.side === "buy" ? "long" : "short" });
+  if (!desk.ok) {
+    await logEvent({ ...base, kind: "risk_block", message: desk.reason });
+    return false;
+  }
+  if (acct.environment === "live" && ctx.sessionTrades >= LIVE_TRADES_PER_SESSION) {
+    await logEvent({ ...base, kind: "risk_block", message: `Live account: ${LIVE_TRADES_PER_SESSION} trades already this ${ctx.session ? SESSION_LABEL[ctx.session] : "off-session window"}; next ones wait for the next session` });
+    return false;
+  }
   const contractId = await client.contractId(contract);
   const onSymbol = ctx.positions.filter((p) => p.contractId === contractId).length + (ctx.placed.has(contract) ? 1 : 0);
   const riskPct = Math.min(effectiveRiskPct(acct, lane, ctx.equity) * goalMultiplier(acct.id), RISK_LIMITS.maxRiskPerTradePct);
-  const verdict = checkEntry({ ...ctx.rules, riskPerTradePct: riskPct }, { equity: ctx.equity, dayStartEquity: ctx.dayStartEquity, openPositions: ctx.positions.length, openPositionsOnSymbol: onSymbol, tradesToday: ctx.tradesToday, halted: !!acct.haltedReason }, ctx.now, { trades247: false });
+  const verdict = checkEntry({ ...ctx.rules, riskPerTradePct: riskPct }, { equity: ctx.equity, dayStartEquity: ctx.dayStartEquity, openPositions: ctx.positions.length, openPositionsOnSymbol: onSymbol, tradesToday: ctx.tradesToday, halted: !!acct.haltedReason }, ctx.now, { trades247: false, ignoreHours: true });
   if (!verdict.ok) {
     await logEvent({ ...base, kind: "risk_block", message: verdict.reason });
     return false;
@@ -290,6 +316,7 @@ async function tickLane(
   // Size in whole micro contracts: risk $ / (stop points × $ per point).
   const last = lastFuturesPrice(sym)?.price ?? closed.at(-1)!.c;
   const stopPts = Math.max(idea.stopDistance, fut.tick * 4);
+  sizeMult = floorRisk(riskPct * sizeMult, (acct as { riskProfile?: string }).riskProfile, RISK_LIMITS.maxRiskPerTradePct) / riskPct;
   const qty = contractsFor(ctx.equity * (riskPct * sizeMult) / 100, stopPts, fut.pointValue, Math.max(1, Math.floor(ctx.rules.maxLotsPerOrder)));
   if (qty < 1) {
     await logEvent({ ...base, kind: "risk_block", message: `1 ${contract} risks $${(stopPts * fut.pointValue).toFixed(0)}, over the ${(riskPct * sizeMult).toFixed(2)}% budget ($${((ctx.equity * riskPct * sizeMult) / 100).toFixed(0)})` });

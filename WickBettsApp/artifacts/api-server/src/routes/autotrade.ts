@@ -3,6 +3,7 @@
 // requireAdmin; members can't reach any of it. Broker passwords go in once,
 // are encrypted, and are never sent back.
 
+import { deskSnapshot } from "../services/deskBus.js";
 import { HISTORY_DAYS, pipelineStatus, regradeSoon } from "../services/autotrade/pipelineRunner.js";
 import { GRADING, PLAYBOOKS, REAL_RULES, SETTLE, realStats } from "../services/autotrade/pipeline.js";
 import { classifyLoginError, explainLoginError, loginAttempts, type LoginAttempt, type LoginFailure } from "../services/autotrade/connectLogin.js";
@@ -1213,6 +1214,12 @@ router.post("/tick", async (_req: Request, res: Response) => {
 });
 
 // ── Weekly goal ──────────────────────────────────────────────────────────────
+// GET /api/admin/autotrade/desk — what the bots are telling each other:
+// open positions per market across bots, and recent signals / orders / closes.
+router.get("/desk", (_req: Request, res: Response) => {
+  res.json(deskSnapshot());
+});
+
 // GET /api/admin/autotrade/goals — this week's goal per account, with the
 // bot's latest pace assessment and any pending request for more risk.
 router.get("/goals", async (_req: Request, res: Response) => {

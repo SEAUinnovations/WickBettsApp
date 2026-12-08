@@ -32,6 +32,7 @@ import { BotWorld } from '@/components/autotrade/world3d/BotWorld';
 import { PipelineCard } from '@/components/autotrade/PipelineCard';
 import { Collapsible } from '@/components/autotrade/Collapsible';
 import { OptionsDeskCard } from '@/components/autotrade/OptionsDeskCard';
+import { DeskCard } from '@/components/autotrade/DeskCard';
 
 interface Choice { id: string; accNum: string; name: string; currency: string | null; balance: number | null }
 
@@ -246,6 +247,9 @@ export default function AdminAutotradeScreen() {
             <Collapsible id="control" title="Bot control" summary={r?.enabled === false ? 'off' : null}>
               <BotControlCard overview={data} busy={busy} armed={armed} confirmTap={confirmTap} api={api} />
             </Collapsible>
+            <Collapsible id="desk" title="Desk · bots working together" defaultOpen={false}>
+              <DeskCard api={api} />
+            </Collapsible>
             <Collapsible id="trades" title="Trades & P&L">
               <TradesDashboardCard api={adminApi} />
             </Collapsible>
@@ -407,14 +411,14 @@ function AccountCard({ account: a, overview, mode, busy, armed, run, confirmTap,
 
       <Text style={[ui.fieldLabel, { color: colors.mutedForeground, marginTop: 10 }]}>RISK LEVEL</Text>
       <Chips
-        options={['low', 'moderate', 'high'] as const}
+        options={['low', 'moderate', 'high', 'aggressive'] as const}
         value={a.riskProfile ?? 'moderate'}
-        labels={{ low: 'Low', moderate: 'Moderate', high: 'High' }}
+        labels={{ low: 'Low', moderate: 'Moderate', high: 'High', aggressive: 'Aggr. 10%' }}
         onChange={(v) => {
           if (v === (a.riskProfile ?? 'moderate')) return;
           const go = () => api(`/accounts/${a.id}`, 'PATCH', { riskProfile: v });
           // Raising risk on a live account takes a second tap.
-          if (isLive && v === 'high') confirmTap(`profile-${a.id}`, go);
+          if (isLive && (v === 'high' || v === 'aggressive')) confirmTap(`profile-${a.id}`, go);
           else void run(`profile-${a.id}`, go);
         }}
       />
@@ -422,7 +426,7 @@ function AccountCard({ account: a, overview, mode, busy, armed, run, confirmTap,
         const p = overview.riskProfiles?.find((x) => x.key === (a.riskProfile ?? 'moderate'));
         return p ? <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>{p.summary}</Text> : null;
       })()}
-      {armed === `profile-${a.id}` ? <Text style={[ui.small, { color: ORANGE }]}>LIVE account: tap High again to confirm.</Text> : null}
+      {armed === `profile-${a.id}` ? <Text style={[ui.small, { color: ORANGE }]}>LIVE account: tap again to confirm.</Text> : null}
 
       <Disclosure label="RISK CALCULATOR · SIZE & STOP PER SYMBOL" open={showRisk} onToggle={() => setShowRisk((v) => !v)} />
       {showRisk ? (

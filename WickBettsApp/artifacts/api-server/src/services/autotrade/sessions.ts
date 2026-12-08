@@ -44,4 +44,19 @@ export function activeSession(now: Date, spec = process.env.AUTOTRADE_SESSIONS |
   return null;
 }
 
+/** Live accounts: most orders per session (and per off-session gap). Demo has no cap. */
+export const LIVE_TRADES_PER_SESSION = Number(process.env.AUTOTRADE_LIVE_TRADES_PER_SESSION) > 0 ? Math.floor(Number(process.env.AUTOTRADE_LIVE_TRADES_PER_SESSION)) : 5;
+
+/** When the current session (or the gap between sessions) began. Sessions open on the quarter hour. */
+export function sessionWindowStart(now: Date, spec = process.env.AUTOTRADE_SESSIONS || DEFAULT): Date {
+  const cur = activeSession(now, spec);
+  const step = 15 * 60_000;
+  let t = Math.floor(now.getTime() / step) * step;
+  for (let k = 0; k < 4 * 24; k++) {
+    if (activeSession(new Date(t - step), spec) !== cur) return new Date(t);
+    t -= step;
+  }
+  return new Date(t);
+}
+
 export const SESSION_LABEL: Record<SessionName, string> = { ny: "New York session", asia: "Asia session" };

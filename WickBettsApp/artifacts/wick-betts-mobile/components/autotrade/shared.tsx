@@ -21,7 +21,7 @@ export interface Account {
   maxDailyLossPct: number;
   maxOpenPositions: number;
   maxTradesPerDay: number;
-  riskProfile?: 'low' | 'moderate' | 'high';
+  riskProfile?: 'low' | 'moderate' | 'high' | 'aggressive';
   maxLotsPerOrder: number;
   sessionStartUtc: string;
   sessionEndUtc: string;
@@ -212,7 +212,7 @@ export interface Overview {
     lastMarketError?: string | null;
   };
   limits: { maxRiskPerTradePct: number };
-  riskProfiles?: Array<{ key: 'low' | 'moderate' | 'high'; label: string; riskPerTradePct: number; maxDailyLossPct: number; maxOpenPositions: number; goalAutoMax: number; summary: string }>;
+  riskProfiles?: Array<{ key: 'low' | 'moderate' | 'high' | 'aggressive'; label: string; riskPerTradePct: number; maxDailyLossPct: number; maxOpenPositions: number; goalAutoMax: number; summary: string }>;
   benchmark: { minOosTrades: number; minProfitFactor: number; maxDrawdownPct: number; targetWinRate: number };
   timeframes: string[];
   symbols: SymbolInfo[];

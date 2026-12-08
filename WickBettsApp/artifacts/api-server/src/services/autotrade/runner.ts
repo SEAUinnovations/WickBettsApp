@@ -17,9 +17,10 @@
 //   account.enabled             per-account on/off in the admin screen ("Pause all" turns every one off)
 //   account.haltedReason        set by the daily loss limit or "Stop & flatten"
 
+import { deskCheck, dirOf, report, syncAccount } from "../deskBus.js";
 import { confluenceGate, volumeTags, type Tags } from "./confluence.js";
 import { candleTag } from "./candles.js";
-import { RISK_PROFILES, profileOf } from "./riskProfile.js";
+import { RISK_PROFILES, floorRisk, profileOf } from "./riskProfile.js";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte, sql } from "drizzle-orm";
 import {
@@ -42,7 +43,7 @@ import { databentoStatus } from "./databento.js";
 
 /** TradeLocker (GenesisFX) vs Tradovate accounts share the table. */
 export const isTradovate = (a: Pick<AutotradeAccount, "provider">) => a.provider === "tradovate";
-import { OFF_SESSION_MIN_WINRATE, SESSION_LABEL, activeSession, type SessionName } from "./sessions.js";
+import { LIVE_TRADES_PER_SESSION, OFF_SESSION_MIN_WINRATE, SESSION_LABEL, activeSession, sessionWindowStart, type SessionName } from "./sessions.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { accountTradesIn, getBotMode } from "../botMode.js";
 import { alertFor } from "./alerts.js";
@@ -148,9 +149,25 @@ export async function logEvent(e: EventInput, plan?: TradePlan | null): Promise<
   // Alert admins for the events that matter (see alerts.ts). Never blocks trading.
   try {
     const [acct] = await db
-      .select({ id: autotradeAccountsTable.id, label: autotradeAccountsTable.label, environment: autotradeAccountsTable.environment })
+      .select({ id: autotradeAccountsTable.id, label: autotradeAccountsTable.label, environment: autotradeAccountsTable.environment, provider: autotradeAccountsTable.provider })
       .from(autotradeAccountsTable)
       .where(eq(autotradeAccountsTable.id, e.accountId));
+    // Tell the other bots (desk bus): signals, orders and closes.
+    const deskKind = e.kind === "signal" ? "signal" : e.kind === "order_placed" ? "order" : e.kind === "position_closed" ? "close" : null;
+    if (acct && deskKind && e.symbol) {
+      report({
+        bot: acct.provider === "tradovate" ? "tradovate" : "genesisfx",
+        accountId: acct.id,
+        live: acct.environment === "live",
+        kind: deskKind,
+        symbol: e.symbol,
+        dir: dirOf(e.side),
+        entry: e.entryPrice ?? null,
+        stop: e.stopLoss ?? null,
+        target: e.takeProfit ?? null,
+        reason: e.message.slice(0, 200),
+      });
+    }
     const alert = acct ? alertFor({ ...e, plan }, acct) : null;
     if (alert) notifyAdmins(alert);
   } catch (err) {
@@ -420,6 +437,8 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
   let positions: TlPosition[] = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum);
   const placedThisPass = new Set<number>();
   let tradesToday = await countTradesSince(acct.id, new Date(`${today}T00:00:00.000Z`));
+  // Live: at most LIVE_TRADES_PER_SESSION orders per session.
+  let sessionTrades = acct.environment === "live" ? await countTradesSince(acct.id, sessionWindowStart(now)) : 0;
 
   for (const strat of strategies) {
     const placed = await tickStrategy(acct, strat, rules, client, {
@@ -428,17 +447,19 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
       dayStartEquity,
       positions,
       tradesToday,
+      sessionTrades,
       session,
       placed: placedThisPass,
     });
     if (placed) {
       tradesToday++;
+      sessionTrades++;
       positions = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum, { fresh: true });
     }
   }
 }
 
-async function countTradesSince(accountId: string, since: Date): Promise<number> {
+export async function countTradesSince(accountId: string, since: Date): Promise<number> {
   const [row] = await db
     .select({ n: sql<number>`count(*)::int` })
     .from(autotradeEventsTable)
@@ -596,6 +617,13 @@ async function trailOpenPositions(acct: AutotradeAccount, client: TradeLockerCli
       message: `Trailing stop moved to ${stopLoss} (${lockedR >= 0 ? `locks +${lockedR.toFixed(2)}R` : `risk cut to ${(-lockedR).toFixed(2)}R`}; best ${roundPrice(st.best)})`,
     });
   }
+  // Keep the desk bus's view of this account's open positions current.
+  syncAccount(
+    "genesisfx",
+    acct.id,
+    acct.environment === "live",
+    [...trailState.entries()].filter(([k, st]) => liveKeys.has(k) && st.symbol).map(([, st]) => ({ symbol: st.symbol!, dir: st.side === "buy" ? "long" : "short" })),
+  );
 }
 
 /**
@@ -661,7 +689,7 @@ async function tickStrategy(
   strat: AutotradeStrategy,
   rules: RiskRules,
   client: TradeLockerClient,
-  ctx: { now: Date; equity: number; dayStartEquity: number; positions: TlPosition[]; tradesToday: number; session?: SessionName | null; placed?: Set<number> },
+  ctx: { now: Date; equity: number; dayStartEquity: number; positions: TlPosition[]; tradesToday: number; sessionTrades?: number; session?: SessionName | null; placed?: Set<number> },
 ): Promise<boolean> {
   const tfMs = timeframeMs(strat.timeframe);
   if (!tfMs) throw new Error(`Unknown timeframe "${strat.timeframe}" on ${strat.symbol}`);
@@ -737,6 +765,18 @@ async function tickStrategy(
       });
       return false;
     }
+  }
+
+  if (acct.environment === "live" && (ctx.sessionTrades ?? 0) >= LIVE_TRADES_PER_SESSION) {
+    await logEvent({ ...base, kind: "risk_block", message: `Live account: ${LIVE_TRADES_PER_SESSION} trades already this ${ctx.session ? SESSION_LABEL[ctx.session] : "off-session window"}; next ones wait for the next session` });
+    return false;
+  }
+
+  // Desk bus: never against another bot's position on the same market, and one bet per market.
+  const desk = deskCheck({ bot: "genesisfx", accountId: acct.id, live: acct.environment === "live", symbol: inst.symbol, dir: idea.side === "buy" ? "long" : "short" });
+  if (!desk.ok) {
+    await logEvent({ ...base, kind: "risk_block", message: desk.reason });
+    return false;
   }
 
   // Count orders placed earlier in this same pass too: the broker may not list the fill yet.
@@ -818,7 +858,7 @@ async function tickStrategy(
   const { stopLoss, takeProfit } = bracketPrices(idea.side, entry, idea.stopDistance, targetDistance / idea.stopDistance);
   const sizing = sizePosition({
     equity: ctx.equity,
-    riskPerTradePct: riskPct * sizeMultiplier,
+    riskPerTradePct: floorRisk(riskPct * sizeMultiplier, (acct as { riskProfile?: string }).riskProfile, RISK_LIMITS.maxRiskPerTradePct),
     stopDistance: idea.stopDistance,
     contractSize: inst.contractSize,
     quoteToAccount: inst.quoteToAccount,
@@ -874,7 +914,7 @@ async function tickStrategy(
       message:
         `${idea.side.toUpperCase()} ${sizing.lots} ${inst.symbol} @ ~${entry}, risking ~${sizing.riskAmount.toFixed(2)} ${inst.accountCurrency}` +
         contextNote +
-        `; ${vol.note}; ${cg.note}`,
+        `; ${vol.note}; ${cg.note}${desk.note ? `; ${desk.note}` : ""}`,
       payload: { order: response, plan } as any,
     }, plan);
     ctx.placed?.add(inst.ins.tradableInstrumentId);
