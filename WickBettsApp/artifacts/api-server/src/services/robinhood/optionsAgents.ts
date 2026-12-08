@@ -376,7 +376,7 @@ export async function executeProposal(id: string): Promise<{ placed: boolean; de
   const j = (r.json ?? {}) as { placed?: boolean; orderId?: string | null; detail?: string };
   const placed = j.placed === true;
   await db.update(optionProposalsTable).set({ status: placed ? "placed" : "failed", result: { ...j, raw: r.text.slice(0, 800) } as any, decidedAt: new Date() }).where(eq(optionProposalsTable.id, id));
-  notifyAdmins({ level: placed ? "info" : "warning", title: `Options ${placed ? "order placed" : "order not placed"}: ${d.contract}`, body: String(j.detail ?? r.text).slice(0, 300), dedupeKey: `option-exec:${id}` });
+  notifyAdmins({ level: placed ? "info" : "warning", title: `Options ${placed ? (p.action === "open" ? "BUY placed" : "SELL TO CLOSE placed") : "order not placed"}: ${d.quantity}× ${d.contract}`, body: `${d.limitPrice ? `Limit $${d.limitPrice}. ` : ""}${String(j.detail ?? r.text).slice(0, 300)}`, email: true, dedupeKey: `option-exec:${id}` });
   return { placed, detail: String(j.detail ?? "") };
 }
 

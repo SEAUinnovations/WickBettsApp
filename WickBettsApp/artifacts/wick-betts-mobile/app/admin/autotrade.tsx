@@ -15,7 +15,7 @@ import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { API_BASE } from '@/lib/apiUrl';
 import {
-  Btn, Field, GREEN, Metric, ORANGE, fmtMoney, fmtTime, s as ui,
+  Btn, Chips, Field, GREEN, Metric, ORANGE, fmtMoney, fmtTime, s as ui,
   type Account, type Api, type ConfirmTap, type Overview, type Run, type Strategy,
 } from '@/components/autotrade/shared';
 import { ContextCard } from '@/components/autotrade/ContextCard';
@@ -40,7 +40,6 @@ const RISK_FIELDS: Array<{ key: keyof Account; label: string; hint: string }> = 
   { key: 'riskPerTradeAmount', label: 'Or fixed risk per trade ($)', hint: 'blank = use the %' },
   { key: 'maxDailyLossPct', label: 'Max daily loss %', hint: 'halts and closes everything' },
   { key: 'maxOpenPositions', label: 'Max open positions', hint: 'whole number' },
-  { key: 'maxTradesPerDay', label: 'Max trades / day', hint: 'whole number' },
   { key: 'maxLotsPerOrder', label: 'Max lots / order', hint: 'hard cap' },
   { key: 'sessionStartUtc', label: 'Session start (UTC)', hint: 'HH:MM' },
   { key: 'sessionEndUtc', label: 'Session end (UTC)', hint: 'HH:MM' },
@@ -191,6 +190,8 @@ export default function AdminAutotradeScreen() {
           <NotificationBell api={api} alerts={data?.alerts ?? null} busy={busy} />
         </View>
 
+        <Collapsible id="mode" title="Mode · demo / live" summary={modeStatus ? (modeStatus.mode === 'live' ? 'LIVE' : 'demo') : null}
+          summaryColor={modeStatus?.mode === 'live' ? ORANGE : GREEN}>
         <ModeSwitch
           status={modeStatus}
           api={adminApi}
@@ -211,6 +212,7 @@ export default function AdminAutotradeScreen() {
             ) : null
           }
         />
+        </Collapsible>
 
         {error ? <Text style={[ui.error, { color: colors.destructive }]}>{error}</Text> : null}
 
@@ -259,8 +261,11 @@ export default function AdminAutotradeScreen() {
               <RiskSimulatorCard api={api} defaultEquity={data.accounts[0]?.lastEquity ?? null} maxRiskPct={data.limits.maxRiskPerTradePct} />
             </Collapsible>
             {/* AI analyst: reports at the New York open, end of day and the Asia open; the sector scan is part of it. */}
-            <AnalystCard analyst={data.analyst} busy={busy} run={run} api={api} />
-            <SectorCard scan={data.sectorScan} busy={busy} run={run} api={api} />
+            <Collapsible id="analyst" title="AI analyst & sector scan"
+              summary={data.analyst?.latest?.regime ? String(data.analyst.latest.regime).slice(0, 28) : null}>
+              <AnalystCard analyst={data.analyst} busy={busy} run={run} api={api} />
+              <SectorCard scan={data.sectorScan} busy={busy} run={run} api={api} />
+            </Collapsible>
             <Collapsible id="context" title="Market context" defaultOpen={false}>
               <ContextCard context={data.context} symbols={data.symbols} busy={busy} run={run} api={api} />
             </Collapsible>
@@ -283,8 +288,11 @@ export default function AdminAutotradeScreen() {
               </Collapsible>
             ))}
 
-            <ConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} />
-            <TradovateConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} />
+            <Collapsible id="connect" title="Connect brokers" defaultOpen={data.accounts.length === 0}
+              summary={`${data.accounts.length} connected`}>
+              <ConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} />
+              <TradovateConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} />
+            </Collapsible>
             {r && !r.encryptionKeySet ? (
               <Text style={[ui.small, { color: ORANGE }]}>The server has no encryption key for broker passwords: set CLERK_SECRET_KEY or AUTOTRADE_ENCRYPTION_KEY in Railway.</Text>
             ) : null}
@@ -397,6 +405,25 @@ function AccountCard({ account: a, overview, mode, busy, armed, run, confirmTap,
         <Text style={[ui.small, { color: ORANGE, marginTop: 6 }]}>Locked: set AUTOTRADE_ALLOW_LIVE=true in Railway to allow live trading.</Text>
       ) : null}
 
+      <Text style={[ui.fieldLabel, { color: colors.mutedForeground, marginTop: 10 }]}>RISK LEVEL</Text>
+      <Chips
+        options={['low', 'moderate', 'high'] as const}
+        value={a.riskProfile ?? 'moderate'}
+        labels={{ low: 'Low', moderate: 'Moderate', high: 'High' }}
+        onChange={(v) => {
+          if (v === (a.riskProfile ?? 'moderate')) return;
+          const go = () => api(`/accounts/${a.id}`, 'PATCH', { riskProfile: v });
+          // Raising risk on a live account takes a second tap.
+          if (isLive && v === 'high') confirmTap(`profile-${a.id}`, go);
+          else void run(`profile-${a.id}`, go);
+        }}
+      />
+      {(() => {
+        const p = overview.riskProfiles?.find((x) => x.key === (a.riskProfile ?? 'moderate'));
+        return p ? <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>{p.summary}</Text> : null;
+      })()}
+      {armed === `profile-${a.id}` ? <Text style={[ui.small, { color: ORANGE }]}>LIVE account: tap High again to confirm.</Text> : null}
+
       <Disclosure label="RISK CALCULATOR · SIZE & STOP PER SYMBOL" open={showRisk} onToggle={() => setShowRisk((v) => !v)} />
       {showRisk ? (
         <RiskPreviewCard account={a} timeframes={overview.timeframes} maxRiskPct={overview.limits.maxRiskPerTradePct} api={api} run={run} busy={busy} />
@@ -434,7 +461,9 @@ function AccountCard({ account: a, overview, mode, busy, armed, run, confirmTap,
         </>
       ) : null}
 
-      <PipelineCard api={api} accountId={a.id} />
+      <Collapsible id={`pipeline-${a.id}`} title="Strategy pipeline & confluences">
+        <PipelineCard api={api} accountId={a.id} />
+      </Collapsible>
     </Card>
   );
 }
@@ -449,7 +478,6 @@ function RiskExample({ account: a, rules, maxPct }: { account: Account; rules: R
   const riskPct = Math.min(amt && amt > 0 ? (amt / eq) * 100 : pct, maxPct);
   const risk = (eq * riskPct) / 100;
   const daily = (eq * (Number(rules.maxDailyLossPct) || 0)) / 100;
-  const trades = Number(rules.maxTradesPerDay) || 0;
   return (
     <View style={[ui.subCard, { borderColor: colors.border }]}>
       <Text style={[ui.small, { color: colors.foreground }]}>
@@ -458,7 +486,7 @@ function RiskExample({ account: a, rules, maxPct }: { account: Account; rules: R
       </Text>
       <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>
         The bot stops for the day after losing {fmtMoney(daily, a.currency)}, about {risk > 0 ? Math.max(1, Math.floor(daily / risk)) : 0} full losses
-        {trades ? `; at most ${trades} trades a day` : ''}.
+; no limit on the number of trades.
       </Text>
     </View>
   );

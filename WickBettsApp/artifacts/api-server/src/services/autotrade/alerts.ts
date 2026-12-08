@@ -46,6 +46,18 @@ export function alertFor(e: AlertableEvent, acct: Pick<AutotradeAccount, "id" | 
         dedupeKey: `order:${acct.id}:${e.symbol}:${e.entryPrice}`,
       };
     }
+    case "position_closed": {
+      if (!live && process.env.AUTOTRADE_ALERT_DEMO_ORDERS === "false") return null;
+      // GenesisFX writes "…: -1.00R, -12.34 USD"; Tradovate writes "…, −$5.00 …".
+      const won = !/: -\d|−\$/.test(e.message);
+      return {
+        level: "info",
+        title: `${live ? "LIVE " : "Demo "}closed ${e.symbol ?? ""}${won ? "" : " (loss)"}`.replace(/\s+/g, " ").trim(),
+        body: `${where}: ${e.message}`,
+        email: true,
+        dedupeKey: `closed:${acct.id}:${e.symbol}:${e.message.slice(0, 80)}`,
+      };
+    }
     case "goal_request":
       return {
         level: "warning",

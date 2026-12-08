@@ -4,6 +4,11 @@
 // qualified lane per symbol at the risk its stage allows. The normal runner
 // then trades the enabled rows exactly as before.
 
+import { sessionTag, smaSeriesFrom, smaTag, volumeTags } from "./confluence.js";
+import { candleTag } from "./candles.js";
+import { RISK_PROFILES, profileOf } from "./riskProfile.js";
+import type { Tagger } from "./pipeline.js";
+import type { Bar } from "./strategy.js";
 import { and, eq, sql } from "drizzle-orm";
 import { db, autotradeAccountsTable, autotradeEventsTable, autotradeStrategiesTable, autotradeTradesTable, type AutotradeAccount, type AutotradeStrategy } from "../../lib/db.js";
 import { logger } from "../../lib/logger.js";
@@ -135,7 +140,8 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     const live = lanes.filter((l) => l.stage !== "retired" && playbookByKey(l.playbook ?? ""));
     // Settled lanes keep their stored backtest; only real trades move them.
     const storedOf = (l: AutotradeStrategy) => (l.stats as (LaneStats & { settled?: boolean; historyDays?: number }) | null) ?? null;
-    const settledLane = (l: AutotradeStrategy) => storedOf(l)?.settled === true;
+    // Settled lanes without a confluence study get one more backtest to measure it.
+    const settledLane = (l: AutotradeStrategy) => storedOf(l)?.settled === true && !!storedOf(l)?.confluence;
     for (const lane of live.filter(settledLane)) {
       const stats = storedOf(lane)!;
       const { stage, why } = applyRealResults(stageFor(stats), realFor(lane.id));
@@ -171,7 +177,8 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
         }
         for (const lane of tfLanes) {
           const pb = playbookByKey(lane.playbook ?? "")!;
-          const trades = pb.type === "mtf_pattern" ? await simulateMtfLane(bars, pb, { spread, symbol: sym }) : await simulateLane(bars, pb, { spread, symbol: sym });
+          const tag = laneTagger(bars, TF_MS[tf]);
+          const trades = pb.type === "mtf_pattern" ? await simulateMtfLane(bars, pb, { spread, symbol: sym, tag }) : await simulateLane(bars, pb, { spread, symbol: sym, tag });
           const stats = gradeLane(trades, now);
           const { stage, why } = applyRealResults(stageFor(stats), realFor(lane.id));
           const settled = stage !== "benched" && isSettled(stats, HISTORY_DAYS[tf]);
@@ -190,17 +197,18 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
 
     // Best qualified lane per symbol trades; everything else is switched off.
     const env = acct.environment === "live" ? "live" : "demo";
+    const prof = RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)];
     // Every qualifying lane is switched on; the risk rules still allow only
     // one open position per symbol, so the first setup to fire takes it.
-    const pickedIds = new Set(graded.filter((g) => riskScaleFor(g.stage, env as "demo" | "live") > 0).map((g) => g.lane.id));
+    const pickedIds = new Set(graded.filter((g) => riskScaleFor(g.stage, env as "demo" | "live", prof.probation) > 0).map((g) => g.lane.id));
     const baseRisk = effectiveRiskPct(acct, null, acct.lastEquity);
     let trading = 0;
     const changes: string[] = [];
     for (const g of graded) {
       const on = pickedIds.has(g.lane.id);
-      const scale = riskScaleFor(g.stage, env);
+      const scale = riskScaleFor(g.stage, env, prof.probation);
       if (on) trading++;
-      const why = on ? g.why : riskScaleFor(g.stage, env) > 0 ? `${g.why}; another playbook on ${g.lane.symbol} scores higher` : env === "live" && g.stage === "probation" ? `${g.why}; live trades active lanes only` : g.why;
+      const why = on ? g.why : riskScaleFor(g.stage, env, prof.probation) > 0 ? `${g.why}; another playbook on ${g.lane.symbol} scores higher` : env === "live" && g.stage === "probation" ? `${g.why}; live trades active lanes only` : g.why;
       await db
         .update(autotradeStrategiesTable)
         .set({
@@ -236,6 +244,15 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
   } finally {
     running.delete(acct.id);
   }
+}
+
+/** Tags each backtest entry with what every confluence said, using only bars closed by then. */
+function laneTagger(bars: Bar[], tfMs: number): Tagger {
+  const series = smaSeriesFrom(bars, tfMs);
+  return (window, idea) => {
+    const at = idea.barTime + tfMs;
+    return { ...volumeTags(window, idea.side), sma: smaTag(series, at, idea.side), session: sessionTag(at), candles: candleTag(window, idea.side) };
+  };
 }
 
 /** Called from the runner every minute: grades at most one due account per call. */

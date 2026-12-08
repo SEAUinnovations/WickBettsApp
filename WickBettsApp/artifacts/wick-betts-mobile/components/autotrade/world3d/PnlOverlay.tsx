@@ -29,8 +29,27 @@ interface Split {
 const usd = (n: number) => `${n >= 0 ? '+' : '−'}$${Math.abs(n).toLocaleString('en-US', { maximumFractionDigits: Math.abs(n) >= 1000 ? 0 : 2 })}`;
 const tone = (n: number) => (n > 0 ? G : n < 0 ? R : MUTED);
 
-export function PnlOverlay({ api, rows, today, defaultOpen = true, maxWidth = 236 }: { api: Api; rows: DashRow[]; today: DashToday | null; defaultOpen?: boolean; maxWidth?: number }) {
+type Bucket = { pnlUsd: number; trades: number; wins: number; byBot: { genesisfx: number; tradovate: number; pumpfun: number } };
+type Periods = Record<'day' | 'week' | 'month' | 'year' | 'all', { demo: Bucket; live: Bucket }>;
+const PERIOD_LABEL: Array<[keyof Periods, string]> = [['day', 'Today'], ['week', 'This week'], ['month', 'This month'], ['year', 'This year'], ['all', 'All time']];
+
+export function PnlOverlay({ api, rows, today, mode = 'demo', defaultOpen = true, maxWidth = 236 }: { api: Api; rows: DashRow[]; today: DashToday | null; mode?: 'demo' | 'live'; defaultOpen?: boolean; maxWidth?: number }) {
   const [open, setOpen] = useState(defaultOpen);
+  const [periods, setPeriods] = useState<Periods | null>(null);
+  const loadPeriods = useCallback(async () => {
+    try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const r = await api<{ periods: Periods }>(`/journal/periods?tz=${encodeURIComponent(tz)}`);
+      setPeriods(r.periods);
+    } catch {
+      /* keep last */
+    }
+  }, [api]);
+  useEffect(() => {
+    void loadPeriods();
+    const id = setInterval(() => void loadPeriods(), 60_000);
+    return () => clearInterval(id);
+  }, [loadPeriods]);
   const [month, setMonth] = useState<{ futures: Split; crypto: Split } | null>(null);
 
   const loadMonth = useCallback(async () => {
@@ -70,8 +89,6 @@ export function PnlOverlay({ api, rows, today, defaultOpen = true, maxWidth = 23
   const oC = openSplit('crypto');
   const tF = (today?.genesisfx ?? []).reduce((a, g) => a + (g.todayPnl ?? 0), 0);
   const tC = today?.pumpfun.realizedUsd ?? 0;
-  const mF = month ? month.futures.win + month.futures.loss : 0;
-  const mC = month ? month.crypto.win + month.crypto.loss : 0;
   const totalToday = tF + tC + oC.win + oC.loss;
 
   if (!open) {
@@ -97,9 +114,25 @@ export function PnlOverlay({ api, rows, today, defaultOpen = true, maxWidth = 23
       </View>
       <Section title="FUTURES · GenesisFX" open={oF} today={tF} month={month ? month.futures : null} />
       <Section title="CRYPTO · pump.fun" open={oC} today={tC} month={month ? month.crypto : null} todayLabel="Today closed" />
-      <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 6, borderTopWidth: 1, borderTopColor: '#1E293B', paddingTop: 6 }}>
-        <Text style={{ color: MUTED, fontSize: 10 }}>Month (closed)</Text>
-        <Text style={{ color: tone(mF + mC), fontFamily: 'Inter_700Bold', fontSize: 11 }}>{month ? usd(mF + mC) : '…'}</Text>
+      <View style={{ marginTop: 6, borderTopWidth: 1, borderTopColor: '#1E293B', paddingTop: 6 }}>
+        <Text style={{ color: MUTED, fontSize: 9, fontFamily: 'Inter_700Bold', letterSpacing: 0.8 }}>ALL BOTS · CLOSED · {mode === 'live' ? 'LIVE' : 'DEMO / PAPER'}</Text>
+        {periods
+          ? PERIOD_LABEL.map(([k, label]) => {
+              const b = periods[k][mode];
+              const parts = [['FX', b.byBot.genesisfx], ['TV', b.byBot.tradovate], ['pump', b.byBot.pumpfun]].filter(([, v]) => v !== 0) as Array<[string, number]>;
+              return (
+                <View key={k} style={{ marginTop: 3 }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                    <Text style={{ color: '#CBD5E1', fontSize: 11 }}>{label}</Text>
+                    <Text style={{ color: tone(b.pnlUsd), fontFamily: 'Inter_700Bold', fontSize: 11 }}>{usd(b.pnlUsd)}</Text>
+                  </View>
+                  <Text style={{ color: MUTED, fontSize: 9 }}>
+                    {b.trades ? `${b.trades} trades · ${Math.round((b.wins / b.trades) * 100)}% won` : 'no closed trades'}{parts.length ? ` · ${parts.map(([n, v]) => `${n} ${usd(v)}`).join(' · ')}` : ''}
+                  </Text>
+                </View>
+              );
+            })
+          : <Text style={{ color: MUTED, fontSize: 10 }}>…</Text>}
       </View>
     </View>
   );

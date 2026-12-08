@@ -60,7 +60,8 @@ import { databentoStatus } from "../services/autotrade/databento.js";
 import { oandaStatus } from "../services/autotrade/oanda.js";
 import { OFF_SESSION_MIN_WINRATE, activeSession } from "../services/autotrade/sessions.js";
 import { currentGoal, effectiveMultiplier, refreshMultiplier } from "../services/autotrade/goalsRunner.js";
-import { GOAL_RULES, maxAllowedMultiplier, weekStartNY } from "../services/autotrade/goals.js";
+import { GOAL_RULES, GOAL_WINDOWS, WINDOW_LABEL, maxAllowedMultiplier, weekStartNY, windowEnd, type GoalWindow } from "../services/autotrade/goals.js";
+import { RISK_PROFILES, RISK_PROFILE_KEYS, profileOf } from "../services/autotrade/riskProfile.js";
 import { autotradeGoalsTable, autotradeAnalystReportsTable, cryptoEventsTable, optionProposalsTable } from "../lib/db.js";
 import { ANALYST_SLOTS } from "../services/autotrade/analyst.js";
 import {
@@ -248,6 +249,7 @@ router.get("/", async (_req: Request, res: Response) => {
     },
     marketData: dataSources(),
     limits: RISK_LIMITS,
+    riskProfiles: RISK_PROFILE_KEYS.map((key) => ({ key, ...RISK_PROFILES[key] })),
     benchmark: BENCHMARK,
     timeframes: TIMEFRAMES,
     symbols: ALLOWED_SYMBOLS.map((s) => ({ symbol: s, ...SYMBOL_SPECS[s] })),
@@ -490,7 +492,17 @@ router.patch("/accounts/:id", async (req: Request, res: Response) => {
     res.status(404).json({ error: "Account not found" });
     return;
   }
-  const b = req.body ?? {};
+  const b = { ...(req.body ?? {}) };
+  // Picking a risk profile sets its sizing (fine-tune afterwards if you like) and its approach.
+  let riskProfile = profileOf((acct as { riskProfile?: string }).riskProfile);
+  if (b.riskProfile !== undefined) {
+    riskProfile = profileOf(b.riskProfile);
+    const p = RISK_PROFILES[riskProfile];
+    b.riskPerTradePct ??= p.riskPerTradePct;
+    b.maxDailyLossPct ??= p.maxDailyLossPct;
+    b.maxOpenPositions ??= p.maxOpenPositions;
+    if (b.riskPerTradeAmount === undefined) b.riskPerTradeAmount = null;
+  }
   const num = (v: unknown, fallback: number) => (v === undefined ? fallback : Number(v));
   const next = {
     riskPerTradePct: num(b.riskPerTradePct, acct.riskPerTradePct),
@@ -529,8 +541,11 @@ router.patch("/accounts/:id", async (req: Request, res: Response) => {
 
   await db
     .update(autotradeAccountsTable)
-    .set({ ...next, riskPerTradeAmount, enabled, label, updatedAt: new Date() })
+    .set({ ...next, riskPerTradeAmount, enabled, label, riskProfile, updatedAt: new Date() } as any)
     .where(eq(autotradeAccountsTable.id, acct.id));
+  if (b.riskProfile !== undefined && riskProfile !== profileOf((acct as { riskProfile?: string }).riskProfile)) {
+    await logEvent({ accountId: acct.id, kind: "settings", message: `Risk set to ${RISK_PROFILES[riskProfile].label}: ${RISK_PROFILES[riskProfile].summary}` });
+  }
   if (enabled !== acct.enabled) {
     await logEvent({
       accountId: acct.id,
@@ -1214,9 +1229,14 @@ router.get("/goals", async (_req: Request, res: Response) => {
       equity: a.lastEquity,
       baseRiskPct: base,
       maxMultiplier: maxAllowedMultiplier(base, a.maxDailyLossPct),
+      riskProfile: profileOf((a as { riskProfile?: string }).riskProfile),
+      goalAutoMax: RISK_PROFILES[profileOf((a as { riskProfile?: string }).riskProfile)].goalAutoMax,
       goal: g
         ? {
             weekStart: g.weekStart,
+            window: g.window,
+            endsAt: g.endsAt,
+            autoMaxMultiplier: g.autoMaxMultiplier,
             targetUsd: g.targetUsd,
             startEquity: g.startEquity,
             riskMultiplier: g.riskMultiplier,
@@ -1231,10 +1251,13 @@ router.get("/goals", async (_req: Request, res: Response) => {
         : null,
     });
   }
-  res.json({ week: weekStartNY(new Date()), rules: GOAL_RULES, accounts: out });
+  res.json({ week: weekStartNY(new Date()), rules: GOAL_RULES, windows: GOAL_WINDOWS, accounts: out });
 });
 
-// PUT /api/admin/autotrade/goals/:accountId { targetUsd } — set this week's target.
+// PUT /api/admin/autotrade/goals/:accountId { targetUsd, window?: week|2weeks|month, autoMax?: 1–2 }
+// Sets the target for a time window. autoMax > 1 lets the agents raise size on
+// their own (up to that, the risk profile's cap and the rules) to keep pace;
+// anything more still needs your approval.
 router.put("/goals/:accountId", async (req: Request, res: Response) => {
   const id = String(req.params.accountId);
   const [acct] = await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.id, id));
@@ -1251,15 +1274,29 @@ router.put("/goals/:accountId", async (req: Request, res: Response) => {
     res.status(400).json({ error: "That target is more than the whole account; pick something the risk rules can reach" });
     return;
   }
-  const week = weekStartNY(new Date());
+  const now = new Date();
+  const week = weekStartNY(now);
   const existing = await currentGoal(id);
+  const win: GoalWindow = GOAL_WINDOWS.includes(req.body?.window) ? req.body.window : ((existing?.window as GoalWindow) ?? "week");
+  const cap = RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)].goalAutoMax;
+  const autoMax = req.body?.autoMax === undefined ? (existing?.autoMaxMultiplier ?? 1) : Math.max(1, Math.min(cap, Number(req.body.autoMax) || 1));
+  const endsAt = existing && existing.window === win && existing.endsAt ? existing.endsAt : windowEnd(now, win);
   if (existing && existing.weekStart === week) {
-    await db.update(autotradeGoalsTable).set({ targetUsd: target, updatedAt: new Date() }).where(eq(autotradeGoalsTable.id, existing.id));
+    await db.update(autotradeGoalsTable).set({ targetUsd: target, window: win, endsAt, autoMaxMultiplier: autoMax, updatedAt: now }).where(eq(autotradeGoalsTable.id, existing.id));
   } else {
-    await db.insert(autotradeGoalsTable).values({ id: randomUUID(), accountId: id, weekStart: week, targetUsd: target, startEquity: acct.lastEquity ?? null, riskMultiplier: 1 });
+    if (existing) await db.update(autotradeGoalsTable).set({ endsAt: now, updatedAt: now }).where(eq(autotradeGoalsTable.id, existing.id));
+    await db
+      .insert(autotradeGoalsTable)
+      .values({ id: randomUUID(), accountId: id, weekStart: week, targetUsd: target, startEquity: acct.lastEquity ?? null, riskMultiplier: 1, window: win, endsAt, autoMaxMultiplier: autoMax })
+      .onConflictDoUpdate({ target: [autotradeGoalsTable.accountId, autotradeGoalsTable.weekStart], set: { targetUsd: target, window: win, endsAt, autoMaxMultiplier: autoMax, updatedAt: now } });
   }
   refreshMultiplier(id, await currentGoal(id));
-  await logEvent({ accountId: id, kind: "goal_set", message: `Weekly goal set to $${target.toLocaleString("en-US")} (week of ${week})` });
+  const ends = endsAt.toLocaleString("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric", hour: "numeric" });
+  await logEvent({
+    accountId: id,
+    kind: "goal_set",
+    message: `Goal set: $${target.toLocaleString("en-US")} by ${ends} ET (${WINDOW_LABEL[win]}). ${autoMax > 1 ? `Agents may size up to ${autoMax}x on their own to keep pace.` : "Agents ask before raising size."}`,
+  });
   res.json({ ok: true });
 });
 

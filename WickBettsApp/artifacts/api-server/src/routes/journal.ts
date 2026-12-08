@@ -10,6 +10,7 @@ import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
 import { EXITS } from "../services/crypto/strategy.js";
 import { playbookByKey } from "../services/autotrade/pipeline.js";
 import { dayTotals, gradeTrade, money, reviewTrade, type JournalEntry } from "../services/journal.js";
+import { rollUp, type ClosedPnl } from "../services/pnlPeriods.js";
 
 const router = Router();
 router.use(requireAuth, requireAdmin);
@@ -22,6 +23,32 @@ function validTz(tz: unknown): string {
     return "America/Chicago";
   }
 }
+
+// GET /api/admin/journal/periods?tz=America/Chicago — realized P&L for today,
+// this week, month, year and all time, every bot, demo/paper and live apart.
+router.get("/periods", async (req: Request, res: Response) => {
+  const tz = validTz(req.query.tz ?? "America/Chicago");
+  const [accounts, fx, crypto] = await Promise.all([
+    db.select({ id: autotradeAccountsTable.id, environment: autotradeAccountsTable.environment, provider: autotradeAccountsTable.provider }).from(autotradeAccountsTable),
+    db.select({ accountId: autotradeTradesTable.accountId, pnl: autotradeTradesTable.pnl, currency: autotradeTradesTable.currency, closedAt: autotradeTradesTable.closedAt }).from(autotradeTradesTable),
+    db
+      .select({ closedAt: cryptoPositionsTable.closedAt, solOut: cryptoPositionsTable.solOut, entrySol: cryptoPositionsTable.entrySol, solUsdAtEntry: cryptoPositionsTable.solUsdAtEntry, mode: cryptoPositionsTable.mode })
+      .from(cryptoPositionsTable)
+      .where(eq(cryptoPositionsTable.status, "closed")),
+  ]);
+  const acct = new Map(accounts.map((a: any) => [a.id, a]));
+  const rows: ClosedPnl[] = [];
+  for (const t of fx as any[]) {
+    const a = acct.get(t.accountId) as any;
+    if (!t.closedAt) continue;
+    rows.push({ closedAt: new Date(t.closedAt), pnlUsd: t.pnl !== null && (t.currency ?? "USD") === "USD" ? t.pnl : null, bot: a?.provider === "tradovate" ? "tradovate" : "genesisfx", live: a?.environment === "live" });
+  }
+  for (const p of crypto as any[]) {
+    if (!p.closedAt) continue;
+    rows.push({ closedAt: new Date(p.closedAt), pnlUsd: p.solUsdAtEntry ? (p.solOut - p.entrySol) * p.solUsdAtEntry : null, bot: "pumpfun", live: p.mode === "live" });
+  }
+  res.json({ tz, at: new Date().toISOString(), periods: rollUp(rows, new Date(), tz) });
+});
 
 router.get("/", async (req: Request, res: Response) => {
   const to = req.query.to ? new Date(String(req.query.to)) : new Date();

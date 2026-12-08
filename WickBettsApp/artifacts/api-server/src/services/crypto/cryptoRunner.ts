@@ -84,7 +84,8 @@ export async function logCryptoEvent(kind: string, message: string, extra: { min
 function alert(settings: CryptoBotSettings, a: AdminAlert): void {
   const live = settings.mode === "live";
   if (!live && process.env.CRYPTO_ALERT_PAPER === "false") return;
-  notifyAdmins({ ...a, email: live || process.env.CRYPTO_ALERT_PAPER_EMAIL === "true" ? a.email : false });
+  // Every trade emails, paper included (CRYPTO_ALERT_PAPER_EMAIL=false turns paper email off).
+  notifyAdmins({ ...a, email: live || process.env.CRYPTO_ALERT_PAPER_EMAIL !== "false" ? a.email : false });
 }
 
 // ── Market memory ────────────────────────────────────────────────────────────

@@ -59,6 +59,9 @@ const testEntries = {
   "smart-money.test": path.resolve(artifactDir, "src/services/crypto/smartMoney.test.ts"),
   "options-greeks.test": path.resolve(artifactDir, "src/services/robinhood/greeks.test.ts"),
   "zero-dte.test": path.resolve(artifactDir, "src/services/robinhood/zeroDte.test.ts"),
+  "confluence.test": path.resolve(artifactDir, "src/services/autotrade/confluence.test.ts"),
+  "candles.test": path.resolve(artifactDir, "src/services/autotrade/candles.test.ts"),
+  "pnl-periods.test": path.resolve(artifactDir, "src/services/pnlPeriods.test.ts"),
 };
 
 await esbuild({

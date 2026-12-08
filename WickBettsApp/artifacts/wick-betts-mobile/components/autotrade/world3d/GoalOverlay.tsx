@@ -26,8 +26,13 @@ interface GoalAccount {
   enabled: boolean;
   baseRiskPct: number;
   maxMultiplier: number;
+  /** Most the agents may size up on their own on this account's risk setting. */
+  goalAutoMax?: number;
   goal: null | {
     targetUsd: number;
+    window?: 'week' | '2weeks' | 'month';
+    endsAt?: string | null;
+    autoMaxMultiplier?: number;
     startEquity: number | null;
     effectiveMultiplier: number;
     requestStatus: 'pending' | 'approved' | 'denied' | null;
@@ -50,6 +55,8 @@ export function GoalOverlay({ api, hidden, maxWidth = 268 }: { api: Api; hidden?
   const [accounts, setAccounts] = useState<GoalAccount[]>([]);
   const [pick, setPick] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
+  const [win, setWin] = useState<'week' | '2weeks' | 'month' | null>(null);
+  const [auto, setAuto] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -113,7 +120,7 @@ export function GoalOverlay({ api, hidden, maxWidth = 268 }: { api: Api; hidden?
   return (
     <View style={{ width: maxWidth, borderRadius: 14, padding: 10, backgroundColor: 'rgba(7,11,20,0.92)', borderWidth: 1, borderColor: pending ? A : '#1E293B' }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-        <Text style={{ color: '#F8FAFC', fontFamily: 'Inter_700Bold', fontSize: 12 }}>Weekly goal</Text>
+        <Text style={{ color: '#F8FAFC', fontFamily: 'Inter_700Bold', fontSize: 12 }}>Profit goal</Text>
         {st ? <Text style={{ color: st.color, fontFamily: 'Inter_700Bold', fontSize: 10, letterSpacing: 0.6 }}>{st.label}</Text> : null}
         <Pressable onPress={() => setOpen(false)} hitSlop={14} accessibilityRole="button" accessibilityLabel="Minimize weekly goal" style={{ padding: 4 }}>
           <Ionicons name="chevron-up" size={18} color={MUTED} />
@@ -144,7 +151,7 @@ export function GoalOverlay({ api, hidden, maxWidth = 268 }: { api: Api; hidden?
           {a ? (
             <>
               <Text style={{ color: MUTED, fontSize: 10, marginTop: 4 }}>
-                Projected {money(a.projectedUsd)} by Friday close · {a.daysLeft.toFixed(1)} trading days left · risk {g.effectiveMultiplier}x ({(acct!.baseRiskPct * g.effectiveMultiplier).toFixed(2)}%/trade)
+                Projected {money(a.projectedUsd)} by {g.endsAt ? new Date(g.endsAt).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric' }) : 'Friday close'} · {a.daysLeft.toFixed(1)} trading days left · risk {g.effectiveMultiplier}x ({(acct!.baseRiskPct * g.effectiveMultiplier).toFixed(2)}%/trade)
               </Text>
               <Text style={{ color: '#CBD5E1', fontSize: 11, marginTop: 4 }}>{a.note}</Text>
             </>
@@ -175,24 +182,48 @@ export function GoalOverlay({ api, hidden, maxWidth = 268 }: { api: Api; hidden?
         </View>
       ) : null}
 
+      <Text style={{ color: MUTED, fontSize: 9, fontFamily: 'Inter_700Bold', letterSpacing: 0.8, marginTop: 8 }}>TIME WINDOW</Text>
+      <View style={{ flexDirection: 'row', gap: 4, marginTop: 3 }}>
+        {([['week', 'This week'], ['2weeks', '2 weeks'], ['month', 'Month']] as const).map(([k, label]) => {
+          const on = (win ?? g?.window ?? 'week') === k;
+          return (
+            <Pressable key={k} onPress={() => setWin(k)} style={{ flex: 1, paddingVertical: 4, borderRadius: 999, borderWidth: 1, borderColor: on ? '#38BDF8' : '#334155', alignItems: 'center' }}>
+              <Text style={{ color: on ? '#38BDF8' : MUTED, fontSize: 10 }}>{label}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+      <Text style={{ color: MUTED, fontSize: 9, fontFamily: 'Inter_700Bold', letterSpacing: 0.8, marginTop: 6 }}>AGENTS MAY SIZE UP ON THEIR OWN</Text>
+      <View style={{ flexDirection: 'row', gap: 4, marginTop: 3 }}>
+        {[1, 1.25, 1.5, 2].filter((m) => m <= (acct?.goalAutoMax ?? 1.5)).map((m) => {
+          const on = (auto ?? g?.autoMaxMultiplier ?? 1) === m;
+          return (
+            <Pressable key={m} onPress={() => setAuto(m)} style={{ flex: 1, paddingVertical: 4, borderRadius: 999, borderWidth: 1, borderColor: on ? A : '#334155', alignItems: 'center' }}>
+              <Text style={{ color: on ? A : MUTED, fontSize: 10 }}>{m === 1 ? 'Ask me' : `up to ${m}x`}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
       <View style={{ flexDirection: 'row', gap: 6, marginTop: 8, alignItems: 'center' }}>
         <Text style={{ color: MUTED, fontSize: 12 }}>$</Text>
         <TextInput
           value={draft}
           onChangeText={(t) => setDraft(t.replace(/[^0-9.]/g, ''))}
-          placeholder={g ? String(g.targetUsd) : 'Target for the week'}
+          placeholder={g ? String(g.targetUsd) : 'Profit target'}
           placeholderTextColor="#475569"
           keyboardType="decimal-pad"
           style={{ flex: 1, color: '#F8FAFC', fontSize: 12, paddingVertical: 5, paddingHorizontal: 8, borderRadius: 8, borderWidth: 1, borderColor: '#334155' }}
         />
         <Pressable
-          disabled={busy || !draft}
+          disabled={busy || !(draft || (g && (win || auto !== null)))}
           onPress={() => act(async () => {
-            await api(`/autotrade/goals/${acct!.accountId}`, 'PUT', { targetUsd: Number(draft) });
+            await api(`/autotrade/goals/${acct!.accountId}`, 'PUT', { targetUsd: Number(draft || g?.targetUsd), ...(win ? { window: win } : {}), ...(auto !== null ? { autoMax: auto } : {}) });
             setDraft('');
+            setWin(null);
+            setAuto(null);
           })}
-          style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: draft ? '#38BDF8' : '#1E293B' }}>
-          {busy ? <ActivityIndicator size="small" color="#0B1220" /> : <Text style={{ color: draft ? '#0B1220' : MUTED, fontFamily: 'Inter_700Bold', fontSize: 11 }}>{g ? 'Update' : 'Set'}</Text>}
+          style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: draft || win || auto !== null ? '#38BDF8' : '#1E293B' }}>
+          {busy ? <ActivityIndicator size="small" color="#0B1220" /> : <Text style={{ color: draft || win || auto !== null ? '#0B1220' : MUTED, fontFamily: 'Inter_700Bold', fontSize: 11 }}>{g ? 'Update' : 'Set'}</Text>}
         </Pressable>
       </View>
       {error ? <Text style={{ color: R, fontSize: 10, marginTop: 4 }}>{error}</Text> : null}

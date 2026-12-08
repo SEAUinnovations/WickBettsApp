@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assessGoal, expectedUsdPerDay, maxAllowedMultiplier, shouldRequest, tradingDaysLeft, weekStartNY } from "./goals.js";
+import { assessGoal, expectedUsdPerDay, maxAllowedMultiplier, shouldRequest, tradingDaysLeft, weekStartNY, windowEnd, tradingDaysUntil, pacedMultiplier } from "./goals.js";
 
 const stats = (trades: number, avgR: number) => ({ trades, wins: 0, winRate: 0.5, avgR, profitFactor: 1.5, score: avgR, weight: trades, recentAvgR: null, recentTrades: 0, maxDrawdownR: 3, lastTradeAt: null });
 
@@ -47,4 +47,23 @@ test("asks once, respects a recent denial, re-asks when the need grows", () => {
   assert.equal(shouldRequest(a, 1, { status: "pending", requestedAt: now, decidedAt: null, multiplier: a.recommendedMultiplier }, now), false);
   assert.equal(shouldRequest(a, 1, { status: "denied", requestedAt: now, decidedAt: new Date(now.getTime() - 3_600_000), multiplier: 1.5 }, now), false);
   assert.equal(shouldRequest(a, a.recommendedMultiplier!, { status: "approved", requestedAt: now, decidedAt: now, multiplier: a.recommendedMultiplier }, now), false);
+});
+
+test("goal windows: deadlines and trading days left", () => {
+  // Tuesday 2026-12-08 11:00 New York.
+  const now = new Date("2026-12-08T16:00:00Z");
+  assert.equal(windowEnd(now, "week").toISOString(), "2026-12-11T22:00:00.000Z"); // Fri 17:00 ET
+  assert.equal(windowEnd(now, "2weeks").toISOString(), "2026-12-18T22:00:00.000Z");
+  assert.equal(windowEnd(now, "month").toISOString(), "2026-12-31T22:00:00.000Z"); // Thu Dec 31
+  const d = tradingDaysUntil(now, windowEnd(now, "week"));
+  assert.ok(d > 3.2 && d < 3.3, String(d)); // Tue 13h + Wed + Thu + Fri until 17:00
+  assert.ok(Math.abs(tradingDaysUntil(now, windowEnd(now, "2weeks")) - (d + 113 / 24)) < 0.05);
+});
+
+test("agents pace size inside the window, within what you allowed", () => {
+  const base = { at: 0, targetUsd: 1000, progressUsd: 100, remainingUsd: 900, daysLeft: 2, expectedUsdPerDay: 200, projectedUsd: 500, maxMultiplier: 2, note: "" };
+  assert.equal(pacedMultiplier({ ...base, status: "behind", recommendedMultiplier: 1.8 }, 1, 1.5), 1.5);
+  assert.equal(pacedMultiplier({ ...base, status: "behind", recommendedMultiplier: 1.8 }, 1, 1), 1, "Ask me: no auto change");
+  assert.equal(pacedMultiplier({ ...base, status: "on_track", projectedUsd: 1500, recommendedMultiplier: null }, 1.5, 1.5), 1.25);
+  assert.equal(pacedMultiplier({ ...base, status: "met", recommendedMultiplier: null }, 1.5, 1.5), 0.5);
 });

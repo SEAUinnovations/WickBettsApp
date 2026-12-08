@@ -15,6 +15,8 @@
 //   active    → proven edge; trades at full risk (demo and live)
 //   benched   → edge gone or never there; stops trading, keeps being graded
 
+import { CANDLE_EVALUATOR } from "./candles.js";
+import { confluenceStats, type ConfluenceKey, type ConfluenceStat, type Tags } from "./confluence.js";
 import {
   evaluateEmaCross,
   evaluateSmcConfluence,
@@ -34,7 +36,7 @@ import { trailStop } from "./trailing.js";
 export interface Playbook {
   key: string;
   name: string;
-  type: "smc_confluence" | "ema_cross" | "mtf_pattern" | "orb_retest";
+  type: "smc_confluence" | "ema_cross" | "mtf_pattern" | "orb_retest" | "candle_confluence";
   /** Timeframe the runner trades on (the entry timeframe for mtf_pattern). */
   timeframe: "5m" | "15m" | "1H";
   /** mtf_pattern: timeframe the chart-pattern thesis comes from. */
@@ -60,6 +62,10 @@ export const PLAYBOOKS: Playbook[] = [
   { key: "orb_15m", name: "15m opening range break & retest", type: "orb_retest", timeframe: "5m", orbMinutes: 15, rewardRiskRatio: 2 },
   { key: "orb_1h", name: "1H opening range break & retest", type: "orb_retest", timeframe: "5m", orbMinutes: 60, rewardRiskRatio: 2 },
   { key: "pattern_1h_orb", name: "1H pattern + 15m ORB retest", type: "mtf_pattern", timeframe: "5m", thesisTf: "1H", entry: "orb", orbMinutes: 15, rewardRiskRatio: 2 },
+  // Candlestick patterns read in context (candles.ts): at a key level, after the move they reverse, confirmed.
+  { key: "candles_5m", name: "Candles at key levels", type: "candle_confluence", timeframe: "5m", rewardRiskRatio: 2 },
+  { key: "candles_15m", name: "Candles at key levels", type: "candle_confluence", timeframe: "15m", rewardRiskRatio: 2 },
+  { key: "candles_1h", name: "Candles at key levels", type: "candle_confluence", timeframe: "1H", rewardRiskRatio: 2 },
   { key: "smc_15m", name: "S/R + FVG + RSI", type: "smc_confluence", timeframe: "15m", rewardRiskRatio: 2 },
   { key: "smc_1h", name: "S/R + FVG + RSI", type: "smc_confluence", timeframe: "1H", rewardRiskRatio: 2 },
   {
@@ -92,6 +98,7 @@ export function evaluatorForPlaybook(pb: Playbook, symbol = ""): { evaluate: (ba
     const p = orbParams(pb.orbMinutes);
     return { evaluate: (b) => evaluateOrbRetest(b, symbol, p), warmup: 60, window: 150 };
   }
+  if (pb.type === "candle_confluence") return CANDLE_EVALUATOR;
   if (pb.type === "smc_confluence") {
     const p = smcParamsFrom({}, "both");
     const warmup = smcWarmup(p);
@@ -110,7 +117,12 @@ export interface SimTrade {
   r: number;
   outcome: "target" | "stop" | "trail" | "timeout";
   bars: number;
+  /** What each confluence said at entry (see confluence.ts). */
+  tags?: Tags;
 }
+
+/** Tags a backtest entry from the bars up to the signal bar. */
+export type Tagger = (window: Bar[], idea: TradeIdea) => Tags;
 
 /**
  * Replays a lane: at each closed bar with no open trade, ask the playbook for
@@ -121,7 +133,7 @@ export interface SimTrade {
 export async function simulateLane(
   bars: Bar[],
   pb: Playbook,
-  opts: { spread: number; maxHoldBars?: number; yieldEvery?: number; evaluator?: ReturnType<typeof evaluatorForPlaybook>; symbol?: string } = { spread: 0 },
+  opts: { spread: number; maxHoldBars?: number; yieldEvery?: number; evaluator?: ReturnType<typeof evaluatorForPlaybook>; symbol?: string; tag?: Tagger } = { spread: 0 },
 ): Promise<SimTrade[]> {
   const ev = opts.evaluator ?? evaluatorForPlaybook(pb, opts.symbol);
   const out: SimTrade[] = [];
@@ -141,7 +153,7 @@ export async function simulateLane(
     lastSignalBar = idea.barTime;
     const w = walkTrade(bars, i, idea, pb.rewardRiskRatio, opts.spread, maxHold);
     if (!w) break;
-    out.push(w.trade);
+    out.push(opts.tag ? { ...w.trade, tags: opts.tag(window, idea) } : w.trade);
     i = Math.max(i + 1, w.exitIndex);
   }
   return out;
@@ -191,7 +203,7 @@ function walkTrade(bars: Bar[], i: number, idea: TradeIdea, rr: number, spread: 
  * is built from the same bars, the thesis is re-detected at every thesis-bar
  * close (using only bars closed by then), and 5m entries are checked bar by bar.
  */
-export async function simulateMtfLane(ltf: Bar[], pb: Playbook, opts: { spread: number; maxHoldBars?: number; symbol?: string } = { spread: 0 }): Promise<SimTrade[]> {
+export async function simulateMtfLane(ltf: Bar[], pb: Playbook, opts: { spread: number; maxHoldBars?: number; symbol?: string; tag?: Tagger } = { spread: 0 }): Promise<SimTrade[]> {
   const ltfMs = TF_MS[pb.timeframe];
   const htfMs = TF_MS[pb.thesisTf ?? "1H"];
   const htfAll = aggregate(ltf, htfMs);
@@ -212,12 +224,13 @@ export async function simulateMtfLane(ltf: Bar[], pb: Playbook, opts: { spread: 
     }
     if (changed) thesis = detectThesis(htfAll.slice(Math.max(0, hIdx - 300), hIdx), htfMs, MTF_DEFAULTS);
     if (!thesis || ltf[i]!.t >= thesis.expiresAt || played.has(thesis.confirmedAt)) continue;
-    const idea = mtfEntry(thesis, ltf.slice(Math.max(0, i - 199), i + 1), pb.entry ?? "bos", opts.symbol ?? "", pb.orbMinutes);
+    const win = ltf.slice(Math.max(0, i - 199), i + 1);
+    const idea = mtfEntry(thesis, win, pb.entry ?? "bos", opts.symbol ?? "", pb.orbMinutes);
     if (!idea || idea.barTime <= lastSignalBar) continue;
     lastSignalBar = idea.barTime;
     const w = walkTrade(ltf, i, idea, pb.rewardRiskRatio, opts.spread, maxHold);
     if (!w) break;
-    out.push(w.trade);
+    out.push(opts.tag ? { ...w.trade, tags: opts.tag(win, idea) } : w.trade);
     // One trade per thesis: the pattern has been played.
     played.add(thesis.confirmedAt);
     i = Math.max(i, w.exitIndex);
@@ -242,6 +255,8 @@ export interface LaneStats {
   recentTrades: number;
   maxDrawdownR: number;
   lastTradeAt: number | null;
+  /** Per-confluence split: which ones are proven to help on this lane. */
+  confluence?: Partial<Record<ConfluenceKey, ConfluenceStat>>;
 }
 
 export const GRADING = {
@@ -260,7 +275,7 @@ export const GRADING = {
   /** …unless the backtest still loses more than this per trade after costs. */
   floorAvgR: -0.2,
   /** Bump when the rules change so every account is re-graded on the next tick. */
-  version: 4,
+  version: 5,
 } as const;
 
 /**
@@ -315,6 +330,7 @@ export function gradeLane(trades: SimTrade[], now: number): LaneStats {
     recentTrades: recent.length,
     maxDrawdownR: dd,
     lastTradeAt: n ? Math.max(...trades.map((t) => t.t)) : null,
+    ...(trades.some((t) => t.tags) ? { confluence: confluenceStats(trades) } : {}),
   };
 }
 
@@ -335,9 +351,9 @@ export function stageFor(s: LaneStats): { stage: Stage; why: string } {
 }
 
 /** Risk multiplier per stage; live accounts only trade active lanes. */
-export function riskScaleFor(stage: Stage, environment: "demo" | "live"): number {
+export function riskScaleFor(stage: Stage, environment: "demo" | "live", probation: { demo: number; live: number } = { demo: 0.5, live: 0 }): number {
   if (stage === "active") return 1;
-  if (stage === "probation") return environment === "demo" ? 0.5 : 0;
+  if (stage === "probation") return probation[environment];
   return 0;
 }
 

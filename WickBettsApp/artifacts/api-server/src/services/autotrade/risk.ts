@@ -105,19 +105,20 @@ export function dailyLossBreached(rules: RiskRules, equity: number, dayStartEqui
 }
 
 /** Gate checked before every new entry. */
-export function checkEntry(rules: RiskRules, acct: AccountSnapshot, now: Date, opts: { trades247?: boolean } = {}): Verdict {
+export function checkEntry(rules: RiskRules, acct: AccountSnapshot, now: Date, opts: { trades247?: boolean; ignoreHours?: boolean } = {}): Verdict {
   if (acct.halted) return { ok: false, reason: "Bot is halted until you resume it" };
   if (!(acct.equity > 0)) return { ok: false, reason: "Account equity unavailable" };
   if (dailyLossBreached(rules, acct.equity, acct.dayStartEquity))
     return { ok: false, reason: `Daily loss limit (${rules.maxDailyLossPct}%) reached` };
   if (!opts.trades247 && !fxWeekOpen(now)) return { ok: false, reason: "Market closed for the weekend" };
-  if (!inSession(now, rules.sessionStartUtc, rules.sessionEndUtc))
+  if (!opts.ignoreHours && !inSession(now, rules.sessionStartUtc, rules.sessionEndUtc))
     return { ok: false, reason: `Outside trading session ${rules.sessionStartUtc}–${rules.sessionEndUtc} UTC` };
   if (acct.openPositionsOnSymbol > 0) return { ok: false, reason: "Already in a position on this symbol" };
   if (acct.openPositions >= rules.maxOpenPositions)
     return { ok: false, reason: `Max open positions (${rules.maxOpenPositions}) reached` };
-  if (acct.tradesToday >= rules.maxTradesPerDay)
-    return { ok: false, reason: `Max trades per day (${rules.maxTradesPerDay}) reached` };
+  // No cap on the number of trades: the bot takes every qualifying setup it
+  // needs for the weekly goal. Risk is held by the daily loss limit, risk per
+  // trade, open-position limits and one position per symbol.
   return { ok: true };
 }
 
