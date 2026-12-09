@@ -18,13 +18,17 @@ import { streamsHub } from "../services/autotrade/streams.js";
 import { tradovateClientFor } from "../services/autotrade/tradovateRunner.js";
 import { FUTURES_ROOT, lastFuturesPrice } from "../services/autotrade/databento.js";
 import { categoryOf, summarize, type DashboardTrade } from "../services/tradesSummary.js";
+import { forceCloseLabTrade, openLabTrades } from "../services/alpaca/lab.js";
+import { optionsCapital } from "../services/capital.js";
+import * as alpaca from "../services/alpaca/client.js";
+import { optionPaperTradesTable, type OptionPaperTrade } from "../lib/db.js";
 
 const router = Router();
 router.use(requireAuth, requireAdmin);
 
 // GET /api/admin/trades?filter=all|futures|crypto
 router.get("/", async (req: Request, res: Response) => {
-  const filter = req.query.filter === "futures" || req.query.filter === "crypto" ? req.query.filter : "all";
+  const filter = req.query.filter === "futures" || req.query.filter === "crypto" || req.query.filter === "options" ? req.query.filter : "all";
   const trades: DashboardTrade[] = [];
   const errors: string[] = [];
   const accountsToday: Array<{ account: string; live: boolean; equity: number | null; todayPnl: number | null; currency: string | null }> = [];
@@ -139,6 +143,29 @@ router.get("/", async (req: Request, res: Response) => {
     });
   }
 
+  // Options bot: open lab paper trades (Alpaca), valued at the bid (what a sale would get).
+  const labOpen = await openLabTrades().catch(() => []);
+  for (const { t, bid, mid } of labOpen) {
+    const entry = t.entryPrice ?? 0;
+    const pnl = bid !== null ? (bid - entry) * 100 * t.qty : null;
+    trades.push({
+      id: `opt:${t.id}`,
+      category: "options",
+      source: "optionslab",
+      account: "Options bot (paper)",
+      live: false,
+      symbol: t.contract,
+      name: `${t.underlying} ${t.side}`,
+      side: "long",
+      size: `${t.qty} contract${t.qty === 1 ? "" : "s"}`,
+      entry,
+      current: mid ?? bid,
+      pnlUsd: pnl,
+      pnlPct: pnl !== null && entry > 0 ? (pnl / (entry * 100 * t.qty)) * 100 : null,
+      openedAt: t.openedAt.toISOString(),
+    });
+  }
+
   // pump.fun realized today.
   const d = new Date();
   const since = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
@@ -204,6 +231,30 @@ router.get("/", async (req: Request, res: Response) => {
       }),
   ];
 
+  // Options bot today (paper) and its balance: its own capital account and Alpaca's paper equity.
+  const labClosed = (await db.select().from(optionPaperTradesTable).where(and(eq(optionPaperTradesTable.status, "closed"), gte(optionPaperTradesTable.closedAt, since)))) as OptionPaperTrade[];
+  const optRealized = labClosed.reduce((a, t) => a + (t.pnlUsd ?? 0), 0);
+  const cap = await optionsCapital().catch(() => null);
+  const alpacaEquity = alpaca.alpacaConfigured() ? await alpaca.account().then((a) => a.equity).catch(() => null) : null;
+  const optOpenPnl = trades.filter((t) => t.category === "options").reduce((a, t) => a + (t.pnlUsd ?? 0), 0);
+  for (const t of labClosed.sort((a, b) => (b.closedAt?.getTime() ?? 0) - (a.closedAt?.getTime() ?? 0)).slice(0, 24)) {
+    recent.push({
+      id: `closed:opt:${t.id}`,
+      closed: true,
+      category: "options" as any,
+      source: "optionslab" as any,
+      account: "Options bot (paper)",
+      symbol: t.contract,
+      name: `${t.underlying} ${t.side}`,
+      side: "long" as const,
+      size: `${t.qty} contract${t.qty === 1 ? "" : "s"}`,
+      pnlUsd: t.pnlUsd,
+      pnlPct: t.entryPrice ? ((t.pnlUsd ?? 0) / (t.entryPrice * 100 * t.qty)) * 100 : null,
+      closedAt: t.closedAt,
+      exitReason: t.exitReason,
+    } as any);
+  }
+
   const summary = summarize(trades, filter);
   res.json({
     filter,
@@ -215,6 +266,15 @@ router.get("/", async (req: Request, res: Response) => {
         realizedSol: pumpRealizedSol,
         realizedUsd: solUsd !== null ? pumpRealizedSol * solUsd : null,
         closedTrades: closedToday.length,
+      },
+      optionslab: {
+        realizedUsd: optRealized,
+        closedTrades: labClosed.length,
+        openPnlUsd: optOpenPnl,
+        // The bot's own account (starting capital + closed P&L), plus open P&L.
+        balanceUsd: cap ? cap.equity + optOpenPnl : null,
+        startUsd: cap?.startUsd ?? null,
+        alpacaEquityUsd: alpacaEquity,
       },
     },
     recent,
@@ -232,6 +292,15 @@ router.get("/", async (req: Request, res: Response) => {
 router.post("/:id/close", async (req: Request, res: Response) => {
   const id = String(req.params.id);
   const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+  if (id.startsWith("opt:")) {
+    try {
+      await forceCloseLabTrade(id.slice(4));
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(502).json({ error: `Alpaca didn't close it: ${errMsg(err)}` });
+    }
+    return;
+  }
   if (id.includes(":")) {
     const [accountId, positionId] = id.split(":");
     const [acct] = await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.id, accountId));

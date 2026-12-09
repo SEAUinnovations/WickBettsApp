@@ -10,12 +10,12 @@ import { useColors } from '@/hooks/useColors';
 import { Chips, GREEN, ORANGE, fmtPrice, s, type Api } from './shared';
 import { chartHref } from './chart/types';
 
-type Filter = 'all' | 'futures' | 'crypto';
+type Filter = 'all' | 'futures' | 'crypto' | 'options';
 
 interface Trade {
   id: string;
-  category: 'futures' | 'crypto';
-  source: 'genesisfx' | 'pumpfun';
+  category: 'futures' | 'crypto' | 'options';
+  source: 'genesisfx' | 'pumpfun' | 'optionslab';
   account: string;
   live: boolean;
   symbol: string;
@@ -39,11 +39,12 @@ interface Dashboard {
     unrealizedUsd: number;
     winners: number;
     losers: number;
-    byCategory: Record<'futures' | 'crypto', { open: number; unrealizedUsd: number }>;
+    byCategory: Record<'futures' | 'crypto', { open: number; unrealizedUsd: number }> & { options?: { open: number; unrealizedUsd: number } };
   };
   today: {
     genesisfx: Array<{ account: string; live: boolean; equity: number | null; todayPnl: number | null; currency: string | null }>;
     pumpfun: { mode: string; realizedSol: number; realizedUsd: number | null; closedTrades: number };
+    optionslab?: { realizedUsd: number; closedTrades: number; openPnlUsd: number; balanceUsd: number | null; startUsd: number | null; alpacaEquityUsd: number | null };
   };
   errors: string[];
 }
@@ -88,6 +89,7 @@ export function TradesDashboardCard({ api }: { api: Api }) {
   const tone = (n: number | null | undefined) => (n === null || n === undefined || n === 0 ? colors.mutedForeground : n > 0 ? GREEN : colors.destructive);
   const fxToday = (data?.today.genesisfx ?? []).reduce((s, a) => s + (a.todayPnl ?? 0), 0);
   const pf = data?.today.pumpfun;
+  const ox = data?.today.optionslab;
 
   return (
     <Card style={{ marginBottom: 14 }}>
@@ -106,11 +108,12 @@ export function TradesDashboardCard({ api }: { api: Api }) {
         </Pressable>
       </View>
 
-      <Chips options={['all', 'futures', 'crypto'] as const} value={filter} onChange={setFilter}
+      <Chips options={['all', 'futures', 'crypto', 'options'] as const} value={filter} onChange={setFilter}
         labels={{
-          all: `All${data ? ` · ${data.totals.byCategory.futures.open + data.totals.byCategory.crypto.open}` : ''}`,
+          all: `All${data ? ` · ${data.totals.byCategory.futures.open + data.totals.byCategory.crypto.open + (data.totals.byCategory.options?.open ?? 0)}` : ''}`,
           futures: `Futures${data ? ` · ${data.totals.byCategory.futures.open}` : ''}`,
           crypto: `Crypto${data ? ` · ${data.totals.byCategory.crypto.open}` : ''}`,
+          options: `Options${data ? ` · ${data.totals.byCategory.options?.open ?? 0}` : ''}`,
         }} />
 
       {error ? <Text style={[s.error, { color: colors.destructive }]}>{error}</Text> : null}
@@ -125,10 +128,13 @@ export function TradesDashboardCard({ api }: { api: Api }) {
             </View>
             <View style={{ flex: 1 }}>
               <Text style={[s.small, { color: colors.mutedForeground }]}>Today</Text>
-              {filter !== 'crypto' ? (
+              {filter === 'all' || filter === 'futures' ? (
                 <Text style={[s.small, { color: tone(fxToday), fontFamily: 'Inter_700Bold' }]}>GenesisFX {money(fxToday)}</Text>
               ) : null}
-              {filter !== 'futures' && pf ? (
+              {(filter === 'all' || filter === 'options') && ox ? (
+                <Text style={[s.small, { color: tone(ox.realizedUsd), fontFamily: 'Inter_700Bold' }]}>Options (paper) {money(ox.realizedUsd)} · {ox.closedTrades} closed</Text>
+              ) : null}
+              {(filter === 'all' || filter === 'crypto') && pf ? (
                 <Text style={[s.small, { color: tone(pf.realizedSol), fontFamily: 'Inter_700Bold' }]}>
                   pump.fun{pf.mode === 'paper' ? ' (paper)' : ''} {pf.realizedSol >= 0 ? '+' : '−'}{Math.abs(pf.realizedSol).toFixed(3)} SOL
                   {pf.realizedUsd !== null ? ` (${money(pf.realizedUsd)})` : ''} · {pf.closedTrades} closed
@@ -139,22 +145,37 @@ export function TradesDashboardCard({ api }: { api: Api }) {
 
           {filter === 'all' ? (
             <View style={[s.btnRow, { marginTop: 6 }]}>
-              {(['futures', 'crypto'] as const).map((c) => (
-                <Pressable key={c} onPress={() => setFilter(c)} style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, padding: 8 }}>
-                  <Text style={[s.small, { color: colors.mutedForeground }]}>{c === 'futures' ? 'Futures' : 'Crypto'} · {data.totals.byCategory[c].open} open</Text>
-                  <Text style={{ color: tone(data.totals.byCategory[c].unrealizedUsd), fontFamily: 'Inter_700Bold' }}>{money(data.totals.byCategory[c].unrealizedUsd)}</Text>
-                </Pressable>
-              ))}
+              {(['futures', 'crypto', 'options'] as const).map((c) => {
+                const b = c === 'options' ? data.totals.byCategory.options ?? { open: 0, unrealizedUsd: 0 } : data.totals.byCategory[c];
+                return (
+                  <Pressable key={c} onPress={() => setFilter(c)} style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, padding: 8 }}>
+                    <Text style={[s.small, { color: colors.mutedForeground }]}>{c === 'futures' ? 'Futures' : c === 'crypto' ? 'Crypto' : 'Options'} · {b.open} open</Text>
+                    <Text style={{ color: tone(b.unrealizedUsd), fontFamily: 'Inter_700Bold' }}>{money(b.unrealizedUsd)}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : null}
+          {(filter === 'all' || filter === 'options') && ox && ox.balanceUsd !== null ? (
+            <View style={{ marginTop: 6, borderWidth: 1, borderColor: colors.border, borderRadius: 10, padding: 8 }}>
+              <Text style={[s.small, { color: colors.mutedForeground }]}>Options bot balance (paper)</Text>
+              <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 16 }}>
+                ${ox.balanceUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                {ox.startUsd ? <Text style={{ color: tone(ox.balanceUsd - ox.startUsd), fontSize: 12 }}> {money(ox.balanceUsd - ox.startUsd)} since the ${ox.startUsd.toFixed(0)} start</Text> : null}
+              </Text>
+              <Text style={[s.small, { color: colors.mutedForeground }]}>
+                Open P&L {money(ox.openPnlUsd)}{ox.alpacaEquityUsd !== null ? ` · Alpaca paper account $${ox.alpacaEquityUsd.toLocaleString('en-US', { maximumFractionDigits: 2 })}` : ''}
+              </Text>
             </View>
           ) : null}
 
           {data.rows.length === 0 ? (
             <Text style={[s.small, { color: colors.mutedForeground, marginTop: 10 }]}>
-              No open {filter === 'all' ? '' : filter === 'futures' ? 'futures ' : 'crypto '}trades. Tap a trade to watch it on the chart.
+              No open {filter === 'all' ? '' : `${filter} `}trades. Tap a trade to watch it on the chart.
             </Text>
           ) : (
             data.rows.map((t) => (
-              <Pressable key={t.id} onPress={() => router.push(chartHref(t) as never)} accessibilityHint="Opens the live chart for this trade"
+              <Pressable key={t.id} onPress={() => (t.category === 'options' ? undefined : router.push(chartHref(t as never) as never))} accessibilityHint="Opens the live chart for this trade"
                 style={[s.subCard, { borderColor: t.live ? ORANGE : colors.border }]}>
                 <View style={s.rowBetween}>
                   <Text style={[s.small, { color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 13, flex: 1 }]} numberOfLines={1}>
@@ -170,7 +191,7 @@ export function TradesDashboardCard({ api }: { api: Api }) {
                   </Text>
                   <View style={{ flexDirection: 'row', gap: 4, alignItems: 'center' }}>
                     {t.pnlPct !== null ? <Text style={[s.small, { color: tone(t.pnlPct) }]}>{t.pnlPct >= 0 ? '+' : ''}{t.pnlPct.toFixed(1)}%</Text> : null}
-                    <Tag tone={t.category === 'crypto' ? 'purple' : 'muted'}>{t.category === 'crypto' ? 'CRYPTO' : 'FUTURES'}</Tag>
+                    <Tag tone={t.category === 'crypto' ? 'purple' : t.category === 'options' ? 'green' : 'muted'}>{t.category.toUpperCase()}</Tag>
                     <Ionicons name="stats-chart" size={13} color={colors.primary} />
                     {t.link ? (
                       <Pressable onPress={() => void Linking.openURL(t.link!)} hitSlop={8} accessibilityRole="link" accessibilityLabel="Open on DexScreener">
