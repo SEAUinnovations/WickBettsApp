@@ -228,6 +228,8 @@ export default function AdminAutotradeScreen() {
             <BotWorld
               api={adminApi}
               paused={!worldVisible}
+              controls={<BotControlCard overview={data} busy={busy} armed={armed} confirmTap={confirmTap} api={api} />}
+              controlTone={r?.enabled === false ? 'off' : data.accounts.some((a) => a.enabled) ? 'on' : 'idle'}
               data={{
                 mode: modeStatus?.mode ?? 'demo',
                 accounts: data.accounts,
@@ -247,9 +249,6 @@ export default function AdminAutotradeScreen() {
               }}
             />
             </View>
-            <Collapsible id="control" title="Bot control" summary={r?.enabled === false ? 'off' : null}>
-              <BotControlCard overview={data} busy={busy} armed={armed} confirmTap={confirmTap} api={api} />
-            </Collapsible>
             <Collapsible id="capital" title="Capital & risk · every bot">
               <BalancesPanel api={adminApi} theme="app" />
               {(() => {

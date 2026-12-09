@@ -29,7 +29,8 @@ const ART = {
 } as const;
 
 /** `paused`: stop animating (e.g. scrolled off screen) so the rest of the screen stays responsive. */
-export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'> | null; api: Api; paused?: boolean }) {
+/** `controls`: the bot control panel, opened from the power button (no separate card under the world). */
+export function BotWorld({ data, api, paused, controls, controlTone }: { data: Omit<WorldData, 'trades'> | null; api: Api; paused?: boolean; controls?: React.ReactNode; controlTone?: 'on' | 'off' | 'idle' }) {
   const colors = useColors();
   const router = useRouter();
   const [open, setOpenState] = useState(true);
@@ -55,6 +56,7 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
   const [selected, setSelected] = useState<string | null>(null);
   const [showBoard, setShowBoard] = useState(false);
   const [showBalances, setShowBalances] = useState(false);
+  const [showControls, setShowControls] = useState(false);
   const { cap } = useCapital(api);
   const capTotal = cap?.rows.reduce((a, r) => a + (r.equityUsd ?? r.startUsd), 0) ?? 0;
   const capStart = cap?.rows.reduce((a, r) => a + r.startUsd, 0) ?? 0;
@@ -244,13 +246,27 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
           </View>
 
           <View style={{ position: 'absolute', right: 10, top: 10, gap: 6 }}>
-            <RoundBtn icon="wallet-outline" onPress={() => { setShowBalances((v) => !v); setShowBoard(false); }} />
-            <RoundBtn icon="grid-outline" onPress={() => { setShowBoard((v) => !v); setShowBalances(false); }} />
+            {controls ? (
+              <Pressable onPress={() => { setShowControls((v) => !v); setShowBalances(false); setShowBoard(false); }} accessibilityLabel="Bot controls"
+                style={{ width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(7,11,20,0.85)', borderWidth: 2, borderColor: controlTone === 'on' ? GREEN : controlTone === 'off' ? '#F87171' : '#475569' }}>
+                <Ionicons name="power" size={16} color={controlTone === 'on' ? GREEN : controlTone === 'off' ? '#F87171' : '#E2E8F0'} />
+              </Pressable>
+            ) : null}
+            <RoundBtn icon="wallet-outline" onPress={() => { setShowBalances((v) => !v); setShowBoard(false); setShowControls(false); }} />
+            <RoundBtn icon="grid-outline" onPress={() => { setShowBoard((v) => !v); setShowBalances(false); setShowControls(false); }} />
             <RoundBtn icon="add" onPress={() => zoom(0.85)} />
             <RoundBtn icon="remove" onPress={() => zoom(1.18)} />
             <RoundBtn icon="refresh" onPress={() => { cam.current = { yaw: 0.35, pitch: 0.62, dist: 36 }; setSelected(null); force((n) => n + 1); }} />
           </View>
 
+          {showControls && controls ? (
+            <ScrollView style={{ position: 'absolute', left: 8, right: 56, top: 8, bottom: 8, borderRadius: 14, backgroundColor: 'rgba(7,11,20,0.94)' }} contentContainerStyle={{ padding: 6 }}>
+              <Pressable onPress={() => setShowControls(false)} style={{ alignSelf: 'flex-end', padding: 4 }} hitSlop={8}>
+                <Ionicons name="close" size={18} color="#94A3B8" />
+              </Pressable>
+              {controls}
+            </ScrollView>
+          ) : null}
           {showBalances ? (
             <ScrollView style={{ position: 'absolute', left: 8, right: 56, top: 8, bottom: 8 }} contentContainerStyle={{ paddingBottom: 8 }}>
               <BalancesPanel api={api} onClose={() => setShowBalances(false)} />
