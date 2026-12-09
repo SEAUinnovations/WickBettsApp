@@ -16,8 +16,23 @@
 const TRADE = "https://paper-api.alpaca.markets";
 const DATA = "https://data.alpaca.markets";
 
+/** A key as pasted into Railway: trimmed, without wrapping quotes, "Key:" labels or stray whitespace. */
+export function cleanKey(v: string | undefined): string {
+  return (v ?? "").trim().replace(/^(?:key(?:\s*id)?|secret(?:\s*key)?)\s*[:=]\s*/i, "").replace(/^["'`]+|["'`]+$/g, "").replace(/\s+/g, "");
+}
+const keyId = () => cleanKey(process.env.ALPACA_API_KEY_ID);
+const secret = () => cleanKey(process.env.ALPACA_API_SECRET_KEY);
+
 export function alpacaConfigured(): boolean {
-  return Boolean(process.env.ALPACA_API_KEY_ID?.trim() && process.env.ALPACA_API_SECRET_KEY?.trim());
+  return Boolean(keyId() && secret());
+}
+
+/** What's wrong with the keys, without revealing them: shape only. */
+export function keyShape(): string {
+  const k = keyId();
+  const s = secret();
+  const kind = k.startsWith("PK") ? "paper key id (PK…)" : k.startsWith("AK") ? "LIVE key id (AK…): the lab needs paper keys" : `key id starting with "${k.slice(0, 1)}"`;
+  return `${kind}, ${k.length} chars; secret ${s.length} chars`;
 }
 
 /** Options quotes feed: indicative is free; opra needs Alpaca's paid data plan. */
@@ -43,8 +58,8 @@ async function call<T>(base: string, path: string, init: { method?: string; body
   const res = await fetch(`${base}${path}`, {
     method: init.method ?? "GET",
     headers: {
-      "APCA-API-KEY-ID": process.env.ALPACA_API_KEY_ID!.trim(),
-      "APCA-API-SECRET-KEY": process.env.ALPACA_API_SECRET_KEY!.trim(),
+      "APCA-API-KEY-ID": keyId(),
+      "APCA-API-SECRET-KEY": secret(),
       ...(init.body ? { "content-type": "application/json" } : {}),
     },
     body: init.body ? JSON.stringify(init.body) : undefined,
