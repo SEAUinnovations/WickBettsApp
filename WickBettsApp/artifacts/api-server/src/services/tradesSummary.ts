@@ -2,12 +2,12 @@
 
 import { SYMBOL_SPECS, canonicalSymbol } from "./autotrade/symbols.js";
 
-export type TradeCategory = "futures" | "crypto";
+export type TradeCategory = "futures" | "crypto" | "options";
 
 export interface DashboardTrade {
   id: string;
   category: TradeCategory;
-  source: "genesisfx" | "pumpfun";
+  source: "genesisfx" | "pumpfun" | "optionslab";
   account: string;
   live: boolean;
   symbol: string;
@@ -46,6 +46,7 @@ export function summarize(trades: DashboardTrade[], filter: "all" | TradeCategor
       byCategory: {
         futures: { open: trades.filter((t) => t.category === "futures").length, unrealizedUsd: sum(trades.filter((t) => t.category === "futures")) },
         crypto: { open: trades.filter((t) => t.category === "crypto").length, unrealizedUsd: sum(trades.filter((t) => t.category === "crypto")) },
+        options: { open: trades.filter((t) => t.category === "options").length, unrealizedUsd: sum(trades.filter((t) => t.category === "options")) },
       },
     },
   };

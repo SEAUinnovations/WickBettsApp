@@ -346,6 +346,26 @@ export async function backtestEvidence(laneId: string, index: number): Promise<{
   return { lane: describeLane(l.underlying, p), trade, bars, timeframe: tf };
 }
 
+/** Force-close one open lab trade at market; the exit pass records the fill and P&L. */
+export async function forceCloseLabTrade(id: string): Promise<void> {
+  const [t] = (await db.select().from(optionPaperTradesTable).where(eq(optionPaperTradesTable.id, id))) as OptionPaperTrade[];
+  if (!t || t.status !== "open" || t.entryPrice === null) throw new Error("Open options trade not found");
+  if (t.exitOrderId) throw new Error("Already exiting");
+  const o = await alpaca.closePosition(t.contract);
+  await db.update(optionPaperTradesTable).set({ exitOrderId: o.id, exitReason: "force-closed by admin" }).where(eq(optionPaperTradesTable.id, t.id));
+}
+
+/** Open lab trades with a current price, for the Trades & P&L card. */
+export async function openLabTrades(): Promise<Array<{ t: OptionPaperTrade; bid: number | null; mid: number | null }>> {
+  const open = ((await db.select().from(optionPaperTradesTable).where(eq(optionPaperTradesTable.status, "open"))) as OptionPaperTrade[]).filter((t) => t.entryPrice !== null);
+  if (!open.length || !alpaca.alpacaConfigured()) return open.map((t) => ({ t, bid: null, mid: null }));
+  const q = await alpaca.latestQuotes(open.map((t) => t.contract)).catch(() => ({}) as Record<string, { bid: number; ask: number }>);
+  return open.map((t) => {
+    const x = q[t.contract];
+    return { t, bid: x ? x.bid : null, mid: x && x.bid > 0 && x.ask > 0 ? (x.bid + x.ask) / 2 : null };
+  });
+}
+
 // ── Paper trading ───────────────────────────────────────────────────────────
 
 const todayBars = new Map<string, { at: number; bars: Bar5[] }>();
