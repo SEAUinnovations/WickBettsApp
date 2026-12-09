@@ -43,6 +43,7 @@ export function alertFor(e: AlertableEvent, acct: Pick<AutotradeAccount, "id" | 
         details: [e.message],
         sections: e.plan ? orderPlanSections(e.plan) : undefined,
         email: true,
+        ...(live ? { live: true } : { digest: true }),
         dedupeKey: `order:${acct.id}:${e.symbol}:${e.entryPrice}`,
       };
     }
@@ -55,6 +56,7 @@ export function alertFor(e: AlertableEvent, acct: Pick<AutotradeAccount, "id" | 
         title: `${live ? "LIVE " : "Demo "}closed ${e.symbol ?? ""}${won ? "" : " (loss)"}`.replace(/\s+/g, " ").trim(),
         body: `${where}: ${e.message}`,
         email: true,
+        ...(live ? { live: true } : { digest: true }),
         dedupeKey: `closed:${acct.id}:${e.symbol}:${e.message.slice(0, 80)}`,
       };
     }

@@ -7,6 +7,7 @@ import { Pressable, Text, View } from 'react-native';
 import Svg, { Circle, Line, Polyline, Text as SvgText } from 'react-native-svg';
 import { useColors } from '@/hooks/useColors';
 import { Btn, GREEN, ORANGE, s as ui, type Api, type Run } from './shared';
+import { LiveReadinessView, type Readiness } from './LiveReadinessView';
 
 interface Stats { trades: number; winRate: number; expectancyUsd: number; expectancyR: number; winningWeeks: number; weeks: number; consistency: number; totalUsd: number; maxDrawdownUsd: number }
 type Horizon = '0dte' | 'day' | 'swing';
@@ -27,6 +28,7 @@ interface Lab {
   bestBy?: Partial<Record<'day' | 'swing', { id: string } | null>>;
   groups?: Record<string, string>;
   horizons?: Record<Horizon, string>;
+  readiness?: Record<Horizon, Readiness> | null;
 }
 
 const STAGE_COLOR: Record<string, string> = { proven: GREEN, paper: '#38BDF8', study: '#A78BFA', retired: '#64748B' };
@@ -75,6 +77,7 @@ export function OptionsLabCard({ adminApi, run, busy }: { adminApi: Api; run: Ru
       {d.bestBy?.day ? <Text style={[ui.small, { color: GREEN }]}>Best day-trade lane: {laneLabel(d.bestBy.day.id)}</Text> : null}
       {d.bestBy?.swing ? <Text style={[ui.small, { color: GREEN }]}>Best swing lane: {laneLabel(d.bestBy.swing.id)}</Text> : null}
       {d.status.lastError ? <Text style={[ui.small, { color: ORANGE }]}>Last error: {d.status.lastError}</Text> : null}
+      <LiveReadinessView readiness={d.readiness} />
       <View style={ui.btnRow}>
         <Btn label={busy === 'lab-bt' ? 'Backtesting…' : 'Run backtests'} icon="time-outline" disabled={!!busy || !d.status.configured} onPress={() => act('lab-bt', '/backtest')} />
         <Btn label={busy === 'lab-learn' ? 'Learning…' : 'Learn now'} icon="school-outline" disabled={!!busy || !d.status.configured} onPress={() => act('lab-learn', '/learn')} />

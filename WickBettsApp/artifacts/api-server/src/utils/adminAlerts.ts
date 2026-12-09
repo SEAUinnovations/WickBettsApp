@@ -13,6 +13,15 @@
 //             — except alerts marked `email: true` (trade plans, the daily brief,
 //             new options ideas), which always email
 //             (turn off with ADMIN_ALERT_EMAIL_PLANS=false)
+//
+// Email budget (the email provider caps sends per day; the free plan is 100):
+//   - Demo and paper trade emails (anything with `digest: true`) are batched
+//     into one digest email every ADMIN_ALERT_DIGEST_MINUTES (default 60),
+//     sent only when there's something in it. Push still arrives per trade.
+//   - Every send counts against ADMIN_ALERT_EMAIL_DAILY_MAX (default 90 a
+//     day, New York day). Near the cap only critical alerts and LIVE money
+//     emails go out on their own; the rest wait for the next digest. At the
+//     cap only critical alerts send; the rest stay push-only.
 // Never throws: alerting must not break trading.
 
 import { Expo, type ExpoPushMessage } from "expo-server-sdk";
@@ -21,6 +30,7 @@ import { db, usersTable } from "../lib/db.js";
 import { logger } from "../lib/logger.js";
 import { sendExpoPush, type PushResult } from "./pushNotifications.js";
 import { sendAdminAlertEmail, type EmailSection } from "./emailNotifications.js";
+import { emailRoute } from "./emailBudget.js";
 
 export type AlertLevel = "critical" | "warning" | "info";
 
@@ -35,6 +45,10 @@ export interface AdminAlert {
   sections?: EmailSection[];
   /** Email even at info level (trade plans, briefs). */
   email?: boolean;
+  /** Batch the email into the periodic digest (demo / paper trades). Push still goes now. */
+  digest?: boolean;
+  /** Real money: emailed on its own even when the daily budget is nearly used. */
+  live?: boolean;
   /** Same key within the cooldown is sent only once. Defaults to title. */
   dedupeKey?: string;
   /** Skip the cooldown (e.g. a deliberate test). */
@@ -54,6 +68,51 @@ const COOLDOWN_MS: Record<AlertLevel, number> = {
 };
 
 const lastSent = new Map<string, number>();
+
+// ── Daily email budget and digest ─────────────────────────────────────────
+
+const nyDay = (t = Date.now()) => new Date(t).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+const budget = { day: nyDay(), sent: 0 };
+const dailyMax = () => Math.max(1, Number(process.env.ADMIN_ALERT_EMAIL_DAILY_MAX) || 90);
+/** Emails left today (resets at midnight New York). */
+export function emailBudgetLeft(): number {
+  if (budget.day !== nyDay()) {
+    budget.day = nyDay();
+    budget.sent = 0;
+  }
+  return dailyMax() - budget.sent;
+}
+interface DigestLine { at: number; title: string; body: string }
+const digestLines: DigestLine[] = [];
+let digestTimer: ReturnType<typeof setInterval> | null = null;
+
+function queueDigest(a: AdminAlert): void {
+  digestLines.push({ at: Date.now(), title: a.title, body: a.body });
+  if (digestLines.length > 400) digestLines.splice(0, digestLines.length - 400);
+  if (!digestTimer) {
+    const every = Math.max(15, Number(process.env.ADMIN_ALERT_DIGEST_MINUTES) || 60) * 60_000;
+    digestTimer = setInterval(() => void flushDigest(), every);
+    digestTimer.unref?.();
+  }
+}
+
+/** Sends the batched demo / paper alerts as one email (no-op when empty). */
+export async function flushDigest(): Promise<number> {
+  if (!digestLines.length) return 0;
+  const { emails } = await alertRecipients();
+  if (!emails.length || emailBudgetLeft() < emails.length) return 0;
+  const lines = digestLines.splice(0, digestLines.length);
+  const time = (t: number) => new Date(t).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+  const subject = `[Wick Betts Digest] ${lines.length} demo / paper update${lines.length === 1 ? "" : "s"}`;
+  const sections = [{ heading: "Since the last digest (New York time)", rows: lines.map((l) => [time(l.at), `${l.title}: ${l.body}`.slice(0, 300)] as [string, string]) }];
+  let sent = 0;
+  for (const to of emails) {
+    const r = await sendAdminAlertEmail(to, subject, [`Demo and paper trades are batched here to stay within the daily email limit. Live-money alerts still email right away.`], "/admin/autotrade", sections);
+    if (r.ok) sent++;
+  }
+  budget.sent += sent;
+  return sent;
+}
 
 function extraEmails(): string[] {
   return (process.env.ADMIN_ALERT_EMAILS ?? "")
@@ -110,17 +169,20 @@ export async function sendAdminAlert(alert: AdminAlert): Promise<AlertDelivery> 
       alert.level !== "info" ||
       process.env.ADMIN_ALERT_EMAIL_INFO === "true" ||
       (alert.email === true && process.env.ADMIN_ALERT_EMAIL_PLANS !== "false");
-    const email = { recipients: emailWanted ? emails.length : 0, sent: 0, errors: [] as string[] };
-    if (emailWanted) {
+    const route = emailWanted && emails.length ? emailRoute(alert, emailBudgetLeft(), emails.length, dailyMax()) : "skip";
+    if (route === "digest") queueDigest(alert);
+    const email = { recipients: route === "now" ? emails.length : 0, sent: 0, errors: [] as string[] };
+    if (route === "now") {
       const subject = `[Wick Betts ${alert.level === "critical" ? "CRITICAL" : alert.level === "warning" ? "Warning" : "Info"}] ${alert.title}`;
       const results = await Promise.all(emails.map((to) => sendAdminAlertEmail(to, subject, [alert.body, ...(alert.details ?? [])], "/admin/autotrade", alert.sections ?? [])));
       for (const r of results) {
         if (r.ok) email.sent++;
         else if (r.error) email.errors.push(r.error);
       }
+      budget.sent += email.sent;
     }
 
-    if (push.sent === 0 && email.sent === 0) {
+    if (push.sent === 0 && email.sent === 0 && route !== "digest") {
       logger.error(
         { title: alert.title, level: alert.level, pushRecipients: pushTokens.length, emailRecipients: email.recipients, emailErrors: email.errors },
         "Admin alert reached nobody: register an admin device for push and/or set RESEND_API_KEY",

@@ -15,7 +15,7 @@
 //           −50% stop, 15:30 ET time stop → close proposal (or close, in auto).
 //           No AI calls while watching, so watching costs nothing.
 
-import { bestProvenLane } from "../alpaca/lab.js";
+import { bestProvenLane, liveReadiness } from "../alpaca/lab.js";
 import { describeLane } from "../alpaca/lanes.js";
 import { trailStop } from "../autotrade/trailing.js";
 import { deskCheck } from "../deskBus.js";
@@ -128,7 +128,10 @@ export async function zeroDteTick(now = new Date()): Promise<void> {
     const sig = orbSignal(done, rules.cutoffMin, rules.orbMinutes);
     if (!sig) return;
     doneDay = today; // one signal a day, taken or not
-    const gate = studyAllows(conn.zeroDteStudy as Study | null);
+    const study = studyAllows(conn.zeroDteStudy as Study | null);
+    // Live unlock: the 0DTE paper record on Alpaca must meet the standards too.
+    const ready = (await liveReadiness().catch(() => null))?.["0dte"];
+    const gate = !study.ok ? study : ready?.ready ? study : { ok: false, why: ready?.summary ?? "0DTE: live locked until the paper record can be checked." };
     if (!gate.ok) {
       notifyAdmins({ level: "info", title: `0DTE ${sig.side === "call" ? "call" : "put"} signal skipped`, body: `SPX broke the opening range ${sig.side === "call" ? "up" : "down"} at ${fmt(sig.closeMin)} ET, but: ${gate.why}`, dedupeKey: `0dte-skip:${today}` });
       return;

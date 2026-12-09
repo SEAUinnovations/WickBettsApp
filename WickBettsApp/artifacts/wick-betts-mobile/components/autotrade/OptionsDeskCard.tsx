@@ -6,6 +6,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import * as WebBrowser from 'expo-web-browser';
 import { useColors } from '@/hooks/useColors';
 import { Btn, Chips, GREEN, Metric, ORANGE, Stepper, fmtTime, s as ui, type Api, type ConfirmTap, type Run } from './shared';
+import { LiveReadinessView, type Horizon, type Readiness } from './LiveReadinessView';
 
 interface Stats { trades: number; winRate: number; avgPnlPct: number; expectancyUsd: number; profitFactor: number | null; maxDrawdownUsd: number; avgEntry: number }
 interface Study { at: number; days: number; model: string; base: Stats; byEntryHour: Record<string, Stats>; byCap: Record<string, Stats>; byCutoff: Record<string, Stats>; byExit: Record<string, number>; verdict: string }
@@ -27,6 +28,7 @@ interface Status {
   tools: { read: string[]; order: string[] } | null; settings: Settings; autoAllowed: boolean; anthropicKeySet: boolean;
   lastRunAt: string | null; lastRun: { theses: number; candidates: number; passed: number; proposed: number; exits: number; note: string; rejected: Array<{ ticker: string; contract: string; why: string }> } | null;
   zeroDte: { study: Study | null; gate: { ok: boolean; why: string } };
+  readiness?: Record<Horizon, Readiness> | null;
   proposals: Proposal[];
 }
 
@@ -95,6 +97,8 @@ export function OptionsDeskCard({ adminApi, run, busy, confirmTap }: { adminApi:
       <Chips options={['propose', 'auto'] as const} value={s.mode} labels={{ propose: 'Propose (I approve)', auto: 'Auto (real money)' }}
         onChange={(v) => (v === 'auto' ? confirmTap('rh-auto', () => patch({ mode: 'auto', confirm: 'LIVE' })) : patch({ mode: 'propose' }))} />
       {!st.autoAllowed ? <Text style={[ui.small, { color: colors.mutedForeground }]}>Auto mode stays locked until ROBINHOOD_AGENT_ALLOW_AUTO=true is set in Railway.</Text> : null}
+      <Text style={[ui.small, { color: colors.mutedForeground }]}>New real-money entries on a horizon open only after its paper record on Alpaca meets every standard below (exits are never blocked). Auto mode also needs at least one horizon unlocked.</Text>
+      <LiveReadinessView readiness={st.readiness} />
       <View style={[ui.btnRow, { gap: 8 }]}>
         <Stepper label="MAX PREMIUM / TRADE" value={s.maxPremiumUsd} step={50} min={50} max={5000} format={(v) => `$${v}`} onChange={(v) => patch({ maxPremiumUsd: v })} />
         <Stepper label="ENTRIES / DAY" value={s.maxNewPerDay} step={1} min={0} max={10} format={String} onChange={(v) => patch({ maxNewPerDay: v })} />

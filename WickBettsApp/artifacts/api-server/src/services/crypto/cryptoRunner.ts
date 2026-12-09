@@ -319,6 +319,7 @@ export async function sellPosition(settings: CryptoBotSettings, pos: CryptoPosit
       title: `${pos.mode === "live" ? "" : "Paper "}${closing ? "Closed" : "Took profit on"} ${pos.symbol}: ${pnl >= 0 ? "+" : ""}${pnl.toFixed(3)} SOL`,
       body: msg,
       email: true,
+      ...(pos.mode === "live" ? { live: true } : { digest: true }),
       dedupeKey: `crypto-sell:${pos.id}:${closing ? "close" : "tp1"}`,
     });
   } catch (err) {
@@ -623,6 +624,7 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
             },
           ],
           email: true,
+          ...(settings.mode === "paper" ? { digest: true } : { live: true }),
           dedupeKey: `crypto-buy:${c.pair.baseToken.address}`,
         });
       } catch (err) {
