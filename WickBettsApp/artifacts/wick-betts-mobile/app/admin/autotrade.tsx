@@ -26,6 +26,7 @@ import { RiskPreviewCard } from '@/components/autotrade/RiskPreviewCard';
 import { RiskLevelPicker, type Level } from '@/components/autotrade/RiskLevelPicker';
 import { BalancesPanel } from '@/components/autotrade/BalancesPanel';
 import { OptionsLocks } from '@/components/autotrade/LiveReadinessView';
+import { BrokerRow } from '@/components/autotrade/BrokerRow';
 import { TradesDashboardCard } from '@/components/autotrade/TradesDashboardCard';
 import { CryptoBotCard, walletInfo, type CryptoOverview } from '@/components/autotrade/CryptoBotCard';
 import { ModeSwitch, type ModeStatus } from '@/components/autotrade/ModeSwitch';
@@ -331,8 +332,10 @@ export default function AdminAutotradeScreen() {
 
             <Collapsible id="connect" title="Connect brokers" defaultOpen={data.accounts.length === 0}
               summary={`${data.accounts.length} connected`}>
-              <ConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} />
-              <TradovateConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} />
+              <ConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} connected={data.accounts.filter((a) => (a as { provider?: string }).provider !== 'tradovate')} />
+              <TradovateConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} connected={data.accounts.filter((a) => (a as { provider?: string }).provider === 'tradovate')} />
+              <RobinhoodConnectRow adminApi={adminApi} run={run} busy={busy} armed={armed} confirmTap={confirmTap} />
+              <AlpacaRow adminApi={adminApi} />
             </Collapsible>
             {r && !r.encryptionKeySet ? (
               <Text style={[ui.small, { color: ORANGE }]}>The server has no encryption key for broker passwords: set CLERK_SECRET_KEY or AUTOTRADE_ENCRYPTION_KEY in Railway.</Text>
@@ -632,7 +635,7 @@ function Disclosure({ label, open, onToggle }: { label: string; open: boolean; o
   );
 }
 
-function ConnectCard({ busy, run, api, disabled }: { busy: string | null; run: Run; api: Api; disabled: boolean }) {
+function ConnectCard({ busy, run, api, disabled, connected }: { busy: string | null; run: Run; api: Api; disabled: boolean; connected: Overview['accounts'] }) {
   const colors = useColors();
   const [open, setOpen] = useState(false);
   const empty = { label: '', environment: 'demo' as 'demo' | 'live', server: 'GenFX', email: '', password: '' };
@@ -678,9 +681,7 @@ function ConnectCard({ busy, run, api, disabled }: { busy: string | null; run: R
     return (
       <View style={{ marginBottom: 14 }}>
         {done ? <Text style={[ui.small, { color: GREEN, marginBottom: 6 }]}>{done}</Text> : null}
-        <View style={ui.btnRow}>
-          <Btn label="Connect GenesisFX account" icon="link-outline" disabled={disabled} onPress={() => { setOpen(true); setDone(''); }} />
-        </View>
+        <BrokerRow broker="genesisfx" ok={connected.length > 0} status={connected.length ? connected.map((a) => `${a.label} (${a.environment})`).join(', ') : 'Not connected'} action={connected.length ? 'Add account' : 'Connect'} disabled={disabled} onPress={() => { setOpen(true); setDone(''); }} />
       </View>
     );
   }
@@ -743,7 +744,7 @@ function ConnectCard({ busy, run, api, disabled }: { busy: string | null; run: R
  * API Access add-on (live account with $1,000+): its API key ID (cid) and secret.
  * Trades CME micros on Databento real-time futures data.
  */
-function TradovateConnectCard({ busy, run, api, disabled }: { busy: string | null; run: Run; api: Api; disabled: boolean }) {
+function TradovateConnectCard({ busy, run, api, disabled, connected }: { busy: string | null; run: Run; api: Api; disabled: boolean; connected: Overview['accounts'] }) {
   const colors = useColors();
   const [open, setOpen] = useState(false);
   const empty = { label: '', environment: 'demo' as 'demo' | 'live', username: '', password: '', cid: '', sec: '', accountName: '' };
@@ -804,9 +805,7 @@ function TradovateConnectCard({ busy, run, api, disabled }: { busy: string | nul
     return (
       <View style={{ marginBottom: 14 }}>
         {done ? <Text style={[ui.small, { color: GREEN, marginBottom: 6 }]}>{done}</Text> : null}
-        <View style={ui.btnRow}>
-          <Btn label="Connect Tradovate account" icon="link-outline" disabled={disabled} onPress={() => { setOpen(true); setDone(''); }} />
-        </View>
+        <BrokerRow broker="tradovate" ok={connected.length > 0} status={connected.length ? connected.map((a) => `${a.label} (${a.environment})`).join(', ') : 'Not connected'} action={connected.length ? 'Add account' : 'Connect'} disabled={disabled} onPress={() => { setOpen(true); setDone(''); }} />
       </View>
     );
   }
@@ -891,3 +890,53 @@ const styles = StyleSheet.create({
   gate: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, padding: 24 },
   gateTitle: { fontSize: 18, fontFamily: 'Inter_700Bold' },
 });
+
+/** Robinhood (options desk): sign in with Robinhood's own page; once signed in the button becomes Sign out. */
+function RobinhoodConnectRow({ adminApi, run, busy, armed, confirmTap }: { adminApi: Api; run: Run; busy: string | null; armed: string | null; confirmTap: ConfirmTap }) {
+  const [st, setSt] = useState<{ connected: boolean; connectedAt: string | null; lastError: string | null } | null>(null);
+  const load = useCallback(() => adminApi<{ connected: boolean; connectedAt: string | null; lastError: string | null }>('/robinhood').then(setSt).catch(() => setSt(null)), [adminApi]);
+  useEffect(() => {
+    void load();
+    const h = setInterval(() => void load(), 20_000);
+    return () => clearInterval(h);
+  }, [load]);
+  const on = !!st?.connected;
+  return (
+    <BrokerRow
+      broker="robinhood"
+      ok={st ? on : null}
+      status={!st ? 'Checking…' : on ? `Signed in${st.connectedAt ? ` since ${new Date(st.connectedAt).toLocaleDateString()}` : ''}` : st.lastError ? `Not signed in · ${st.lastError}` : 'Not signed in'}
+      action={on ? 'Sign out' : 'Sign in'}
+      danger={on}
+      armed={armed === 'rh-signout'}
+      disabled={busy !== null}
+      onPress={() =>
+        on
+          ? confirmTap('rh-signout', async () => { await adminApi('/robinhood/disconnect', 'POST'); await load(); })
+          : void run('rh-signin', async () => {
+              const r = await adminApi<{ url: string }>('/robinhood/connect', 'POST');
+              await WebBrowser.openBrowserAsync(r.url);
+              await load();
+            })
+      }
+    />
+  );
+}
+
+/** Alpaca paper (options lab): keys live in Railway; this shows whether Alpaca accepts them. */
+function AlpacaRow({ adminApi }: { adminApi: Api }) {
+  const [s, setS] = useState<{ configured: boolean; keyCheck: string | null; account: { equity: number } | null } | null>(null);
+  useEffect(() => {
+    adminApi<{ status: { configured?: boolean; keyCheck?: string | null }; account: { equity: number } | null }>('/options-lab')
+      .then((x) => setS({ configured: x.status.configured !== false, keyCheck: x.status.keyCheck ?? null, account: x.account }))
+      .catch(() => setS(null));
+  }, [adminApi]);
+  const ok = s ? !!s.account : null;
+  return (
+    <BrokerRow
+      broker="alpaca"
+      ok={ok}
+      status={!s ? 'Checking…' : s.account ? `Connected · paper equity $${s.account.equity.toLocaleString('en-US', { maximumFractionDigits: 0 })}` : s.keyCheck ? `Keys not accepted: ${s.keyCheck}` : 'Add ALPACA_API_KEY_ID and ALPACA_API_SECRET_KEY (paper) in Railway'}
+    />
+  );
+}

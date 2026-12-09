@@ -434,7 +434,13 @@ export const PROMOTION = {
   paperMinWinningWeeks: 0.6,
   /** retire a paper lane */
   retireAfterTrades: 15,
+  /** Both steps also need a real win rate and profit factor (after costs), per horizon. */
+  minWinRate: { "0dte": 0.4, day: 0.45, swing: 0.45 } as Record<Horizon, number>,
+  minProfitFactor: 1.2,
 } as const;
+
+/** UI names for the stages: study → test (paper trading) → active (proven, usable for live). */
+export const STAGE_LABEL: Record<"study" | "paper" | "proven" | "retired", string> = { study: "Study", paper: "Test", proven: "Active", retired: "Retired" };
 
 export type Stage = "study" | "paper" | "proven" | "retired";
 
@@ -445,19 +451,31 @@ export function blendedScore(bt: LaneStats | null, paper: LaneStats | null): num
 }
 
 /** Where a lane should be, given its backtest and paper record. */
-export function nextStage(stage: Stage, bt: LaneStats | null, paper: LaneStats | null, recentPaper?: LaneStats | null): { stage: Stage; why: string } {
+/** Win rate and profit factor good enough for this horizon? Returns the reason it isn't. */
+function qualityGap(st: LaneStats, horizon: Horizon): string | null {
+  const wr = PROMOTION.minWinRate[horizon];
+  if (st.winRate < wr) return `win rate ${pct(st.winRate)} (needs ${pct(wr)})`;
+  if (st.profitFactor !== null && st.profitFactor < PROMOTION.minProfitFactor) return `profit factor ${st.profitFactor.toFixed(2)} (needs ${PROMOTION.minProfitFactor})`;
+  return null;
+}
+
+export function nextStage(stage: Stage, bt: LaneStats | null, paper: LaneStats | null, recentPaper?: LaneStats | null, horizon: Horizon = "0dte"): { stage: Stage; why: string } {
   if (stage === "retired") return { stage, why: "retired" };
   if (stage === "study") {
     if (!bt) return { stage, why: "waiting for its backtest" };
     if (bt.trades < PROMOTION.backtestMinTrades) return { stage: "retired", why: `only ${bt.trades} backtest trades: the rules rarely fire` };
-    if (bt.expectancyR > 0 && bt.winningWeeks >= PROMOTION.backtestMinWinningWeeks) return { stage: "paper", why: `backtest ${fmtR(bt.expectancyR)} per trade, ${pct(bt.winningWeeks)} winning weeks: paper trading it` };
+    const gap = qualityGap(bt, horizon);
+    if (bt.expectancyR > 0 && bt.winningWeeks >= PROMOTION.backtestMinWinningWeeks && !gap) return { stage: "paper", why: `backtest ${fmtR(bt.expectancyR)} per trade, ${pct(bt.winRate)} wins, ${pct(bt.winningWeeks)} winning weeks: testing it on paper` };
+    if (gap) return { stage: "retired", why: `backtest ${gap}` };
     return { stage: "retired", why: `backtest ${fmtR(bt.expectancyR)} per trade, ${pct(bt.winningWeeks)} winning weeks` };
   }
   if (!paper || paper.trades === 0) return { stage, why: "0 paper trades so far" };
   if (stage === "proven" && recentPaper && recentPaper.trades >= 10 && recentPaper.expectancyR < 0) return { stage: "paper", why: `last ${recentPaper.trades} paper trades lost ${fmtR(recentPaper.expectancyR)} per trade: back to paper only` };
   if (paper.trades >= PROMOTION.retireAfterTrades && paper.expectancyR < 0) return { stage: "retired", why: `paper ${fmtR(paper.expectancyR)} per trade over ${paper.trades} trades` };
   if (stage === "paper" && paper.trades >= PROMOTION.paperMinTrades && paper.expectancyR > 0 && paper.weeks >= PROMOTION.paperMinWeeks && paper.winningWeeks >= PROMOTION.paperMinWinningWeeks) {
-    return { stage: "proven", why: `paper ${fmtR(paper.expectancyR)} per trade, ${pct(paper.winningWeeks)} winning weeks over ${paper.weeks} weeks` };
+    const gap = qualityGap(paper, horizon);
+    if (gap) return { stage, why: `paper ${fmtR(paper.expectancyR)} per trade, but ${gap}: still testing` };
+    return { stage: "proven", why: `paper ${fmtR(paper.expectancyR)} per trade, ${pct(paper.winRate)} wins, PF ${paper.profitFactor === null ? "∞" : paper.profitFactor.toFixed(2)}: active` };
   }
   return { stage, why: `paper ${fmtR(paper.expectancyR)} per trade, ${pct(paper.winningWeeks)} winning weeks` };
 }

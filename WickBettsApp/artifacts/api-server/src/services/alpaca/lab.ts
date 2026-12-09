@@ -31,7 +31,7 @@ import { projectTakeProfit, type Projection } from "./projection.js";
 import { assessReadiness, RECORD_DAYS_MAX, type Readiness } from "../options/liveReadiness.js";
 import { optionsCapital, optionsEntryBudget } from "../capital.js";
 import { trailStop } from "../autotrade/trailing.js";
-import { blendedScore, clampParams, describeLane, HORIZON_LABEL, laneKey, laneStats, MAX_ENTRY_PRICE, MIN_ENTRY_PRICE, mutate, nextStage, replayDay, replaySwing, seedLanes, strikeWindow, SWING, swingSignal, swingSignals, type Horizon, type LaneParams, type LaneStats, type OptionBarsDay, type ReplayTrade, type Stage } from "./lanes.js";
+import { blendedScore, clampParams, describeLane, HORIZON_LABEL, STAGE_LABEL, laneKey, laneStats, MAX_ENTRY_PRICE, MIN_ENTRY_PRICE, mutate, nextStage, replayDay, replaySwing, seedLanes, strikeWindow, SWING, swingSignal, swingSignals, type Horizon, type LaneParams, type LaneStats, type OptionBarsDay, type ReplayTrade, type Stage } from "./lanes.js";
 
 export const LAB = {
   backtestSessions: Math.max(10, Number(process.env.ALPACA_LAB_SESSIONS) || 40),
@@ -193,8 +193,14 @@ export async function backtestLanes(only?: string[]): Promise<number> {
       const paper = (l.paper as LaneStats | null) ?? null;
       await db
         .update(optionLanesTable)
-        .set({ backtest: { at: Date.now(), sessions: horizon === "swing" ? setups.length : sessions.length, stats, recent: trades.slice(-10) } as any, score: blendedScore(stats, paper), updatedAt: new Date() })
+        // Evidence: every replayed trade (real Alpaca option prices) is kept, up to the last 80.
+        .set({ backtest: { at: Date.now(), sessions: horizon === "swing" ? setups.length : sessions.length, stats, recent: trades.slice(-80) } as any, score: blendedScore(stats, paper), updatedAt: new Date() })
         .where(eq(optionLanesTable.id, l.id));
+      // Studies move on as soon as their backtest is in: to Test (paper) if it passes, retired if not.
+      if (l.stage === "study") {
+        const next = nextStage("study", stats, null, null, horizon);
+        await db.update(optionLanesTable).set({ stage: next.stage, note: next.why, updatedAt: new Date() }).where(eq(optionLanesTable.id, l.id));
+      }
     }
   }
   status.lastBacktestAt = Date.now();
@@ -216,11 +222,11 @@ export async function learn(): Promise<{ promoted: number; retired: number; born
     const paper = rows.length ? laneStats(rows) : null;
     const recent = rows.length ? laneStats(rows.slice(-15)) : null;
     const bt = ((l.backtest as { stats?: LaneStats } | null)?.stats ?? null) as LaneStats | null;
-    const next = nextStage(l.stage as Stage, bt, paper, recent);
+    const next = nextStage(l.stage as Stage, bt, paper, recent, paramsOf(l).horizon);
     if (next.stage !== l.stage) {
       if (next.stage === "proven") promoted++;
       if (next.stage === "retired") retired++;
-      notifyAdmins({ level: next.stage === "proven" ? "info" : "info", title: `Options lab: ${describeLane(l.underlying, paramsOf(l))} → ${next.stage}`, body: next.why, dedupeKey: `lab-stage:${l.id}:${next.stage}` });
+      notifyAdmins({ level: next.stage === "proven" ? "info" : "info", title: `Options lab: ${describeLane(l.underlying, paramsOf(l))} → ${STAGE_LABEL[next.stage]}`, body: next.why, dedupeKey: `lab-stage:${l.id}:${next.stage}` });
     }
     await db.update(optionLanesTable).set({ stage: next.stage, paper: paper as any, score: blendedScore(bt, paper), note: next.why, updatedAt: new Date() }).where(eq(optionLanesTable.id, l.id));
   }
@@ -229,7 +235,7 @@ export async function learn(): Promise<{ promoted: number; retired: number; born
   // New lanes that passed their backtest move to paper today.
   for (const l of (await db.select().from(optionLanesTable).where(inArray(optionLanesTable.id, born.length ? born : ["-"]))) as OptionLane[]) {
     const bt = ((l.backtest as { stats?: LaneStats } | null)?.stats ?? null) as LaneStats | null;
-    const next = nextStage("study", bt, null);
+    const next = nextStage("study", bt, null, null, paramsOf(l).horizon);
     await db.update(optionLanesTable).set({ stage: next.stage, note: next.why, updatedAt: new Date() }).where(eq(optionLanesTable.id, l.id));
   }
   status.lastLearnAt = Date.now();
@@ -319,6 +325,25 @@ export async function liveReadiness(fresh = false): Promise<Record<Horizon, Read
   }
   readinessCache = { at: Date.now(), value: out };
   return out;
+}
+
+/**
+ * Evidence for one backtest trade: the trade as replayed plus the real option
+ * bars it was replayed on (Alpaca history), for the chart in the app.
+ */
+export async function backtestEvidence(laneId: string, index: number): Promise<{ lane: string; trade: ReplayTrade; bars: Bar5[]; timeframe: "5Min" | "1Day" } | null> {
+  const [l] = (await db.select().from(optionLanesTable).where(eq(optionLanesTable.id, laneId))) as OptionLane[];
+  if (!l) return null;
+  const list = ((l.backtest as { recent?: ReplayTrade[] } | null)?.recent ?? []) as ReplayTrade[];
+  const trade = list[index];
+  if (!trade) return null;
+  const p = paramsOf(l);
+  const swing = p.horizon === "swing";
+  const start = swing ? new Date(Date.parse(`${trade.date}T00:00:00Z`) - 3 * 86_400_000).toISOString() : `${trade.date}T13:00:00Z`;
+  const end = swing ? new Date(Date.parse(`${trade.exitDate ?? trade.date}T23:00:00Z`) + 3 * 86_400_000).toISOString() : `${trade.date}T21:15:00Z`;
+  const tf = swing ? "1Day" : "5Min";
+  const bars = ((await alpaca.optionBars([trade.contract], start, end, tf))[trade.contract] ?? []) as Bar5[];
+  return { lane: describeLane(l.underlying, p), trade, bars, timeframe: tf };
 }
 
 // ── Paper trading ───────────────────────────────────────────────────────────

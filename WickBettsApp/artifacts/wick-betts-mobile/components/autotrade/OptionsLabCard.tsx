@@ -14,7 +14,7 @@ interface Stats { trades: number; winRate: number; expectancyUsd: number; expect
 type Horizon = '0dte' | 'day' | 'swing';
 interface Lane {
   id: string; underlying: string; group?: string; params?: { horizon?: Horizon }; stage: 'study' | 'paper' | 'proven' | 'retired'; label: string; score: number | null; note: string | null; generation: number;
-  backtest: { at: number; sessions: number; stats: Stats } | null; paper: Stats | null;
+  backtest: { at: number; sessions: number; stats: Stats; recent?: BtTrade[] } | null; paper: Stats | null;
 }
 interface Trade {
   id: string; laneId: string; day: string; contract: string; side: string; status: 'open' | 'closed' | 'failed';
@@ -34,6 +34,9 @@ interface Lab {
 
 const STAGE_COLOR: Record<string, string> = { proven: GREEN, paper: '#38BDF8', study: '#A78BFA', retired: '#64748B' };
 const STAGE_RANK: Record<string, number> = { proven: 0, paper: 1, study: 2, retired: 3 };
+/** study → test (paper trading) → active (proven: counts toward live). */
+const STAGE_NAME: Record<string, string> = { proven: 'ACTIVE', paper: 'TEST', study: 'STUDY', retired: 'RETIRED' };
+interface BtTrade { date: string; exitDate?: string; side: 'call' | 'put'; contract: string; strike: number; entryMin: number; entry: number; exit: number; exitMin: number; reason: string; pnlUsd: number; r: number }
 const money = (n: number) => `${n < 0 ? '−' : '+'}$${Math.abs(n).toFixed(0)}`;
 const r2 = (n: number) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}R`;
 
@@ -120,8 +123,8 @@ export function OptionsLabCard({ adminApi, run, busy }: { adminApi: Api; run: Ru
                 <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 13 }}>{u}</Text>
                 <Text style={[ui.small, { color: colors.mutedForeground, flex: 1 }]} numberOfLines={1}>
                   {ls.length} lane{ls.length === 1 ? '' : 's'} · {(['0dte', 'day', 'swing'] as Horizon[]).filter((h) => ls.some((l) => hOf(l) === h)).map((h) => H[h]).join(' · ')}
-                  {n('proven') ? <Text style={{ color: GREEN }}> · {n('proven')} proven</Text> : null}
-                  {n('paper') ? ` · ${n('paper')} paper` : ''}{n('study') ? ` · ${n('study')} study` : ''}
+                  {n('proven') ? <Text style={{ color: GREEN }}> · {n('proven')} active</Text> : null}
+                  {n('paper') ? ` · ${n('paper')} testing` : ''}{n('study') ? ` · ${n('study')} in study` : ''}
                 </Text>
                 {bestR !== null ? <Text style={{ color: bestR >= 0 ? GREEN : colors.destructive, fontSize: 11, fontFamily: 'Inter_700Bold' }}>{r2(bestR)}</Text> : null}
                 <Ionicons name={isOpen ? 'chevron-up' : 'chevron-down'} size={14} color={colors.mutedForeground} />
@@ -132,7 +135,7 @@ export function OptionsLabCard({ adminApi, run, busy }: { adminApi: Api; run: Ru
                     return (
                       <Pressable key={l.id} onPress={() => setOpenLaneId(detail ? null : l.id)} style={{ borderTopWidth: 1, borderTopColor: colors.border, paddingVertical: 5, marginTop: 4 }}>
                         <Text style={[ui.small, { color: colors.foreground }]} numberOfLines={detail ? undefined : 1}>
-                          <Text style={{ color: STAGE_COLOR[l.stage], fontFamily: 'Inter_700Bold' }}>{l.stage.toUpperCase()}</Text> · {H[hOf(l)]} · {l.label.replace(`${u} `, '')}{l.generation ? ` · gen ${l.generation}` : ''}
+                          <Text style={{ color: STAGE_COLOR[l.stage], fontFamily: 'Inter_700Bold' }}>{STAGE_NAME[l.stage]}</Text> · {H[hOf(l)]} · {l.label.replace(`${u} `, '')}{l.generation ? ` · gen ${l.generation}` : ''}
                         </Text>
                         {detail ? (
                           <>
@@ -147,6 +150,7 @@ export function OptionsLabCard({ adminApi, run, busy }: { adminApi: Api; run: Ru
                               </Text>
                             ) : null}
                             {l.note ? <Text style={[ui.small, { color: colors.mutedForeground }]}>{l.note}</Text> : null}
+                            {l.backtest?.recent?.length ? <Evidence api={api} laneId={l.id} trades={l.backtest.recent} /> : null}
                           </>
                         ) : null}
                       </Pressable>
@@ -234,5 +238,107 @@ function ProjectionChart({ p, entry }: { p: Proj; entry: number }) {
       <SvgText x={W - R - 30} y={H - 4} fontSize={8} fill={colors.mutedForeground}>{when(x1, p.horizon)}</SvgText>
       <SvgText x={L + 4} y={T + 8} fontSize={8} fill="#A78BFA">if price holds (time decay)</SvgText>
     </Svg>
+  );
+}
+
+/**
+ * Proof behind a lane's backtest: every replayed trade (date, contract, in/out,
+ * result), and for any one of them the real option price bars it ran on, with
+ * the entry and exit marked.
+ */
+function Evidence({ api, laneId, trades }: { api: Api; laneId: string; trades: BtTrade[] }) {
+  const colors = useColors();
+  const [open, setOpen] = useState(false);
+  const [pick, setPick] = useState<number | null>(null);
+  const [ev, setEv] = useState<{ trade: BtTrade; bars: Array<{ t: number; o: number; h: number; l: number; c: number }>; timeframe: string } | null>(null);
+  const [err, setErr] = useState('');
+  const wins = trades.filter((t) => t.pnlUsd > 0).length;
+  const total = trades.reduce((a, t) => a + t.pnlUsd, 0);
+  const show = (i: number) => {
+    setPick(i);
+    setEv(null);
+    setErr('');
+    api<NonNullable<typeof ev>>(`/lanes/${laneId}/evidence/${i}`).then(setEv).catch((e) => setErr((e as Error).message));
+  };
+  return (
+    <View style={{ marginTop: 4 }}>
+      <Pressable onPress={() => setOpen((v) => !v)} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+        <Ionicons name="document-text-outline" size={13} color={colors.primary} />
+        <Text style={[ui.small, { color: colors.primary }]}>
+          {open ? 'Hide evidence' : `Evidence: ${trades.length} replayed trades on real option prices · ${wins} won · ${money(total)}`}
+        </Text>
+      </Pressable>
+      {open ? (
+        <>
+          {pick !== null ? (
+            <View style={{ marginTop: 4, borderWidth: 1, borderColor: colors.border, borderRadius: 8, padding: 6 }}>
+              {err ? <Text style={[ui.small, { color: colors.destructive }]}>{err}</Text> : null}
+              {!ev && !err ? <Text style={[ui.small, { color: colors.mutedForeground }]}>Loading the option's price bars…</Text> : null}
+              {ev ? <EvidenceChart ev={ev} /> : null}
+            </View>
+          ) : null}
+          {[...trades].reverse().map((t, k) => {
+            const i = trades.length - 1 - k;
+            return (
+              <Pressable key={i} onPress={() => show(i)} style={{ paddingVertical: 3, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: pick === i ? colors.border : 'transparent' }}>
+                <Text style={[ui.small, { color: t.pnlUsd >= 0 ? GREEN : colors.destructive }]} numberOfLines={1}>
+                  {t.date}{t.exitDate && t.exitDate !== t.date ? `→${t.exitDate.slice(5)}` : ` ${hhmm(t.entryMin)}`} · {t.contract} · ${t.entry.toFixed(2)} → ${t.exit.toFixed(2)} · {t.reason} · {money(t.pnlUsd)} ({t.r >= 0 ? '+' : ''}{t.r.toFixed(2)}R)
+                </Text>
+              </Pressable>
+            );
+          })}
+          <Text style={[ui.small, { color: colors.mutedForeground }]}>Tap a trade to see the actual option price bars (Alpaca history) with the entry and exit marked. Prices include slippage and fees.</Text>
+        </>
+      ) : null}
+    </View>
+  );
+}
+
+function EvidenceChart({ ev }: { ev: { trade: BtTrade; bars: Array<{ t: number; o: number; h: number; l: number; c: number }>; timeframe: string } }) {
+  const colors = useColors();
+  const W = 300, H = 130, P = 6;
+  const bars = ev.bars;
+  if (!bars.length) return <Text style={[ui.small, { color: colors.mutedForeground }]}>Alpaca returned no bars for {ev.trade.contract}.</Text>;
+  const t = ev.trade;
+  const lo = Math.min(...bars.map((b) => b.l), t.entry, t.exit) * 0.97;
+  const hi = Math.max(...bars.map((b) => b.h), t.entry, t.exit) * 1.03;
+  const y = (v: number) => P + (H - 2 * P) * (1 - (v - lo) / (hi - lo || 1));
+  const bw = (W - 2 * P) / bars.length;
+  const x = (i: number) => P + bw * i + bw / 2;
+  const daily = ev.timeframe === '1Day';
+  const nyMin = (ms: number) => { const d = new Date(ms); const p = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' }).formatToParts(d); return Number(p.find((q) => q.type === 'hour')!.value) * 60 + Number(p.find((q) => q.type === 'minute')!.value); };
+  const nyDay = (ms: number) => new Date(ms).toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+  const idxAt = (date: string, min: number) => {
+    let best = 0;
+    bars.forEach((b, i) => { if (daily ? nyDay(b.t) <= date : nyMin(b.t) <= min) best = i; });
+    return best;
+  };
+  const inI = daily ? bars.findIndex((b) => nyDay(b.t) > t.date) : idxAt(t.date, t.entryMin);
+  const outI = daily ? idxAt(t.exitDate ?? t.date, 0) : idxAt(t.date, t.exitMin);
+  return (
+    <View>
+      <Text style={[ui.small, { color: colors.foreground, fontFamily: 'Inter_600SemiBold' }]}>{t.contract} · {daily ? 'daily' : '5-minute'} bars, {t.date}</Text>
+      <Svg width={W} height={H}>
+        {bars.map((b, i) => {
+          const up = b.c >= b.o;
+          const col = up ? GREEN : '#F87171';
+          return (
+            <React.Fragment key={i}>
+              <Line x1={x(i)} x2={x(i)} y1={y(b.h)} y2={y(b.l)} stroke={col} strokeWidth={1} />
+              <Line x1={x(i)} x2={x(i)} y1={y(b.o)} y2={y(b.c) + (Math.abs(y(b.o) - y(b.c)) < 1 ? 1 : 0)} stroke={col} strokeWidth={Math.max(1.5, bw * 0.6)} />
+            </React.Fragment>
+          );
+        })}
+        <Line x1={P} x2={W - P} y1={y(t.entry)} y2={y(t.entry)} stroke="#38BDF8" strokeDasharray="4,3" strokeWidth={1} />
+        <Line x1={P} x2={W - P} y1={y(t.exit)} y2={y(t.exit)} stroke={t.pnlUsd >= 0 ? GREEN : '#F87171'} strokeDasharray="4,3" strokeWidth={1} />
+        {inI >= 0 ? <Circle cx={x(inI)} cy={y(t.entry)} r={4} fill="#38BDF8" /> : null}
+        <Circle cx={x(Math.max(0, outI))} cy={y(t.exit)} r={4} fill={t.pnlUsd >= 0 ? GREEN : '#F87171'} />
+        <SvgText x={W - P} y={y(t.entry) - 3} fill="#38BDF8" fontSize={9} textAnchor="end">in ${t.entry.toFixed(2)}</SvgText>
+        <SvgText x={W - P} y={y(t.exit) + 10} fill={t.pnlUsd >= 0 ? GREEN : '#F87171'} fontSize={9} textAnchor="end">out ${t.exit.toFixed(2)} ({t.reason})</SvgText>
+      </Svg>
+      <Text style={[ui.small, { color: t.pnlUsd >= 0 ? GREEN : colors.destructive }]}>
+        Result: {money(t.pnlUsd)} on 1 contract ({t.r >= 0 ? '+' : ''}{t.r.toFixed(2)}R) · {bars.length} real bars from Alpaca
+      </Text>
+    </View>
   );
 }

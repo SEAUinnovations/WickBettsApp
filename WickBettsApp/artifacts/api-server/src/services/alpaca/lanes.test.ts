@@ -174,3 +174,16 @@ test("swing replay: next-day entry under the cap, trailing, out after the holdin
   assert.equal(t3.reason, "time");
   assert.ok(calendarDaysBetween(t3.exitDate!, "2026-03-20") <= 7);
 });
+
+test("stages need a real win rate and profit factor, per horizon", () => {
+  const base = { trades: 30, expectancyUsd: 10, expectancyR: 0.2, maxDrawdownUsd: 50, weeks: 6, winningWeeks: 0.7, totalUsd: 300, consistency: 0.7, score: 0.2 };
+  // Profitable on paper but wins only 30%: 0DTE needs 40%.
+  assert.equal(nextStage("study", { ...base, winRate: 0.3, profitFactor: 1.6 }, null, null, "0dte").stage, "retired");
+  assert.equal(nextStage("study", { ...base, winRate: 0.42, profitFactor: 1.6 }, null, null, "0dte").stage, "paper");
+  // Day trades need 45%.
+  assert.equal(nextStage("study", { ...base, winRate: 0.42, profitFactor: 1.6 }, null, null, "day").stage, "retired");
+  // Profit factor under 1.2 keeps a paper lane testing.
+  const p = { ...base, winRate: 0.5, profitFactor: 1.1 };
+  assert.equal(nextStage("paper", p, p, p, "0dte").stage, "paper");
+  assert.equal(nextStage("paper", p, { ...p, profitFactor: 1.5 }, p, "0dte").stage, "proven");
+});

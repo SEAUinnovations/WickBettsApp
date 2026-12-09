@@ -5,9 +5,9 @@ import { desc, eq } from "drizzle-orm";
 import { db, optionLanesTable, optionPaperTradesTable, type OptionLane, type OptionPaperTrade } from "../lib/db.js";
 import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
 import * as alpaca from "../services/alpaca/client.js";
-import { backtestLanes, bestProvenLane, ensureSeeded, LAB, labStatus, liveReadiness, projectionFor, runLearn, startOptionsLab } from "../services/alpaca/lab.js";
+import { backtestEvidence, backtestLanes, bestProvenLane, ensureSeeded, LAB, labStatus, liveReadiness, projectionFor, runLearn, startOptionsLab } from "../services/alpaca/lab.js";
 import { STANDARDS } from "../services/options/liveReadiness.js";
-import { clampParams, describeLane, HORIZON_LABEL, PROMOTION, type LaneParams } from "../services/alpaca/lanes.js";
+import { clampParams, describeLane, HORIZON_LABEL, PROMOTION, STAGE_LABEL, type LaneParams } from "../services/alpaca/lanes.js";
 import { groupOf, WATCH_GROUP_LABEL } from "../services/options/watchlist.js";
 
 const router = Router();
@@ -25,7 +25,7 @@ router.get("/", async (_req: Request, res: Response) => {
     .map((l) => ({ ...l, group: groupOf(l.underlying), params: clampParams(l.params as Partial<LaneParams>), label: describeLane(l.underlying, clampParams(l.params as Partial<LaneParams>)) }))
     .sort((a, b) => (STAGE_ORDER[a.stage] ?? 9) - (STAGE_ORDER[b.stage] ?? 9) || (b.score ?? 0) - (a.score ?? 0));
   const trades = (await db.select().from(optionPaperTradesTable).orderBy(desc(optionPaperTradesTable.openedAt)).limit(40)) as OptionPaperTrade[];
-  res.json({ status: st, account, lanes, trades, best: await bestProvenLane("0dte"), bestBy: { day: await bestProvenLane("day"), swing: await bestProvenLane("swing") }, groups: WATCH_GROUP_LABEL, horizons: HORIZON_LABEL, readiness: await liveReadiness().catch(() => null), standards: STANDARDS, rules: { promotion: PROMOTION, lab: LAB } });
+  res.json({ status: st, account, lanes, trades, best: await bestProvenLane("0dte"), bestBy: { day: await bestProvenLane("day"), swing: await bestProvenLane("swing") }, groups: WATCH_GROUP_LABEL, horizons: HORIZON_LABEL, stageLabels: STAGE_LABEL, readiness: await liveReadiness().catch(() => null), standards: STANDARDS, rules: { promotion: PROMOTION, lab: LAB } });
 });
 
 router.post("/learn", async (_req: Request, res: Response) => {
@@ -62,6 +62,21 @@ router.get("/projection/:tradeId", async (req: Request, res: Response) => {
 router.post("/lanes/:id/retire", async (req: Request, res: Response) => {
   await db.update(optionLanesTable).set({ stage: "retired", note: "retired by you", updatedAt: new Date() }).where(eq(optionLanesTable.id, String(req.params.id)));
   res.json({ ok: true });
+});
+
+// GET /api/admin/options-lab/lanes/:id/evidence/:i — one backtest trade with the
+// real option bars it was replayed on (proof behind the win/loss).
+router.get("/lanes/:id/evidence/:i", async (req: Request, res: Response) => {
+  try {
+    const e = await backtestEvidence(String(req.params.id), Number(req.params.i));
+    if (!e) {
+      res.status(404).json({ error: "No such backtest trade" });
+      return;
+    }
+    res.json(e);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+  }
 });
 
 export default router;
