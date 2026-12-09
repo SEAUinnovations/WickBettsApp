@@ -428,9 +428,9 @@ export const PROMOTION = {
   /** study → paper */
   backtestMinTrades: 15,
   backtestMinWinningWeeks: 0.5,
-  /** paper → proven */
-  paperMinTrades: 15,
-  paperMinWeeks: 3,
+  /** paper → proven: a week of paper record at most (live unlock is checked separately, over 7 days). */
+  paperMinTrades: 5,
+  paperMinWeeks: 1,
   paperMinWinningWeeks: 0.6,
   /** retire a paper lane */
   retireAfterTrades: 15,
@@ -453,10 +453,10 @@ export function nextStage(stage: Stage, bt: LaneStats | null, paper: LaneStats |
     if (bt.expectancyR > 0 && bt.winningWeeks >= PROMOTION.backtestMinWinningWeeks) return { stage: "paper", why: `backtest ${fmtR(bt.expectancyR)} per trade, ${pct(bt.winningWeeks)} winning weeks: paper trading it` };
     return { stage: "retired", why: `backtest ${fmtR(bt.expectancyR)} per trade, ${pct(bt.winningWeeks)} winning weeks` };
   }
-  if (!paper || paper.trades < PROMOTION.retireAfterTrades) return { stage, why: `${paper?.trades ?? 0} paper trades so far` };
+  if (!paper || paper.trades === 0) return { stage, why: "0 paper trades so far" };
   if (stage === "proven" && recentPaper && recentPaper.trades >= 10 && recentPaper.expectancyR < 0) return { stage: "paper", why: `last ${recentPaper.trades} paper trades lost ${fmtR(recentPaper.expectancyR)} per trade: back to paper only` };
-  if (paper.expectancyR < 0) return { stage: "retired", why: `paper ${fmtR(paper.expectancyR)} per trade over ${paper.trades} trades` };
-  if (stage === "paper" && paper.trades >= PROMOTION.paperMinTrades && paper.weeks >= PROMOTION.paperMinWeeks && paper.winningWeeks >= PROMOTION.paperMinWinningWeeks) {
+  if (paper.trades >= PROMOTION.retireAfterTrades && paper.expectancyR < 0) return { stage: "retired", why: `paper ${fmtR(paper.expectancyR)} per trade over ${paper.trades} trades` };
+  if (stage === "paper" && paper.trades >= PROMOTION.paperMinTrades && paper.expectancyR > 0 && paper.weeks >= PROMOTION.paperMinWeeks && paper.winningWeeks >= PROMOTION.paperMinWinningWeeks) {
     return { stage: "proven", why: `paper ${fmtR(paper.expectancyR)} per trade, ${pct(paper.winningWeeks)} winning weeks over ${paper.weeks} weeks` };
   }
   return { stage, why: `paper ${fmtR(paper.expectancyR)} per trade, ${pct(paper.winningWeeks)} winning weeks` };

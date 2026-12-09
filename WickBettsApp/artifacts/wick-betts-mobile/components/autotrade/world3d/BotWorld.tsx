@@ -90,6 +90,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
         connected: boolean; settings: { enabled: boolean; zeroDte: { enabled: boolean } };
         zeroDte: { gate: { ok: boolean; why: string } };
         lastRun: { note?: string } | null;
+        readiness?: Record<'0dte' | 'day' | 'swing', { ready: boolean; checks: Array<{ ok: boolean }> }> | null;
         proposals: Array<{ id: string; action: 'open' | 'close'; status: string; createdAt: string; data: { contract?: string; maxLossUsd?: number; exitProposed?: boolean } }>;
       }>('/robinhood');
       const dayAgo = Date.now() - 16 * 3_600_000;
@@ -105,6 +106,12 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
           .filter((p) => p.action === 'open' && p.status === 'placed' && Date.parse(p.createdAt) > dayAgo && !closedContracts.has(p.data.contract))
           .map((p) => ({ id: p.id, contract: p.data.contract ?? '', maxLossUsd: p.data.maxLossUsd ?? null })),
         lastNote: r.lastRun?.note || null,
+        locks: r.readiness
+          ? (['0dte', 'day', 'swing'] as const).map((h) => {
+              const x = r.readiness![h];
+              return `${h === '0dte' ? '0DTE' : h === 'day' ? 'Day' : 'Swing'} ${x.ready ? 'UNLOCKED' : `locked ${x.checks.filter((c) => c.ok).length}/${x.checks.length}`}`;
+            }).join(' · ')
+          : null,
       });
     } catch {
       // keep the last good state

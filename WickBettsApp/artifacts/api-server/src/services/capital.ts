@@ -10,7 +10,9 @@
 // equity, so a $500 start behaves like a real $500 account: when even the
 // smallest size risks more than the budget, the trade is skipped and the skip
 // is counted (the balances panel shows it; lanes learn from what they could
-// actually take). Live accounts never use this.
+// actually take). Live accounts never use this, and a reset never touches the
+// options live-unlock record: that is judged on the paper trades themselves
+// (last 7 days, options/liveReadiness.ts), which a reset neither deletes nor filters.
 
 import { and, eq, gte, inArray, sql } from "drizzle-orm";
 import {

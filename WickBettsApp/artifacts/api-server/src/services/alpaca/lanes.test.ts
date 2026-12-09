@@ -81,7 +81,7 @@ test("stats put consistency first; stages follow the record", () => {
   assert.equal(nextStage("study", laneStats(steady.slice(0, 5)), null).stage, "retired");
   assert.equal(nextStage("paper", a, a).stage, "proven");
   assert.equal(nextStage("paper", a, laneStats(steady.map((t) => ({ ...t, pnlUsd: -Math.abs(t.pnlUsd), r: -1 })))).stage, "retired");
-  assert.equal(nextStage("paper", a, laneStats(steady.slice(0, 6))).stage, "paper");
+  assert.equal(nextStage("paper", a, laneStats(steady.slice(0, 3))).stage, "paper");
 });
 
 test("strike window covers the day's range", () => {

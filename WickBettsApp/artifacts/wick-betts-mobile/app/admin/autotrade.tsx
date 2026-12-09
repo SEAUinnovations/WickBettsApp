@@ -25,6 +25,7 @@ import { NotificationBell } from '@/components/autotrade/NotificationBell';
 import { RiskPreviewCard } from '@/components/autotrade/RiskPreviewCard';
 import { RiskLevelPicker, type Level } from '@/components/autotrade/RiskLevelPicker';
 import { BalancesPanel } from '@/components/autotrade/BalancesPanel';
+import { OptionsLocks } from '@/components/autotrade/LiveReadinessView';
 import { TradesDashboardCard } from '@/components/autotrade/TradesDashboardCard';
 import { CryptoBotCard, walletInfo, type CryptoOverview } from '@/components/autotrade/CryptoBotCard';
 import { ModeSwitch, type ModeStatus } from '@/components/autotrade/ModeSwitch';
@@ -304,6 +305,7 @@ export default function AdminAutotradeScreen() {
             </Collapsible>
             {/* One options bot: the lab learns on Alpaca paper; the desk trades Robinhood once the lab's record unlocks live. */}
             <Collapsible id="options" title="Options bot · lab (paper) & desk (Robinhood)" defaultOpen={false}>
+              <OptionsLocks adminApi={adminApi} />
               <OptionsLabCard adminApi={adminApi} run={run} busy={busy} />
               <View style={{ height: 14 }} />
               <OptionsDeskCard adminApi={adminApi} run={run} busy={busy} confirmTap={confirmTap} />

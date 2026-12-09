@@ -4,10 +4,11 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import Svg, { Circle, Line, Polyline, Text as SvgText } from 'react-native-svg';
 import { useColors } from '@/hooks/useColors';
 import { Btn, GREEN, ORANGE, s as ui, type Api, type Run } from './shared';
-import { LiveReadinessView, type Readiness } from './LiveReadinessView';
+import { type Readiness } from './LiveReadinessView';
 
 interface Stats { trades: number; winRate: number; expectancyUsd: number; expectancyR: number; winningWeeks: number; weeks: number; consistency: number; totalUsd: number; maxDrawdownUsd: number }
 type Horizon = '0dte' | 'day' | 'swing';
@@ -32,6 +33,7 @@ interface Lab {
 }
 
 const STAGE_COLOR: Record<string, string> = { proven: GREEN, paper: '#38BDF8', study: '#A78BFA', retired: '#64748B' };
+const STAGE_RANK: Record<string, number> = { proven: 0, paper: 1, study: 2, retired: 3 };
 const money = (n: number) => `${n < 0 ? '−' : '+'}$${Math.abs(n).toFixed(0)}`;
 const r2 = (n: number) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}R`;
 
@@ -43,6 +45,8 @@ export function OptionsLabCard({ adminApi, run, busy }: { adminApi: Api; run: Ru
   const [showRetired, setShowRetired] = useState(false);
   const [group, setGroup] = useState<string>('all');
   const [horizon, setHorizon] = useState<'all' | Horizon>('all');
+  const [openTicker, setOpenTicker] = useState<string | null>(null);
+  const [openLaneId, setOpenLaneId] = useState<string | null>(null);
   const load = useCallback(() => api<Lab>('').then((x) => { setD(x); setErr(''); }).catch((e) => setErr((e as Error).message)), [api]);
   useEffect(() => {
     void load();
@@ -77,7 +81,6 @@ export function OptionsLabCard({ adminApi, run, busy }: { adminApi: Api; run: Ru
       {d.bestBy?.day ? <Text style={[ui.small, { color: GREEN }]}>Best day-trade lane: {laneLabel(d.bestBy.day.id)}</Text> : null}
       {d.bestBy?.swing ? <Text style={[ui.small, { color: GREEN }]}>Best swing lane: {laneLabel(d.bestBy.swing.id)}</Text> : null}
       {d.status.lastError ? <Text style={[ui.small, { color: ORANGE }]}>Last error: {d.status.lastError}</Text> : null}
-      <LiveReadinessView readiness={d.readiness} />
       <View style={ui.btnRow}>
         <Btn label={busy === 'lab-bt' ? 'Backtesting…' : 'Run backtests'} icon="time-outline" disabled={!!busy || !d.status.configured} onPress={() => act('lab-bt', '/backtest')} />
         <Btn label={busy === 'lab-learn' ? 'Learning…' : 'Learn now'} icon="school-outline" disabled={!!busy || !d.status.configured} onPress={() => act('lab-learn', '/learn')} />
@@ -102,24 +105,57 @@ export function OptionsLabCard({ adminApi, run, busy }: { adminApi: Api; run: Ru
           </Pressable>
         ))}
       </View>
-      {lanes.map((l) => (
-        <View key={l.id} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 10, padding: 8, marginTop: 6 }}>
-          <Text style={[ui.small, { color: colors.foreground, fontFamily: 'Inter_600SemiBold' }]}>
-            <Text style={{ color: STAGE_COLOR[l.stage] }}>{l.stage.toUpperCase()}</Text> · {l.label}{l.generation ? ` · gen ${l.generation}` : ''}
-          </Text>
-          {l.backtest?.stats ? (
-            <Text style={[ui.small, { color: colors.mutedForeground }]}>
-              Backtest ({l.backtest.sessions} {hOf(l) === 'swing' ? 'signals' : 'days'}, real prices): {l.backtest.stats.trades} trades · {Math.round(l.backtest.stats.winRate * 100)}% wins · {r2(l.backtest.stats.expectancyR)} · {Math.round(l.backtest.stats.winningWeeks * 100)}% winning weeks
-            </Text>
-          ) : null}
-          {l.paper ? (
-            <Text style={[ui.small, { color: l.paper.totalUsd >= 0 ? GREEN : colors.destructive }]}>
-              Paper: {l.paper.trades} trades · {Math.round(l.paper.winRate * 100)}% wins · {r2(l.paper.expectancyR)} · {Math.round(l.paper.winningWeeks * 100)}% of {l.paper.weeks} weeks up · {money(l.paper.totalUsd)}
-            </Text>
-          ) : null}
-          {l.note ? <Text style={[ui.small, { color: colors.mutedForeground }]}>{l.note}</Text> : null}
-        </View>
-      ))}
+      {/* Lanes grouped by ticker, collapsed: one line per ticker, tap to see its lanes, tap a lane for its record. */}
+      {[...lanes.reduce((m, l) => m.set(l.underlying, [...(m.get(l.underlying) ?? []), l]), new Map<string, Lane[]>()).entries()]
+        .map(([u, ls]) => ({ u, ls: [...ls].sort((a, b) => STAGE_RANK[a.stage] - STAGE_RANK[b.stage] || (b.score ?? -9) - (a.score ?? -9)) }))
+        .sort((a, b) => STAGE_RANK[a.ls[0]!.stage] - STAGE_RANK[b.ls[0]!.stage] || (b.ls[0]!.score ?? -9) - (a.ls[0]!.score ?? -9))
+        .map(({ u, ls }) => {
+          const isOpen = openTicker === u;
+          const n = (st: Lane['stage']) => ls.filter((l) => l.stage === st).length;
+          const best = ls[0]!;
+          const bestR = best.paper?.expectancyR ?? best.backtest?.stats?.expectancyR ?? null;
+          return (
+            <View key={u} style={{ borderWidth: 1, borderColor: n('proven') ? GREEN : colors.border, borderRadius: 10, padding: 8, marginTop: 6 }}>
+              <Pressable onPress={() => setOpenTicker(isOpen ? null : u)} style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 13 }}>{u}</Text>
+                <Text style={[ui.small, { color: colors.mutedForeground, flex: 1 }]} numberOfLines={1}>
+                  {ls.length} lane{ls.length === 1 ? '' : 's'} · {(['0dte', 'day', 'swing'] as Horizon[]).filter((h) => ls.some((l) => hOf(l) === h)).map((h) => H[h]).join(' · ')}
+                  {n('proven') ? <Text style={{ color: GREEN }}> · {n('proven')} proven</Text> : null}
+                  {n('paper') ? ` · ${n('paper')} paper` : ''}{n('study') ? ` · ${n('study')} study` : ''}
+                </Text>
+                {bestR !== null ? <Text style={{ color: bestR >= 0 ? GREEN : colors.destructive, fontSize: 11, fontFamily: 'Inter_700Bold' }}>{r2(bestR)}</Text> : null}
+                <Ionicons name={isOpen ? 'chevron-up' : 'chevron-down'} size={14} color={colors.mutedForeground} />
+              </Pressable>
+              {isOpen
+                ? ls.map((l) => {
+                    const detail = openLaneId === l.id;
+                    return (
+                      <Pressable key={l.id} onPress={() => setOpenLaneId(detail ? null : l.id)} style={{ borderTopWidth: 1, borderTopColor: colors.border, paddingVertical: 5, marginTop: 4 }}>
+                        <Text style={[ui.small, { color: colors.foreground }]} numberOfLines={detail ? undefined : 1}>
+                          <Text style={{ color: STAGE_COLOR[l.stage], fontFamily: 'Inter_700Bold' }}>{l.stage.toUpperCase()}</Text> · {H[hOf(l)]} · {l.label.replace(`${u} `, '')}{l.generation ? ` · gen ${l.generation}` : ''}
+                        </Text>
+                        {detail ? (
+                          <>
+                            {l.backtest?.stats ? (
+                              <Text style={[ui.small, { color: colors.mutedForeground }]}>
+                                Backtest ({l.backtest.sessions} {hOf(l) === 'swing' ? 'signals' : 'days'}, real prices): {l.backtest.stats.trades} trades · {Math.round(l.backtest.stats.winRate * 100)}% wins · {r2(l.backtest.stats.expectancyR)} · {Math.round(l.backtest.stats.winningWeeks * 100)}% winning weeks
+                              </Text>
+                            ) : null}
+                            {l.paper ? (
+                              <Text style={[ui.small, { color: l.paper.totalUsd >= 0 ? GREEN : colors.destructive }]}>
+                                Paper: {l.paper.trades} trades · {Math.round(l.paper.winRate * 100)}% wins · {r2(l.paper.expectancyR)} · {money(l.paper.totalUsd)}
+                              </Text>
+                            ) : null}
+                            {l.note ? <Text style={[ui.small, { color: colors.mutedForeground }]}>{l.note}</Text> : null}
+                          </>
+                        ) : null}
+                      </Pressable>
+                    );
+                  })
+                : null}
+            </View>
+          );
+        })}
       <Pressable onPress={() => setShowRetired((v) => !v)}>
         <Text style={[ui.small, { color: colors.primary, marginTop: 6 }]}>{showRetired ? 'Hide retired lanes' : `Show retired lanes (${d.lanes.filter((l) => l.stage === 'retired').length})`}</Text>
       </Pressable>
