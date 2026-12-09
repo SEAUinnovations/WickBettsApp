@@ -616,7 +616,7 @@ export function startOptionsLab(): void {
     const day = nyDate(now.getTime());
     if (!alpaca.alpacaConfigured() || status.running || learnedDay === day || weekday < 1 || weekday > 5 || minutes < 16 * 60 + 30) return;
     learnedDay = day;
-    void runLearn();
+    void runLearn().catch(() => undefined); // logged inside; never let it crash the server
   }, 60_000).unref?.();
 }
 
