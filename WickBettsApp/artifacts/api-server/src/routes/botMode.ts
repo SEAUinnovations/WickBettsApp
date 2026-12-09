@@ -9,6 +9,8 @@ import { notifyAdmins } from "../utils/adminAlerts.js";
 import { READINESS, cryptoChecks, futuresChecks, getBotMode, liveReadiness, withTrackRecord, writeBotMode } from "../services/botMode.js";
 import { liveTradingAllowed, logEvent } from "../services/autotrade/runner.js";
 import { cryptoLiveAllowed, loadCryptoSettings, logCryptoEvent } from "../services/crypto/cryptoRunner.js";
+import { liveReadiness as optionsReadiness } from "../services/alpaca/lab.js";
+import { loadConnection } from "../services/robinhood/connection.js";
 
 const router = Router();
 router.use(requireAuth, requireAdmin);
@@ -50,7 +52,21 @@ async function status() {
     cryptoChecks((paper as any[]).filter((p) => p.closedAt), crypto.paperStartSol ?? 10),
     "Paper",
   );
-  const readiness = { futures, crypto: cryptoSide, anyReady: futures.ready || cryptoSide.ready, thresholds: READINESS };
+  // Options: the paper record (Alpaca) per horizon; the row shows the horizon closest to unlocking (0DTE first on ties).
+  const optReady = await optionsReadiness().catch(() => null);
+  const rh = await loadConnection().catch(() => null);
+  const lead = optReady ? (["0dte", "day", "swing"] as const).map((h) => optReady[h]).sort((a, b) => Number(b.ready) - Number(a.ready) || b.checks.filter((c) => c.ok).length - a.checks.filter((c) => c.ok).length)[0]! : null;
+  const options = lead
+    ? {
+        ready: lead.ready && Boolean(rh?.tokenCiphertext),
+        reason: lead.ready ? (rh?.tokenCiphertext ? null : "Sign in with Robinhood under Connect brokers.") : `Paper record not proven yet (${lead.summary.replace(/^[^:]+: live locked\. Still needed: /, "")})`,
+        recordReady: lead.ready,
+        horizon: lead.horizon,
+        horizons: (["0dte", "day", "swing"] as const).map((h) => ({ horizon: h, ready: optReady![h].ready, met: optReady![h].checks.filter((c) => c.ok).length, of: optReady![h].checks.length })),
+        checks: lead.checks.map((c) => ({ key: c.key, label: c.label, value: `${c.have} / ${c.need}`, done: c.ok, progress: c.progress })),
+      }
+    : { ready: false, reason: "Options lab has no paper record yet (Alpaca keys).", recordReady: false, horizon: "0dte", horizons: [], checks: [] };
+  const readiness = { futures, crypto: cryptoSide, options, anyReady: futures.ready || cryptoSide.ready, thresholds: READINESS };
   return {
     mode,
     ...readiness,

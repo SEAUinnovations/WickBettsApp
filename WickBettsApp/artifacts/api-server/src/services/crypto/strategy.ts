@@ -158,9 +158,13 @@ export const EXITS: Record<CryptoStrategy, {
   timeStopMinGainPct: number;
   /** Sell regardless after this long. */
   maxHoldMin: number;
+  /** Once up this much, the stop moves to break-even (a winner can't turn into a loss). */
+  breakevenAfterPct: number;
 }> = {
-  new_launch: { tp1Pct: 50, tp1SellPct: 50, tp2Pct: 120, stopPct: 25, trailPct: 30, timeStopMin: 20, timeStopMinGainPct: 10, maxHoldMin: 120 },
-  trending: { tp1Pct: 35, tp1SellPct: 50, tp2Pct: 80, stopPct: 15, trailPct: 20, timeStopMin: 240, timeStopMinGainPct: 5, maxHoldMin: 24 * 60 },
+  // v3 (Dec 2026): paper results showed winners reaching +40–56% and closing red,
+  // so the first target is earlier and the stop goes to break-even at +20%.
+  new_launch: { tp1Pct: 35, tp1SellPct: 50, tp2Pct: 120, stopPct: 20, trailPct: 25, timeStopMin: 20, timeStopMinGainPct: 10, maxHoldMin: 120, breakevenAfterPct: 20 },
+  trending: { tp1Pct: 25, tp1SellPct: 50, tp2Pct: 70, stopPct: 12, trailPct: 18, timeStopMin: 240, timeStopMinGainPct: 5, maxHoldMin: 24 * 60, breakevenAfterPct: 20 },
 };
 
 export type ExitDecision = { action: "hold" } | { action: "sell"; fraction: number; reason: string };
@@ -178,6 +182,9 @@ export function exitDecision(
   if (gain >= r.tp2Pct) return { action: "sell", fraction: 1, reason: `target 2: +${gain.toFixed(0)}%` };
   if (!pos.tp1Done && gain >= r.tp1Pct) return { action: "sell", fraction: r.tp1SellPct / 100, reason: `target 1: +${gain.toFixed(0)}%, selling ${r.tp1SellPct}%` };
   if (pos.tp1Done && fromHigh >= r.trailPct) return { action: "sell", fraction: 1, reason: `trailing stop: ${fromHigh.toFixed(0)}% off the high` };
+  // Break-even stop: it was up breakevenAfterPct; never let it close red.
+  const peak = (pos.highPriceSol / pos.entryPriceSol - 1) * 100;
+  if (peak >= r.breakevenAfterPct && gain <= 1) return { action: "sell", fraction: 1, reason: `break-even stop: was up ${peak.toFixed(0)}%, back to ${gain >= 0 ? "+" : ""}${gain.toFixed(1)}%` };
   // Trail whenever in profit: once the high is a full trail-distance above
   // entry, give back at most trailPct from the high and never let it go red.
   const highGain = (pos.highPriceSol / pos.entryPriceSol - 1) * 100;
@@ -311,4 +318,63 @@ export function validateCryptoSettings(s: {
   if (!(s.priorityFeeSol >= 0 && s.priorityFeeSol <= 0.01)) p.push("Priority fee must be 0–0.01 SOL");
   if (!(s.paperStartSol >= 0.1 && s.paperStartSol <= 10_000)) p.push("Paper balance must be 0.1–10,000 SOL");
   return p;
+}
+
+
+// ── Entry timing: buy pullbacks, not spikes (v3) ─────────────────────────
+
+export interface Bar1m { t: number; o: number; h: number; l: number; c: number }
+
+export const TIMING = {
+  /** Skip if the last minute ran more than this (chasing). */
+  maxLast1mPct: 25,
+  /** Price must have come off the recent peak at least this much (a real pullback). */
+  minPullbackPct: 5,
+  /** …but not so far that the move is broken. */
+  maxPullbackPct: 45,
+  /** Candles looked at. */
+  lookback: 15,
+  /** Distinct buying wallets in the last 2 minutes (when the trade stream has them). */
+  minUniqueBuyers: 15,
+} as const;
+
+/**
+ * Buy the first higher low after a burst: the latest swing low is above the
+ * one before it, price has pulled back from the peak, and the last candle is
+ * green (a bounce). Never right after a vertical minute.
+ */
+export function entryTiming(bars: Bar1m[], uniqueBuyers2m: number | null): { ok: boolean; reason: string } {
+  const b = bars.slice(-TIMING.lookback);
+  if (b.length < 5) return { ok: false, reason: `only ${b.length} one-minute candles: not enough to time an entry` };
+  const last = b[b.length - 1]!;
+  const prev = b[b.length - 2]!;
+  const lastMove = prev.c > 0 ? (last.c / prev.c - 1) * 100 : 0;
+  if (lastMove > TIMING.maxLast1mPct) return { ok: false, reason: `last minute +${lastMove.toFixed(0)}%: chasing a spike` };
+  const peak = Math.max(...b.map((x) => x.h));
+  const pull = (1 - last.c / peak) * 100;
+  if (pull < TIMING.minPullbackPct) return { ok: false, reason: `at the high (${pull.toFixed(0)}% off the peak): wait for a pullback` };
+  if (pull > TIMING.maxPullbackPct) return { ok: false, reason: `${pull.toFixed(0)}% off the peak: the move is broken` };
+  // Swing lows: a candle whose low is below both neighbours.
+  const lows: Array<{ i: number; l: number }> = [];
+  for (let i = 1; i < b.length - 1; i++) if (b[i]!.l <= b[i - 1]!.l && b[i]!.l <= b[i + 1]!.l) lows.push({ i, l: b[i]!.l });
+  if (lows.length < 2) return { ok: false, reason: "no higher low yet" };
+  const [a, z] = [lows[lows.length - 2]!, lows[lows.length - 1]!];
+  if (z.l <= a.l) return { ok: false, reason: "lower low: still falling" };
+  if (last.c <= last.o) return { ok: false, reason: "no bounce yet (last candle red)" };
+  if (uniqueBuyers2m !== null && uniqueBuyers2m < TIMING.minUniqueBuyers) return { ok: false, reason: `${uniqueBuyers2m} distinct buyers in 2 min (needs ${TIMING.minUniqueBuyers})` };
+  return { ok: true, reason: `higher low after a ${pull.toFixed(0)}% pullback, bouncing${uniqueBuyers2m !== null ? `, ${uniqueBuyers2m} buyers in 2 min` : ""}` };
+}
+
+// ── Rug checks (v3) ──────────────────────────────────────────────────────
+
+export const RUG = { maxTop10Share: 0.3, maxBundleShare: 0.2 } as const;
+
+/** Holder concentration (excluding the curve / pool), bundled launch buys, dev selling. */
+export function rugVerdict(x: { top10Share: number | null; bundleShare: number | null; devSold: boolean }): { ok: boolean; reason: string } {
+  if (x.devSold) return { ok: false, reason: "the dev wallet has sold" };
+  // RPC can't always list holders (public endpoints rate-limit): allowed, but the runner halves the size.
+  if (x.top10Share === null) return { ok: true, reason: "holder list unavailable (half size)" };
+  if (x.top10Share > RUG.maxTop10Share) return { ok: false, reason: `top 10 holders own ${(x.top10Share * 100).toFixed(0)}% (max ${RUG.maxTop10Share * 100}%)` };
+  if (x.bundleShare !== null && x.bundleShare > RUG.maxBundleShare) return { ok: false, reason: `bundled launch: ${(x.bundleShare * 100).toFixed(0)}% bought in the first seconds` };
+  return { ok: true, reason: `top 10 hold ${(x.top10Share * 100).toFixed(0)}%${x.bundleShare !== null ? `, ${(x.bundleShare * 100).toFixed(0)}% bundled` : ""}, dev hasn't sold` };
 }

@@ -260,6 +260,13 @@
       "when": 1797000000000,
       "tag": "0036_paper_capital",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1797010000000,
+      "tag": "0037_crypto_playbooks",
+      "breakpoints": true
     }
   ]
 }

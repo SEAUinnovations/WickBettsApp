@@ -79,7 +79,7 @@ test("exits: stop, partial take-profit, trailing, time stop", () => {
   assert.match((exitDecision({ ...base, tp1Done: true, highPriceSol: 2 }, 1.35, NOW) as { reason: string }).reason, /trailing/);
   assert.match((exitDecision({ ...base, openedAt: NOW - 25 * MIN }, 1.05, NOW) as { reason: string }).reason, /time stop/);
   // Trailing in profit before TP1: up 35% at the high, now back to +1% → out; still +20% → hold.
-  assert.match((exitDecision({ ...base, highPriceSol: 1.35 }, 1.01, NOW) as { reason: string }).reason, /trailing stop in profit/);
+  assert.match((exitDecision({ ...base, highPriceSol: 1.35 }, 1.01, NOW) as { reason: string }).reason, /break-even stop|trailing stop in profit/);
   assert.deepEqual(exitDecision({ ...base, highPriceSol: 1.35 }, 1.2, NOW), { action: "hold" });
   // Trending has more room.
   assert.deepEqual(exitDecision({ ...base, strategy: "trending" }, 0.9, NOW), { action: "hold" });

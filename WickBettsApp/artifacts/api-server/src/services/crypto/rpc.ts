@@ -111,3 +111,30 @@ export async function getTokenBalance(wallet: string, mint: string): Promise<num
   );
   return r.value.reduce((s, a) => s + (a.account.data.parsed.info.tokenAmount.uiAmount ?? 0), 0);
 }
+
+const SYSTEM_PROGRAM = "11111111111111111111111111111111";
+
+/**
+ * Share of supply held by the 10 largest real holders. Token accounts whose
+ * owner is a program account (the pump.fun bonding curve, an AMM pool vault)
+ * are left out: only wallets (owned by the System Program) count.
+ */
+export async function top10HolderShare(mint: string): Promise<number | null> {
+  try {
+    const [largest, supply] = await Promise.all([
+      rpc<{ value: Array<{ address: string; uiAmount: number | null }> }>("getTokenLargestAccounts", [mint, { commitment: "confirmed" }]),
+      rpc<{ value: { uiAmount: number | null } }>("getTokenSupply", [mint]),
+    ]);
+    const total = supply.value.uiAmount ?? 0;
+    if (!(total > 0) || !largest.value.length) return null;
+    const accts = await rpc<{ value: Array<{ data: { parsed?: { info?: { owner?: string } } } } | null> }>("getMultipleAccounts", [largest.value.map((a) => a.address), { encoding: "jsonParsed" }]);
+    const owners = accts.value.map((a) => a?.data?.parsed?.info?.owner ?? null);
+    const uniq = [...new Set(owners.filter((o): o is string => !!o))];
+    const ownerAccts = uniq.length ? await rpc<{ value: Array<{ owner: string } | null> }>("getMultipleAccounts", [uniq, { encoding: "base64", dataSlice: { offset: 0, length: 0 } }]) : { value: [] };
+    const isProgramOwned = new Map(uniq.map((o, i) => [o, !!ownerAccts.value[i] && ownerAccts.value[i]!.owner !== SYSTEM_PROGRAM]));
+    const wallets = largest.value.filter((_, i) => owners[i] && !isProgramOwned.get(owners[i]!)).slice(0, 10);
+    return wallets.reduce((s, a) => s + (a.uiAmount ?? 0), 0) / total;
+  } catch {
+    return null;
+  }
+}

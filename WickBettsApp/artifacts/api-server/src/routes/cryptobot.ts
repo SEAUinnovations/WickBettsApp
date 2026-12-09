@@ -17,6 +17,9 @@ import { decryptSecret } from "../lib/secretBox.js";
 import { getBotMode } from "../services/botMode.js";
 import { getSolBalance, rpcUrl } from "../services/crypto/rpc.js";
 import { pairsForMints } from "../services/crypto/dexscreener.js";
+import { evaluatePlaybooks, playbooksSnapshot, shadowDetail } from "../services/crypto/shadow.js";
+import { PLAYBOOK_RULES, REPLAY_COST_PCT } from "../services/crypto/playbooks.js";
+import { RUG, TIMING } from "../services/crypto/strategy.js";
 import { EXITS, MAX_SOL_PER_TRADE, NEW_LAUNCH, TRENDING, positionPnl, validateCryptoSettings } from "../services/crypto/strategy.js";
 import {
   cryptoBotServerEnabled,
@@ -603,6 +606,28 @@ router.delete("/smart-money/wallets/:address", async (req: Request, res: Respons
 // ── Research analyst ─────────────────────────────────────────────────────────
 
 // GET /research — latest edge digest and recent token fact-checks.
+// GET /api/admin/cryptobot/playbooks — each playbook's stage (study → test →
+// active), its shadow and paper record, and recent shadow trades (evidence).
+router.get("/playbooks", async (_req: Request, res: Response) => {
+  res.json({ ...(await playbooksSnapshot()), rules: PLAYBOOK_RULES, costPct: REPLAY_COST_PCT, timing: TIMING, rug: RUG });
+});
+
+// POST /api/admin/cryptobot/playbooks/evaluate — re-score the playbooks now.
+router.post("/playbooks/evaluate", async (_req: Request, res: Response) => {
+  await evaluatePlaybooks();
+  res.json(await playbooksSnapshot());
+});
+
+// GET /api/admin/cryptobot/shadow/:id — one shadow trade with its recorded price path.
+router.get("/shadow/:id", async (req: Request, res: Response) => {
+  const r = await shadowDetail(String(req.params.id));
+  if (!r) {
+    res.status(404).json({ error: "No such shadow trade" });
+    return;
+  }
+  res.json(r);
+});
+
 router.get("/research", async (_req: Request, res: Response) => {
   const [digest] = await db.select().from(cryptoResearchTable).where(eq(cryptoResearchTable.kind, "digest")).orderBy(desc(cryptoResearchTable.createdAt)).limit(1);
   const rumors = await db.select().from(cryptoResearchTable).where(eq(cryptoResearchTable.kind, "rumor")).orderBy(desc(cryptoResearchTable.createdAt)).limit(15);

@@ -10,6 +10,7 @@ import { Btn, Field, GREEN, ORANGE, fmtTime, s, type Api, type ConfirmTap, type 
 import { PaperWalletPanel, WalletPanel, type WalletInfo } from './WalletPanel';
 import { Collapsible } from './Collapsible';
 import { SmartMoneyPanel } from './SmartMoneyPanel';
+import { CryptoPlaybooks } from './CryptoPlaybooks';
 
 export interface CryptoPositionView {
   id: string;
@@ -188,6 +189,8 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap }: {
         <Toggle label="New launches" on={st.newLaunches} onPress={() => void save({ newLaunches: !st.newLaunches })} />
         <Toggle label="Graduated / trending" on={st.trending} onPress={() => void save({ trending: !st.trending })} />
       </View>
+
+      <CryptoPlaybooks api={api} />
 
       <Text style={[s.section, { color: colors.mutedForeground }]}>OPEN POSITIONS ({data.open.length})</Text>
       {data.open.length === 0 ? <Text style={[s.small, { color: colors.mutedForeground }]}>None.</Text> : null}
