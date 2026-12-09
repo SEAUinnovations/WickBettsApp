@@ -47,7 +47,7 @@ export function OptionsLabCard({ adminApi, run, busy }: { adminApi: Api; run: Ru
   const [err, setErr] = useState('');
   const [showRetired, setShowRetired] = useState(false);
   const [group, setGroup] = useState<string>('all');
-  const [horizon, setHorizon] = useState<'all' | Horizon>('all');
+  const [horizon, setHorizon] = useState<'all' | Horizon | 'spx'>('all');
   const [openTicker, setOpenTicker] = useState<string | null>(null);
   const [openLaneId, setOpenLaneId] = useState<string | null>(null);
   const load = useCallback(() => api<Lab>('').then((x) => { setD(x); setErr(''); }).catch((e) => setErr((e as Error).message)), [api]);
@@ -63,7 +63,7 @@ export function OptionsLabCard({ adminApi, run, busy }: { adminApi: Api; run: Ru
   if (!d) return <Text style={[ui.small, { color: err ? colors.destructive : colors.mutedForeground }]}>{err || 'Loading the options lab…'}</Text>;
   const acct = d.account && !('error' in d.account) ? d.account : null;
   const hOf = (l: Lane): Horizon => l.params?.horizon ?? '0dte';
-  const lanes = d.lanes.filter((l) => (showRetired || l.stage !== 'retired') && (group === 'all' || l.group === group) && (horizon === 'all' || hOf(l) === horizon));
+  const lanes = d.lanes.filter((l) => (showRetired || l.stage !== 'retired') && (group === 'all' || l.group === group) && (horizon === 'all' || (horizon === 'spx' ? l.underlying === 'SPX' : hOf(l) === horizon && l.underlying !== 'SPX')));
   const H: Record<Horizon, string> = d.horizons ?? { '0dte': '0DTE', day: 'Day trade', swing: 'Swing' };
   const open = d.trades.filter((t) => t.status === 'open' && t.entryPrice !== null);
   const closed = d.trades.filter((t) => t.status === 'closed').slice(0, 12);
@@ -78,7 +78,7 @@ export function OptionsLabCard({ adminApi, run, busy }: { adminApi: Api; run: Ru
           : 'Add ALPACA_API_KEY_ID and ALPACA_API_SECRET_KEY from your Alpaca PAPER account in Railway to start the lab.'}
       </Text>
       <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>
-        Strategy lanes on every horizon, across the whole watchlist: 0DTE first (same-day contracts, entry ≤ $2.00), day trades (next expiry, flat by the close) and swings (monthly contracts 3–6 weeks out, held up to 15 days). Profits are trailed like GenesisFX. Each lane is backtested on real option prices, then paper traded; every night the most consistent (winning weeks first) are promoted, losers retired, and new variants bred from the best. The best proven 0DTE lane sets the live 0DTE desk's rules; proven day-trade and swing lanes feed the options desk's ideas.
+        Strategy lanes on every horizon: SPX 0DTE first (its own tab: SPXW contracts ≤ $2.00, priced by model because Alpaca has no index option data, fills simulated), then 0DTE on stocks/ETFs (entry ≤ $2.00), day trades (next expiry, flat by the close) and swings (monthly contracts 3–6 weeks out, held up to 15 days). Profits are trailed like GenesisFX. Each lane is backtested on real option prices, then paper traded; every night the most consistent (winning weeks first) are promoted, losers retired, and new variants bred from the best. The best proven 0DTE lane sets the live 0DTE desk's rules; proven day-trade and swing lanes feed the options desk's ideas.
       </Text>
       {d.best ? <Text style={[ui.small, { color: GREEN, marginTop: 4 }]}>0DTE desk follows: {laneLabel(d.best.id)}</Text> : null}
       {d.bestBy?.day ? <Text style={[ui.small, { color: GREEN }]}>Best day-trade lane: {laneLabel(d.bestBy.day.id)}</Text> : null}
@@ -94,7 +94,7 @@ export function OptionsLabCard({ adminApi, run, busy }: { adminApi: Api; run: Ru
 
       <Text style={[ui.fieldLabel, { color: colors.mutedForeground, marginTop: 10 }]}>LANES · {(['0dte', 'day', 'swing'] as Horizon[]).map((h) => `${H[h]} ${d.lanes.filter((l) => l.stage !== 'retired' && hOf(l) === h).length}`).join(' · ')}</Text>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
-        {([['all', 'All horizons'], ['0dte', `${H['0dte']} · priority`], ['day', H.day], ['swing', H.swing]] as Array<['all' | Horizon, string]>).map(([k, label]) => (
+        {([['all', 'All'], ['spx', 'SPX 0DTE · ≤ $2'], ['0dte', `${H['0dte']} (stocks/ETFs)`], ['day', H.day], ['swing', H.swing]] as Array<['all' | Horizon | 'spx', string]>).map(([k, label]) => (
           <Pressable key={k} onPress={() => setHorizon(k)} style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: horizon === k ? colors.primary : colors.border }}>
             <Text style={{ color: horizon === k ? colors.primary : colors.mutedForeground, fontSize: 10 }}>{label}</Text>
           </Pressable>
@@ -151,6 +151,7 @@ export function OptionsLabCard({ adminApi, run, busy }: { adminApi: Api; run: Ru
                             ) : null}
                             {l.note ? <Text style={[ui.small, { color: colors.mutedForeground }]}>{l.note}</Text> : null}
                             {l.backtest?.recent?.length ? <Evidence api={api} laneId={l.id} trades={l.backtest.recent} /> : null}
+                            <EstimateProfits api={api} laneId={l.id} />
                           </>
                         ) : null}
                       </Pressable>
@@ -339,6 +340,49 @@ function EvidenceChart({ ev }: { ev: { trade: BtTrade; bars: Array<{ t: number; 
       <Text style={[ui.small, { color: t.pnlUsd >= 0 ? GREEN : colors.destructive }]}>
         Result: {money(t.pnlUsd)} on 1 contract ({t.r >= 0 ? '+' : ''}{t.r.toFixed(2)}R) · {bars.length} real bars from Alpaca
       </Text>
+    </View>
+  );
+}
+
+interface Estimate {
+  lane: string; horizon: Horizon; side: 'call' | 'put'; basis: string; contract: string; strike: number; expiry: string;
+  entry: number; spot: number; nowMin: number; timeStopMin: number; tpPct: number; slPct: number;
+  projection: Proj['projection'];
+}
+
+/** "Estimate profits": the contract this lane would buy now, with its take-profit projection to the time stop. */
+function EstimateProfits({ api, laneId }: { api: Api; laneId: string }) {
+  const colors = useColors();
+  const [e, setE] = useState<Estimate | null>(null);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const run = () => {
+    setBusy(true);
+    setErr('');
+    api<Estimate>(`/lanes/${laneId}/estimate`).then(setE).catch((x) => setErr((x as Error).message)).finally(() => setBusy(false));
+  };
+  return (
+    <View style={{ marginTop: 6 }}>
+      <Pressable onPress={run} disabled={busy} style={{ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderColor: colors.primary, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 }}>
+        <Ionicons name="trending-up-outline" size={13} color={colors.primary} />
+        <Text style={{ color: colors.primary, fontSize: 12, fontFamily: 'Inter_600SemiBold' }}>{busy ? 'Estimating…' : e ? 'Refresh estimate' : 'Estimate profits'}</Text>
+      </Pressable>
+      {err ? <Text style={[ui.small, { color: colors.destructive }]}>{err}</Text> : null}
+      {e ? (
+        <View style={{ marginTop: 4 }}>
+          <Text style={[ui.small, { color: colors.foreground, fontFamily: 'Inter_600SemiBold' }]}>
+            {e.contract} · in ~${e.entry.toFixed(2)} (${(e.entry * 100).toFixed(0)} per contract) · expires {e.expiry}
+          </Text>
+          <Text style={[ui.small, { color: colors.mutedForeground }]}>{e.basis}</Text>
+          <ProjectionChart p={{ projection: e.projection, spot: e.spot, bid: null, nowMin: e.nowMin, horizon: e.horizon, expiry: e.expiry, trade: {} as Trade }} entry={e.entry} />
+          <Text style={[ui.small, { color: GREEN }]}>Target +{e.tpPct}% ≈ ${e.projection.target.toFixed(2)} → +${((e.projection.target - e.entry) * 100).toFixed(0)} per contract</Text>
+          <Text style={[ui.small, { color: colors.destructive }]}>Stop −{e.slPct}% ≈ ${e.projection.stop.toFixed(2)} → −${((e.entry - e.projection.stop) * 100).toFixed(0)} per contract (then trailed like GenesisFX)</Text>
+          <Text style={[ui.small, { color: colors.mutedForeground }]}>
+            {e.projection.spotForTargetAtStop !== null ? `Needs the underlying at ${e.projection.spotForTargetAtStop.toFixed(2)} (now ${e.spot.toFixed(2)}) by the time stop · ${Math.round(e.projection.reachProb * 100)}% chance. ` : ''}
+            If it goes nowhere, it's worth ≈ ${e.projection.flatAtTimeStop.toFixed(2)} at the time stop (time decay).
+          </Text>
+        </View>
+      ) : null}
     </View>
   );
 }

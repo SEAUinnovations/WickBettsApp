@@ -306,7 +306,6 @@ export default function AdminAutotradeScreen() {
             </Collapsible>
             {/* One options bot: the lab learns on Alpaca paper; the desk trades Robinhood once the lab's record unlocks live. */}
             <Collapsible id="options" title="Options bot · lab (paper) & desk (Robinhood)" defaultOpen={false}>
-              <OptionsLocks adminApi={adminApi} />
               <OptionsLabCard adminApi={adminApi} run={run} busy={busy} />
               <View style={{ height: 14 }} />
               <OptionsDeskCard adminApi={adminApi} run={run} busy={busy} confirmTap={confirmTap} />

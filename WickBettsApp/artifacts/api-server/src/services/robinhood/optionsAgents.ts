@@ -248,8 +248,12 @@ export async function runOptionsDesk(trigger: "schedule" | "manual"): Promise<Ru
     // 1. Theses
     const since = Date.now() - 4 * 3_600_000;
     const lab = await provenLabSignals().catch(() => []);
-    const theses = buildTheses(await currentAnalystReport(), await latestSectorScan(), Date.now(), [...handoffs(since, true), ...handoffs(since, false)], lab);
+    // Swing and day trades are studied as lanes in the options lab like everything else:
+    // the desk only opens what an Active (proven) lab lane signalled. The other bots'
+    // hand-offs, the AI analyst and the sector scan are context, not entries.
+    const theses = buildTheses(await currentAnalystReport(), await latestSectorScan(), Date.now(), [...handoffs(since, true), ...handoffs(since, false)], lab).filter((t) => t.why.startsWith("Options lab"));
     summary.theses = theses.length;
+    if (!theses.length) summary.note = "No Active swing or day-trade lane signalled in the last day: nothing to open (exits still run).";
 
     // 2. Scout
     const scout = await claudeWithRobinhood({
