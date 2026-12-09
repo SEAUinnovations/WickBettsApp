@@ -34,8 +34,8 @@ export const DEFAULT_START_USD = 500;
 export type CapitalKey = `account:${string}` | "pumpfun" | "optionslab";
 export const accountKey = (id: string): CapitalKey => `account:${id}`;
 
-import { capitalEquity, isSizeSkip, optionsEntryBudget } from "./capitalMath.js";
-export { capitalEquity, isSizeSkip, optionsEntryBudget };
+import { capitalEquity, dayStartFor, isSizeSkip, optionsEntryBudget } from "./capitalMath.js";
+export { capitalEquity, dayStartFor, isSizeSkip, optionsEntryBudget };
 
 const cache = new Map<string, { at: number; row: PaperCapital | null }>();
 
@@ -66,6 +66,33 @@ export async function accountTradingEquity(acct: Pick<AutotradeAccount, "id" | "
   const eqUsd = capitalEquity(row.startUsd, Number(r?.pnl ?? 0), openPnl ?? 0);
   await remember(accountKey(acct.id), eqUsd, brokerEquity);
   return eqUsd;
+}
+
+/** The day's starting equity for a demo account, safe across a same-day capital reset. */
+export async function accountDayStart(acct: Pick<AutotradeAccount, "id" | "environment" | "dayStartEquity" | "dayStartDate">, today: string, equity: number): Promise<number> {
+  const row = acct.environment === "live" ? null : await capitalRow(accountKey(acct.id));
+  return dayStartFor({ today, equity, accountDayStart: acct.dayStartEquity, accountDayStartDate: acct.dayStartDate, capital: row ? { startUsd: row.startUsd, resetDate: row.resetAt.toISOString().slice(0, 10) } : null });
+}
+
+/**
+ * Clears a false daily-loss halt caused by a capital reset: a demo account
+ * halted within 10 minutes of its reset with an impossible 80%+ "loss" (the
+ * old broker balance compared with the new starting capital). Real halts are
+ * left alone. Returns the accounts cleared.
+ */
+export async function clearResetHalts(): Promise<string[]> {
+  const accounts = ((await db.select().from(autotradeAccountsTable)) as AutotradeAccount[]).filter((a) => a.environment !== "live" && a.haltedReason);
+  const cleared: string[] = [];
+  for (const a of accounts) {
+    const m = /Daily loss limit hit: down ([\d.]+)%/.exec(a.haltedReason ?? "");
+    const row = await capitalRow(accountKey(a.id));
+    const haltedAt = (a as { haltedAt?: Date | null }).haltedAt ?? null;
+    if (!m || Number(m[1]) < 80 || !row || !haltedAt || haltedAt.getTime() - row.resetAt.getTime() > 10 * 60_000 || haltedAt.getTime() < row.resetAt.getTime()) continue;
+    await db.update(autotradeAccountsTable).set({ haltedReason: null, haltedAt: null, dayStartEquity: row.startUsd, updatedAt: new Date() }).where(eq(autotradeAccountsTable.id, a.id));
+    cleared.push(a.label);
+  }
+  if (cleared.length) logger.info(`[capital] cleared the false daily-loss halt from the capital reset on: ${cleared.join(", ")}`);
+  return cleared;
 }
 
 /** Crypto paper wallet: SOL to start from and the reset time, when capital is set. */

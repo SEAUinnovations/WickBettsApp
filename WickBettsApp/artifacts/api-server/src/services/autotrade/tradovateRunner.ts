@@ -7,7 +7,7 @@
 // SMA / volume / market-context gates, risk % sizing, daily loss limit,
 // weekly goal multiplier, trailing stop from the first profit, journal.
 
-import { accountTradingEquity } from "../capital.js";
+import { accountDayStart, accountTradingEquity } from "../capital.js";
 import { deskCheck, syncAccount } from "../deskBus.js";
 import { floorRisk } from "./riskProfile.js";
 import { randomUUID } from "node:crypto";
@@ -152,8 +152,8 @@ export async function tickTradovateAccount(acct: AutotradeAccount, now: Date, se
   // Demo accounts with starting capital (e.g. $500) size and pace from that, not the broker's demo balance.
   const equity = await accountTradingEquity(acct, broker.equity, broker.openPnl);
   const today = utcDate(now);
-  let dayStartEquity = acct.dayStartEquity ?? equity;
-  if (acct.dayStartDate !== today) dayStartEquity = equity;
+  // Same-day capital resets start the day at the reset amount (capitalMath.dayStartFor).
+  const dayStartEquity = await accountDayStart(acct, today, equity);
   await db
     .update(autotradeAccountsTable)
     .set({ dayStartDate: today, dayStartEquity, lastEquity: equity, lastTickAt: now, lastError: null })

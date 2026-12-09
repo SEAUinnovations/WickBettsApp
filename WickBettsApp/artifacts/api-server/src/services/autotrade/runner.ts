@@ -17,7 +17,7 @@
 //   account.enabled             per-account on/off in the admin screen ("Pause all" turns every one off)
 //   account.haltedReason        set by the daily loss limit or "Stop & flatten"
 
-import { accountTradingEquity } from "../capital.js";
+import { accountDayStart, accountTradingEquity, clearResetHalts } from "../capital.js";
 import { onBreakout, setLive, type Breakout } from "./livePrices.js";
 import { startOandaStream } from "./oandaStream.js";
 import { deskCheck, dirOf, report, syncAccount } from "../deskBus.js";
@@ -400,8 +400,8 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
   // Roll the day at 00:00 UTC. A halt from the daily loss limit carries over
   // until you resume it by hand; the new day doesn't clear it.
   const today = utcDate(now);
-  let dayStartEquity = acct.dayStartEquity ?? equity;
-  if (acct.dayStartDate !== today) dayStartEquity = equity;
+  // Same-day capital resets start the day at the reset amount (capitalMath.dayStartFor).
+  const dayStartEquity = await accountDayStart(acct, today, equity);
   await db
     .update(autotradeAccountsTable)
     .set({ dayStartDate: today, dayStartEquity, lastEquity: equity, lastTickAt: now, lastError: null })
@@ -1113,6 +1113,8 @@ let started = false;
 let lastStatusLogAt = 0;
 
 export function startAutotradeRunner(): void {
+  // A capital reset that raced a tick could trip a fake daily-loss halt: clear those (once, at start).
+  setTimeout(() => void clearResetHalts().then((names) => names.forEach((n) => logger.info(`[autotrade] ${n}: false halt from the capital reset cleared`))).catch(() => undefined), 5_000);
   if (started) return;
   started = true;
   logger.info(
