@@ -111,6 +111,8 @@ export interface WorldOptions {
   /** Placed today and not yet closed. */
   open: Array<{ id: string; contract: string; maxLossUsd: number | null }>;
   lastNote: string | null;
+  /** Live unlock per horizon, e.g. "0DTE locked 6/9 · Day locked 2/9 · Swing locked 0/9". */
+  locks?: string | null;
 }
 
 export interface Info {
@@ -371,6 +373,7 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
               waiting ? `${waiting} proposal${waiting > 1 ? 's' : ''} waiting for your approval` : o.open.length ? `${o.open.length} open position${o.open.length > 1 ? 's' : ''}` : on ? 'On: scanning for setups' : 'Desks off',
               `Day & swing desk ${o.enabled ? 'on' : 'off'} · 0DTE (priority) ${o.zeroDte ? 'on' : 'off'}`,
               o.zeroDte ? `0DTE gate: ${o.gateOk ? 'open' : 'closed'} (${o.gateWhy})` : '0DTE: entries ≤ $2.00, study-gated',
+              ...(o.locks ? [`Live: ${o.locks}`] : []),
               ...(o.lastNote ? [o.lastNote] : []),
             ],
       tone: !o?.connected ? 'neutral' : live ? 'live' : on ? 'good' : 'neutral',

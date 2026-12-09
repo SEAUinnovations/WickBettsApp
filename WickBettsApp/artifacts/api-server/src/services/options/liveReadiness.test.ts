@@ -16,8 +16,8 @@ function record(n: number, winR: number, loseEvery: number, start = "2026-09-01"
 }
 
 test("standards are realistic: positive edge and steady weeks, not a perfect record", () => {
-  // 0DTE: wins only half the time (lose every 2nd) at +1.6R → +0.3R a trade.
-  const r = assessReadiness("0dte", record(45, 1.6, 2), { attempted: 50, filled: 45 });
+  // 0DTE: wins two days in three at +1.6R a win; well inside the standards.
+  const r = assessReadiness("0dte", record(45, 1.6, 3), { attempted: 50, filled: 45 });
   assert.equal(r.ready, true, r.summary);
   assert.match(r.summary, /unlocked/);
   for (const h of ["0dte", "day", "swing"] as const) assert.ok(STANDARDS[h].minExpectancyR > 0 && STANDARDS[h].minProfitFactor > 1);
@@ -28,7 +28,7 @@ test("locked: too few trades, no edge, poor fills, or a recent slump", () => {
   const noEdge = assessReadiness("day", record(40, 1, 2), { attempted: 40, filled: 40 });
   assert.equal(noEdge.ready, false);
   assert.match(noEdge.summary, /average per trade/);
-  const fills = assessReadiness("0dte", record(45, 1.6, 2), { attempted: 80, filled: 45 });
+  const fills = assessReadiness("0dte", record(45, 1.6, 3), { attempted: 80, filled: 45 });
   assert.equal(fills.ready, false);
   assert.ok(fills.checks.find((c) => c.key === "minFillRate" && !c.ok));
   // Good for 30 trades, then 20 straight losses.
@@ -37,10 +37,10 @@ test("locked: too few trades, no edge, poor fills, or a recent slump", () => {
   assert.equal(assessReadiness("swing", [], { attempted: 0, filled: 0 }).progress, 0);
 });
 
-test("one lucky week can't unlock it", () => {
+test("one lucky day can't unlock it", () => {
   const t = [...record(39, -0.05, 1000).map((x) => ({ ...x, r: -0.05, pnlUsd: -2.5 })), { date: "2026-10-28", r: 20, pnlUsd: 1000 }];
   const r = assessReadiness("0dte", t, { attempted: 40, filled: 40 });
-  assert.equal(r.checks.find((c) => c.key === "maxBestWeekShare")!.ok, false);
+  assert.equal(r.checks.find((c) => c.key === "maxBestDayShare")!.ok, false);
   assert.equal(r.ready, false);
 });
 
@@ -49,4 +49,15 @@ test("live contracts map to horizons", () => {
   assert.equal(horizonForDte(3, true), "0dte");
   assert.equal(horizonForDte(5), "day");
   assert.equal(horizonForDte(30), "swing");
+});
+
+test("a week of record is enough: 5 trading days, not weeks", () => {
+  assert.equal(STANDARDS["0dte"].minDays, 5);
+  // 20 trades over one week (4 a day), 3 of 4 winning at +1R, a losing day in the middle.
+  const t = ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-07"].flatMap((date, d) =>
+    [0, 1, 2, 3].map((k) => (d === 2 ? { date, r: k === 0 ? 0.5 : -1, pnlUsd: k === 0 ? 25 : -50 } : { date, r: k === 3 ? -1 : 1, pnlUsd: k === 3 ? -50 : 50 })),
+  );
+  const r = assessReadiness("0dte", t, { attempted: 20, filled: 20 });
+  assert.equal(r.checks.find((c) => c.key === "minDays")!.ok, true);
+  assert.equal(r.ready, true, r.summary);
 });
