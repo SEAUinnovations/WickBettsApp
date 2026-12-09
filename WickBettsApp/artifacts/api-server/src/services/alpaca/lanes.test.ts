@@ -187,3 +187,22 @@ test("stages need a real win rate and profit factor, per horizon", () => {
   assert.equal(nextStage("paper", p, p, p, "0dte").stage, "paper");
   assert.equal(nextStage("paper", p, { ...p, profitFactor: 1.5 }, p, "0dte").stage, "proven");
 });
+
+test("SPX 0DTE lanes: modeled SPXW bars replay like real ones, entry ≤ $2", async () => {
+  const { modelOptionsDay, spxwSymbol } = await import("./lanes.js");
+  // 09:30–15:55 NY on 2026-12-01 (UTC−5): a breakout up after the first 15 minutes.
+  const t0 = Date.UTC(2026, 11, 1, 14, 30);
+  const spx = Array.from({ length: 78 }, (_, i) => {
+    const px = i < 3 ? 6000 + (i % 2 ? 3 : -3) : 6000 + (i - 2) * 1.2;
+    return { t: t0 + i * 300_000, o: px - 0.5, h: px + 1.5, l: px - 1.5, c: px };
+  });
+  const opts = modelOptionsDay(spx, 16);
+  assert.ok(opts[spxwSymbol("2026-12-01", "call", 6000)]);
+  assert.equal(opts[spxwSymbol("2026-12-01", "call", 6000)]!.bars.length, 78);
+  const p = clampParams({ horizon: "0dte", orbMinutes: 15, priceCap: 2, cutoffMin: 13 * 60, tpPct: 100, slPct: 50, timeStopMin: 15 * 60 + 30, minReachPct: 0 });
+  const t = replayDay(spx, opts, p);
+  assert.ok(t, "a trade");
+  assert.equal(t!.side, "call");
+  assert.ok(t!.entry <= 2.1, `entry ${t!.entry}`);
+  assert.match(t!.contract, /^SPXW261201C/);
+});

@@ -11,7 +11,7 @@
 // consistency first (winning weeks, not one lucky day), the best ones breed
 // variants, and losers retire.
 
-import { nyDate, nyMinutes, orbSignal, sessionBars, type Bar5 } from "../robinhood/zeroDte.js";
+import { nyDate, nyMinutes, orbSignal, sessionBars, ZERO_DTE, zeroDtePrice, type Bar5 } from "../robinhood/zeroDte.js";
 import { trailStop } from "../autotrade/trailing.js";
 import { projectTakeProfit } from "./projection.js";
 import { watchlist } from "../options/watchlist.js";
@@ -129,6 +129,8 @@ export function seedLanes(): Array<{ underlying: string; params: LaneParams }> {
   const swing = clampParams({ horizon: "swing", priceCap: 5, tpPct: 60, slPct: 40, holdDays: 10 });
   const others = watchlist().filter((t) => t !== "SPY" && t !== "QQQ");
   return [
+    // SPX 0DTE (priority): modeled SPXW prices, entries ≤ $2.00, its own tab in the app.
+    ...base0.map((params) => ({ underlying: "SPX", params })),
     ...["SPY", "QQQ"].flatMap((u) => [...base0.map((params) => ({ underlying: u, params })), { underlying: u, params: day }, { underlying: u, params: swing }]),
     ...others.flatMap((u) => [
       { underlying: u, params: base0[0]! },
@@ -427,6 +429,8 @@ export function laneStats(trades: Array<{ date: string; pnlUsd: number; r: numbe
 export const PROMOTION = {
   /** study → paper */
   backtestMinTrades: 15,
+  /** Swings are one position at a time over daily signals: fewer trades per backtest. */
+  swingBacktestMinTrades: 8,
   backtestMinWinningWeeks: 0.5,
   /** paper → proven: a week of paper record at most (live unlock is checked separately, over 7 days). */
   paperMinTrades: 5,
@@ -463,7 +467,8 @@ export function nextStage(stage: Stage, bt: LaneStats | null, paper: LaneStats |
   if (stage === "retired") return { stage, why: "retired" };
   if (stage === "study") {
     if (!bt) return { stage, why: "waiting for its backtest" };
-    if (bt.trades < PROMOTION.backtestMinTrades) return { stage: "retired", why: `only ${bt.trades} backtest trades: the rules rarely fire` };
+    const minT = horizon === "swing" ? PROMOTION.swingBacktestMinTrades : PROMOTION.backtestMinTrades;
+    if (bt.trades < minT) return { stage: "retired", why: `only ${bt.trades} backtest trades: the rules rarely fire` };
     const gap = qualityGap(bt, horizon);
     if (bt.expectancyR > 0 && bt.winningWeeks >= PROMOTION.backtestMinWinningWeeks && !gap) return { stage: "paper", why: `backtest ${fmtR(bt.expectancyR)} per trade, ${pct(bt.winRate)} wins, ${pct(bt.winningWeeks)} winning weeks: testing it on paper` };
     if (gap) return { stage: "retired", why: `backtest ${gap}` };
@@ -491,5 +496,52 @@ export function strikeWindow(underlying: Bar5[], step: number, extra: number): n
   const hi = Math.ceil((Math.max(...day.map((b) => b.h)) + extra) / step) * step;
   const out: number[] = [];
   for (let k = lo; k <= hi + 1e-9; k += step) out.push(Math.round(k * 100) / 100);
+  return out;
+}
+
+
+// ── SPX 0DTE: modeled option prices (Alpaca has no index option data) ──────
+
+/** SPX strikes are $5 apart; contracts are SPXW (PM-settled weeklies/dailies). */
+export const SPX_STRIKE_STEP = 5;
+export const SPX_IV_FROM_VIX = ZERO_DTE.ivFromVix;
+
+/** OCC symbol for an SPXW contract. */
+export function spxwSymbol(date: string, type: "call" | "put", strike: number): string {
+  const [y, m, d] = date.split("-");
+  return `SPXW${y!.slice(2)}${m}${d}${type === "call" ? "C" : "P"}${String(Math.round(strike * 1000)).padStart(8, "0")}`;
+}
+
+/** Model price of an SPXW 0DTE contract at a time of day (minutes after midnight NY). */
+export function spxModelPrice(type: "call" | "put", spot: number, strike: number, nowMin: number, vix: number): number {
+  return zeroDtePrice(type, spot, strike, Math.max(0, ZERO_DTE.closeMin - nowMin), (vix / 100) * SPX_IV_FROM_VIX);
+}
+
+/**
+ * A day of modeled SPXW 0DTE option bars, from SPX 5-minute bars and the prior
+ * day's VIX: every strike within ±3% of the open, each bar priced from the
+ * index bar's open/high/low/close with the minutes left. The same replay
+ * (replayDay) then runs on them as on real option bars.
+ */
+export function modelOptionsDay(spx: Bar5[], vix: number): OptionBarsDay {
+  const day = sessionBars(spx);
+  if (!day.length) return {};
+  const date = nyDate(day[0]!.t);
+  const open = day[0]!.o;
+  const lo = Math.floor((open * 0.97) / SPX_STRIKE_STEP) * SPX_STRIKE_STEP;
+  const hi = Math.ceil((open * 1.03) / SPX_STRIKE_STEP) * SPX_STRIKE_STEP;
+  const out: OptionBarsDay = {};
+  for (let k = lo; k <= hi; k += SPX_STRIKE_STEP) {
+    for (const type of ["call", "put"] as const) {
+      const bars = day.map((b) => {
+        const m = nyMinutes(b.t);
+        const px = (s: number, mm: number) => spxModelPrice(type, s, k, mm, vix);
+        const a = px(b.o, m), z = px(b.c, m + 5);
+        const up = px(b.h, m + 2.5), dn = px(b.l, m + 2.5);
+        return { t: b.t, o: a, h: Math.max(a, z, up, dn), l: Math.min(a, z, up, dn), c: z };
+      });
+      out[spxwSymbol(date, type, k)] = { strike: k, type, bars };
+    }
+  }
   return out;
 }

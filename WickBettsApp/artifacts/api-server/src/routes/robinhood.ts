@@ -66,7 +66,8 @@ router.get("/", async (_req: Request, res: Response) => {
     lastRunAt: c.lastRunAt,
     lastRun: c.lastRun,
     rules: OPTION_RULES,
-    zeroDte: { rules: ZERO_DTE, study: c.zeroDteStudy, gate: studyAllows(c.zeroDteStudy as Study | null) },
+    // 0DTE is studied as SPX lanes in the options lab; the gate is the 0DTE live unlock.
+    zeroDte: { rules: ZERO_DTE, study: null, gate: await liveReadiness().then((r) => ({ ok: r["0dte"].ready, why: r["0dte"].summary })).catch(() => ({ ok: false, why: "0DTE: live unlock not checked yet" })) },
     // Live unlock per horizon: the paper record on Alpaca against the standards.
     readiness: await liveReadiness().catch(() => null),
     standards: STANDARDS,

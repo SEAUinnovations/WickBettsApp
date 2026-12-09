@@ -5,7 +5,7 @@ import { desc, eq } from "drizzle-orm";
 import { db, optionLanesTable, optionPaperTradesTable, type OptionLane, type OptionPaperTrade } from "../lib/db.js";
 import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
 import * as alpaca from "../services/alpaca/client.js";
-import { backtestEvidence, backtestLanes, bestProvenLane, ensureSeeded, LAB, labStatus, liveReadiness, projectionFor, runLearn, startOptionsLab } from "../services/alpaca/lab.js";
+import { backtestEvidence, estimateLane, backtestLanes, bestProvenLane, ensureSeeded, LAB, labStatus, liveReadiness, projectionFor, runLearn, startOptionsLab } from "../services/alpaca/lab.js";
 import { STANDARDS } from "../services/options/liveReadiness.js";
 import { clampParams, describeLane, HORIZON_LABEL, PROMOTION, STAGE_LABEL, type LaneParams } from "../services/alpaca/lanes.js";
 import { groupOf, WATCH_GROUP_LABEL } from "../services/options/watchlist.js";
@@ -76,6 +76,20 @@ router.get("/lanes/:id/evidence/:i", async (req: Request, res: Response) => {
     res.json(e);
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+// GET /api/admin/options-lab/lanes/:id/estimate — the contract this lane would buy now and its profit projection.
+router.get("/lanes/:id/estimate", async (req: Request, res: Response) => {
+  try {
+    const e = await estimateLane(String(req.params.id));
+    if (!e) {
+      res.status(404).json({ error: "No such lane" });
+      return;
+    }
+    res.json(e);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }
 });
 

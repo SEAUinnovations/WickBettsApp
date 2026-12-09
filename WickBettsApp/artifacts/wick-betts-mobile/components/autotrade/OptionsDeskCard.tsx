@@ -73,26 +73,19 @@ export function OptionsDeskCard({ adminApi, run, busy, confirmTap }: { adminApi:
       <Text style={[ui.small, { color: colors.mutedForeground }]}>
         {st.connected
           ? `Robinhood Agentic account connected ${fmtTime(st.connectedAt)} · ${st.tools?.read.length ?? 0} read / ${st.tools?.order.length ?? 0} order tools.`
-          : 'Connect your Robinhood Agentic account (a separate, funded account you create in the Robinhood app). The desk trades single-leg calls and puts, so the most you can lose on a trade is its premium.'}
+          : 'Not signed in to Robinhood: sign in under Connect brokers. The desk trades single-leg calls and puts, so the most you can lose on a trade is its premium.'}
       </Text>
       {st.lastError ? <Text style={[ui.small, { color: ORANGE }]}>Last error: {st.lastError}</Text> : null}
       {!st.anthropicKeySet ? <Text style={[ui.small, { color: ORANGE }]}>ANTHROPIC_API_KEY isn't set in Railway: the agents can't run.</Text> : null}
       <View style={ui.btnRow}>
+        {/* Sign in / sign out live under Connect brokers. */}
         {st.connected ? (
-          <>
-            <Btn label={busy === 'rh-run' ? 'Running…' : 'Run desk now'} icon="play" disabled={!!busy} onPress={() => act('rh-run', () => api('/run', 'POST'), 'Desk ran: see proposals below.')} />
-            <Btn label="Disconnect" icon="log-out-outline" tone="danger" disabled={!!busy} onPress={() => act('rh-off', () => api('/disconnect', 'POST'), 'Disconnected from Robinhood.')} />
-          </>
-        ) : (
-          <Btn label="Sign in with Robinhood" icon="link-outline" disabled={!!busy} onPress={() => act('rh-connect', async () => {
-            const r = await api<{ url: string }>('/connect', 'POST');
-            await WebBrowser.openBrowserAsync(r.url);
-          }, 'Finish on the Robinhood page. When it says Connected, come back and pull to refresh.')} />
-        )}
+          <Btn label={busy === 'rh-run' ? 'Running…' : 'Run desk now'} icon="play" disabled={!!busy} onPress={() => act('rh-run', () => api('/run', 'POST'), 'Desk ran: see proposals below.')} />
+        ) : null}
       </View>
 
       {/* Swing desk settings */}
-      <Text style={[styles.h, { color: colors.foreground }]}>Swing options (14–60 DTE)</Text>
+      <Text style={[styles.h, { color: colors.foreground }]}>Swing & day desk · follows Active lab lanes</Text>
       <Chips options={['off', 'on'] as const} value={s.enabled ? 'on' : 'off'} onChange={(v) => patch({ enabled: v === 'on' })} labels={{ off: 'Desk off', on: 'Desk on' }} />
       <Chips options={['propose', 'auto'] as const} value={s.mode} labels={{ propose: 'Propose (I approve)', auto: 'Auto (real money)' }}
         onChange={(v) => (v === 'auto' ? confirmTap('rh-auto', () => patch({ mode: 'auto', confirm: 'LIVE' })) : patch({ mode: 'propose' }))} />
@@ -115,10 +108,14 @@ export function OptionsDeskCard({ adminApi, run, busy, confirmTap }: { adminApi:
         </Text>
       ) : null}
 
+      <Text style={[ui.small, { color: colors.mutedForeground }]}>
+        The desk only opens contracts that an Active swing or day-trade lane in the options lab signalled (each lane is backtested, paper tested and promoted like every other). The AI analyst, sector scan and the other bots add context, not entries.
+      </Text>
+
       {/* 0DTE */}
       <Text style={[styles.h, { color: colors.foreground }]}>0DTE · same-day {s.zeroDte.underlying}</Text>
       <Text style={[ui.small, { color: colors.mutedForeground }]}>
-        One trade a day on the 15-minute opening-range breakout, strike closest to the money with an ask ≤ ${s.zeroDte.priceCap.toFixed(2)} (never above $2.00), +100% target, −50% stop, out by 3:30 pm ET. It only trades while the study below shows a positive expectancy.
+        Follows the best Active SPX 0DTE lane in the options lab (the "SPX 0DTE · ≤ $2" tab): its opening-range rules, target, stop and time stop, contracts with an ask ≤ ${s.zeroDte.priceCap.toFixed(2)} (never above $2.00), trailed like GenesisFX.
       </Text>
       <Chips options={['off', 'on'] as const} value={s.zeroDte.enabled ? 'on' : 'off'} onChange={(v) => patch({ zeroDte: { ...s.zeroDte, enabled: v === 'on' } })} labels={{ off: '0DTE off', on: '0DTE on' }} />
       <Chips options={['SPX', 'XSP', 'SPY'] as const} value={s.zeroDte.underlying} onChange={(v) => patch({ zeroDte: { ...s.zeroDte, underlying: v } })} />
@@ -126,11 +123,7 @@ export function OptionsDeskCard({ adminApi, run, busy, confirmTap }: { adminApi:
         <Stepper label="MAX ENTRY PRICE" value={s.zeroDte.priceCap} step={0.25} min={0.25} max={2} format={(v) => `$${v.toFixed(2)}`} onChange={(v) => patch({ zeroDte: { ...s.zeroDte, priceCap: v } })} />
         <Stepper label="CONTRACTS" value={s.zeroDte.contracts} step={1} min={1} max={10} format={String} onChange={(v) => patch({ zeroDte: { ...s.zeroDte, contracts: v } })} />
       </View>
-      <View style={ui.btnRow}>
-        <Btn label={busy === 'rh-study' ? 'Crunching ~60 sessions…' : 'Run 0DTE study'} icon="calculator-outline" disabled={!!busy} onPress={() => act('rh-study', () => api('/zero-dte/study', 'POST'))} />
-      </View>
-      <Text style={[ui.small, { color: st.zeroDte.gate.ok ? GREEN : ORANGE, marginTop: 6 }]}>{st.zeroDte.gate.ok ? 'Trading allowed: ' : 'Not trading: '}{st.zeroDte.gate.why}</Text>
-      {st.zeroDte.study ? <StudyView study={st.zeroDte.study} /> : null}
+      <Text style={[ui.small, { color: st.zeroDte.gate.ok ? GREEN : ORANGE, marginTop: 6 }]}>{st.zeroDte.gate.ok ? 'Trading allowed: ' : 'Not trading yet: '}{st.zeroDte.gate.why}</Text>
 
       {/* Proposals */}
       <Text style={[styles.h, { color: colors.foreground }]}>Proposals {pending.length ? `· ${pending.length} to approve` : ''}</Text>

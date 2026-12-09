@@ -1,14 +1,15 @@
 // The 0DTE desk: same-day SPX options with entry premium ≤ $2.00.
 //
-//   Study   (code, nightly 16:20 ET and on demand)  replays ~60 sessions of real
-//           SPX 5-minute bars through zeroDte.ts and stores win rate, expectancy,
-//           profit factor and drawdown by entry hour, price cap and cutoff.
+//   Study   in the options lab: SPX 0DTE lanes (modeled SPXW prices on real SPX
+//           5-minute bars) are backtested nightly, paper traded and staged
+//           study → test → active like every other lane. The desk follows the
+//           best Active SPX lane and needs the 0DTE live unlock.
 //   Signal  (code, every minute 09:45–13:00 ET)  15-min opening-range breakout on
 //           live SPX 5m bars; at most one trade a day.
 //   Scout   (Claude + Robinhood read tools, once per signal)  today's expiry,
 //           strikes near the money, bid/ask/mark/IV.
 //   Picker  (code)  the strike closest to the money whose ask ≤ the cap.
-//   Guard   (code)  no trade if the study's expectancy is negative; auto mode
+//   Guard   (code)  no trade until the 0DTE live unlock is met; auto mode
 //           additionally needs ROBINHOOD_AGENT_ALLOW_AUTO=true.
 //   Watcher (code, every minute while a 0DTE position is open)  reprices the
 //           contract from live SPX with the IV implied at entry: +100% target,
@@ -23,8 +24,7 @@ import { and, desc, eq, gte } from "drizzle-orm";
 import { db, brokerConnectionsTable, optionProposalsTable } from "../../lib/db.js";
 import { logger } from "../../lib/logger.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
-import { YAHOO_HEADERS } from "../httpHeaders.js";
-import { YAHOO_HOSTS } from "../intradayData.js";
+import { yahooChart } from "./spxData.js";
 import { nyClock } from "../autotrade/sessions.js";
 import { impliedVol } from "./greeks.js";
 import { loadConnection, discoverTools } from "./connection.js";
@@ -33,30 +33,6 @@ import { TRADING_MIN_PER_YEAR, ZERO_DTE, nyDate, nyMinutes, orbSignal, runStudy,
 
 /** Strike/price scale of each underlying vs SPX. */
 const SCALE: Record<"SPX" | "XSP" | "SPY", number> = { SPX: 1, XSP: 0.1, SPY: 0.1 };
-
-async function yahooChart(symbol: string, interval: string, range: string): Promise<Bar5[]> {
-  let last: unknown = null;
-  for (const host of YAHOO_HOSTS) {
-    try {
-      const res = await fetch(`https://${host}/v8/finance/chart/${encodeURIComponent(symbol)}?range=${range}&interval=${interval}&includePrePost=false`, { headers: YAHOO_HEADERS, signal: AbortSignal.timeout(15_000) });
-      if (!res.ok) throw new Error(`HTTP ${res.status} from ${host}`);
-      const j: any = await res.json();
-      const r = j?.chart?.result?.[0];
-      const ts: number[] = r?.timestamp ?? [];
-      const q = r?.indicators?.quote?.[0] ?? {};
-      const out: Bar5[] = [];
-      for (let i = 0; i < ts.length; i++) {
-        const [o, h, l, c] = [q.open?.[i], q.high?.[i], q.low?.[i], q.close?.[i]];
-        if ([o, h, l, c].every((v) => typeof v === "number" && v > 0)) out.push({ t: ts[i]! * 1000, o, h, l, c });
-      }
-      if (out.length) return out;
-      throw new Error(`no bars from ${host}`);
-    } catch (err) {
-      last = err;
-    }
-  }
-  throw new Error(`SPX data unavailable: ${last instanceof Error ? last.message : String(last)}`);
-}
 
 // ── Study ───────────────────────────────────────────────────────────────────
 
@@ -128,10 +104,10 @@ export async function zeroDteTick(now = new Date()): Promise<void> {
     const sig = orbSignal(done, rules.cutoffMin, rules.orbMinutes);
     if (!sig) return;
     doneDay = today; // one signal a day, taken or not
-    const study = studyAllows(conn.zeroDteStudy as Study | null);
-    // Live unlock: the 0DTE paper record on Alpaca must meet the standards too.
+    // The SPX 0DTE lanes are studied in the options lab (backtest → test → active);
+    // live needs the 0DTE paper record to meet the live-unlock standards.
     const ready = (await liveReadiness().catch(() => null))?.["0dte"];
-    const gate = !study.ok ? study : ready?.ready ? study : { ok: false, why: ready?.summary ?? "0DTE: live locked until the paper record can be checked." };
+    const gate = ready?.ready ? { ok: true, why: ready.summary } : { ok: false, why: ready?.summary ?? "0DTE: live locked until the paper record can be checked." };
     if (!gate.ok) {
       notifyAdmins({ level: "info", title: `0DTE ${sig.side === "call" ? "call" : "put"} signal skipped`, body: `SPX broke the opening range ${sig.side === "call" ? "up" : "down"} at ${fmt(sig.closeMin)} ET, but: ${gate.why}`, dedupeKey: `0dte-skip:${today}` });
       return;
@@ -158,7 +134,8 @@ export interface LiveRules {
 
 /** The live desk follows the lab's best proven lane when there is one. */
 export async function liveRules(): Promise<LiveRules> {
-  const lane = await bestProvenLane().catch(() => null);
+  // The live desk trades SPX: it follows the best Active SPX 0DTE lane (any 0DTE lane as a fallback).
+  const lane = (await bestProvenLane("0dte", "SPX").catch(() => null)) ?? (await bestProvenLane("0dte").catch(() => null));
   if (lane) {
     const p = lane.params;
     return { orbMinutes: p.orbMinutes, cutoffMin: p.cutoffMin, tpPct: p.tpPct, slPct: p.slPct, timeStopMin: p.timeStopMin, priceCap: p.priceCap, source: `options lab: ${describeLane(lane.underlying, p)}` };
@@ -193,7 +170,6 @@ async function proposeEntry(sig: NonNullable<ReturnType<typeof orbSignal>>, toda
   const limit = Number(Math.min(pick.ask, Math.max(mid, pick.ask - 0.05)).toFixed(2));
   const iv = Number(pick.iv) > 0 ? (Number(pick.iv) > 3 ? Number(pick.iv) / 100 : Number(pick.iv)) : impliedVol(sig.side, limit, spot, pick.strike, minsLeft / TRADING_MIN_PER_YEAR) ?? 0.2;
   const qty = Math.max(1, Math.min(z.contracts, Math.floor(settings.maxPremiumUsd / (limit * 100)) || 1));
-  const study = (await loadConnection()).zeroDteStudy as Study | null;
   await saveProposal(
     "open",
     z.underlying,
@@ -204,7 +180,7 @@ async function proposeEntry(sig: NonNullable<ReturnType<typeof orbSignal>>, toda
       quantity: qty,
       limitPrice: limit,
       maxLossUsd: Number((limit * 100 * qty).toFixed(2)),
-      reason: `SPX closed ${sig.side === "call" ? "above" : "below"} its opening range (${sig.rangeLow.toFixed(0)}–${sig.rangeHigh.toFixed(0)}) at ${fmt(sig.closeMin)} ET. Plan: +100% target, −50% stop, out by 15:30 ET. Study: ${(Number(study?.base.winRate ?? 0) * 100).toFixed(0)}% wins, $${Number(study?.base.expectancyUsd ?? 0).toFixed(0)}/contract expectancy.`,
+      reason: `SPX closed ${sig.side === "call" ? "above" : "below"} its opening range (${sig.rangeLow.toFixed(0)}–${sig.rangeHigh.toFixed(0)}) at ${fmt(sig.closeMin)} ET. Plan: +${rules.tpPct}% target, −${rules.slPct}% stop (trailing), out by ${fmt(rules.timeStopMin)} ET. Rules: ${rules.source}.`,
       zeroDte: { side: sig.side, strike: pick.strike, entrySpot: spot, iv, scale: SCALE[z.underlying], tpPct: rules.tpPct, slPct: rules.slPct, timeStopMin: rules.timeStopMin, rules: rules.source, targetPx: limit * (1 + rules.tpPct / 100), stopPx: limit * (1 - rules.slPct / 100) },
     },
     settings,
@@ -253,22 +229,11 @@ async function watchOpen(bars: Bar5[], today: string, settings: ReturnType<typeo
 // ── Schedule ────────────────────────────────────────────────────────────────
 
 let started = false;
-let studiedDay = "";
 
 export function startZeroDteDesk(): void {
   if (started) return;
   started = true;
-  setInterval(() => {
-    void zeroDteTick();
-    const now = new Date();
-    const { minutes, weekday } = nyClock(now);
-    const day = nyDate(now.getTime());
-    if (weekday >= 1 && weekday <= 5 && minutes >= 16 * 60 + 20 && studiedDay !== day) {
-      studiedDay = day;
-      void loadConnection()
-        .then((c) => (settingsOf(c.settings).zeroDte.enabled ? runZeroDteStudy() : null))
-        .catch((err) => logger.warn(`[0dte] nightly study failed: ${err instanceof Error ? err.message : String(err)}`));
-    }
-  }, 60_000).unref?.();
+  // The SPX 0DTE study now runs in the options lab as SPX lanes (nightly backtests, paper, stages).
+  setInterval(() => void zeroDteTick(), 60_000).unref?.();
 }
 

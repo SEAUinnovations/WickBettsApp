@@ -31,6 +31,8 @@ import { projectTakeProfit, type Projection } from "./projection.js";
 import { assessReadiness, RECORD_DAYS_MAX, type Readiness } from "../options/liveReadiness.js";
 import { optionsCapital, optionsEntryBudget } from "../capital.js";
 import { trailStop } from "../autotrade/trailing.js";
+import { modelOptionsDay, spxModelPrice, spxwSymbol, SPX_STRIKE_STEP } from "./lanes.js";
+import { yahooChart, vixFor } from "../robinhood/spxData.js";
 import { blendedScore, clampParams, describeLane, HORIZON_LABEL, STAGE_LABEL, laneKey, laneStats, MAX_ENTRY_PRICE, MIN_ENTRY_PRICE, mutate, nextStage, replayDay, replaySwing, seedLanes, strikeWindow, SWING, swingSignal, swingSignals, type Horizon, type LaneParams, type LaneStats, type OptionBarsDay, type ReplayTrade, type Stage } from "./lanes.js";
 
 export const LAB = {
@@ -46,7 +48,7 @@ export const LAB = {
   /** Swing entries are checked once a day, near the close. */
   swingEntryMin: 15 * 60 + 45,
   /** Swing backtest: most recent signals replayed per ticker. */
-  swingSignals: 30,
+  swingSignals: 60,
 } as const;
 
 const status = { lastBacktestAt: null as number | null, lastLearnAt: null as number | null, lastError: null as string | null, running: false, keyCheck: null as string | null };
@@ -67,7 +69,28 @@ function isoDayBounds(date: string): { start: string; end: string } {
  * Intraday sessions with that day's option bars: 0DTE lanes use contracts
  * expiring that day (expiry days only), day lanes the next expiry after it.
  */
+/** SPX lanes: Yahoo's ^GSPC 5-minute bars (60 days) with modeled SPXW option bars. */
+async function spxSessions(count: number): Promise<Array<{ date: string; bars: Bar5[]; options: OptionBarsDay }>> {
+  const all = await yahooChart("^GSPC", "5m", "60d");
+  const byDay = new Map<string, Bar5[]>();
+  for (const b of all) (byDay.get(nyDate(b.t)) ?? byDay.set(nyDate(b.t), []).get(nyDate(b.t))!).push(b);
+  const today = nyDate(Date.now());
+  const out: Array<{ date: string; bars: Bar5[]; options: OptionBarsDay }> = [];
+  for (const date of [...byDay.keys()].filter((d) => d < today).sort().slice(-count)) {
+    const vix = await vixFor(date);
+    if (!vix) continue;
+    const bars = byDay.get(date)!;
+    out.push({ date, bars, options: modelOptionsDay(bars, vix) });
+  }
+  return out;
+}
+
+/** Is this lane's underlying the SPX index (modeled prices, simulated fills)? */
+export const isSpx = (u: string) => u === "SPX";
+export const isModelContract = (c: string) => c.startsWith("SPXW");
+
 async function sessionsFor(underlying: string, count: number, horizon: "0dte" | "day" = "0dte"): Promise<Array<{ date: string; bars: Bar5[]; options: OptionBarsDay }>> {
+  if (isSpx(underlying)) return horizon === "0dte" ? spxSessions(count) : [];
   // Weekly-expiry tickers only have a 0DTE day once a week: look back further.
   if (horizon === "0dte" && !dailyExpiry(underlying)) count = count * 3;
   const end = new Date();
@@ -158,8 +181,19 @@ function replaySwingLane(setups: SwingSetup[], p: LaneParams): ReplayTrade[] {
 // ── Lanes ───────────────────────────────────────────────────────────────────
 
 /** Adds any seed lane that isn't there yet (new watchlist tickers get theirs). */
+/** Swing backtests before this used the old (too strict) rules. */
+const SWING_RULES_V2_AT = Date.parse("2026-12-09T03:00:00Z");
+
 export async function ensureSeeded(): Promise<void> {
-  const have = new Set(((await db.select().from(optionLanesTable)) as OptionLane[]).map((l) => laneKey(l.underlying, paramsOf(l))));
+  const all = (await db.select().from(optionLanesTable)) as OptionLane[];
+  // Swing lanes retired under the old rules (15 backtest trades from 30 signals, too strict for
+  // one-position-at-a-time swings) get one more study with 60 signals and an 8-trade minimum.
+  for (const l of all) {
+    if (l.stage === "retired" && paramsOf(l).horizon === "swing" && ((l.backtest as { at?: number } | null)?.at ?? 0) < SWING_RULES_V2_AT) {
+      await db.update(optionLanesTable).set({ stage: "study", note: "re-studied: swing rules v2 (60 signals, 8-trade minimum)", updatedAt: new Date() }).where(eq(optionLanesTable.id, l.id));
+    }
+  }
+  const have = new Set(all.map((l) => laneKey(l.underlying, paramsOf(l))));
   for (const s of seedLanes()) {
     if (have.has(laneKey(s.underlying, s.params))) continue;
     await db.insert(optionLanesTable).values({ id: randomUUID(), underlying: s.underlying, params: s.params as any, stage: "study", note: describeLane(s.underlying, s.params) });
@@ -272,9 +306,9 @@ async function breed(): Promise<string[]> {
 }
 
 /** The lane a live desk should follow: the highest-scoring proven lane on a horizon (0DTE by default). */
-export async function bestProvenLane(horizon: Horizon = "0dte"): Promise<{ id: string; underlying: string; params: LaneParams; score: number } | null> {
+export async function bestProvenLane(horizon: Horizon = "0dte", underlying?: string): Promise<{ id: string; underlying: string; params: LaneParams; score: number } | null> {
   const proven = (await db.select().from(optionLanesTable).where(eq(optionLanesTable.stage, "proven")).orderBy(desc(optionLanesTable.score))) as OptionLane[];
-  const l = proven.find((x) => paramsOf(x).horizon === horizon);
+  const l = proven.find((x) => paramsOf(x).horizon === horizon && (!underlying || x.underlying === underlying));
   return l ? { id: l.id, underlying: l.underlying, params: paramsOf(l), score: l.score ?? 0 } : null;
 }
 
@@ -366,6 +400,39 @@ export async function openLabTrades(): Promise<Array<{ t: OptionPaperTrade; bid:
   });
 }
 
+/** Simulated bid/ask spread around the SPX model price (3% each side, min $0.05). */
+const SPX_HALF_SPREAD = (px: number) => Math.max(0.05, px * 0.03);
+
+/** Modeled SPXW 0DTE chain for today: strikes within ±2% of live SPX, priced with VIX-implied vol. */
+async function spxModelChain(side: "call" | "put", now: number): Promise<alpaca.ChainQuote[]> {
+  const today = nyDate(now);
+  const bars = await liveBars("SPX", now);
+  const spot = bars[bars.length - 1]?.c;
+  const vix = await vixFor(today);
+  if (!spot || !vix) return [];
+  const m = nyMinutes(now);
+  const out: alpaca.ChainQuote[] = [];
+  const lo = Math.floor((spot * 0.98) / SPX_STRIKE_STEP) * SPX_STRIKE_STEP;
+  for (let k = lo; k <= spot * 1.02; k += SPX_STRIKE_STEP) {
+    const mid = spxModelPrice(side, spot, k, m, vix);
+    if (mid < 0.05) continue;
+    out.push({ symbol: spxwSymbol(today, side, k), strike: k, type: side, bid: Math.max(0.01, mid - SPX_HALF_SPREAD(mid)), ask: mid + SPX_HALF_SPREAD(mid), mid, iv: (vix / 100) * 1, delta: null, theta: null, at: now });
+  }
+  return out;
+}
+
+/** Modeled quote for one SPXW contract right now. */
+async function spxModelQuote(contract: string, now: number): Promise<{ bid: number; ask: number; at: number } | null> {
+  const occ = alpaca.parseOcc(contract);
+  if (!occ) return null;
+  const bars = await liveBars("SPX", now);
+  const spot = bars[bars.length - 1]?.c;
+  const vix = await vixFor(occ.expiry);
+  if (!spot || !vix) return null;
+  const mid = spxModelPrice(occ.type, spot, occ.strike, nyMinutes(now), vix);
+  return { bid: Math.max(0, mid - SPX_HALF_SPREAD(mid)), ask: mid + SPX_HALF_SPREAD(mid), at: now };
+}
+
 // ── Paper trading ───────────────────────────────────────────────────────────
 
 const todayBars = new Map<string, { at: number; bars: Bar5[] }>();
@@ -374,7 +441,9 @@ async function liveBars(underlying: string, now: number): Promise<Bar5[]> {
   const hit = todayBars.get(underlying);
   if (hit && now - hit.at < 20_000) return hit.bars;
   const date = nyDate(now);
-  const bars = sessionBars(await alpaca.stockBars(underlying, `${date}T13:00:00Z`, new Date(now).toISOString()));
+  const bars = isSpx(underlying)
+    ? sessionBars((await yahooChart("^GSPC", "5m", "1d")).filter((b) => nyDate(b.t) === date))
+    : sessionBars(await alpaca.stockBars(underlying, `${date}T13:00:00Z`, new Date(now).toISOString()));
   todayBars.set(underlying, { at: now, bars });
   return bars;
 }
@@ -420,6 +489,12 @@ async function recordEntry(l: OptionLane, p: LaneParams, day: string, side: "cal
     await db.insert(optionPaperTradesTable).values({ id, laneId: l.id, day, underlying: l.underlying, contract: pick?.symbol ?? "-", side, status: "failed", exitReason: skip ?? `no ${side} at or under $${p.priceCap.toFixed(2)}`, features: features as any });
     return;
   }
+  if (isModelContract(pick.symbol)) {
+    // SPX: no index option data or fills on Alpaca, so the fill is simulated at the modeled ask.
+    await db.insert(optionPaperTradesTable).values({ id, laneId: l.id, day, underlying: l.underlying, contract: pick.symbol, side, qty: LAB.qty, status: "open", entryOrderId: "model", entryPrice: pick.ask, features: { ...features, model: true } as any });
+    notifyAdmins({ level: "info", title: `Paper ${label} buy (model): ${pick.symbol} @ $${pick.ask.toFixed(2)}`, body: `${describeLane(l.underlying, p)}. ${why}`, email: process.env.ALPACA_LAB_EMAIL_EACH === "true", dedupeKey: `lab-buy:${id}` });
+    return;
+  }
   try {
     const o = await alpaca.placeOrder({ symbol: pick.symbol, qty: LAB.qty, side: "buy", limitPrice: pick.ask, clientId: `lab-${id}` });
     await db.insert(optionPaperTradesTable).values({ id, laneId: l.id, day, underlying: l.underlying, contract: pick.symbol, side, qty: LAB.qty, status: "open", entryOrderId: o.id, entryPrice: o.filledAvgPrice, features: features as any });
@@ -454,7 +529,7 @@ export async function paperEntries(now = Date.now()): Promise<void> {
     const chains = new Map<string, alpaca.ChainQuote[]>();
     const chainFor = async (u: string, expiry: string, side: "call" | "put") => {
       const ck = `${u}:${expiry}:${side}`;
-      const ch = chains.get(ck) ?? (await alpaca.chain(u, expiry, side).catch(() => [] as alpaca.ChainQuote[]));
+      const ch = chains.get(ck) ?? (isSpx(u) ? await spxModelChain(side, now) : await alpaca.chain(u, expiry, side).catch(() => [] as alpaca.ChainQuote[]));
       chains.set(ck, ch);
       return ch;
     };
@@ -533,7 +608,7 @@ export async function paperExits(now = Date.now()): Promise<void> {
     const lanes = new Map(((await db.select().from(optionLanesTable).where(inArray(optionLanesTable.id, open.map((t) => t.laneId)))) as OptionLane[]).map((l) => [l.id, l]));
     const minutes = nyMinutes(now);
     // 1. Entry fills.
-    for (const t of open.filter((x) => x.entryPrice === null && x.entryOrderId)) {
+    for (const t of open.filter((x) => x.entryPrice === null && x.entryOrderId && !isModelContract(x.contract))) {
       const o = await alpaca.getOrder(t.entryOrderId!);
       if (o.filledAvgPrice !== null && o.filledQty > 0) {
         await db.update(optionPaperTradesTable).set({ entryPrice: o.filledAvgPrice, qty: o.filledQty }).where(eq(optionPaperTradesTable.id, t.id));
@@ -546,7 +621,7 @@ export async function paperExits(now = Date.now()): Promise<void> {
       }
     }
     // 2. Exit fills for trades already sent out.
-    for (const t of open.filter((x) => x.exitOrderId && x.status === "open")) {
+    for (const t of open.filter((x) => x.exitOrderId && x.status === "open" && !isModelContract(x.contract))) {
       const o = await alpaca.getOrder(t.exitOrderId!);
       if (o.filledAvgPrice !== null && o.filledQty > 0) {
         const pnl = (o.filledAvgPrice - (t.entryPrice ?? 0)) * 100 * t.qty;
@@ -557,7 +632,12 @@ export async function paperExits(now = Date.now()): Promise<void> {
     // 3. Decide exits for filled, not-yet-exiting trades.
     const live = open.filter((x) => x.status === "open" && x.entryPrice !== null && !x.exitOrderId);
     if (!live.length) return;
-    const quotes = await alpaca.latestQuotes([...new Set(live.map((t) => t.contract))]);
+    const realSyms = [...new Set(live.filter((t) => !isModelContract(t.contract)).map((t) => t.contract))];
+    const quotes: Record<string, { bid: number; ask: number; at?: number }> = realSyms.length ? await alpaca.latestQuotes(realSyms) : {};
+    for (const t of live.filter((x) => isModelContract(x.contract))) {
+      const mq = await spxModelQuote(t.contract, now).catch(() => null);
+      if (mq) quotes[t.contract] = mq;
+    }
     for (const t of live) {
       const l = lanes.get(t.laneId);
       const p = l ? paramsOf(l) : clampParams({});
@@ -589,6 +669,13 @@ export async function paperExits(now = Date.now()): Promise<void> {
         : bid > 0 && bid <= stop ? (trailed ? `trailing stop (locked ${stop >= entry ? "+" : ""}${(((stop - entry) / entry) * 100).toFixed(0)}%)` : `stop −${p.slPct}%`)
         : null;
       if (!why) continue;
+      if (isModelContract(t.contract)) {
+        // Simulated exit at the modeled bid.
+        const exitPx = Math.max(0, bid);
+        const pnl = (exitPx - entry) * 100 * t.qty;
+        await db.update(optionPaperTradesTable).set({ status: "closed", exitOrderId: "model", exitReason: why, exitPrice: exitPx, pnlUsd: Math.round(pnl * 100) / 100, closedAt: new Date() }).where(eq(optionPaperTradesTable.id, t.id));
+        continue;
+      }
       const o = await alpaca.placeOrder({ symbol: t.contract, qty: t.qty, side: "sell", clientId: `lab-x-${t.id}` });
       await db.update(optionPaperTradesTable).set({ exitOrderId: o.id, exitReason: why }).where(eq(optionPaperTradesTable.id, t.id));
     }
@@ -598,6 +685,38 @@ export async function paperExits(now = Date.now()): Promise<void> {
   } finally {
     exitBusy = false;
   }
+}
+
+/**
+ * "Estimate profits" for a lane: the contract it would buy right now (today's
+ * signal side if it has one, else the side the day is leaning), with the
+ * take-profit projection to its time stop. Outside the session it's as of the open.
+ */
+export async function estimateLane(laneId: string, now = Date.now()): Promise<{
+  lane: string; horizon: Horizon; side: "call" | "put"; basis: string; contract: string; strike: number; expiry: string; entry: number; spot: number; projection: Projection; nowMin: number; timeStopMin: number; tpPct: number; slPct: number;
+} | null> {
+  const [l] = (await db.select().from(optionLanesTable).where(eq(optionLanesTable.id, laneId))) as OptionLane[];
+  if (!l) return null;
+  const p = paramsOf(l);
+  const u = l.underlying;
+  const day = nyDate(now);
+  const bars = (await liveBars(u, now).catch(() => [] as Bar5[])).filter((b) => b.t + 300_000 <= now);
+  const sig = bars.length ? orbSignal(bars, p.cutoffMin, p.orbMinutes) : null;
+  const daily = !bars.length ? await dailyBars(u, new Date(now).toISOString()).catch(() => [] as Bar5[]) : [];
+  const spot = bars[bars.length - 1]?.c ?? daily[daily.length - 1]?.c ?? 0;
+  if (!(spot > 0)) throw new Error(`No live ${u} price right now`);
+  const side: "call" | "put" = sig?.side ?? (bars.length ? (bars[bars.length - 1]!.c >= bars[0]!.o ? "call" : "put") : "call");
+  const basis = sig ? `today's ${p.orbMinutes}m range breakout (${sig.side})` : bars.length ? `no signal yet today: priced as a ${side} (the day is leaning ${side === "call" ? "up" : "down"})` : "market closed: priced as a call at the last close";
+  const expiry = p.horizon === "swing" ? swingExpiry(day) : p.horizon === "day" ? nextExpiry(u, day) : isExpiryDay(u, day) ? day : nextExpiry(u, day);
+  const cap = p.horizon === "0dte" ? Math.min(p.priceCap, MAX_ENTRY_PRICE) : p.priceCap;
+  const ch = isSpx(u) ? await spxModelChain(side, now) : await alpaca.chain(u, expiry, side).catch(() => [] as alpaca.ChainQuote[]);
+  const pick = nearest(ch, side, spot, cap, p.horizon === "swing" ? spot * 0.005 : 0.5);
+  if (!pick) throw new Error(`No ${u} ${side} at or under $${cap.toFixed(2)} for ${expiry}`);
+  const minutes = nyMinutes(now);
+  const nowMin = Math.min(Math.max(minutes, 9 * 60 + 45), p.timeStopMin - 5);
+  const timeStopMin = p.timeStopMin + (p.horizon === "swing" ? p.holdDays * 390 : 0);
+  const projection = projectTakeProfit({ type: side, strike: pick.strike, spot, price: pick.mid || pick.ask, entry: pick.ask, nowMin, timeStopMin, tpPct: p.tpPct, slPct: p.slPct, minutesAfterClose: minutesAfterClose(day, expiry) });
+  return { lane: describeLane(u, p), horizon: p.horizon, side, basis, contract: pick.symbol, strike: pick.strike, expiry, entry: pick.ask, spot, projection, nowMin, timeStopMin, tpPct: p.tpPct, slPct: p.slPct };
 }
 
 /** Projection widget data for an open paper trade (or the latest one). */
@@ -611,7 +730,7 @@ export async function projectionFor(tradeId: string): Promise<{ trade: OptionPap
   const now = Date.now();
   const bars = await liveBars(t.underlying, now);
   const spot = bars[bars.length - 1]?.c ?? Number((t.features as { spot?: number } | null)?.spot ?? 0);
-  const q = (await alpaca.latestQuotes([t.contract]).catch(() => ({}) as Record<string, { bid: number; ask: number }>))[t.contract];
+  const q = isModelContract(t.contract) ? await spxModelQuote(t.contract, now).catch(() => null) : (await alpaca.latestQuotes([t.contract]).catch(() => ({}) as Record<string, { bid: number; ask: number }>))[t.contract];
   const mid = q && q.bid > 0 && q.ask > 0 ? (q.bid + q.ask) / 2 : t.entryPrice;
   const today = nyDate(now);
   const after = minutesAfterClose(today, occ.expiry);

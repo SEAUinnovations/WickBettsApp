@@ -32,7 +32,7 @@ export function groupOf(ticker: string): WatchGroup {
 
 /** Tickers with options expiring every trading day; the rest expire weekly (Fridays). */
 export function dailyExpiry(ticker: string): boolean {
-  const daily = new Set(["SPY", "QQQ", "IWM", ...(process.env.ALPACA_LAB_DAILY ?? "").split(",").map((t) => t.trim().toUpperCase())]);
+  const daily = new Set(["SPX", "SPY", "QQQ", "IWM", ...(process.env.ALPACA_LAB_DAILY ?? "").split(",").map((t) => t.trim().toUpperCase())]);
   return daily.has(ticker);
 }
 
