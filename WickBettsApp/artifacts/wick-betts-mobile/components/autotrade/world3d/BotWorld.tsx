@@ -16,7 +16,7 @@ import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { GREEN, s, type Api } from '../shared';
 import { buildDrawList, type Camera } from './engine';
-import { MODE_COLOR, buildScene, type Info, type WorldData, type WorldOptions, type WorldTrade } from './scene';
+import { MODE_COLOR, buildScene, idleBots, type Info, type WorldData, type WorldOptions, type WorldTrade } from './scene';
 
 /** Scene height: taller on wide screens. */
 const HEIGHT_FOR = (w: number) => (w >= 700 ? 620 : w >= 480 ? 540 : 480);
@@ -30,7 +30,11 @@ const ART = {
 
 /** `paused`: stop animating (e.g. scrolled off screen) so the rest of the screen stays responsive. */
 /** `controls`: the bot control panel, opened from the power button (no separate card under the world). */
-export function BotWorld({ data, api, paused, controls, controlTone }: { data: Omit<WorldData, 'trades'> | null; api: Api; paused?: boolean; controls?: React.ReactNode; controlTone?: 'on' | 'off' | 'idle' }) {
+/** `newspaper`: market context + AI analyst, opened by tapping the paper on the platform; `edition` changes when a new brief is out. */
+export function BotWorld({ data, api, paused, controls, controlTone, newspaper, edition }: {
+  data: Omit<WorldData, 'trades'> | null; api: Api; paused?: boolean; controls?: React.ReactNode; controlTone?: 'on' | 'off' | 'idle';
+  newspaper?: React.ReactNode; edition?: { id: string; headline: string } | null;
+}) {
   const colors = useColors();
   const router = useRouter();
   const [open, setOpenState] = useState(true);
@@ -57,6 +61,19 @@ export function BotWorld({ data, api, paused, controls, controlTone }: { data: O
   const [showBoard, setShowBoard] = useState(false);
   const [showBalances, setShowBalances] = useState(false);
   const [showControls, setShowControls] = useState(false);
+  // The newspaper: rolled up until you open this edition; then it lies open.
+  const [showNews, setShowNews] = useState(false);
+  const [readEdition, setReadEdition] = useState<string | null>(null);
+  const [reader, setReader] = useState<{ bot: string; start: number } | null>(null);
+  const tNow = useRef(0);
+  useEffect(() => {
+    AsyncStorage.getItem('botworld.news.read').then((v) => setReadEdition(v)).catch(() => undefined);
+  }, []);
+  const markRead = () => {
+    if (!edition) return;
+    setReadEdition(edition.id);
+    void AsyncStorage.setItem('botworld.news.read', edition.id).catch(() => undefined);
+  };
   const { cap } = useCapital(api);
   const capTotal = cap?.rows.reduce((a, r) => a + (r.equityUsd ?? r.startUsd), 0) ?? 0;
   const capStart = cap?.rows.reduce((a, r) => a + r.startUsd, 0) ?? 0;
@@ -119,6 +136,25 @@ export function BotWorld({ data, api, paused, controls, controlTone }: { data: O
     return () => clearInterval(id);
   }, [open, loadTrades, streaming]);
 
+  /** Send an idle bot over to pick the paper up and read it (no one if everyone is busy). */
+  const sendReader = useCallback((prefer?: string) => {
+    if (!data) return;
+    const free = idleBots({ mode: data.mode, accounts: data.accounts, crypto: data.crypto, options: options ?? null });
+    if (!free.length) return;
+    const bot = prefer && free.includes(prefer) ? prefer : free[Math.floor(Math.random() * free.length)]!;
+    setReader({ bot, start: tNow.current });
+  }, [data, options]);
+  // Idle bots wander over to read the paper now and then (more often when there's a new edition).
+  useEffect(() => {
+    if (!open || paused) return;
+    const h = setInterval(() => {
+      const busy = reader && tNow.current - reader.start < 26;
+      const fresh = !!edition && edition.id !== readEdition;
+      if (!busy && Math.random() < (fresh ? 0.5 : 0.2)) sendReader();
+    }, 15_000);
+    return () => clearInterval(h);
+  }, [open, paused, reader, edition, readEdition, sendReader]);
+
   // Clock + gentle auto-orbit when nobody is touching it. Pauses off screen,
   // with the keyboard up, or in the background (see useClock).
   const t = useClock({
@@ -152,7 +188,9 @@ export function BotWorld({ data, api, paused, controls, controlTone }: { data: O
     [],
   );
 
-  const world = data ? { ...data, trades, recent, options } : null;
+  tNow.current = t;
+  const news = { unread: !!edition && edition.id !== readEdition, headline: edition?.headline ?? '', reader };
+  const world = data ? { ...data, trades, recent, options, news } : null;
   const scene = world ? buildScene(world, t, cam.current.yaw) : null;
   const HEIGHT = HEIGHT_FOR(width);
   const camera: Camera = { ...cam.current, cx: width / 2, cy: HEIGHT * 0.5, f: Math.min(width, 620) * 1.25, target: [0, 0.6, 0] };
@@ -163,6 +201,17 @@ export function BotWorld({ data, api, paused, controls, controlTone }: { data: O
   const glow = MODE_COLOR[mode];
   const select = (id?: string) => {
     lastTouch.current = Date.now();
+    if (id === 'news' && newspaper) {
+      // Open the paper; a free bot comes over to read along.
+      setShowNews(true);
+      setShowBoard(false);
+      setShowBalances(false);
+      setShowControls(false);
+      setSelected(null);
+      markRead();
+      if (!reader || tNow.current - reader.start > 26) sendReader();
+      return;
+    }
     if (id) setSelected((cur) => (cur === id ? null : id));
   };
   const zoom = (k: number) => {
@@ -259,6 +308,24 @@ export function BotWorld({ data, api, paused, controls, controlTone }: { data: O
             <RoundBtn icon="refresh" onPress={() => { cam.current = { yaw: 0.35, pitch: 0.62, dist: 36 }; setSelected(null); force((n) => n + 1); }} />
           </View>
 
+          {showNews && newspaper ? (
+            <ScrollView style={{ position: 'absolute', left: 8, right: 8, top: 8, bottom: 8, borderRadius: 12, backgroundColor: '#F4F1EA' }} contentContainerStyle={{ padding: 12 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', borderBottomWidth: 2, borderBottomColor: '#111827', paddingBottom: 6 }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: '#111827', fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif', fontSize: 22, fontWeight: '800' }}>The Wick Betts Daily</Text>
+                  <Text style={{ color: '#4B5563', fontSize: 11 }}>
+                    {new Date().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })} · market context and the AI analyst's brief
+                  </Text>
+                </View>
+                <Pressable onPress={() => setShowNews(false)} hitSlop={8}><Ionicons name="close" size={20} color="#111827" /></Pressable>
+              </View>
+              {edition?.headline ? (
+                <Text style={{ color: '#111827', fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif', fontSize: 18, fontWeight: '700', marginTop: 8 }}>{edition.headline}</Text>
+              ) : null}
+              {/* The cards keep the app's theme: they sit on a dark page inside the paper. */}
+              <View style={{ marginTop: 8, borderRadius: 10, overflow: 'hidden', backgroundColor: '#0B0A12', padding: 6 }}>{newspaper}</View>
+            </ScrollView>
+          ) : null}
           {showControls && controls ? (
             <ScrollView style={{ position: 'absolute', left: 8, right: 56, top: 8, bottom: 8, borderRadius: 14, backgroundColor: 'rgba(7,11,20,0.94)' }} contentContainerStyle={{ padding: 6 }}>
               <Pressable onPress={() => setShowControls(false)} style={{ alignSelf: 'flex-end', padding: 4 }} hitSlop={8}>
