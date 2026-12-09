@@ -175,7 +175,7 @@ export async function balances(): Promise<{ startUsd: number | null; rows: Balan
       const [t] = (await db.select({ n: sql<number>`count(*)` }).from(optionPaperTradesTable).where(and(gte(optionPaperTradesTable.openedAt, c.resetAt), inArray(optionPaperTradesTable.status, ["open", "closed"])))) as Array<{ n: number }>;
       const [s] = (await db.select({ n: sql<number>`count(*)` }).from(optionPaperTradesTable).where(and(gte(optionPaperTradesTable.openedAt, c.resetAt), eq(optionPaperTradesTable.status, "failed"), sql`${optionPaperTradesTable.exitReason} like 'too big for the account%'`))) as Array<{ n: number }>;
       const skips = Number(s?.n ?? 0);
-      rows.push({ ...base, equityUsd: oc?.equity ?? c.lastEquity, bot: "optionslab", label: "Options · lab (Alpaca paper)", brokerEquityUsd: c.brokerEquity, trades: Number(t?.n ?? 0), sizeSkips: skips, note: oc ? `$${oc.openCost.toFixed(0)} in open contracts${skips ? ` · ${skips} skipped: contract cost over the budget` : ""}` : "" });
+      rows.push({ ...base, equityUsd: oc?.equity ?? c.lastEquity, bot: "optionslab", label: "Options · lab (Alpaca paper)", brokerEquityUsd: c.brokerEquity, trades: Number(t?.n ?? 0), sizeSkips: skips, note: `${oc ? `$${oc.openCost.toFixed(0)} in open contracts${skips ? ` · ${skips} skipped: contract cost over the budget` : ""}. ` : ""}The options bot trades this $${c.startUsd.toFixed(0)} account; Alpaca's own paper balance isn't used for sizing (Alpaca has no API to change it). Robinhood is real money and is never reset.` });
     }
   }
   const order = { genesisfx: 0, tradovate: 1, optionslab: 2, pumpfun: 3 } as const;
