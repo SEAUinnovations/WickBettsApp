@@ -14,6 +14,7 @@
 // Kill switches: CRYPTO_BOT_ENABLED=false (server), the bot's on/off in the
 // app, CRYPTO_ALLOW_LIVE=true required for live mode, and the daily loss halt.
 
+import { cryptoPaperCapital } from "../capital.js";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte } from "drizzle-orm";
 import { db, cryptoBotSettingsTable, cryptoEventsTable, cryptoPositionsTable, type CryptoBotSettings, type CryptoPosition } from "../../lib/db.js";
@@ -188,8 +189,11 @@ const utcDayStart = (now: number) => {
 
 /** Paper balance: start + everything taken out − everything put in. */
 export async function paperFreeSol(settings: CryptoBotSettings): Promise<number> {
-  const rows = await db.select().from(cryptoPositionsTable).where(eq(cryptoPositionsTable.mode, "paper"));
-  return settings.paperStartSol + rows.reduce((s: number, p: CryptoPosition) => s + p.solOut - p.entrySol, 0);
+  // Starting capital (e.g. $500 in SOL at the reset price) replaces the SOL setting, counting from the reset.
+  const cap = await cryptoPaperCapital().catch(() => null);
+  const rows = (await db.select().from(cryptoPositionsTable).where(eq(cryptoPositionsTable.mode, "paper"))) as CryptoPosition[];
+  const counted = cap ? rows.filter((p) => p.openedAt.getTime() >= cap.since.getTime()) : rows;
+  return (cap ? cap.startSol : settings.paperStartSol) + counted.reduce((s: number, p: CryptoPosition) => s + p.solOut - p.entrySol, 0);
 }
 
 export async function dayStats(mode: string, now: number) {

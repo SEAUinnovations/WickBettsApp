@@ -7,6 +7,7 @@ import { useClock } from './useClock';
 import { PnlOverlay, type DashToday } from './PnlOverlay';
 import { GoalOverlay } from './GoalOverlay';
 import { MarketBoard } from './MarketBoard';
+import { BalancesPanel, useCapital } from '../BalancesPanel';
 import { Image, PanResponder, Platform, Pressable, ScrollView, Text, View, type LayoutChangeEvent } from 'react-native';
 import { useRouter } from 'expo-router';
 import Svg, { Circle, Defs, Line, LinearGradient, Polygon, Rect, Stop, Text as SvgText } from 'react-native-svg';
@@ -28,7 +29,8 @@ const ART = {
 } as const;
 
 /** `paused`: stop animating (e.g. scrolled off screen) so the rest of the screen stays responsive. */
-export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'> | null; api: Api; paused?: boolean }) {
+/** `controls`: the bot control panel, opened from the power button (no separate card under the world). */
+export function BotWorld({ data, api, paused, controls, controlTone }: { data: Omit<WorldData, 'trades'> | null; api: Api; paused?: boolean; controls?: React.ReactNode; controlTone?: 'on' | 'off' | 'idle' }) {
   const colors = useColors();
   const router = useRouter();
   const [open, setOpenState] = useState(true);
@@ -53,6 +55,11 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
   const [today, setToday] = useState<DashToday | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [showBoard, setShowBoard] = useState(false);
+  const [showBalances, setShowBalances] = useState(false);
+  const [showControls, setShowControls] = useState(false);
+  const { cap } = useCapital(api);
+  const capTotal = cap?.rows.reduce((a, r) => a + (r.equityUsd ?? r.startUsd), 0) ?? 0;
+  const capStart = cap?.rows.reduce((a, r) => a + r.startUsd, 0) ?? 0;
   const cam = useRef({ yaw: 0.35, pitch: 0.62, dist: 36 });
   const lastTouch = useRef(0);
   const drag = useRef({ dx: 0, dy: 0 });
@@ -228,15 +235,43 @@ export function BotWorld({ data, api, paused }: { data: Omit<WorldData, 'trades'
           <View style={{ position: 'absolute', left: 10, top: 10, bottom: 10, gap: 8, maxWidth: width - 70 }} pointerEvents="box-none">
             <PnlOverlay api={api} rows={trades} today={today} mode={data?.mode ?? 'demo'} defaultOpen={width >= 560} maxWidth={Math.min(236, width - 70)} maxHeight={Math.round(HEIGHT * 0.55)} />
             <GoalOverlay api={api} hidden={!!info} maxWidth={Math.min(268, width - 70)} />
+            {cap?.rows.length && !info ? (
+              <Pressable onPress={() => setShowBalances(true)} style={{ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: 'rgba(7,11,20,0.85)', borderWidth: 1, borderColor: '#334155' }}>
+                <Ionicons name="wallet-outline" size={13} color="#E2E8F0" />
+                <Text style={{ color: '#E2E8F0', fontSize: 11, fontFamily: 'Inter_700Bold' }}>${capTotal.toLocaleString('en-US', { maximumFractionDigits: 0 })}</Text>
+                <Text style={{ color: capTotal >= capStart ? GREEN : '#F87171', fontSize: 11 }}>{capTotal >= capStart ? '+' : '−'}${Math.abs(capTotal - capStart).toFixed(0)}</Text>
+                <Text style={{ color: '#94A3B8', fontSize: 10 }}>{cap.rows.length} bots</Text>
+              </Pressable>
+            ) : null}
           </View>
 
           <View style={{ position: 'absolute', right: 10, top: 10, gap: 6 }}>
-            <RoundBtn icon="grid-outline" onPress={() => setShowBoard((v) => !v)} />
+            {controls ? (
+              <Pressable onPress={() => { setShowControls((v) => !v); setShowBalances(false); setShowBoard(false); }} accessibilityLabel="Bot controls"
+                style={{ width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(7,11,20,0.85)', borderWidth: 2, borderColor: controlTone === 'on' ? GREEN : controlTone === 'off' ? '#F87171' : '#475569' }}>
+                <Ionicons name="power" size={16} color={controlTone === 'on' ? GREEN : controlTone === 'off' ? '#F87171' : '#E2E8F0'} />
+              </Pressable>
+            ) : null}
+            <RoundBtn icon="wallet-outline" onPress={() => { setShowBalances((v) => !v); setShowBoard(false); setShowControls(false); }} />
+            <RoundBtn icon="grid-outline" onPress={() => { setShowBoard((v) => !v); setShowBalances(false); setShowControls(false); }} />
             <RoundBtn icon="add" onPress={() => zoom(0.85)} />
             <RoundBtn icon="remove" onPress={() => zoom(1.18)} />
             <RoundBtn icon="refresh" onPress={() => { cam.current = { yaw: 0.35, pitch: 0.62, dist: 36 }; setSelected(null); force((n) => n + 1); }} />
           </View>
 
+          {showControls && controls ? (
+            <ScrollView style={{ position: 'absolute', left: 8, right: 56, top: 8, bottom: 8, borderRadius: 14, backgroundColor: 'rgba(7,11,20,0.94)' }} contentContainerStyle={{ padding: 6 }}>
+              <Pressable onPress={() => setShowControls(false)} style={{ alignSelf: 'flex-end', padding: 4 }} hitSlop={8}>
+                <Ionicons name="close" size={18} color="#94A3B8" />
+              </Pressable>
+              {controls}
+            </ScrollView>
+          ) : null}
+          {showBalances ? (
+            <ScrollView style={{ position: 'absolute', left: 8, right: 56, top: 8, bottom: 8 }} contentContainerStyle={{ paddingBottom: 8 }}>
+              <BalancesPanel api={api} onClose={() => setShowBalances(false)} />
+            </ScrollView>
+          ) : null}
           {showBoard ? (
             <ScrollView style={{ position: 'absolute', left: 8, right: 8, top: 8, bottom: 8 }} contentContainerStyle={{ paddingBottom: 8 }}>
               <MarketBoard api={api} width={width - 16} onClose={() => setShowBoard(false)} />

@@ -17,6 +17,7 @@
 //   account.enabled             per-account on/off in the admin screen ("Pause all" turns every one off)
 //   account.haltedReason        set by the daily loss limit or "Stop & flatten"
 
+import { accountTradingEquity } from "../capital.js";
 import { onBreakout, setLive, type Breakout } from "./livePrices.js";
 import { startOandaStream } from "./oandaStream.js";
 import { deskCheck, dirOf, report, syncAccount } from "../deskBus.js";
@@ -392,8 +393,9 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
   const rules = rulesOf(acct);
 
   const state = await client.getAccountState(acct.brokerAccountId, acct.brokerAccNum);
-  const equity = state.equity;
-  if (equity === null) throw new Error("Could not read account equity from TradeLocker");
+  if (state.equity === null) throw new Error("Could not read account equity from TradeLocker");
+  // Demo accounts with starting capital (e.g. $500) size and pace from that, not the broker's demo balance.
+  const equity = await accountTradingEquity(acct, state.equity, state.balance !== null ? state.equity - state.balance : 0);
 
   // Roll the day at 00:00 UTC. A halt from the daily loss limit carries over
   // until you resume it by hand; the new day doesn't clear it.

@@ -1,0 +1,182 @@
+// Starting capital for demo / paper trading (e.g. $500 for every bot).
+//
+// The broker demos (TradeLocker, Tradovate), the crypto paper wallet and the
+// Alpaca paper account each hold their own balance. Once capital is set, each
+// demo bot ignores that balance for sizing and works from its own account:
+//
+//   equity = start + realized P&L of trades opened since the reset + open P&L
+//
+// Sizing (10% risk etc.), the daily loss limit and the goal pacing all use that
+// equity, so a $500 start behaves like a real $500 account: when even the
+// smallest size risks more than the budget, the trade is skipped and the skip
+// is counted (the balances panel shows it; lanes learn from what they could
+// actually take). Live accounts never use this.
+
+import { and, eq, gte, inArray, sql } from "drizzle-orm";
+import {
+  autotradeAccountsTable,
+  autotradeEventsTable,
+  autotradeGoalsTable,
+  autotradeTradesTable,
+  cryptoPositionsTable,
+  db,
+  optionPaperTradesTable,
+  paperCapitalTable,
+  type AutotradeAccount,
+  type PaperCapital,
+} from "../lib/db.js";
+import { logger } from "../lib/logger.js";
+
+export const DEFAULT_START_USD = 500;
+
+export type CapitalKey = `account:${string}` | "pumpfun" | "optionslab";
+export const accountKey = (id: string): CapitalKey => `account:${id}`;
+
+import { capitalEquity, isSizeSkip, optionsEntryBudget } from "./capitalMath.js";
+export { capitalEquity, isSizeSkip, optionsEntryBudget };
+
+const cache = new Map<string, { at: number; row: PaperCapital | null }>();
+
+export async function capitalRow(key: CapitalKey): Promise<PaperCapital | null> {
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < 30_000) return hit.row;
+  const [row] = (await db.select().from(paperCapitalTable).where(eq(paperCapitalTable.id, key))) as PaperCapital[];
+  cache.set(key, { at: Date.now(), row: row ?? null });
+  return row ?? null;
+}
+
+async function remember(key: CapitalKey, lastEquity: number, brokerEquity: number | null): Promise<void> {
+  await db.update(paperCapitalTable).set({ lastEquity, brokerEquity, updatedAt: new Date() }).where(eq(paperCapitalTable.id, key)).catch(() => undefined);
+}
+
+/**
+ * Equity a demo account trades with: its capital account when one is set,
+ * else the broker's figure. openPnl = the broker's open P&L (equity − balance).
+ */
+export async function accountTradingEquity(acct: Pick<AutotradeAccount, "id" | "environment">, brokerEquity: number, openPnl: number | null): Promise<number> {
+  if (acct.environment === "live") return brokerEquity;
+  const row = await capitalRow(accountKey(acct.id));
+  if (!row) return brokerEquity;
+  const [r] = (await db
+    .select({ pnl: sql<number>`coalesce(sum(${autotradeTradesTable.pnl}), 0)` })
+    .from(autotradeTradesTable)
+    .where(and(eq(autotradeTradesTable.accountId, acct.id), gte(autotradeTradesTable.openedAt, row.resetAt)))) as Array<{ pnl: number }>;
+  const eqUsd = capitalEquity(row.startUsd, Number(r?.pnl ?? 0), openPnl ?? 0);
+  await remember(accountKey(acct.id), eqUsd, brokerEquity);
+  return eqUsd;
+}
+
+/** Crypto paper wallet: SOL to start from and the reset time, when capital is set. */
+export async function cryptoPaperCapital(): Promise<{ startSol: number; since: Date; startUsd: number; solUsd: number } | null> {
+  const row = await capitalRow("pumpfun");
+  const solUsd = Number((row?.meta as { solUsd?: number } | null)?.solUsd);
+  if (!row || !(solUsd > 0)) return null;
+  return { startSol: row.startUsd / solUsd, since: row.resetAt, startUsd: row.startUsd, solUsd };
+}
+
+/** Options lab account: equity (start + closed P&L since reset) and what's tied up in open contracts. */
+export async function optionsCapital(): Promise<{ startUsd: number; equity: number; openCost: number; since: Date } | null> {
+  const row = await capitalRow("optionslab");
+  if (!row) return null;
+  const trades = (await db
+    .select({ status: optionPaperTradesTable.status, pnlUsd: optionPaperTradesTable.pnlUsd, entryPrice: optionPaperTradesTable.entryPrice, qty: optionPaperTradesTable.qty })
+    .from(optionPaperTradesTable)
+    .where(and(gte(optionPaperTradesTable.openedAt, row.resetAt), inArray(optionPaperTradesTable.status, ["open", "closed"])))) as Array<{ status: string; pnlUsd: number | null; entryPrice: number | null; qty: number }>;
+  const realized = trades.filter((t) => t.status === "closed").reduce((a, t) => a + (t.pnlUsd ?? 0), 0);
+  const openCost = trades.filter((t) => t.status === "open").reduce((a, t) => a + (t.entryPrice ?? 0) * 100 * t.qty, 0);
+  const equity = capitalEquity(row.startUsd, realized, 0);
+  await remember("optionslab", equity, null);
+  return { startUsd: row.startUsd, equity, openCost, since: row.resetAt };
+}
+
+/**
+ * Reset every demo / paper bot to startUsd from now: each demo broker account,
+ * the crypto paper wallet and the options lab. The day's start and this
+ * period's goal are rebased so the daily loss limit and the goal % carry over.
+ */
+export async function resetCapital(startUsd: number, solUsd: number | null): Promise<CapitalKey[]> {
+  if (!(startUsd >= 50 && startUsd <= 1_000_000)) throw new Error("Starting capital must be $50 – $1,000,000");
+  const now = new Date();
+  const accounts = ((await db.select().from(autotradeAccountsTable)) as AutotradeAccount[]).filter((a) => a.environment !== "live");
+  const keys: CapitalKey[] = [...accounts.map((a) => accountKey(a.id)), "pumpfun", "optionslab"];
+  for (const key of keys) {
+    const meta = key === "pumpfun" ? { solUsd } : null;
+    await db
+      .insert(paperCapitalTable)
+      .values({ id: key, startUsd, resetAt: now, lastEquity: startUsd, meta: meta as any, updatedAt: now })
+      .onConflictDoUpdate({ target: paperCapitalTable.id, set: { startUsd, resetAt: now, lastEquity: startUsd, meta: meta as any, updatedAt: now } });
+    cache.delete(key);
+  }
+  const today = now.toISOString().slice(0, 10);
+  for (const a of accounts) {
+    await db.update(autotradeAccountsTable).set({ dayStartDate: today, dayStartEquity: startUsd, lastEquity: startUsd }).where(eq(autotradeAccountsTable.id, a.id));
+    // Keep the goal's % of the account: a $1,000 goal on $12,800 becomes ~$39 on $500.
+    const goals = (await db.select().from(autotradeGoalsTable).where(eq(autotradeGoalsTable.accountId, a.id))) as Array<{ id: string; targetUsd: number; startEquity: number | null }>;
+    for (const g of goals) {
+      const base = g.startEquity && g.startEquity > 0 ? g.startEquity : a.lastEquity && a.lastEquity > 0 ? a.lastEquity : null;
+      const target = base ? Math.max(1, Math.round(((g.targetUsd * startUsd) / base) * 100) / 100) : g.targetUsd;
+      await db.update(autotradeGoalsTable).set({ startEquity: startUsd, targetUsd: target, updatedAt: now }).where(eq(autotradeGoalsTable.id, g.id));
+    }
+  }
+  logger.info(`[capital] demo / paper bots reset to $${startUsd} (${keys.length} accounts)`);
+  return keys;
+}
+
+export interface BalanceRow {
+  key: CapitalKey;
+  bot: "genesisfx" | "tradovate" | "pumpfun" | "optionslab";
+  label: string;
+  startUsd: number;
+  equityUsd: number | null;
+  pnlUsd: number | null;
+  pnlPct: number | null;
+  brokerEquityUsd: number | null;
+  trades: number;
+  sizeSkips: number;
+  resetAt: string;
+  note: string;
+}
+
+/** Everything the balances panel shows, one row per demo / paper bot. */
+export async function balances(): Promise<{ startUsd: number | null; rows: BalanceRow[] }> {
+  const caps = (await db.select().from(paperCapitalTable)) as PaperCapital[];
+  if (!caps.length) return { startUsd: null, rows: [] };
+  const accounts = (await db.select().from(autotradeAccountsTable)) as AutotradeAccount[];
+  const rows: BalanceRow[] = [];
+  for (const c of caps) {
+    const pnl = c.lastEquity !== null ? c.lastEquity - c.startUsd : null;
+    const base = { key: c.id as CapitalKey, startUsd: c.startUsd, equityUsd: c.lastEquity, pnlUsd: pnl, pnlPct: pnl !== null ? (pnl / c.startUsd) * 100 : null, resetAt: c.resetAt.toISOString() };
+    if (c.id.startsWith("account:")) {
+      const a = accounts.find((x) => `account:${x.id}` === c.id);
+      if (!a || a.environment === "live") continue;
+      const [t] = (await db.select({ n: sql<number>`count(*)` }).from(autotradeTradesTable).where(and(eq(autotradeTradesTable.accountId, a.id), gte(autotradeTradesTable.openedAt, c.resetAt)))) as Array<{ n: number }>;
+      const blocks = (await db.select({ message: autotradeEventsTable.message }).from(autotradeEventsTable).where(and(eq(autotradeEventsTable.accountId, a.id), eq(autotradeEventsTable.kind, "risk_block"), gte(autotradeEventsTable.createdAt, c.resetAt)))) as Array<{ message: string }>;
+      const skips = blocks.filter((b) => isSizeSkip(b.message)).length;
+      const tradovate = a.provider === "tradovate";
+      rows.push({
+        ...base,
+        bot: tradovate ? "tradovate" : "genesisfx",
+        label: `${tradovate ? "Tradovate" : "GenesisFX"} · ${a.label}`,
+        brokerEquityUsd: c.brokerEquity,
+        trades: Number(t?.n ?? 0),
+        sizeSkips: skips,
+        note: skips ? `${skips} setup${skips === 1 ? "" : "s"} skipped: the smallest size risked more than this account allows` : "",
+      });
+    } else if (c.id === "pumpfun") {
+      const pos = (await db.select({ status: cryptoPositionsTable.status, solOut: cryptoPositionsTable.solOut, entrySol: cryptoPositionsTable.entrySol, lastPriceSol: cryptoPositionsTable.lastPriceSol, tokens: cryptoPositionsTable.tokens }).from(cryptoPositionsTable).where(and(eq(cryptoPositionsTable.mode, "paper"), gte(cryptoPositionsTable.openedAt, c.resetAt)))) as Array<{ status: string; solOut: number; entrySol: number; lastPriceSol: number | null; tokens: number | null }>;
+      const solUsd = Number((c.meta as { solUsd?: number } | null)?.solUsd) || null;
+      const pnlSol = pos.reduce((a, p) => a + p.solOut - p.entrySol + (p.status === "open" ? (p.tokens ?? 0) * (p.lastPriceSol ?? 0) : 0), 0);
+      const eqUsd = solUsd ? c.startUsd + pnlSol * solUsd : null;
+      rows.push({ ...base, equityUsd: eqUsd, pnlUsd: eqUsd !== null ? eqUsd - c.startUsd : null, pnlPct: eqUsd !== null ? ((eqUsd - c.startUsd) / c.startUsd) * 100 : null, bot: "pumpfun", label: "Crypto · paper wallet", brokerEquityUsd: null, trades: pos.length, sizeSkips: 0, note: solUsd ? `${(c.startUsd / solUsd).toFixed(3)} SOL at $${solUsd.toFixed(2)} when reset` : "" });
+    } else if (c.id === "optionslab") {
+      const oc = await optionsCapital().catch(() => null);
+      const [t] = (await db.select({ n: sql<number>`count(*)` }).from(optionPaperTradesTable).where(and(gte(optionPaperTradesTable.openedAt, c.resetAt), inArray(optionPaperTradesTable.status, ["open", "closed"])))) as Array<{ n: number }>;
+      const [s] = (await db.select({ n: sql<number>`count(*)` }).from(optionPaperTradesTable).where(and(gte(optionPaperTradesTable.openedAt, c.resetAt), eq(optionPaperTradesTable.status, "failed"), sql`${optionPaperTradesTable.exitReason} like 'too big for the account%'`))) as Array<{ n: number }>;
+      const skips = Number(s?.n ?? 0);
+      rows.push({ ...base, equityUsd: oc?.equity ?? c.lastEquity, bot: "optionslab", label: "Options · lab (Alpaca paper)", brokerEquityUsd: c.brokerEquity, trades: Number(t?.n ?? 0), sizeSkips: skips, note: oc ? `$${oc.openCost.toFixed(0)} in open contracts${skips ? ` · ${skips} skipped: contract cost over the budget` : ""}` : "" });
+    }
+  }
+  const order = { genesisfx: 0, tradovate: 1, optionslab: 2, pumpfun: 3 } as const;
+  rows.sort((a, b) => order[a.bot] - order[b.bot]);
+  return { startUsd: caps[0]!.startUsd, rows };
+}

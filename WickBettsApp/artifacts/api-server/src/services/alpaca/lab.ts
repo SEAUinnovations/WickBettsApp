@@ -29,6 +29,7 @@ import * as alpaca from "./client.js";
 import { calendarDaysBetween, dailyExpiry, isExpiryDay, nextExpiry, strikeStep, swingExpiry } from "../options/watchlist.js";
 import { projectTakeProfit, type Projection } from "./projection.js";
 import { assessReadiness, type Readiness } from "../options/liveReadiness.js";
+import { optionsCapital, optionsEntryBudget } from "../capital.js";
 import { trailStop } from "../autotrade/trailing.js";
 import { blendedScore, clampParams, describeLane, HORIZON_LABEL, laneKey, laneStats, MAX_ENTRY_PRICE, MIN_ENTRY_PRICE, mutate, nextStage, replayDay, replaySwing, seedLanes, strikeWindow, SWING, swingSignal, swingSignals, type Horizon, type LaneParams, type LaneStats, type OptionBarsDay, type ReplayTrade, type Stage } from "./lanes.js";
 
@@ -356,8 +357,17 @@ const nearest = (ch: Pick[], side: "call" | "put", spot: number, cap: number, ba
     .filter((c) => c.ask >= MIN_ENTRY_PRICE && c.ask <= cap && (side === "call" ? c.strike >= spot - band : c.strike <= spot + band))
     .sort((a, b) => Math.abs(a.strike - spot) - Math.abs(b.strike - spot))[0];
 
+/** Starting capital for the lab (e.g. $500): equity and money tied up this run. Null = no cap. */
+let capRun: { equity: number; openCost: number } | null = null;
+
 async function recordEntry(l: OptionLane, p: LaneParams, day: string, side: "call" | "put", pick: Pick | undefined, features: Record<string, unknown>, why: string, skip?: string): Promise<void> {
   const id = randomUUID();
+  if (pick && !skip && capRun) {
+    const budget = optionsEntryBudget(capRun.equity, capRun.openCost);
+    const cost = pick.ask * 100 * LAB.qty;
+    if (cost > budget) skip = `too big for the account: $${cost.toFixed(0)} for 1 contract, budget $${budget.toFixed(0)} (account $${capRun.equity.toFixed(0)}, $${capRun.openCost.toFixed(0)} in open contracts)`;
+    else capRun.openCost += cost;
+  }
   const label = HORIZON_LABEL[p.horizon];
   if (!pick || skip) {
     await db.insert(optionPaperTradesTable).values({ id, laneId: l.id, day, underlying: l.underlying, contract: pick?.symbol ?? "-", side, status: "failed", exitReason: skip ?? `no ${side} at or under $${p.priceCap.toFixed(2)}`, features: features as any });
@@ -385,8 +395,13 @@ export async function paperEntries(now = Date.now()): Promise<void> {
   entryBusy = true;
   try {
     const day = nyDate(now);
-    const lanes = (await db.select().from(optionLanesTable).where(inArray(optionLanesTable.stage, ["paper", "proven"]))) as OptionLane[];
-    if (!lanes.length) return;
+    const all = (await db.select().from(optionLanesTable).where(inArray(optionLanesTable.stage, ["paper", "proven"]))) as OptionLane[];
+    if (!all.length) return;
+    // With starting capital, lanes share one account: proven lanes first, then 0DTE (the priority), then by score.
+    const rank = (l: OptionLane) => (l.stage === "proven" ? 0 : 2) + (paramsOf(l).horizon === "0dte" ? 0 : 1);
+    const lanes = [...all].sort((a, b) => rank(a) - rank(b) || (b.score ?? 0) - (a.score ?? 0));
+    const cap = await optionsCapital().catch(() => null);
+    capRun = cap ? { equity: cap.equity, openCost: cap.openCost } : null;
     const tradedToday = new Set(((await db.select({ laneId: optionPaperTradesTable.laneId }).from(optionPaperTradesTable).where(eq(optionPaperTradesTable.day, day))) as Array<{ laneId: string }>).map((r) => r.laneId));
     const openLanes = new Set(((await db.select({ laneId: optionPaperTradesTable.laneId }).from(optionPaperTradesTable).where(eq(optionPaperTradesTable.status, "open"))) as Array<{ laneId: string }>).map((r) => r.laneId));
     const chains = new Map<string, alpaca.ChainQuote[]>();

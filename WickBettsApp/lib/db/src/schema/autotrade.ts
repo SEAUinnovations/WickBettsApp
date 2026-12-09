@@ -351,3 +351,22 @@ export const optionPaperTradesTable = pgTable("option_paper_trades", {
   closedAt: timestamp("closed_at"),
 });
 export type OptionPaperTrade = typeof optionPaperTradesTable.$inferSelect;
+
+/**
+ * Starting capital for demo / paper trading: each demo bot sizes, tracks P&L
+ * and paces its goal against its own capital from resetAt (e.g. $500), not the
+ * broker's demo balance. Keys: "account:<autotrade account id>", "pumpfun",
+ * "optionslab". Live accounts never use this.
+ */
+export const paperCapitalTable = pgTable("paper_capital", {
+  id: text("id").primaryKey(),
+  startUsd: real("start_usd").notNull(),
+  resetAt: timestamp("reset_at").notNull().defaultNow(),
+  /** Latest capital-based equity and the broker's own figure, for the balances panel. */
+  lastEquity: real("last_equity"),
+  brokerEquity: real("broker_equity"),
+  /** e.g. SOL price at reset for the crypto paper wallet. */
+  meta: jsonb("meta"),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+export type PaperCapital = typeof paperCapitalTable.$inferSelect;

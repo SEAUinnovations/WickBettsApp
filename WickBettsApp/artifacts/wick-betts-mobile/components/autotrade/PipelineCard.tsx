@@ -66,7 +66,11 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
   const router = useRouter();
   const [data, setData] = useState<PipelineResponse | null>(null);
   const [error, setError] = useState('');
-  const [view, setView] = useState<'trading' | 'all' | 'playbooks'>('trading');
+  const [view, setView] = useState<'strategy' | 'ticker'>('strategy');
+  const [filter, setFilter] = useState<'trading' | 'learning' | 'benched' | 'all'>('trading');
+  const [openGroup, setOpenGroup] = useState<string | null>(null);
+  const [openLane, setOpenLane] = useState<string | null>(null);
+  const [howOpen, setHowOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -88,22 +92,6 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
   const lanes = [...(acct?.lanes ?? [])].sort((a, b) => STAGE_ORDER[a.stage] - STAGE_ORDER[b.stage] || (b.stats?.score ?? -9) - (a.stats?.score ?? -9));
   const counts = { active: 0, probation: 0, learning: 0, benched: 0 } as Record<Stage, number>;
   for (const l of lanes) counts[l.stage]++;
-  const tradingLanes = lanes.filter((l) => l.trading);
-
-  // Per-playbook totals across symbols: how often it fires and whether it works.
-  const byPlaybook = new Map<string, { trades: number; wins: number; sumR: number; lanes: number; good: number }>();
-  for (const l of lanes) {
-    const k = l.playbook ?? '?';
-    const cur = byPlaybook.get(k) ?? { trades: 0, wins: 0, sumR: 0, lanes: 0, good: 0 };
-    cur.lanes++;
-    if (l.stats) {
-      cur.trades += l.stats.trades;
-      cur.wins += Math.round(l.stats.winRate * l.stats.trades);
-      cur.sumR += l.stats.avgR * l.stats.trades;
-    }
-    if (l.stage === 'active' || l.stage === 'probation') cur.good++;
-    byPlaybook.set(k, cur);
-  }
 
   const regrade = async () => {
     setBusy(true);
@@ -117,7 +105,20 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
     }
   };
 
-  const shown = view === 'trading' ? tradingLanes : lanes;
+  const inFilter = (l: Lane) =>
+    filter === 'all' ? true : filter === 'trading' ? l.trading : filter === 'learning' ? !l.trading && l.stage !== 'benched' : l.stage === 'benched';
+  const groupMap = new Map<string, Lane[]>();
+  for (const l of lanes.filter(inFilter)) {
+    const k = view === 'strategy' ? l.playbook ?? '?' : l.symbol;
+    (groupMap.get(k) ?? groupMap.set(k, []).get(k)!).push(l);
+  }
+  const groups = [...groupMap.entries()]
+    .map(([key, ls]) => {
+      const n = ls.reduce((a, l) => a + (l.stats?.trades ?? 0), 0);
+      const avgR = n ? ls.reduce((a, l) => a + (l.stats ? l.stats.avgR * l.stats.trades : 0), 0) / n : 0;
+      return { key, title: view === 'strategy' ? names.get(key) ?? key : key, lanes: ls, avgR, taking: ls.filter((l) => l.trading).length };
+    })
+    .sort((a, b) => b.taking - a.taking || b.avgR - a.avgR);
 
   return (
     <View style={{ marginTop: 6 }}>
@@ -131,12 +132,21 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
         </Text>
       ) : null}
       <Text style={[s.small, { color: colors.mutedForeground }]}>
+        Every strategy (playbook) is tested on every ticker. Lanes that prove an edge take trades; the rest keep learning or sit on the bench.
+      </Text>
+      <Pressable onPress={() => setHowOpen((v) => !v)} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 }}>
+        <Ionicons name={howOpen ? 'chevron-up' : 'help-circle-outline'} size={14} color={colors.primary} />
+        <Text style={[s.small, { color: colors.primary }]}>{howOpen ? 'Hide how lanes are graded' : 'How lanes are graded'}</Text>
+      </Pressable>
+      {howOpen ? (
+        <Text style={[s.small, { color: colors.mutedForeground }]}>
         Two kinds of evidence, labelled on every lane: BACKTEST = the playbook replayed on past market data (no money involved), REAL = trades the bot actually placed on this account. Stages come from the backtest until a lane has 8 closed real trades; after that, losing real trades bench it even if the backtest looks good.
         Pattern playbooks take their thesis from 30m, 1H or 4H chart patterns (head & shoulders, double tops/bottoms, cup & handle) and enter on a 5m break of structure.
         All playbooks are replayed on every symbol over recent history and scored in R (profit ÷ risk), with recent trades counting more.
         A lane needs 15 backtest trades to be judged. Probation trades at half risk (demo only), active at full risk, benched lanes stop until they earn it back.
         Re-graded every 6 hours, except settled lanes (backtest wins 40%+ over 90–365 days), which aren't backtested again; their real trades still move them. Benched lanes are retired for good and hidden. Every lane with a backtest win rate of 30% or more (and not losing over 0.2R per trade after costs) trades on demo at half risk; only one position per symbol at a time.
       </Text>
+      ) : null}
 
       {data?.session ? (
         <Text style={[s.small, { color: data.session.active ? colors.primary : colors.mutedForeground, marginTop: 6 }]}>
@@ -168,10 +178,10 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
       {acct ? (
         <>
           <View style={[s.btnRow, { marginTop: 8 }]}>
-            <StageCount label="Active" n={counts.active} color={GREEN} />
-            <StageCount label="Probation" n={counts.probation} color={colors.primary} />
-            <StageCount label="Learning" n={counts.learning} color={colors.mutedForeground} />
-            <StageCount label="Benched" n={counts.benched} color={ORANGE} />
+            <StageCount label="Taking trades" sub={`${counts.active} full · ${counts.probation} half risk`} n={counts.active + counts.probation} color={GREEN} on={filter === 'trading'} onPress={() => setFilter('trading')} />
+            <StageCount label="Learning" sub="not trading yet" n={counts.learning} color={colors.mutedForeground} on={filter === 'learning'} onPress={() => setFilter('learning')} />
+            <StageCount label="Benched" sub="lost their edge" n={counts.benched} color={ORANGE} on={filter === 'benched'} onPress={() => setFilter('benched')} />
+            <StageCount label="All" sub="every lane" n={lanes.length} color={colors.foreground} on={filter === 'all'} onPress={() => setFilter('all')} />
           </View>
           <Text style={[s.small, { color: colors.mutedForeground, marginTop: 4 }]}>
             {acct.status?.running
@@ -182,38 +192,51 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
             {acct.status?.error ? ` · last run failed: ${acct.status.error}` : ''}
           </Text>
 
-          <Chips
-            options={['trading', 'all', 'playbooks'] as const}
-            value={view}
-            onChange={setView}
-            labels={{ trading: `Trading · ${tradingLanes.length}`, all: `All lanes · ${lanes.length}`, playbooks: 'By playbook' }}
-          />
+          <Chips options={['strategy', 'ticker'] as const} value={view} onChange={(v) => { setView(v); setOpenGroup(null); }} labels={{ strategy: 'Group by strategy', ticker: 'Group by ticker' }} />
 
-          {view === 'playbooks' ? (
-            [...byPlaybook.entries()].map(([k, v]) => {
-              const avg = v.trades ? v.sumR / v.trades : 0;
-              return (
-                <View key={k} style={[s.subCard, { borderColor: colors.border }]}>
-                  <View style={s.rowBetween}>
-                    <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 13, flex: 1 }}>{names.get(k) ?? k}</Text>
-                    <Text style={{ color: avg >= 0 ? GREEN : ORANGE, fontFamily: 'Inter_700Bold' }}>{avg >= 0 ? '+' : ''}{avg.toFixed(2)}R</Text>
-                  </View>
-                  <Text style={[s.small, { color: colors.mutedForeground }]}>
-                    Backtest: {v.trades} simulated trades across {v.lanes} symbols · win {v.trades ? Math.round((v.wins / v.trades) * 100) : 0}% · works on {v.good} symbol{v.good === 1 ? '' : 's'}
-                  </Text>
-                </View>
-              );
-            })
-          ) : shown.length === 0 ? (
+          {groups.length === 0 ? (
             <Text style={[s.small, { color: colors.mutedForeground, marginTop: 8 }]}>
-              {view === 'trading'
+              {filter === 'trading'
                 ? lanes.some((l) => l.gradedAt)
                   ? 'No lane has a proven edge right now, so the bot is sitting out. It keeps grading and starts as soon as one qualifies.'
                   : 'Waiting for the first grading.'
-                : 'No lanes yet.'}
+                : 'Nothing here.'}
             </Text>
           ) : (
-            shown.map((l) => <LaneRow key={l.id} lane={l} name={names.get(l.playbook ?? '') ?? l.playbook ?? ''} days={data?.playbooks.find((p) => p.key === l.playbook)?.backtestDays ?? null} onChart={() => router.push(`/admin/chart?kind=futures&symbol=${l.symbol}&account=${accountId}&tf=${l.timeframe}` as never)} />)
+            groups.map((g) => {
+              const open = openGroup === g.key;
+              const taking = g.lanes.filter((l) => l.trading).length;
+              const realPnl = g.lanes.reduce((a, l) => a + (l.real?.pnl ?? 0), 0);
+              const realN = g.lanes.reduce((a, l) => a + (l.real?.taken ?? 0), 0);
+              return (
+                <View key={g.key} style={[s.subCard, { borderColor: taking ? GREEN : colors.border }]}>
+                  <Pressable onPress={() => setOpenGroup(open ? null : g.key)} style={s.rowBetween}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 13 }} numberOfLines={1}>{g.title}</Text>
+                      <Text style={[s.small, { color: colors.mutedForeground }]}>
+                        {g.lanes.length} {view === 'strategy' ? 'ticker' : 'strateg'}{view === 'strategy' ? (g.lanes.length === 1 ? '' : 's') : g.lanes.length === 1 ? 'y' : 'ies'}
+                        {taking ? <Text style={{ color: GREEN }}> · {taking} taking trades</Text> : null}
+                        {' · backtest avg '}<Text style={{ color: g.avgR >= 0 ? GREEN : ORANGE }}>{g.avgR >= 0 ? '+' : ''}{g.avgR.toFixed(2)}R</Text>
+                        {realN ? <Text style={{ color: realPnl >= 0 ? GREEN : ORANGE }}> · real {realN} trades {realPnl >= 0 ? '+' : '−'}${Math.abs(realPnl).toFixed(2)}</Text> : null}
+                      </Text>
+                    </View>
+                    <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={16} color={colors.mutedForeground} />
+                  </Pressable>
+                  {open
+                    ? g.lanes.map((l) =>
+                        openLane === l.id ? (
+                          <View key={l.id}>
+                            <LaneRow lane={l} name={names.get(l.playbook ?? '') ?? l.playbook ?? ''} days={data?.playbooks.find((p) => p.key === l.playbook)?.backtestDays ?? null} onChart={() => router.push(`/admin/chart?kind=futures&symbol=${l.symbol}&account=${accountId}&tf=${l.timeframe}` as never)} />
+                            <Pressable onPress={() => setOpenLane(null)}><Text style={[s.small, { color: colors.primary }]}>Less</Text></Pressable>
+                          </View>
+                        ) : (
+                          <CompactLane key={l.id} lane={l} title={view === 'strategy' ? l.symbol : names.get(l.playbook ?? '') ?? l.playbook ?? ''} onPress={() => setOpenLane(l.id)} />
+                        ),
+                      )
+                    : null}
+                </View>
+              );
+            })
           )}
 
           <View style={s.btnRow}>
@@ -225,13 +248,31 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
   );
 }
 
-function StageCount({ label, n, color }: { label: string; n: number; color: string }) {
+function StageCount({ label, sub, n, color, on, onPress }: { label: string; sub: string; n: number; color: string; on: boolean; onPress: () => void }) {
   const colors = useColors();
   return (
-    <View style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, padding: 8, alignItems: 'center' }}>
+    <Pressable onPress={onPress} style={{ flex: 1, borderWidth: on ? 2 : 1, borderColor: on ? colors.primary : colors.border, borderRadius: 10, padding: 8, alignItems: 'center' }}>
       <Text style={{ color, fontFamily: 'Inter_700Bold', fontSize: 16 }}>{n}</Text>
-      <Text style={{ color: colors.mutedForeground, fontSize: 10 }}>{label}</Text>
-    </View>
+      <Text style={{ color: colors.foreground, fontSize: 10, fontFamily: 'Inter_600SemiBold' }}>{label}</Text>
+      <Text style={{ color: colors.mutedForeground, fontSize: 9, textAlign: 'center' }}>{sub}</Text>
+    </Pressable>
+  );
+}
+
+/** One line per lane inside a group; tap for the full detail. */
+function CompactLane({ lane: l, title, onPress }: { lane: Lane; title: string; onPress: () => void }) {
+  const colors = useColors();
+  const st = l.stats;
+  const stage = l.trading ? (l.stage === 'active' ? 'FULL RISK' : 'HALF RISK') : STAGE_LABEL[l.stage];
+  const tone = l.trading ? GREEN : l.stage === 'benched' ? ORANGE : colors.mutedForeground;
+  return (
+    <Pressable onPress={onPress} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 5, borderTopWidth: 1, borderTopColor: colors.border }}>
+      <Text style={{ color: colors.foreground, fontSize: 12, fontFamily: 'Inter_600SemiBold', flex: 1 }} numberOfLines={1}>{title}</Text>
+      <Text style={{ color: tone, fontSize: 10, fontFamily: 'Inter_700Bold' }}>{stage}</Text>
+      {st ? <Text style={{ color: colors.mutedForeground, fontSize: 11 }}>{Math.round(st.winRate * 100)}% · <Text style={{ color: st.avgR >= 0 ? GREEN : ORANGE }}>{st.avgR >= 0 ? '+' : ''}{st.avgR.toFixed(2)}R</Text></Text> : null}
+      {l.real?.taken ? <Text style={{ color: l.real.pnl >= 0 ? GREEN : ORANGE, fontSize: 11 }}>{l.real.pnl >= 0 ? '+' : '−'}${Math.abs(l.real.pnl).toFixed(0)}</Text> : null}
+      <Ionicons name="chevron-forward" size={12} color={colors.mutedForeground} />
+    </Pressable>
   );
 }
 
