@@ -694,3 +694,23 @@ Hand-offs: the best proven 0DTE lane still sets the live 0DTE desk's rules; prov
 
 UI: "Options lab · paper (Alpaca)", with a horizon filter (0DTE marked as the priority) next to the sector groups.
 
+
+## Addendum: options live-unlock standards and the email budget (Dec 2026)
+
+**Live unlock.** Real-money options entries on Robinhood stay locked per horizon until that horizon's Alpaca paper record meets every standard (`services/options/liveReadiness.ts`). Exits are never blocked.
+
+| Standard (after costs) | 0DTE | Day trade | Swing |
+|---|---|---|---|
+| Closed paper trades | ≥ 40 | ≥ 30 | ≥ 20 |
+| Weeks traded | ≥ 6 | ≥ 6 | ≥ 10 |
+| Average per trade | ≥ +0.10R | ≥ +0.10R | ≥ +0.15R |
+| Profit factor | ≥ 1.25 | ≥ 1.30 | ≥ 1.40 |
+| Winning weeks | ≥ 60% | ≥ 60% | ≥ 55% |
+| Worst drawdown | ≤ 8R | ≤ 8R | ≤ 6R |
+| Recent trades (last 20 / 15 / 10) | not losing | not losing | not losing |
+| Best week's share of profit | ≤ 50% | ≤ 50% | ≤ 50% |
+| Paper entries filled | ≥ 80% | ≥ 80% | ≥ 80% |
+
+The win rate is deliberately not a standard: good options strategies often win under half the time. 0DTE is judged on the best proven 0DTE lane (the one the live desk follows); day and swing on all proven lanes of that horizon together. Enforced in four places: the 0DTE desk (no Scout/proposal while locked), the options desk (contracts on locked horizons are rejected), the Executor (re-checked fresh before any order), and auto mode (needs at least one horizon unlocked). The app shows a checklist per horizon on the options desk and the options lab.
+
+**Email budget.** The email provider's plan caps sends per day (100 on the free plan), and per-trade emails across the demo bots were hitting it. Demo and paper trade emails now go into a digest every `ADMIN_ALERT_DIGEST_MINUTES` (default 60, only when non-empty); push still arrives per trade. Live-money emails and warnings send immediately. A daily cap (`ADMIN_ALERT_EMAIL_DAILY_MAX`, default 90, New York day) keeps a reserve: near it, ordinary info waits for the digest; at it, only critical alerts send.

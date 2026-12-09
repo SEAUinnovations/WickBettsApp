@@ -31,6 +31,7 @@ const testEntries = {
   "anthropic.test": path.resolve(artifactDir, "src/lib/anthropic.test.ts"),
   "market-events.test": path.resolve(artifactDir, "src/services/marketEvents.test.ts"),
   "autotrade-alerts.test": path.resolve(artifactDir, "src/services/autotrade/alerts.test.ts"),
+  "email-budget.test": path.resolve(artifactDir, "src/utils/emailBudget.test.ts"),
   "autotrade-tradeplan.test": path.resolve(artifactDir, "src/services/autotrade/tradePlan.test.ts"),
   "secretbox.test": path.resolve(artifactDir, "src/lib/secretBox.test.ts"),
   "crypto-solana.test": path.resolve(artifactDir, "src/services/crypto/solana.test.ts"),
@@ -66,6 +67,7 @@ const testEntries = {
   "live-prices.test": path.resolve(artifactDir, "src/services/autotrade/livePrices.test.ts"),
   "oanda-stream.test": path.resolve(artifactDir, "src/services/autotrade/oandaStream.test.ts"),
   "options-lanes.test": path.resolve(artifactDir, "src/services/alpaca/lanes.test.ts"),
+  "options-readiness.test": path.resolve(artifactDir, "src/services/options/liveReadiness.test.ts"),
   "options-projection.test": path.resolve(artifactDir, "src/services/alpaca/projection.test.ts"),
   "market-board.test": path.resolve(artifactDir, "src/services/marketBoard.test.ts"),
 };

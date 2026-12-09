@@ -20,11 +20,16 @@
 //   6. Executor    (Claude + only the order tools)  places one approved limit
 //                            order, or closes one position.
 //
+// Live unlock: new positions on a horizon (0DTE / day trade / swing) are only
+// proposed or placed once that horizon's paper record on Alpaca meets the
+// standards in options/liveReadiness.ts. Exits are never blocked.
+//
 // Default mode is "propose": nothing is sent to Robinhood until you tap
 // Approve. "auto" places proposals itself and needs ROBINHOOD_AGENT_ALLOW_AUTO=true
 // on the server plus an in-app confirm. Runs only in US regular hours.
 
-import { provenLabSignals } from "../alpaca/lab.js";
+import { liveReadiness, provenLabSignals } from "../alpaca/lab.js";
+import { horizonForDte } from "../options/liveReadiness.js";
 import { botName, deskCheck, ETF_OF, handoffs, report, type DeskNote } from "../deskBus.js";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte } from "drizzle-orm";
@@ -276,7 +281,9 @@ export async function runOptionsDesk(trigger: "schedule" | "manual"): Promise<Ru
       await saveProposal("close", String(p.ticker), { contract: key, position: p, reason: why, limitPrice: Number((mark * 0.98).toFixed(2)), quantity: Number(p.quantity) }, settings);
     }
 
-    // 3. Quant
+    // 3. Quant (only horizons whose paper record has unlocked live)
+    const readiness = await liveReadiness().catch(() => null);
+    const unlocked = (dte: number) => readiness?.[horizonForDte(dte)]?.ready === true;
     const openCount = (sj.positions ?? []).length;
     const room = Math.max(0, Math.min(settings.maxNewPerDay - (await placedTodayCount("open")), settings.maxOpen - openCount));
     const scored: Array<{ thesis: ThesisIn & { spot: number; target: number; stop: number }; cand: Candidate; proj: Projection }> = [];
@@ -292,6 +299,10 @@ export async function runOptionsDesk(trigger: "schedule" | "manual"): Promise<Ru
         const iv = Number(c.iv) > 3 ? Number(c.iv) / 100 : Number(c.iv);
         if (!(mid > 0 && iv > 0 && dte > 0)) continue;
         summary.candidates++;
+        if (!unlocked(dte)) {
+          if (summary.rejected.length < 12) summary.rejected.push({ ticker: th.ticker, contract: `${c.strike}${c.type === "put" ? "P" : "C"} ${c.expiration}`, why: `live locked for ${horizonForDte(dte) === "day" ? "day trades" : "swings"}: paper record not there yet` });
+          continue;
+        }
         const cand: Candidate = { symbol: th.ticker, type: c.type === "put" ? "put" : "call", strike: Number(c.strike), dte, premium: mid, iv, bid, ask, openInterest: Number(c.openInterest) || 0, expiration: String(c.expiration), ref: c.ref ?? undefined, delta: c.delta ?? undefined, theta: c.theta ?? undefined };
         const proj = project(cand, thesis);
         const why = ruleCheck(cand, proj, thesis);
@@ -383,10 +394,23 @@ export async function saveProposal(action: "open" | "close", symbol: string, dat
   });
 }
 
+/** Which live-unlock horizon an entry proposal belongs to. */
+function proposalHorizon(d: any) {
+  return horizonForDte(Number(d?.candidate?.dte ?? 0), d?.kind === "0dte");
+}
+
 /** 6. Executor: places one proposal on Robinhood (after Approve, or in auto mode). */
 export async function executeProposal(id: string): Promise<{ placed: boolean; detail: string }> {
   const [p] = await db.select().from(optionProposalsTable).where(eq(optionProposalsTable.id, id));
   if (!p || p.status !== "pending") throw new Error("This proposal isn't pending");
+  if (p.action === "open") {
+    // Real money only once this horizon's paper record meets the standards.
+    const r = (await liveReadiness(true))[proposalHorizon(p.data)];
+    if (!r.ready) {
+      await db.update(optionProposalsTable).set({ status: "declined", result: { detail: r.summary } as any, decidedAt: new Date() }).where(eq(optionProposalsTable.id, id));
+      throw new Error(r.summary);
+    }
+  }
   // Same-day options reprice in minutes: a 0DTE entry goes stale after 10.
   const staleMin = (p.data as any)?.kind === "0dte" && p.action === "open" ? 10 : 45;
   if (Date.now() - p.createdAt.getTime() > staleMin * 60_000) {
@@ -424,7 +448,7 @@ export async function executeProposal(id: string): Promise<{ placed: boolean; de
   const placed = j.placed === true;
   if (placed) report({ bot, accountId: "robinhood", live: true, kind: p.action === "open" ? "order" : "close", symbol: p.symbol, dir: optDir, reason: String(d.reason ?? d.contract).slice(0, 200) });
   await db.update(optionProposalsTable).set({ status: placed ? "placed" : "failed", result: { ...j, raw: r.text.slice(0, 800) } as any, decidedAt: new Date() }).where(eq(optionProposalsTable.id, id));
-  notifyAdmins({ level: placed ? "info" : "warning", title: `Options ${placed ? (p.action === "open" ? "BUY placed" : "SELL TO CLOSE placed") : "order not placed"}: ${d.quantity}× ${d.contract}`, body: `${d.limitPrice ? `Limit $${d.limitPrice}. ` : ""}${String(j.detail ?? r.text).slice(0, 300)}`, email: true, dedupeKey: `option-exec:${id}` });
+  notifyAdmins({ level: placed ? "info" : "warning", title: `Options ${placed ? (p.action === "open" ? "BUY placed" : "SELL TO CLOSE placed") : "order not placed"}: ${d.quantity}× ${d.contract}`, body: `${d.limitPrice ? `Limit $${d.limitPrice}. ` : ""}${String(j.detail ?? r.text).slice(0, 300)}`, email: true, live: true, dedupeKey: `option-exec:${id}` });
   return { placed, detail: String(j.detail ?? "") };
 }
 

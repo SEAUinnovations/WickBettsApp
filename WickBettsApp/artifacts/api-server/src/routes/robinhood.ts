@@ -14,6 +14,8 @@ import { autoAllowed, declineProposal, executeProposal, recentProposals, runOpti
 import { OPTION_RULES } from "../services/robinhood/greeks.js";
 import { runZeroDteStudy, startZeroDteDesk, studyAllows } from "../services/robinhood/zeroDteDesk.js";
 import { ZERO_DTE, type Study } from "../services/robinhood/zeroDte.js";
+import { liveReadiness } from "../services/alpaca/lab.js";
+import { STANDARDS } from "../services/options/liveReadiness.js";
 
 const router = Router();
 startOptionsDesk();
@@ -65,6 +67,9 @@ router.get("/", async (_req: Request, res: Response) => {
     lastRun: c.lastRun,
     rules: OPTION_RULES,
     zeroDte: { rules: ZERO_DTE, study: c.zeroDteStudy, gate: studyAllows(c.zeroDteStudy as Study | null) },
+    // Live unlock per horizon: the paper record on Alpaca against the standards.
+    readiness: await liveReadiness().catch(() => null),
+    standards: STANDARDS,
     proposals: await recentProposals(),
   });
 });
@@ -96,6 +101,11 @@ router.patch("/settings", async (req: Request, res: Response) => {
   if (next.mode === "auto" && settingsOf(c.settings).mode !== "auto") {
     if (!autoAllowed()) {
       res.status(400).json({ error: "Auto mode is switched off on the server: set ROBINHOOD_AGENT_ALLOW_AUTO=true in Railway first. Until then the desk proposes and you approve." });
+      return;
+    }
+    const ready = await liveReadiness(true).catch(() => null);
+    if (!ready || !Object.values(ready).some((r) => r.ready)) {
+      res.status(400).json({ error: `Auto mode stays locked until at least one horizon's paper record meets the live standards. ${ready ? Object.values(ready).map((r) => r.summary).join(" ") : ""}`.trim() });
       return;
     }
     if (req.body?.confirm !== "LIVE") {

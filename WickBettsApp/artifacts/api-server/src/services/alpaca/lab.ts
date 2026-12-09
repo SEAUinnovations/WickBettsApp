@@ -28,6 +28,7 @@ import { nyDate, nyMinutes, orbSignal, sessionBars, type Bar5 } from "../robinho
 import * as alpaca from "./client.js";
 import { calendarDaysBetween, dailyExpiry, isExpiryDay, nextExpiry, strikeStep, swingExpiry } from "../options/watchlist.js";
 import { projectTakeProfit, type Projection } from "./projection.js";
+import { assessReadiness, type Readiness } from "../options/liveReadiness.js";
 import { trailStop } from "../autotrade/trailing.js";
 import { blendedScore, clampParams, describeLane, HORIZON_LABEL, laneKey, laneStats, MAX_ENTRY_PRICE, MIN_ENTRY_PRICE, mutate, nextStage, replayDay, replaySwing, seedLanes, strikeWindow, SWING, swingSignal, swingSignals, type Horizon, type LaneParams, type LaneStats, type OptionBarsDay, type ReplayTrade, type Stage } from "./lanes.js";
 
@@ -287,6 +288,34 @@ export async function provenLabSignals(sinceMs = 24 * 3_600_000): Promise<Array<
       const p = paramsOf(l);
       return { ticker: t.underlying, side: t.side as "call" | "put", horizon: p.horizon, holdDays: p.horizon === "swing" ? p.holdDays : 1, spot: Number((t.features as { spot: number }).spot), tpPct: p.tpPct, slPct: p.slPct, lane: describeLane(l.underlying, p) };
     });
+}
+
+let readinessCache: { at: number; value: Record<Horizon, Readiness> } | null = null;
+
+/**
+ * Live-unlock check per horizon, on the paper record (liveReadiness.ts).
+ * 0DTE: the best proven 0DTE lane (the one the live 0DTE desk follows).
+ * Day / swing: all proven lanes of that horizon together (they feed the desk).
+ */
+export async function liveReadiness(fresh = false): Promise<Record<Horizon, Readiness>> {
+  if (!fresh && readinessCache && Date.now() - readinessCache.at < 5 * 60_000) return readinessCache.value;
+  const lanes = ((await db.select().from(optionLanesTable).where(eq(optionLanesTable.stage, "proven"))) as OptionLane[]).sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+  const out = {} as Record<Horizon, Readiness>;
+  for (const h of ["0dte", "day", "swing"] as const) {
+    const mine = lanes.filter((l) => paramsOf(l).horizon === h);
+    const pool = h === "0dte" ? mine.slice(0, 1) : mine;
+    const byId = new Map(pool.map((l) => [l.id, l]));
+    const rows = pool.length ? ((await db.select().from(optionPaperTradesTable).where(inArray(optionPaperTradesTable.laneId, pool.map((l) => l.id)))) as OptionPaperTrade[]) : [];
+    const closed = rows.filter((t) => t.status === "closed" && t.pnlUsd !== null).map((t) => ({ date: t.day, pnlUsd: t.pnlUsd!, r: rOf(t, paramsOf(byId.get(t.laneId)!)) }));
+    // Entries actually sent to the broker (not "no contract under the cap" or projection skips).
+    const sent = rows.filter((t) => t.entryOrderId);
+    const filled = sent.filter((t) => t.entryPrice !== null).length;
+    const r = assessReadiness(h, closed, { attempted: sent.length, filled });
+    if (!pool.length) r.summary = `${r.summary.split(":")[0]}: live locked. No proven ${HORIZON_LABEL[h]} lane yet: lanes must pass their backtest and then paper trade before they count.`;
+    out[h] = r;
+  }
+  readinessCache = { at: Date.now(), value: out };
+  return out;
 }
 
 // ── Paper trading ───────────────────────────────────────────────────────────
