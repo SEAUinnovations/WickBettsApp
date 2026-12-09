@@ -27,8 +27,21 @@ export interface Migration {
 
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && v !== "" && Number.isFinite(Number(v)) ? Number(v) : null);
 
-/** Parses one stream message into a new token or a migration (or null). */
-export function parseFeedMessage(text: string, now = Date.now()): { kind: "new"; token: NewToken } | { kind: "migration"; migration: Migration } | null {
+/** One buy or sell on a watched token (bonding curve, or PumpSwap with an API key). */
+export interface TokenTrade {
+  mint: string;
+  side: "buy" | "sell";
+  sol: number;
+  tokens: number;
+  trader: string | null;
+  /** SOL per token at this trade. */
+  price: number;
+  at: number;
+  signature: string | null;
+}
+
+/** Parses one stream message into a new token, a migration or a trade (or null). */
+export function parseFeedMessage(text: string, now = Date.now()): { kind: "new"; token: NewToken } | { kind: "migration"; migration: Migration } | { kind: "trade"; trade: TokenTrade } | null {
   let o: Record<string, unknown>;
   try {
     o = JSON.parse(text) as Record<string, unknown>;
@@ -38,6 +51,16 @@ export function parseFeedMessage(text: string, now = Date.now()): { kind: "new";
   const mint = typeof o.mint === "string" ? o.mint : null;
   if (!mint) return null;
   const txType = typeof o.txType === "string" ? o.txType : "";
+  if (txType === "buy" || txType === "sell") {
+    const sol = num(o.solAmount);
+    const tokens = num(o.tokenAmount);
+    if (sol === null || tokens === null || tokens <= 0) return null;
+    // Curve trades carry the reserves after the trade: that's the marginal price; else the fill price.
+    const vSol = num(o.vSolInBondingCurve);
+    const vTok = num(o.vTokensInBondingCurve);
+    const price = vSol !== null && vTok !== null && vTok > 0 ? vSol / vTok : sol / tokens;
+    return { kind: "trade", trade: { mint, side: txType, sol, tokens, trader: typeof o.traderPublicKey === "string" ? o.traderPublicKey : null, price, at: now, signature: typeof o.signature === "string" ? o.signature : null } };
+  }
   if (txType === "migrate" || txType === "migration") {
     return { kind: "migration", migration: { mint, pool: typeof o.pool === "string" ? o.pool : null, at: now } };
   }
@@ -75,10 +98,45 @@ export class PumpFeed {
 
   private readonly onNew: (t: NewToken) => void;
   private readonly onMigration: (m: Migration) => void;
+  private onTrade: ((t: TokenTrade) => void) | null = null;
+  /** Tokens whose every trade we follow (open positions, fresh launches, candidates). */
+  private readonly watched = new Set<string>();
+  tradesSeen = 0;
 
   constructor(onNew: (t: NewToken) => void, onMigration: (m: Migration) => void) {
     this.onNew = onNew;
     this.onMigration = onMigration;
+  }
+
+  setTradeHandler(fn: (t: TokenTrade) => void): void {
+    this.onTrade = fn;
+  }
+
+  /** Follow these tokens' trades (one subscription message for the batch). */
+  watch(mints: string[]): void {
+    const fresh = mints.filter((m) => !this.watched.has(m));
+    if (!fresh.length) return;
+    for (const m of fresh) this.watched.add(m);
+    this.send({ method: "subscribeTokenTrade", keys: fresh });
+  }
+
+  unwatch(mints: string[]): void {
+    const gone = mints.filter((m) => this.watched.delete(m));
+    if (gone.length) this.send({ method: "unsubscribeTokenTrade", keys: gone });
+  }
+
+  watching(): number {
+    return this.watched.size;
+  }
+
+  private send(msg: unknown): void {
+    if (this.ws && this.connectedAt !== null) {
+      try {
+        this.ws.send(JSON.stringify(msg));
+      } catch {
+        // resubscribed on reconnect
+      }
+    }
   }
 
   start(): void {
@@ -120,6 +178,7 @@ export class PumpFeed {
       this.lastError = null;
       ws.send(JSON.stringify({ method: "subscribeNewToken" }));
       ws.send(JSON.stringify({ method: "subscribeMigration" }));
+      if (this.watched.size) ws.send(JSON.stringify({ method: "subscribeTokenTrade", keys: [...this.watched] }));
       logger.info("[crypto] PumpPortal feed connected");
     });
     ws.addEventListener("message", (ev: MessageEvent) => {
@@ -129,7 +188,11 @@ export class PumpFeed {
       if (!msg) return;
       try {
         if (msg.kind === "new") this.onNew(msg.token);
-        else this.onMigration(msg.migration);
+        else if (msg.kind === "migration") this.onMigration(msg.migration);
+        else {
+          this.tradesSeen++;
+          this.onTrade?.(msg.trade);
+        }
       } catch (err) {
         logger.warn({ err }, "[crypto] feed handler failed");
       }

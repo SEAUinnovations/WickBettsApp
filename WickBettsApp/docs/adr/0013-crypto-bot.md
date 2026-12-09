@@ -369,3 +369,22 @@ limits and the daily loss limit are unchanged.
   authority, bundled supply, impersonation, paid shilling, dev dumping) or claims shown false.
   Missing information (no site, socials, news or indexed pages, shared tickers), which is normal for
   a coin minutes old, is noted but no longer blocks (`services/crypto/rumorRules.ts`).
+
+## Addendum: v3, real-time exits, pullback entries, rug checks, playbook stages (Dec 2026)
+
+Review of the v2 paper record: 36 trades, 28% wins, −0.61 SOL. Stops filled at −50% to −98% instead of −15/−25% because prices came from DexScreener every 15 s. Winners reached +40–56% and closed red. Six new-launch entries never traded above their entry price. Changes:
+
+- **Real-time exits.** PumpPortal's trade stream follows every held token. Pump.fun bonding-curve trades are free on the stream; PumpSwap trades need `PUMPPORTAL_API_KEY`, and without one Jupiter's price API is used. A 2-second loop prices positions from the stream, then Jupiter, and catches spikes between checks. A dev-wallet sell exits immediately. DexScreener every 15 s stays as the fallback.
+- **Exits.** New launches: stop −20%, half at +35%, rest at +120%, trail 25%. Trending: stop −12%, half at +25%, rest at +70%, trail 18%. Both move the stop to break-even once a trade is up 20%.
+- **Entries buy pullbacks.** Using 1-minute candles (from the trade tape for curve tokens, GeckoTerminal for pools), a trade needs a higher low after a 5–45% pullback from the peak, a green bounce candle, no minute above +25%, and 15+ distinct buyers in 2 minutes when the tape has them.
+- **Rug checks.** The top 10 wallet holders may own at most 30%; the curve and pool accounts don't count, since they're owned by programs rather than wallets. Holders are read over RPC. Also: at most 20% bundled in the first seconds (when we saw the launch), and the dev hasn't sold. When the holder list can't be read, the trade goes ahead at half size.
+- **Every fresh launch** is followed on the trade stream for its first 25 minutes, up to 250 at a time.
+- **Shadow trades and stages (0037).** Every coin that passes a screen is recorded with its entry features and followed on its real price path (2 h for new launches, 6 h for trending). The playbook's exits are replayed on that path with 7% costs, and these replays are the evidence.
+  - Stages: study (shadow only) → test (paper at half size) → active (full size, the only stage allowed live).
+  - study → test needs 30+ shadow trades averaging +3% or better, 35% wins and a profit factor of at least 1.2.
+  - test → active needs 15+ paper trades over 5+ days, profitable, with 35% wins and a profit factor of at least 1.2.
+  - Losing records move a playbook back down.
+  - New launches start in study (paused from paper trading); trending starts in test.
+  - The crypto card shows each playbook's stage and record, plus a chart of each shadow trade.
+
+The "To unlock live" panel now has a third row: Options (Robinhood). Its bubbles show the paper record of whichever horizon is closest to unlocking, with all three horizons summarised. Each row can be minimized, folding right to left into a dot summary; the choice is remembered on the device.

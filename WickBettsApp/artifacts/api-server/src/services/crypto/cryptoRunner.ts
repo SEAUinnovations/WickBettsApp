@@ -34,6 +34,9 @@ import { PumpFeed, buildTrade, type NewToken } from "./pumpportal.js";
 import { confirmTransaction, getSolBalance, getTransactionEffect, sendTransaction } from "./rpc.js";
 import { keypairFromSecret, signTransaction } from "./solana.js";
 import { simulateBuy, simulateSell } from "./curve.js";
+import { forget, highSince, originOf, recordOrigin, recordTrade, streamPrice, tradesOf, devSold } from "./tape.js";
+import { checkEntry, jupiterPricesSol, type EntryFeatures } from "./entryChecks.js";
+import { evaluatePlaybooks, playbookStage, pruneShadows, recordShadow, stageSize, trackShadows } from "./shadow.js";
 import { reviewCandidate } from "./specialist.js";
 import {
   MAX_SOL_PER_TRADE,
@@ -130,6 +133,11 @@ const feed = new PumpFeed(
   (t) => {
     launches.set(t.mint, t);
     scannerStats.launchesSeen++;
+    // Follow every fresh launch's trades for its first 25 minutes: candles,
+    // distinct buyers, bundles and dev sells for the entry checks.
+    recordOrigin(t.mint, t.creator, t.at);
+    launchWatch.set(t.mint, t.at);
+    feed.watch([t.mint]);
     if (launches.size > 3000) {
       const oldest = [...launches.keys()].slice(0, 500);
       for (const k of oldest) launches.delete(k);
@@ -141,11 +149,32 @@ const feed = new PumpFeed(
   },
 );
 
+feed.setTradeHandler((tr) => recordTrade(tr));
+
+/** Launches being followed on the trade stream (mint → created at). */
+const launchWatch = new Map<string, number>();
+/** Mints held right now (always followed). */
+let heldMints = new Set<string>();
+const MAX_LAUNCH_WATCH = 250;
+
+function pruneWatch(now: number) {
+  const drop: string[] = [];
+  for (const [m, at] of launchWatch) if (now - at > 25 * 60_000 && !heldMints.has(m)) drop.push(m);
+  const extra = launchWatch.size - drop.length - MAX_LAUNCH_WATCH;
+  if (extra > 0) drop.push(...[...launchWatch.keys()].filter((m) => !drop.includes(m) && !heldMints.has(m)).slice(0, extra));
+  for (const m of drop) {
+    launchWatch.delete(m);
+    forget(m);
+  }
+  if (drop.length) feed.unwatch(drop);
+}
+
 export function feedStatus() {
-  return { connected: feed.connected, connectedAt: feed.connectedAt, lastMessageAt: feed.lastMessageAt, lastError: feed.lastError };
+  return { connected: feed.connected, connectedAt: feed.connectedAt, lastMessageAt: feed.lastMessageAt, lastError: feed.lastError, watching: feed.watching(), tradesSeen: feed.tradesSeen };
 }
 
 function prune(now: number) {
+  pruneWatch(now);
   for (const [k, t] of launches) if (now - t.at > 45 * 60_000) launches.delete(k);
   for (const [k, at] of migrations) if (now - at > 24 * HOUR) migrations.delete(k);
   for (const [k, at] of lastScreened) if (now - at > 2 * HOUR) lastScreened.delete(k);
@@ -383,13 +412,17 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
     // 1. Open positions: mark, then exits. Runs even when the bot is off, so
     // turning it off never strands a position without its stop.
     const open = await db.select().from(cryptoPositionsTable).where(eq(cryptoPositionsTable.status, "open"));
+    heldMints = new Set(open.map((p: CryptoPosition) => p.mint));
+    if (open.length) feed.watch([...heldMints]);
     if (open.length) {
       const pairs = await pairsForMints(open.map((p: CryptoPosition) => p.mint));
+      for (const [m, pr] of pairs) lastPairs.set(m, pr);
       for (const pos of open as CryptoPosition[]) {
         const pair = pairs.get(pos.mint) ?? null;
         if (!pair) continue;
-        const price = pair.priceNative;
-        const high = Math.max(pos.highPriceSol, price);
+        // The trade stream is fresher than DexScreener when we have it.
+        const price = streamPrice(pos.mint, now) ?? pair.priceNative;
+        const high = Math.max(pos.highPriceSol, price, highSince(pos.mint, pos.updatedAt.getTime()) ?? 0);
         const venue = venueOf(pair);
         await db
           .update(cryptoPositionsTable)
@@ -401,8 +434,9 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
           price,
           now,
         );
-        // Exits run for every position, paper or live, whatever the current mode.
-        if (d.action === "sell") {
+        // Exits run for every position, paper or live, whatever the current mode
+        // (skipped while the 2-second loop is mid-run, so a position is never sold twice).
+        if (d.action === "sell" && !fastBusy) {
           await sellPosition(settings, fresh, d.fraction, d.reason, pair).catch(() => undefined);
         }
       }
@@ -519,7 +553,21 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
     let freeSol = settings.mode === "paper" ? await paperFreeSol(settings) : await getSolBalance(walletOf(settings).publicKey);
 
     for (const c of candidates.slice(0, 4)) {
-      const sizeSol = Math.min(MAX_SOL_PER_TRADE, Number((settings.tradeSizeSol * ctx.size[c.strategy]).toFixed(4)));
+      // v3: timing (pullback, not spike), rug checks; every candidate is recorded as a shadow trade.
+      const feat: EntryFeatures = await checkEntry(c.pair, now);
+      await recordShadow(c.strategy, c.pair, feat, now).catch(() => undefined);
+      const symv3 = c.pair.baseToken.symbol || c.pair.baseToken.address.slice(0, 6);
+      if (!feat.timingOk || !feat.rugOk) {
+        remember({ at: now, mint: c.pair.baseToken.address, symbol: symv3, strategy: c.strategy, ok: false, note: !feat.rugOk ? `rug check: ${feat.rug}` : `timing: ${feat.timing}` });
+        continue;
+      }
+      const stage = await playbookStage(c.strategy);
+      if (stageSize(stage) === 0 || (settings.mode === "live" && stage !== "active")) {
+        remember({ at: now, mint: c.pair.baseToken.address, symbol: symv3, strategy: c.strategy, ok: false, note: stage === "study" ? "playbook in study: shadow trade only" : `playbook in ${stage}: live needs active` });
+        continue;
+      }
+      const stageMult = stageSize(stage) * (feat.top10Share === null ? 0.5 : 1);
+      const sizeSol = Math.min(MAX_SOL_PER_TRADE, Number((settings.tradeSizeSol * ctx.size[c.strategy] * stageMult).toFixed(4)));
       const gate = canEnter({
         enabled: true,
         halted: null,
@@ -588,6 +636,9 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
           buySignature: fill.signature,
           sellSignatures: [],
           meta: {
+            v3: true,
+            entry: feat,
+            stage,
             screen: c.screen,
             specialist: read,
             context: { label: ctx.label, notes: ctx.notes },
@@ -603,7 +654,7 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
         freeSol -= fill.entrySol;
         recentMints.add(c.pair.baseToken.address);
         remember({ at: now, mint: c.pair.baseToken.address, symbol: sym, strategy: c.strategy, ok: true, note: `bought ${fill.entrySol.toFixed(3)} SOL` });
-        const ex = c.strategy === "new_launch" ? "stop −25%, take half at +50%, rest at +120%, trail 30%" : "stop −15%, take half at +35%, rest at +80%, trail 20%";
+        const ex = c.strategy === "new_launch" ? "stop −20%, take half at +35%, break-even after +20%, rest at +120%, trail 25%" : "stop −12%, take half at +25%, break-even after +20%, rest at +70%, trail 18%";
         const msg = `${settings.mode === "paper" ? "Paper-bought" : "Bought"} ${sym} for ${fill.entrySol.toFixed(4)} SOL (${c.strategy.replace("_", " ")}): ${c.screen.reasons.join("; ")}. Specialist: ${read.reason}`;
         await logCryptoEvent("buy", msg, { mint: c.pair.baseToken.address, symbol: sym, payload: { signature: fill.signature, sizeSol } });
         alert(settings, {
@@ -619,9 +670,11 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
                 ["Mode", settings.mode === "paper" ? "Paper (simulated)" : "LIVE"],
                 ["Size", `${fill.entrySol.toFixed(4)} SOL${solUsd ? ` (~$${(fill.entrySol * solUsd).toFixed(2)})` : ""}`],
                 ["Entry price", `${entryPrice.toExponential(4)} SOL`],
-                ["Stop", `${(entryPrice * (1 - (c.strategy === "new_launch" ? 0.25 : 0.15))).toExponential(4)} SOL`],
-                ["Target 1 (sell half)", `${(entryPrice * (c.strategy === "new_launch" ? 1.5 : 1.35)).toExponential(4)} SOL`],
-                ["Target 2 (sell rest)", `${(entryPrice * (c.strategy === "new_launch" ? 2.2 : 1.8)).toExponential(4)} SOL`],
+                ["Stop", `${(entryPrice * (1 - (c.strategy === "new_launch" ? 0.2 : 0.12))).toExponential(4)} SOL`],
+                ["Target 1 (sell half)", `${(entryPrice * (c.strategy === "new_launch" ? 1.35 : 1.25)).toExponential(4)} SOL`],
+                ["Target 2 (sell rest)", `${(entryPrice * (c.strategy === "new_launch" ? 2.2 : 1.7)).toExponential(4)} SOL`],
+                ["Entry checks", `${feat.timing}; ${feat.rug}`],
+                ["Playbook stage", `${stage} (${stageSize(stage) === 1 ? "full" : "half"} size)`],
                 ["Market context", `${ctx.label}: ${ctx.notes.join(", ")}`],
               ],
               paragraphs: [...c.screen.reasons, `Specialist: ${read.reason}`],
@@ -655,10 +708,58 @@ export async function recentCryptoEvents(limit = 60) {
   return db.select().from(cryptoEventsTable).orderBy(desc(cryptoEventsTable.createdAt)).limit(limit);
 }
 
+/** Last DexScreener pair per held mint (liquidity for paper fills between ticks). */
+const lastPairs = new Map<string, DexPair>();
+let fastBusy = false;
+
+/**
+ * Every 2 seconds: open positions priced from the trade stream (curve and,
+ * with an API key, PumpSwap) or Jupiter, so stops and targets fire within
+ * seconds instead of 15+. Exits run whatever the bot's on/off state.
+ */
+async function fastExits(now = Date.now()): Promise<void> {
+  if (fastBusy || running) return;
+  fastBusy = true;
+  try {
+    const open = (await db.select().from(cryptoPositionsTable).where(eq(cryptoPositionsTable.status, "open"))) as CryptoPosition[];
+    if (!open.length) return;
+    heldMints = new Set(open.map((p) => p.mint));
+    feed.watch([...heldMints]);
+    const need = open.filter((p) => streamPrice(p.mint, now, 10_000) === null).map((p) => p.mint);
+    const solUsd = ctxCache?.solUsd ?? null;
+    const jup = need.length ? await jupiterPricesSol(need, solUsd) : new Map<string, number>();
+    const settings = await loadCryptoSettings();
+    for (const pos of open) {
+      const price = streamPrice(pos.mint, now, 10_000) ?? jup.get(pos.mint) ?? null;
+      if (price === null || !(price > 0)) continue;
+      const high = Math.max(pos.highPriceSol, price, highSince(pos.mint, pos.updatedAt.getTime()) ?? 0);
+      await db.update(cryptoPositionsTable).set({ lastPriceSol: price, highPriceSol: high, updatedAt: new Date() }).where(eq(cryptoPositionsTable.id, pos.id));
+      const o = originOf(pos.mint);
+      const dumped = o ? devSold(tradesOf(pos.mint), o.creator) : false;
+      const d = dumped
+        ? ({ action: "sell", fraction: 1, reason: "the dev wallet sold" } as const)
+        : exitDecision({ strategy: pos.strategy as CryptoStrategy, entryPriceSol: pos.entryPriceSol, highPriceSol: high, tp1Done: pos.tp1Done, openedAt: pos.openedAt.getTime() }, price, now);
+      if (d.action === "sell") {
+        const base = lastPairs.get(pos.mint) ?? null;
+        await sellPosition(settings, { ...pos, lastPriceSol: price, highPriceSol: high }, d.fraction, d.reason, base ? { ...base, priceNative: price } : null).catch(() => undefined);
+      }
+    }
+  } catch (err) {
+    logger.warn(`[crypto] fast exits: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    fastBusy = false;
+  }
+}
+
 let started = false;
 export function startCryptoRunner(): void {
   if (started) return;
   started = true;
+  setInterval(() => void fastExits(), 2_000).unref?.();
+  setInterval(() => void trackShadows().catch(() => undefined), 60_000).unref?.();
+  setInterval(() => void evaluatePlaybooks().catch((err) => logger.warn(`[crypto] playbooks: ${err instanceof Error ? err.message : String(err)}`)), 30 * 60_000).unref?.();
+  setInterval(() => void pruneShadows().catch(() => undefined), 6 * 3600_000).unref?.();
+  setTimeout(() => void evaluatePlaybooks().catch(() => undefined), 120_000).unref?.();
   const t = setInterval(() => {
     void runCryptoTick().catch((err) => logger.error({ err }, "[crypto] tick crashed"));
   }, TICK_MS);

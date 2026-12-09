@@ -114,6 +114,10 @@ export {
   // Admin-only crypto bot (docs/adr/0013-crypto-bot.md)
   cryptoBotSettingsTable,
   cryptoPositionsTable,
+  cryptoShadowTable,
+  cryptoPlaybooksTable,
+  type CryptoShadow,
+  type CryptoPlaybook,
   cryptoEventsTable,
   cryptoTrackedWalletsTable,
   cryptoWalletSwapsTable,

@@ -45,6 +45,8 @@ export interface Check {
   need: string;
   have: string;
   ok: boolean;
+  /** 0–1: how close (for the progress bubbles). */
+  progress: number;
 }
 
 export interface Readiness {
@@ -91,7 +93,8 @@ export function assessReadiness(horizon: Horizon, trades: Array<{ date: string; 
   const recentR = recent.length ? recent.reduce((a, x) => a + x.r, 0) / recent.length : 0;
   const fill = entries.attempted ? entries.filled / entries.attempted : 0;
 
-  const checks: Check[] = [
+  const c01 = (x: number) => (Number.isFinite(x) ? Math.max(0, Math.min(1, x)) : 1);
+  const checks: Array<Omit<Check, "progress"> & { progress?: number }> = [
     { key: "minTrades", label: "Paper trades", need: `≥ ${s.minTrades}`, have: String(n), ok: n >= s.minTrades },
     { key: "minDays", label: "Trading days on record", need: `≥ ${s.minDays} (one week)`, have: String(daily.length), ok: daily.length >= s.minDays },
     { key: "minExpectancyR", label: "Average per trade (after costs)", need: `≥ ${r(s.minExpectancyR)}`, have: n ? r(expR) : "–", ok: n > 0 && expR >= s.minExpectancyR },
@@ -102,13 +105,25 @@ export function assessReadiness(horizon: Horizon, trades: Array<{ date: string; 
     { key: "maxBestDayShare", label: "Best day's share of profit", need: `≤ ${pct(s.maxBestDayShare)}`, have: total > 0 ? pct(bestShare) : "–", ok: total > 0 && bestShare <= s.maxBestDayShare },
     { key: "minFillRate", label: "Entries filled", need: `≥ ${pct(s.minFillRate)}`, have: entries.attempted ? `${pct(fill)} of ${entries.attempted}` : "–", ok: entries.attempted > 0 && fill >= s.minFillRate },
   ];
-  const failed = checks.filter((c) => !c.ok);
+  const prog: Partial<Record<keyof Standards, number>> = {
+    minTrades: n / s.minTrades,
+    minDays: daily.length / s.minDays,
+    minExpectancyR: expR / s.minExpectancyR,
+    minProfitFactor: (pf === Infinity ? s.minProfitFactor : pf) / s.minProfitFactor,
+    minWinningDays: winningDays / s.minWinningDays,
+    maxDrawdownR: n ? (dd <= s.maxDrawdownR ? 1 : s.maxDrawdownR / dd) : 0,
+    recentTrades: recent.length ? (recentR >= 0 ? recent.length / Math.min(s.recentTrades, s.minTrades) : 0) : 0,
+    maxBestDayShare: total > 0 ? (bestShare <= s.maxBestDayShare ? 1 : s.maxBestDayShare / bestShare) : 0,
+    minFillRate: entries.attempted ? fill / s.minFillRate : 0,
+  };
+  const full: Check[] = checks.map((c) => ({ ...c, progress: c.ok ? 1 : Math.min(0.99, c01(prog[c.key] ?? 0)) }));
+  const failed = full.filter((c) => !c.ok);
   const ready = failed.length === 0;
   const name = horizon === "0dte" ? "0DTE" : horizon === "day" ? "Day trades" : "Swings";
   return {
     horizon,
     ready,
-    checks,
+    checks: full,
     progress: checks.length ? (checks.length - failed.length) / checks.length : 0,
     summary: ready
       ? `${name}: live unlocked (${n} paper trades, ${r(expR)} per trade, ${pct(winningDays)} winning days).`

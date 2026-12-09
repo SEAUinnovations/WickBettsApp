@@ -5,6 +5,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Animated, Easing, Pressable, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { s, type Api } from './shared';
@@ -27,6 +28,8 @@ export interface ModeStatus {
   mode: 'demo' | 'live';
   futures: SideStatus;
   crypto: SideStatus;
+  /** Options (Robinhood): the paper record of the horizon closest to unlocking. */
+  options?: SideStatus & { horizon?: '0dte' | 'day' | 'swing'; horizons?: Array<{ horizon: '0dte' | 'day' | 'swing'; ready: boolean; met: number; of: number }> };
   anyReady: boolean;
   accounts: { live: number; demo: number; liveOn: number; demoOn: number };
   cryptoOn: boolean;
@@ -161,11 +164,19 @@ export function ModeSwitch({ status, api, onChanged, fixes }: { status: ModeStat
         <Text style={[s.small, { color: live ? LIVE : colors.mutedForeground, textAlign: 'center' }]}>{futuresLine} · {cryptoLine}</Text>
       ) : null}
       {error ? <Text style={[s.error, { color: colors.destructive, textAlign: 'center' }]}>{error}</Text> : null}
-      {!live && status && (!status.futures.ready || !status.crypto.ready) ? (
+      {!live && status && (!status.futures.ready || !status.crypto.ready || (status.options && !status.options.ready)) ? (
         <View style={{ marginTop: 10 }}>
           <Text style={[s.section, { color: colors.mutedForeground, marginTop: 0 }]}>TO UNLOCK LIVE</Text>
-          <Side title="Futures (GenesisFX) · demo record" side={status.futures} />
-          <Side title="Crypto (pump.fun) · paper record" side={status.crypto} />
+          <Side id="futures" title="Futures (GenesisFX) · demo record" side={status.futures} />
+          <Side id="crypto" title="Crypto (pump.fun) · paper record" side={status.crypto} />
+          {status.options ? (
+            <Side
+              id="options"
+              title={`Options (Robinhood) · paper record · ${HORIZON_NAME[status.options.horizon ?? '0dte']}`}
+              side={status.options}
+              sub={status.options.horizons?.length ? status.options.horizons.map((h) => `${HORIZON_NAME[h.horizon]} ${h.ready ? 'ready' : `${h.met}/${h.of}`}`).join(' · ') : undefined}
+            />
+          ) : null}
           {/* Setup steps only once a side's record has earned it. */}
           {(status.futures.recordReady && !status.futures.ready) || (status.crypto.recordReady && !status.crypto.ready) ? fixes : null}
         </View>
@@ -185,25 +196,60 @@ function fixText(reason: string | null): string {
   return reason;
 }
 
-/** One side: a row of bubbles that fill as each track-record check is met, then the setup step. */
-function Side({ title, side }: { title: string; side: SideStatus }) {
+const HORIZON_NAME = { '0dte': '0DTE', day: 'Day', swing: 'Swing' } as const;
+
+/**
+ * One side: a row of bubbles that fill as each track-record check is met, then
+ * the setup step. Tap the title to minimize it: the bubbles fold away from
+ * right to left into the row's summary (remembered on this device).
+ */
+function Side({ id, title, side, sub }: { id: string; title: string; side: SideStatus; sub?: string }) {
   const colors = useColors();
   const checks = side.checks ?? [];
   const met = checks.filter((c) => c.done).length;
+  const [open, setOpen] = useState(true);
+  const [shown, setShown] = useState(true);
+  const k = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    AsyncStorage.getItem(`unlock.row.${id}`).then((v) => {
+      if (v === '0') {
+        setOpen(false);
+        setShown(false);
+        k.setValue(0);
+      }
+    }).catch(() => undefined);
+  }, [id, k]);
+  const toggle = () => {
+    const next = !open;
+    setOpen(next);
+    void AsyncStorage.setItem(`unlock.row.${id}`, next ? '1' : '0').catch(() => undefined);
+    if (next) setShown(true);
+    Animated.timing(k, { toValue: next ? 1 : 0, duration: 260, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start(() => {
+      if (!next) setShown(false);
+    });
+  };
   return (
     <View style={{ marginTop: 8 }}>
-      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-        <Text style={[s.small, { color: colors.foreground, fontFamily: 'Inter_700Bold' }]}>{title}</Text>
+      <Pressable onPress={toggle} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6 }} accessibilityRole="button" accessibilityState={{ expanded: open }}>
+        <Ionicons name={open ? 'chevron-back' : 'chevron-forward'} size={13} color={colors.mutedForeground} />
+        <Text style={[s.small, { color: colors.foreground, fontFamily: 'Inter_700Bold', flex: 1 }]} numberOfLines={1}>{title}</Text>
+        {!open && checks.length ? (
+          <View style={{ flexDirection: 'row', gap: 2 }}>
+            {checks.map((c) => <View key={c.key} style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.done ? DEMO : colors.border }} />)}
+          </View>
+        ) : null}
         <Text style={[s.small, { color: side.ready ? DEMO : colors.mutedForeground }]}>{side.ready ? 'READY' : checks.length ? `${met}/${checks.length}` : ''}</Text>
-      </View>
-      {checks.length ? (
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+      </Pressable>
+      {sub && open ? <Text style={[s.small, { color: colors.mutedForeground }]}>{sub}</Text> : null}
+      {checks.length && shown ? (
+        // Folds toward the left edge: scale from the left, fading as it goes.
+        <Animated.View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 6, opacity: k, transform: [{ scaleX: k }], transformOrigin: 'left' }}>
           {checks.map((c) => (
             <Bubble key={c.key} check={c} />
           ))}
-        </View>
+        </Animated.View>
       ) : null}
-      {side.recordReady === false || side.ready ? null : (
+      {!open || side.recordReady === false || side.ready ? null : (
         <Step done={false} title="Last step" detail={fixText(side.reason)} />
       )}
     </View>

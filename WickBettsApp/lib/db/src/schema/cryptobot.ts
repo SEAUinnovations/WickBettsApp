@@ -149,3 +149,41 @@ export const cryptoResearchTable = pgTable("crypto_research", {
 
 export type CryptoTrackedWallet = typeof cryptoTrackedWalletsTable.$inferSelect;
 export type CryptoResearch = typeof cryptoResearchTable.$inferSelect;
+
+/**
+ * Shadow trades (v3): every coin that passes a playbook's screen is recorded
+ * with what it looked like at that moment (timing, holders, buyers…) and its
+ * price is followed for a few hours, whether or not the bot bought it. The
+ * playbook's rules are replayed on these real price paths: that's the
+ * evidence behind each playbook's stage.
+ */
+export const cryptoShadowTable = pgTable("crypto_shadow", {
+  id: text("id").primaryKey(),
+  mint: text("mint").notNull(),
+  symbol: text("symbol").notNull(),
+  strategy: text("strategy").notNull(),
+  /** Did it pass every entry rule (timing, rug checks)? Only these count toward the playbook. */
+  passed: boolean("passed").notNull().default(false),
+  pairAddress: text("pair_address"),
+  entryPriceSol: real("entry_price_sol").notNull(),
+  /** [secondsSinceEntry, priceSol] samples. */
+  path: jsonb("path").notNull().default([]),
+  features: jsonb("features"),
+  /** tracking | done */
+  status: text("status").notNull().default("tracking"),
+  /** Replayed exits: { pnlPct, exitAt, reason, highPct }. */
+  result: jsonb("result"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+export type CryptoShadow = typeof cryptoShadowTable.$inferSelect;
+
+/** Each playbook's stage: study (shadow only) → test (paper, half size) → active (full size; required for live). */
+export const cryptoPlaybooksTable = pgTable("crypto_playbooks", {
+  id: text("id").primaryKey(),
+  stage: text("stage").notNull(),
+  stats: jsonb("stats"),
+  note: text("note"),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+export type CryptoPlaybook = typeof cryptoPlaybooksTable.$inferSelect;
