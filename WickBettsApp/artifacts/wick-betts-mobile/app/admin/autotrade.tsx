@@ -23,7 +23,8 @@ import { AnalystCard } from '@/components/autotrade/AnalystCard';
 import { SectorCard } from '@/components/autotrade/SectorCard';
 import { NotificationBell } from '@/components/autotrade/NotificationBell';
 import { RiskPreviewCard } from '@/components/autotrade/RiskPreviewCard';
-import { RiskSimulatorCard } from '@/components/autotrade/RiskSimulatorCard';
+import { RiskLevelPicker, type Level } from '@/components/autotrade/RiskLevelPicker';
+import { BalancesPanel } from '@/components/autotrade/BalancesPanel';
 import { TradesDashboardCard } from '@/components/autotrade/TradesDashboardCard';
 import { CryptoBotCard, walletInfo, type CryptoOverview } from '@/components/autotrade/CryptoBotCard';
 import { ModeSwitch, type ModeStatus } from '@/components/autotrade/ModeSwitch';
@@ -249,6 +250,32 @@ export default function AdminAutotradeScreen() {
             <Collapsible id="control" title="Bot control" summary={r?.enabled === false ? 'off' : null}>
               <BotControlCard overview={data} busy={busy} armed={armed} confirmTap={confirmTap} api={api} />
             </Collapsible>
+            <Collapsible id="capital" title="Capital & risk · every bot">
+              <BalancesPanel api={adminApi} theme="app" />
+              {(() => {
+                const mode = modeStatus?.mode ?? 'demo';
+                const inMode = data.accounts.filter((a) => a.environment === mode);
+                if (!inMode.length) return null;
+                const level = ((inMode[0] as { riskProfile?: Level }).riskProfile ?? 'moderate') as Level;
+                const mixed = inMode.some((a) => ((a as { riskProfile?: Level }).riskProfile ?? 'moderate') !== level);
+                const capital = inMode.reduce((m, a) => Math.max(m, a.lastEquity ?? 0), 0) || 500;
+                return (
+                  <View style={{ marginTop: 10 }}>
+                    <Text style={[ui.fieldLabel, { color: colors.mutedForeground }]}>RISK LEVEL · ALL {mode.toUpperCase()} ACCOUNTS{mixed ? ' (currently mixed)' : ''}</Text>
+                    <RiskLevelPicker
+                      api={api}
+                      profiles={data.riskProfiles}
+                      value={level}
+                      capital={capital}
+                      maxRiskPct={data.limits.maxRiskPerTradePct}
+                      applyLabel={`Apply to ${inMode.length} ${mode} account${inMode.length === 1 ? '' : 's'}`}
+                      note={mode === 'live' ? 'LIVE money: this changes real accounts.' : 'Applies to GenesisFX and Tradovate demo accounts; each account can still be set on its own below.'}
+                      onApply={(v) => void run('risk-all', async () => { for (const a of inMode) await api(`/accounts/${a.id}`, 'PATCH', { riskProfile: v }); })}
+                    />
+                  </View>
+                );
+              })()}
+            </Collapsible>
             <Collapsible id="desk" title="Desk · bots working together" defaultOpen={false}>
               <DeskCard api={api} />
             </Collapsible>
@@ -266,9 +293,6 @@ export default function AdminAutotradeScreen() {
             </Collapsible>
             <Collapsible id="options-desk" title="Options desk · Robinhood" defaultOpen={false}>
               <OptionsDeskCard adminApi={adminApi} run={run} busy={busy} confirmTap={confirmTap} />
-            </Collapsible>
-            <Collapsible id="risk-sim" title="Risk simulator" defaultOpen={false}>
-              <RiskSimulatorCard api={api} defaultEquity={data.accounts[0]?.lastEquity ?? null} maxRiskPct={data.limits.maxRiskPerTradePct} />
             </Collapsible>
             {/* AI analyst: reports at the New York open, end of day and the Asia open; the sector scan is part of it. */}
             <Collapsible id="analyst" title="AI analyst & sector scan"
@@ -416,23 +440,17 @@ function AccountCard({ account: a, overview, mode, busy, armed, run, confirmTap,
       ) : null}
 
       <Text style={[ui.fieldLabel, { color: colors.mutedForeground, marginTop: 10 }]}>RISK LEVEL</Text>
-      <Chips
-        options={['low', 'moderate', 'high', 'aggressive'] as const}
-        value={a.riskProfile ?? 'moderate'}
-        labels={{ low: 'Low', moderate: 'Moderate', high: 'High', aggressive: 'Aggr. 10%' }}
-        onChange={(v) => {
-          if (v === (a.riskProfile ?? 'moderate')) return;
-          const go = () => api(`/accounts/${a.id}`, 'PATCH', { riskProfile: v });
-          // Raising risk on a live account takes a second tap.
-          if (isLive && (v === 'high' || v === 'aggressive')) confirmTap(`profile-${a.id}`, go);
-          else void run(`profile-${a.id}`, go);
-        }}
+      {/* Picking a level (or "?") opens the simulator on this account's capital; nothing changes until Apply. */}
+      <RiskLevelPicker
+        api={api}
+        profiles={overview.riskProfiles}
+        value={(a.riskProfile ?? 'moderate') as Level}
+        capital={a.lastEquity ?? 500}
+        maxRiskPct={overview.limits.maxRiskPerTradePct}
+        applyLabel={isLive ? 'Apply to this LIVE account' : 'Apply to this account'}
+        note={isLive ? 'LIVE money: this changes a real account.' : undefined}
+        onApply={(v) => void run(`profile-${a.id}`, () => api(`/accounts/${a.id}`, 'PATCH', { riskProfile: v }))}
       />
-      {(() => {
-        const p = overview.riskProfiles?.find((x) => x.key === (a.riskProfile ?? 'moderate'));
-        return p ? <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>{p.summary}</Text> : null;
-      })()}
-      {armed === `profile-${a.id}` ? <Text style={[ui.small, { color: ORANGE }]}>LIVE account: tap again to confirm.</Text> : null}
 
       <Disclosure label="RISK CALCULATOR · SIZE & STOP PER SYMBOL" open={showRisk} onToggle={() => setShowRisk((v) => !v)} />
       {showRisk ? (

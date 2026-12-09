@@ -43,12 +43,14 @@ const usd = (n: number) => `$${Math.abs(n).toLocaleString('en-US', { minimumFrac
 const SYMBOLS = ['NAS100', 'US30', 'SPX500', 'XAUUSD', 'XAGUSD', 'GBPJPY', 'BTCUSD', 'ETHUSD', 'SOLUSD'] as const;
 type Sym = (typeof SYMBOLS)[number];
 
-export function RiskSimulatorCard({ api, defaultEquity, maxRiskPct }: { api: Api; defaultEquity: number | null; maxRiskPct: number }) {
+export function RiskSimulatorCard({ api, defaultEquity, maxRiskPct, initialRiskPct, bare }: { api: Api; defaultEquity: number | null; maxRiskPct: number; initialRiskPct?: number; bare?: boolean }) {
   const colors = useColors();
   const [symbol, setSymbol] = useState<Sym>('XAUUSD');
   const [equity, setEquity] = useState(String(Math.round(defaultEquity ?? 10_000)));
   const [mode, setMode] = useState<'pct' | 'money'>('pct');
-  const [riskPct, setRiskPct] = useState(1);
+  const [riskPct, setRiskPct] = useState(initialRiskPct ?? 1);
+  useEffect(() => { if (initialRiskPct) setRiskPct(initialRiskPct); }, [initialRiskPct]);
+  useEffect(() => { if (defaultEquity) setEquity(String(Math.round(defaultEquity))); }, [defaultEquity]);
   const [riskAmount, setRiskAmount] = useState('100');
   const [stopMode, setStopMode] = useState<'atr' | 'pct'>('atr');
   const [stopAtr, setStopAtr] = useState(1.5);
@@ -87,10 +89,10 @@ export function RiskSimulatorCard({ api, defaultEquity, maxRiskPct }: { api: Api
   const legs = sim ? (side === 'long' ? sim.long : sim.short) : null;
 
   return (
-    <Card style={{ marginBottom: 14 }}>
-      <Text style={[s.cardTitle, { color: colors.foreground }]}>Risk simulator</Text>
+    <Wrap bare={bare}>
+      {bare ? null : <Text style={[s.cardTitle, { color: colors.foreground }]}>Risk simulator</Text>}
       <Text style={[s.small, { color: colors.mutedForeground }]}>
-        See a trade before the bot takes one: the move, the loss at the stop and the win at the target. Live prices; no account needed. Assumes a USD account.
+        One trade on a real symbol at this risk: the move, the loss at the stop and the win at the target, with the same sizing code the bot trades with. Live prices.
       </Text>
 
       <Chips options={SYMBOLS} value={symbol} onChange={setSymbol} />
@@ -160,8 +162,12 @@ export function RiskSimulatorCard({ api, defaultEquity, maxRiskPct }: { api: Api
           )}
         </View>
       ) : null}
-    </Card>
+    </Wrap>
   );
+}
+
+function Wrap({ bare, children }: { bare?: boolean; children: React.ReactNode }) {
+  return bare ? <View>{children}</View> : <Card style={{ marginBottom: 14 }}>{children}</Card>;
 }
 
 function Outcome({ label, amount, pct, good }: { label: string; amount: number; pct: number; good?: boolean }) {

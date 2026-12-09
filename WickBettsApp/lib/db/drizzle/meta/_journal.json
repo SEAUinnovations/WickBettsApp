@@ -253,6 +253,13 @@
       "when": 1796990000000,
       "tag": "0035_options_lab",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1797000000000,
+      "tag": "0036_paper_capital",
+      "breakpoints": true
     }
   ]
 }

@@ -7,6 +7,7 @@
 // SMA / volume / market-context gates, risk % sizing, daily loss limit,
 // weekly goal multiplier, trailing stop from the first profit, journal.
 
+import { accountTradingEquity } from "../capital.js";
 import { deskCheck, syncAccount } from "../deskBus.js";
 import { floorRisk } from "./riskProfile.js";
 import { randomUUID } from "node:crypto";
@@ -146,8 +147,10 @@ export async function tickTradovateAccount(acct: AutotradeAccount, now: Date, se
   const rules = rulesOf(acct);
   const accountId = Number(acct.brokerAccountId);
 
-  const { equity } = await client.getEquity(accountId);
-  if (equity === null) throw new Error("Could not read account equity from Tradovate");
+  const broker = await client.getEquity(accountId);
+  if (broker.equity === null) throw new Error("Could not read account equity from Tradovate");
+  // Demo accounts with starting capital (e.g. $500) size and pace from that, not the broker's demo balance.
+  const equity = await accountTradingEquity(acct, broker.equity, broker.openPnl);
   const today = utcDate(now);
   let dayStartEquity = acct.dayStartEquity ?? equity;
   if (acct.dayStartDate !== today) dayStartEquity = equity;

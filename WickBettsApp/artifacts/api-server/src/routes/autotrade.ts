@@ -4,6 +4,9 @@
 // are encrypted, and are never sent back.
 
 import { marketBoard } from "../services/marketBoard.js";
+import { balances, DEFAULT_START_USD, resetCapital } from "../services/capital.js";
+import { currentCryptoContext } from "../services/crypto/cryptoRunner.js";
+import * as alpaca from "../services/alpaca/client.js";
 import { streamsHub } from "../services/autotrade/streams.js";
 import { liveSnapshot } from "../services/autotrade/livePrices.js";
 import { oandaStreamStatus } from "../services/autotrade/oandaStream.js";
@@ -1237,6 +1240,33 @@ router.get("/market-board", async (_req: Request, res: Response) => {
     res.json(await marketBoard());
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+// GET /api/admin/autotrade/capital — every demo / paper bot's own account
+// (starting capital, equity now, P&L, trades, setups skipped for size) next to
+// the broker's own balance.
+router.get("/capital", async (_req: Request, res: Response) => {
+  const b = await balances();
+  const alpacaEquity = alpaca.alpacaConfigured() ? await alpaca.account().then((a) => a.equity).catch(() => null) : null;
+  for (const r of b.rows) if (r.bot === "optionslab") r.brokerEquityUsd = alpacaEquity;
+  res.json({ ...b, defaultStartUsd: DEFAULT_START_USD });
+});
+
+// POST /api/admin/autotrade/capital/reset — { startUsd, confirm: "RESET" }:
+// every demo / paper bot starts over from startUsd now. Live is never touched.
+router.post("/capital/reset", async (req: Request, res: Response) => {
+  if (req.body?.confirm !== "RESET") {
+    res.status(400).json({ error: "Confirm the reset: every demo / paper bot starts over from this amount." });
+    return;
+  }
+  try {
+    const startUsd = Number(req.body?.startUsd ?? DEFAULT_START_USD);
+    const solUsd = (await currentCryptoContext().catch(() => null))?.solUsd ?? null;
+    const keys = await resetCapital(startUsd, solUsd);
+    res.json({ ok: true, reset: keys.length, startUsd, solUsd });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }
 });
 
