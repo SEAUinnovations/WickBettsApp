@@ -19,7 +19,7 @@ import { tradovateClientFor } from "../services/autotrade/tradovateRunner.js";
 import { FUTURES_ROOT, lastFuturesPrice } from "../services/autotrade/databento.js";
 import { categoryOf, summarize, type DashboardTrade } from "../services/tradesSummary.js";
 import { forceCloseLabTrade, openLabTrades } from "../services/alpaca/lab.js";
-import { optionsCapital } from "../services/capital.js";
+import { accountKey, capitalRow, optionsCapital } from "../services/capital.js";
 import * as alpaca from "../services/alpaca/client.js";
 import { optionPaperTradesTable, type OptionPaperTrade } from "../lib/db.js";
 
@@ -38,7 +38,9 @@ router.get("/", async (req: Request, res: Response) => {
   await Promise.all(
     (accounts as AutotradeAccount[]).map(async (a) => {
       // Equity straight from the stream when it's on (real time), else the last runner tick.
-      const eq = streamsHub.account(a.brokerAccountId)?.status?.equity ?? a.lastEquity;
+      // Demo accounts with starting capital show their own account, not the broker's demo balance.
+      const capped = a.environment !== "live" && (await capitalRow(accountKey(a.id)).catch(() => null)) !== null;
+      const eq = capped ? a.lastEquity : streamsHub.account(a.brokerAccountId)?.status?.equity ?? a.lastEquity;
       accountsToday.push({
         account: a.label,
         live: a.environment === "live",
