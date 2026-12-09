@@ -230,6 +230,21 @@ export default function AdminAutotradeScreen() {
               paused={!worldVisible}
               controls={<BotControlCard overview={data} busy={busy} armed={armed} confirmTap={confirmTap} api={api} />}
               controlTone={r?.enabled === false ? 'off' : data.accounts.some((a) => a.enabled) ? 'on' : 'idle'}
+              // Market context + the AI analyst's brief live in the newspaper on the platform.
+              newspaper={
+                <>
+                  <AnalystCard analyst={data.analyst} busy={busy} run={run} api={api} />
+                  <SectorCard scan={data.sectorScan} busy={busy} run={run} api={api} />
+                  <ContextCard context={data.context} symbols={data.symbols} busy={busy} run={run} api={api} />
+                </>
+              }
+              edition={
+                data.analyst?.latest
+                  ? { id: `analyst:${data.analyst.latest.at}`, headline: `${String(data.analyst.latest.regime ?? 'Market')}: ${String(data.analyst.latest.summary ?? '').split('. ')[0]}`.slice(0, 160) }
+                  : data.context
+                    ? { id: `context:${Math.floor(data.context.at / 3_600_000)}`, headline: data.context.macro ? `${data.context.macro.regime}: ${data.context.macro.note}`.slice(0, 160) : 'Market context' }
+                    : null
+              }
               data={{
                 mode: modeStatus?.mode ?? 'demo',
                 accounts: data.accounts,
@@ -287,20 +302,11 @@ export default function AdminAutotradeScreen() {
               summaryColor={crypto ? (crypto.today.pnlSol >= 0 ? GREEN : colors.destructive) : undefined}>
               <CryptoBotCard data={crypto} api={adminApi} run={run} busy={busy} armed={armed} confirmTap={confirmTap} />
             </Collapsible>
-            <Collapsible id="options-lab" title="Options lab · paper (Alpaca)" defaultOpen={false}>
+            {/* One options bot: the lab learns on Alpaca paper; the desk trades Robinhood once the lab's record unlocks live. */}
+            <Collapsible id="options" title="Options bot · lab (paper) & desk (Robinhood)" defaultOpen={false}>
               <OptionsLabCard adminApi={adminApi} run={run} busy={busy} />
-            </Collapsible>
-            <Collapsible id="options-desk" title="Options desk · Robinhood" defaultOpen={false}>
+              <View style={{ height: 14 }} />
               <OptionsDeskCard adminApi={adminApi} run={run} busy={busy} confirmTap={confirmTap} />
-            </Collapsible>
-            {/* AI analyst: reports at the New York open, end of day and the Asia open; the sector scan is part of it. */}
-            <Collapsible id="analyst" title="AI analyst & sector scan"
-              summary={data.analyst?.latest?.regime ? String(data.analyst.latest.regime).slice(0, 28) : null}>
-              <AnalystCard analyst={data.analyst} busy={busy} run={run} api={api} />
-              <SectorCard scan={data.sectorScan} busy={busy} run={run} api={api} />
-            </Collapsible>
-            <Collapsible id="context" title="Market context" defaultOpen={false}>
-              <ContextCard context={data.context} symbols={data.symbols} busy={busy} run={run} api={api} />
             </Collapsible>
 
             {data.accounts.map((a) => (

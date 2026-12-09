@@ -10,8 +10,8 @@
 //            stream in, plus a tower for GenesisFX crypto CFD trades
 //   glow     DEMO green / LIVE red ring around the island
 
-import { biasColor, box, crystal, frustum, groundDisk, mix, prism, type Shape, type V3 } from './engine';
-import { OPTIONS_TRAITS, TRAITS, ashhead, faceToward, moodPose, type ArtKey, type Mood } from './ashhead';
+import { biasColor, box, compose, crystal, frustum, groundDisk, mix, prism, rotX, rotY, rotZ, transform, type Shape, type V3 } from './engine';
+import { OPTIONS_TRAITS, TRAITS, ashhead, faceToward, moodPose, type ArtKey, type Mood, type Pose } from './ashhead';
 import { chartHref } from '../chart/types';
 
 export interface WorldAccount {
@@ -63,6 +63,41 @@ export interface WorldData {
   } | null;
   /** Robinhood options desk (null until loaded). */
   options?: WorldOptions | null;
+  /** The newspaper (market context + AI analyst) on the platform. */
+  news?: WorldNews | null;
+}
+
+export interface WorldNews {
+  /** Rolled up = a new edition you haven't opened; flat = read. */
+  unread: boolean;
+  headline: string;
+  /** A bot walking over to read it: who, and when it started (scene time, seconds). */
+  reader: { bot: string; start: number } | null;
+}
+
+/** Where the newspaper lies: a small stand in front of the coordinator. */
+export const NEWS_SPOT: V3 = [-1.6, 0, -3.3];
+const READ_SECONDS = 9;
+const WALK_SPEED = 1.3;
+
+/** Bots that are free to go and read (not trading, not halted). */
+export function idleBots(d: Pick<WorldData, 'mode' | 'accounts' | 'crypto' | 'options'>): string[] {
+  const live = d.mode === 'live';
+  const out: string[] = [];
+  d.accounts.slice(0, 4).forEach((a) => {
+    const activeNow = a.enabled && (live ? a.environment === 'live' : a.environment === 'demo') && !a.haltedReason;
+    if (!activeNow && !a.haltedReason) out.push(`acct:${a.id}`);
+  });
+  if (!d.crypto?.enabled && !d.crypto?.halted) out.push('pumpfun');
+  const o = d.options;
+  if (!o?.connected || !(o.enabled || o.zeroDte)) out.push('options');
+  return out;
+}
+
+/** How long a reading trip takes from this home (walk there, read, walk back). */
+export function readTripSeconds(home: V3): number {
+  const walk = Math.hypot(NEWS_SPOT[0] - home[0], NEWS_SPOT[2] - home[2]) / WALK_SPEED;
+  return walk * 2 + READ_SECONDS;
 }
 
 export interface WorldOptions {
@@ -126,8 +161,14 @@ const AGENT_LABEL: Record<string, string> = {
 const money = (n: number | null | undefined) =>
   n === null || n === undefined ? '—' : `${n >= 0 ? '+' : '−'}$${Math.abs(n).toLocaleString('en-US', { maximumFractionDigits: 2, minimumFractionDigits: 2 })}`;
 
+let NEWS: WorldNews | null = null;
+/** The paper is in a bot's hands this frame (so it isn't drawn on the stand). */
+let paperHeld = false;
+
 export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: Shape[]; info: Record<string, Info> } {
   resetClaims();
+  NEWS = d.news ?? null;
+  paperHeld = false;
   VIEWER = [-30 * Math.sin(viewYaw), 0, -30 * Math.cos(viewYaw)];
   const shapes: Shape[] = [];
   const info: Record<string, Info> = {};
@@ -208,8 +249,9 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
     // Booth: a low platform in the account's color, glowing when it trades.
     const booth = a.environment === 'live' ? '#7C2D12' : '#134E4A';
     shapes.push(...onGround(prism(home, 1.35, 0.22, 12, booth, id, activeNow ? mix(booth, glow, 0.35 + 0.25 * pulse) : mix(booth, '#334155', 0.4))));
-    const { pos, yaw, walking } = stationOrWander(home, mood, t, i, 0.22);
-    shapes.push(...ashhead({ id, pos, yaw, scale: 1.25, traits, pose: moodPose(mood, t, i, walking), t, seed: i, candles: mine.map((tr) => tr.pnlUsd ?? 0) }));
+    const { pos, yaw, walking, reading } = placeBot(id, home, mood, t, i, 0.22);
+    shapes.push(...ashhead({ id, pos, yaw, scale: 1.25, traits, pose: reading ? readingPose(t, i) : moodPose(mood, t, i, walking), t, seed: i, candles: mine.map((tr) => tr.pnlUsd ?? 0) }));
+    if (reading) shapes.push(...heldPaper(pos, yaw, 1.25, t));
     shapes.push({ kind: 'label', p: [home[0], 0.02, home[2] - 2.1], text: a.label.slice(0, 18), color: '#E2E8F0', size: 30, id, minScale: 12 });
     const today = a.lastEquity !== null && a.dayStartEquity !== null ? a.lastEquity - a.dayStartEquity : null;
     info[id] = {
@@ -239,8 +281,9 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
   const cryptoPnl = pump.length ? pump.reduce((sum, tr) => sum + (tr.pnlPct ?? 0), 0) : null;
   const cryptoMood = moodOf({ active: !!c?.enabled, halted: !!c?.halted, openPnl: cryptoPnl });
   {
-    const { pos, yaw, walking } = stationOrWander([pad[0], 0.5, pad[2]], cryptoMood, t, 7, 0.0, 0.6);
-    shapes.push(...ashhead({ id: padId, pos, yaw, scale: 1.25, traits: TRAITS[1]!, pose: moodPose(cryptoMood, t, 7, walking), t, seed: 7, candles: pump.map((tr) => tr.pnlPct ?? 0) }));
+    const { pos, yaw, walking, reading } = placeBot(padId, [pad[0], 0.5, pad[2]], cryptoMood, t, 7, 0.0);
+    shapes.push(...ashhead({ id: padId, pos, yaw, scale: 1.25, traits: TRAITS[1]!, pose: reading ? readingPose(t, 7) : moodPose(cryptoMood, t, 7, walking), t, seed: 7, candles: pump.map((tr) => tr.pnlPct ?? 0) }));
+    if (reading) shapes.push(...heldPaper(pos, yaw, 1.25, t));
   }
   shapes.push({ kind: 'label', p: [pad[0], 0.02, pad[2] - 2.3], text: 'pump.fun bot', color: '#E9D5FF', size: 32, id: padId, minScale: 12 });
   info[padId] = {
@@ -303,9 +346,10 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
     shapes.push(...onGround(prism(stage, 1.5, 0.28, 12, '#7F1D1D', id, on ? mix('#B91C1C', glow, 0.3 + 0.25 * pulse) : '#5B1414')));
     const waiting = o?.pending.length ?? 0;
     const mood: Mood = !o?.connected || !on ? 'idle' : 'trading';
-    const { pos, yaw, walking } = stationOrWander([stage[0], 0.28, stage[2]], mood, t, 11, 0.0, 0.6);
+    const { pos, yaw, walking, reading } = placeBot(id, [stage[0], 0.28, stage[2]], mood, t, 11, 0.0);
     // Waiting on your approval: arms up and waving to get your attention.
-    const pose = waiting ? moodPose('winning', t, 11) : moodPose(mood, t, 11, walking);
+    const pose = reading ? readingPose(t, 11) : waiting ? moodPose('winning', t, 11) : moodPose(mood, t, 11, walking);
+    if (reading) shapes.push(...heldPaper(pos, yaw, 1.25, t));
     shapes.push(...ashhead({ id, pos, yaw, scale: 1.25, traits: OPTIONS_TRAITS, pose, t, seed: 11, candles: [1, -1, 1, 1, -1, 1] }));
     shapes.push({ kind: 'label', p: [stage[0], 0.02, stage[2] - 2.2], text: 'options desk', color: '#FECACA', size: 32, id, minScale: 12 });
     // Proposals waiting for you: amber "?" orbs; open positions: red orbs.
@@ -334,7 +378,102 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
     };
   }
 
+  // ── The newspaper: market context + the AI analyst's brief ───────────────
+  {
+    const id = 'news';
+    const n = NEWS;
+    // A little stand so it reads as an object, not a decal.
+    shapes.push(...onGround(prism(NEWS_SPOT, 0.75, 0.16, 10, '#3F3A33', id, '#57504A')));
+    if (!paperHeld) {
+      const top: V3 = [NEWS_SPOT[0], 0.18, NEWS_SPOT[2]];
+      if (n?.unread !== false) {
+        // Rolled up with a band: a new edition you haven't opened.
+        const roll = transform(prism([0, 0, 0], 0.17, 0.95, 10, '#E7E2D6', id, '#F4F1EA'), compose(rotZ(Math.PI / 2, [0, 0, 0]), (p: V3): V3 => [p[0] + top[0] + 0.48, p[1] + top[1] + 0.17, p[2] + top[2]]));
+        shapes.push(...roll);
+        shapes.push(...box([top[0], top[1] + 0.02, top[2]], 0.16, 0.36, 0.38, '#DC2626', id));
+        const bob = 0.12 * Math.sin(t * 2.4);
+        shapes.push({ kind: 'sphere', c: [top[0], top[1] + 1.15 + bob, top[2]], r: 0.2, color: '#FACC15', glow: 0.6 + 0.4 * Math.sin(t * 3), id });
+        shapes.push({ kind: 'label', p: [top[0], top[1] + 1.6 + bob, top[2]], text: 'NEW', color: '#FACC15', size: 26, id, minScale: 12 });
+      } else {
+        // Read: lying open, columns showing.
+        shapes.push(...onGround(box([top[0], top[1], top[2]], 1.3, 0.04, 0.9, '#EDE8DC', id), 0.65));
+        for (let k = 0; k < 4; k++) shapes.push(...onGround(box([top[0] - 0.42 + k * 0.28, top[1] + 0.05, top[2] + 0.06], 0.2, 0.01, 0.55, '#9CA3AF', id), 0.66));
+        shapes.push(...onGround(box([top[0], top[1] + 0.05, top[2] - 0.34], 1.1, 0.01, 0.12, '#111827', id), 0.66));
+      }
+    }
+    shapes.push({ kind: 'label', p: [NEWS_SPOT[0], 0.02, NEWS_SPOT[2] - 1.1], text: 'market news', color: '#E7E2D6', size: 28, id, minScale: 12 });
+    info[id] = { title: `Market news${n?.unread ? ' · NEW' : ''}`, lines: [n?.headline ?? 'The coordinator\'s read on the market, plus the AI analyst\'s brief.', 'Tap to open the paper.'], tone: 'neutral' };
+  }
+
   return { shapes, info };
+}
+
+/**
+ * Where a bot is this frame. A bot sent to read walks to the paper, picks it
+ * up and reads, then walks home; everyone else follows their usual route.
+ * Both respect the no-collision claims.
+ */
+function placeBot(id: string, home: V3, mood: Mood, t: number, seed: number, y = 0): { pos: V3; yaw: number; walking: boolean; reading: boolean } {
+  const r = NEWS?.reader;
+  if (r && r.bot === id) {
+    const k = t - r.start;
+    const base: V3 = [home[0], y || home[1], home[2]];
+    if (k >= 0 && k < readTripSeconds(base)) {
+      const trip = newsRoute(base, k);
+      const spot = claimNear(trip.pos);
+      if (trip.reading) paperHeld = true;
+      return { ...trip, pos: spot, walking: trip.walking && spot === trip.pos };
+    }
+  }
+  return { ...stationOrWander(home, mood, t, seed, y), reading: false };
+}
+
+function newsRoute(home: V3, k: number): { pos: V3; yaw: number; walking: boolean; reading: boolean } {
+  // Stand just in front of the paper (toward the viewer's default side).
+  const at: V3 = [NEWS_SPOT[0] + 0.9, home[1], NEWS_SPOT[2] - 0.7];
+  const dist = Math.hypot(at[0] - home[0], at[2] - home[2]);
+  const walk = dist / WALK_SPEED;
+  const lerp = (a: V3, b: V3, f: number): V3 => [a[0] + (b[0] - a[0]) * f, a[1], a[2] + (b[2] - a[2]) * f];
+  if (k < walk) return { pos: lerp(home, at, k / walk), yaw: faceToward(home, at), walking: true, reading: false };
+  if (k < walk + READ_SECONDS) return { pos: at, yaw: faceToward(at, VIEWER), walking: false, reading: true };
+  const f = Math.min(1, (k - walk - READ_SECONDS) / walk);
+  return { pos: lerp(at, home, f), yaw: faceToward(at, home), walking: f < 1, reading: false };
+}
+
+/** Claim a spot for a bot on an off-route trip; step aside if someone is there. */
+function claimNear(p: V3): V3 {
+  if (clear(p)) {
+    claims.push(p);
+    return p;
+  }
+  for (const a of [0, 1.57, 3.14, 4.71, 0.79, 2.36, 3.93, 5.5]) {
+    const q: V3 = [p[0] + Math.cos(a) * BOT_GAP, p[1], p[2] + Math.sin(a) * BOT_GAP];
+    if (clear(q)) {
+      claims.push(q);
+      return q;
+    }
+  }
+  claims.push(p);
+  return p;
+}
+
+/** Holding a paper up to read: forearms forward, head down a little, turning pages. */
+function readingPose(t: number, seed: number): Pose {
+  const flip = Math.sin(t * 0.9 + seed) > 0.92 ? 0.25 : 0;
+  return { armL: 1.35, armR: 1.35 - flip, spreadL: 0.28, spreadR: 0.28 - flip, legL: 0, legR: 0, nod: 0.32, turn: 0.08 * Math.sin(t * 0.7 + seed), hop: 0, lean: 0.05, screen: false };
+}
+
+/** The open paper in a reader's hands, in front of the chest. */
+function heldPaper(pos: V3, yaw: number, scale: number, t: number): Shape[] {
+  const fwd = 0.62 * scale;
+  const c: V3 = [pos[0] - Math.sin(yaw) * fwd, pos[1] + 1.55 * scale, pos[2] - Math.cos(yaw) * fwd];
+  const sheet = [
+    ...box([0, 0, 0], 1.25, 0.85, 0.04, '#EDE8DC', 'news'),
+    ...box([0, 0.3, -0.03], 1.05, 0.12, 0.01, '#111827', 'news'),
+    ...[-0.36, -0.12, 0.12, 0.36].flatMap((x) => box([x, -0.1, -0.03], 0.18, 0.45, 0.01, '#9CA3AF', 'news')),
+  ];
+  const sway = 0.04 * Math.sin(t * 1.3);
+  return transform(sheet, compose(rotX(-0.35 + sway, [0, 0, 0]), rotY(yaw, [0, 0, 0]), (p: V3): V3 => [p[0] + c[0], p[1] + c[1], p[2] + c[2]]));
 }
 
 function tradeInfo(tr: WorldTrade): Info {
