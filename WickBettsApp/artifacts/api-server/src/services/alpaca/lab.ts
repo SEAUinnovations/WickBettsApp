@@ -48,7 +48,7 @@ export const LAB = {
   swingSignals: 30,
 } as const;
 
-const status = { lastBacktestAt: null as number | null, lastLearnAt: null as number | null, lastError: null as string | null, running: false };
+const status = { lastBacktestAt: null as number | null, lastLearnAt: null as number | null, lastError: null as string | null, running: false, keyCheck: null as string | null };
 export function labStatus() {
   return { configured: alpaca.alpacaConfigured(), ...status };
 }
@@ -575,6 +575,15 @@ export function startOptionsLab(): void {
     // First run: seed the lanes and backtest them now, so passing lanes can
     // paper trade from the next session instead of waiting for tonight.
     setTimeout(async () => {
+      // Key check: trading host and data host, so a bad key says which side refuses it.
+      const trade = await alpaca.account().then(() => "accepted").catch((e) => (e instanceof alpaca.AlpacaError ? `refused (${e.status})` : "unreachable"));
+      const data = await alpaca.stockBars("SPY", new Date(Date.now() - 5 * 86_400_000).toISOString(), new Date().toISOString(), "1Day").then(() => "accepted").catch((e) => (e instanceof alpaca.AlpacaError ? `refused (${e.status})` : "unreachable"));
+      status.keyCheck = `paper trading ${trade}, market data ${data}; ${alpaca.keyShape()}`;
+      logger.info(`[options-lab] keys: ${status.keyCheck}`);
+      if (trade !== "accepted" || data !== "accepted") {
+        notifyAdmins({ level: "warning", title: "Options lab: Alpaca keys not working", body: `${status.keyCheck}. Both values must come from the same Regenerate on the PAPER dashboard.`, dedupeKey: "alpaca-keys" });
+        return;
+      }
       const any = await db.select({ id: optionLanesTable.id }).from(optionLanesTable).where(ne(optionLanesTable.stage, "retired")).limit(1).catch(() => [{ id: "?" }]);
       if (!any.length) void runLearn().catch(() => undefined);
       else void ensureSeeded().then(() => backtestLanes()).catch(() => undefined); // new watchlist tickers
