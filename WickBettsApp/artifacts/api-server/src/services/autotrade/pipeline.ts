@@ -184,7 +184,7 @@ function walkTrade(bars: Bar[], i: number, idea: TradeIdea, rr: number, spread: 
     }
     // Trail after the bar closes, like the live bot (it checks once a minute).
     best = dir === 1 ? Math.max(best, b.h) : Math.min(best, b.l);
-    const next = trailStop(idea.side, entry, idea.stopDistance, best, stop);
+    const next = trailStop(idea.side, entry, idea.stopDistance, best, stop, Math.abs(target - entry));
     if (next !== null) {
       stop = next;
       trailed = true;

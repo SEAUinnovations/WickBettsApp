@@ -6,7 +6,7 @@ import { occSymbol, parseOcc } from "./client.js";
 
 // 2026-03-10 09:30 ET = 13:30 UTC.
 const OPEN = Date.UTC(2026, 2, 10, 13, 30);
-const P: LaneParams = { horizon: "0dte", holdDays: 0, orbMinutes: 15, priceCap: 2, cutoffMin: 13 * 60, tpPct: 100, slPct: 50, timeStopMin: 15 * 60 + 30, minReachPct: 0 };
+const P: LaneParams = { horizon: "0dte", signal: "orb", holdDays: 0, orbMinutes: 15, priceCap: 2, cutoffMin: 13 * 60, tpPct: 100, slPct: 50, timeStopMin: 15 * 60 + 30, minReachPct: 0 };
 
 function underlying(path: (i: number) => number) {
   return Array.from({ length: 78 }, (_, i) => {
@@ -38,9 +38,12 @@ test("params stay on the grid and never above $2.00", () => {
     for (const k of Object.keys(GRIDS["0dte"]) as Array<Exclude<keyof LaneParams, "horizon">>) assert.ok((GRIDS["0dte"][k] as number[]).includes(p[k] as number), k);
   }
   const seeds = seedLanes();
-  // 0DTE is the priority (six SPY variants), plus a day-trade and a swing lane.
-  assert.equal(seeds.filter((x) => x.underlying === "SPY").length, 8);
-  assert.equal(seeds.filter((x) => x.underlying === "SPY" && x.params.horizon === "0dte").length, 6);
+  // 0DTE is the priority (six SPY ORB variants), plus a day-trade and a swing lane…
+  assert.equal(seeds.filter((x) => x.underlying === "SPY" && x.params.signal === "orb").length, 8);
+  assert.equal(seeds.filter((x) => x.underlying === "SPY" && x.params.horizon === "0dte" && x.params.signal === "orb").length, 6);
+  // …and seven GenesisFX playbooks on SPY 0DTE and day trades.
+  assert.equal(seeds.filter((x) => x.underlying === "SPY" && x.params.signal !== "orb").length, 14);
+  assert.equal(seeds.filter((x) => x.underlying === "SPX" && x.params.signal !== "orb").length, 7);
   for (const h of ["day", "swing"] as const) assert.ok(seeds.some((x) => x.underlying === "NVDA" && x.params.horizon === h), h);
   assert.equal(new Set(seeds.map((x) => laneKey(x.underlying, x.params))).size, seeds.length);
   assert.ok(seeds.some((x) => x.underlying === "NVDA") && seeds.some((x) => x.underlying === "JPM") && seeds.some((x) => x.underlying === "CAT"));
@@ -59,13 +62,17 @@ test("replay on real-style option bars: breakout up, call under the cap hits its
   assert.equal(t.reason, "target");
   assert.ok(t.entry <= 2.0 + 0.1);
   assert.ok(t.pnlUsd > 0 && t.r > 1.5);
+  // With the default 9:55 ET first entry, the trade goes in on a later candle, never before 9:55.
+  const late = replayDay(u, opts, P);
+  assert.ok(!late || late.entryMin === undefined || late.entryMin >= 9 * 60 + 55);
 });
 
 test("replay: the stop is taken before the target in the same bar", () => {
   const u = underlying((i) => (i < 3 ? 600 : 600 + (i - 2) * 0.2));
   const bars = optBars(() => 1);
   bars[4] = { ...bars[4]!, h: 3, l: 0.3 };
-  const t = replayDay(u, { SPY260310C00601000: { strike: 601, type: "call", bars } }, P)!;
+  // Exit mechanics on the 9:45 candle (0 = no first-entry wait).
+  const t = replayDay(u, { SPY260310C00601000: { strike: 601, type: "call", bars } }, P, 0)!;
   assert.equal(t.reason, "stop");
   assert.ok(t.pnlUsd < 0);
 });
@@ -93,7 +100,7 @@ test("replay trails profits like GenesisFX: a run-up that fades exits on the tra
   const u = underlying((i) => (i < 3 ? 600 : 600 + (i - 2) * 0.2));
   // Option runs from 1.00 to ~1.90 (below the +100% target) then falls back.
   const bars = optBars((i) => (i < 3 ? 1 : i < 9 ? 1 + (i - 3) * 0.15 : Math.max(0.2, 1.9 - (i - 9) * 0.2)));
-  const t = replayDay(u, { SPY260310C00601000: { strike: 601, type: "call", bars } }, P)!;
+  const t = replayDay(u, { SPY260310C00601000: { strike: 601, type: "call", bars } }, P, 0)!;
   assert.equal(t.reason, "trail");
   assert.ok(t.pnlUsd > 0, `trail locked a profit (${t.pnlUsd})`);
 });

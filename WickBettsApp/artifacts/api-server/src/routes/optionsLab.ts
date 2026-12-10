@@ -8,7 +8,8 @@ import * as alpaca from "../services/alpaca/client.js";
 import { backtestEvidence, estimateLane, backtestLanes, bestProvenLane, ensureSeeded, LAB, labStatus, liveReadiness, projectionFor, runLearn, startOptionsLab } from "../services/alpaca/lab.js";
 import { STANDARDS } from "../services/options/liveReadiness.js";
 import { clampParams, describeLane, HORIZON_LABEL, PROMOTION, STAGE_LABEL, type LaneParams } from "../services/alpaca/lanes.js";
-import { groupOf, WATCH_GROUP_LABEL } from "../services/options/watchlist.js";
+import { defaultWatchlist, groupOf, OPTIONS_WATCHLIST, WATCH_GROUP_LABEL, watchlist, watchlistIsCustom } from "../services/options/watchlist.js";
+import { loadBotWatchlist, saveBotWatchlist } from "../services/alpaca/lab.js";
 
 const router = Router();
 startOptionsLab();
@@ -16,6 +17,32 @@ router.use(requireAuth, requireAdmin);
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const STAGE_ORDER: Record<string, number> = { proven: 0, paper: 1, study: 2, retired: 3 };
+
+// GET /api/admin/options-lab/watchlist — the bot watchlist (picked or built-in), the built-in groups to pick from,
+// and which tickers have a trade open or a lane trading (for Bot World).
+router.get("/watchlist", async (_req: Request, res: Response) => {
+  await loadBotWatchlist().catch(() => undefined);
+  const lanes = ((await db.select().from(optionLanesTable)) as OptionLane[]).filter((l) => l.stage === "paper" || l.stage === "proven");
+  const open = ((await db.select().from(optionPaperTradesTable).where(eq(optionPaperTradesTable.status, "open"))) as OptionPaperTrade[]).map((t) => t.underlying);
+  res.json({
+    tickers: watchlist(),
+    custom: watchlistIsCustom(),
+    defaults: defaultWatchlist(),
+    groups: Object.fromEntries(Object.entries(OPTIONS_WATCHLIST).map(([g, list]) => [g, { label: WATCH_GROUP_LABEL[g as keyof typeof WATCH_GROUP_LABEL], tickers: list }])),
+    trading: [...new Set(lanes.map((l) => l.underlying))],
+    open: [...new Set(open)],
+    alwaysOn: ["SPX"],
+  });
+});
+
+// PUT /api/admin/options-lab/watchlist { tickers: string[] } — save the pick (empty = back to the built-in list).
+router.put("/watchlist", async (req: Request, res: Response) => {
+  try {
+    res.json(await saveBotWatchlist((req.body as { tickers?: unknown } | undefined)?.tickers));
+  } catch (err) {
+    res.status(500).json({ error: errMsg(err) });
+  }
+});
 
 // GET /api/admin/options-lab — status, lanes, recent paper trades.
 router.get("/", async (_req: Request, res: Response) => {

@@ -13,7 +13,7 @@ import { logger } from "../../lib/logger.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { pairsForMints, type DexPair } from "./dexscreener.js";
 import { streamPrice } from "./tape.js";
-import { nextPlaybookStage, playbookStats, replayPath, STAGE_SIZE, type PlaybookStage, type PlaybookStats } from "./playbooks.js";
+import { nextPlaybookStage, playbookStats, replayPath, STAGE_SIZE, STUDY_PAPER_SIZE, type PlaybookStage, type PlaybookStats } from "./playbooks.js";
 import type { CryptoStrategy } from "./strategy.js";
 import type { EntryFeatures } from "./entryChecks.js";
 
@@ -81,7 +81,8 @@ export async function playbookStage(strategy: CryptoStrategy): Promise<PlaybookS
   return stage;
 }
 
-export const stageSize = (s: PlaybookStage) => STAGE_SIZE[s];
+/** Size multiplier for a stage; paper mode trades study at a quarter size (live never trades below "active"). */
+export const stageSize = (s: PlaybookStage, mode: "paper" | "live" = "live") => (mode === "paper" && s === "study" ? STUDY_PAPER_SIZE : STAGE_SIZE[s]);
 
 /** Paper results of v3 positions for one playbook. */
 async function paperRows(strategy: CryptoStrategy, since: Date): Promise<Array<{ pnlPct: number; at: number }>> {

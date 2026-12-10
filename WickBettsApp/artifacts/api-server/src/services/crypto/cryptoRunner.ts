@@ -52,6 +52,18 @@ import {
 } from "./strategy.js";
 
 const TICK_MS = 15_000;
+const DAILY_HALT_PREFIX = "Daily loss limit:";
+
+/**
+ * UTC day (YYYY-MM-DD) a daily-loss halt was set, or null for other halts.
+ * New halts carry "on YYYY-MM-DD"; older ones fall back to the settings row's updatedAt.
+ */
+export function dailyHaltDay(reason: string | null | undefined, updatedAt: Date | null | undefined): string | null {
+  if (!reason?.startsWith(DAILY_HALT_PREFIX)) return null;
+  const m = / on (\d{4}-\d{2}-\d{2})$/.exec(reason);
+  if (m) return m[1]!;
+  return updatedAt ? updatedAt.toISOString().slice(0, 10) : null;
+}
 const SETTINGS_ID = "default";
 const HOUR = 3_600_000;
 
@@ -112,7 +124,13 @@ export const scannerStats = {
   lastCandidates: [] as Array<{ at: number; mint: string; symbol: string; strategy: CryptoStrategy; ok: boolean; note: string }>,
   /** Which rule rejected coins, counted since the last status line (numbers stripped). */
   rejects: new Map<string, number>(),
+  /** Where screened candidates stopped after the rules, since the last status line. */
+  funnel: { candidates: 0, timing: 0, rug: 0, stage: 0, gate: 0, factCheck: 0, specialist: 0, bought: 0, buyFailed: 0 },
 };
+
+function resetFunnel() {
+  for (const k of Object.keys(scannerStats.funnel) as Array<keyof typeof scannerStats.funnel>) scannerStats.funnel[k] = 0;
+}
 
 /** "only 7 buys in 5m" → "only N buys in 5m", so the same rule counts together. */
 export function rejectKey(strategy: string, reject: string | null): string {
@@ -403,9 +421,11 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
           `${settings.haltedReason ? `; halted: ${settings.haltedReason}` : ""}` +
           (scannerStats.rejects.size
             ? `; top rejects: ${[...scannerStats.rejects.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, n]) => `${k} ×${n}`).join(" | ")}`
-            : ""),
+            : "") +
+          `; funnel (10 min): ${Object.entries(scannerStats.funnel).map(([k, n]) => `${k} ${n}`).join(", ")}`,
       );
       scannerStats.rejects.clear();
+      resetFunnel();
     }
     prune(now);
 
@@ -444,12 +464,20 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
 
     if (!on) return;
 
-    // 2. Daily loss halt.
+    // 2. Daily loss halt. v4: a daily-loss halt ends at the next UTC day (it
+    // used to stay on until someone pressed "clear halt", so one bad day
+    // silently stopped every day after it). Other halts still need a person.
+    const haltDay = dailyHaltDay(settings.haltedReason, settings.updatedAt);
+    if (haltDay && haltDay < utcDayStart(now).toISOString().slice(0, 10)) {
+      await db.update(cryptoBotSettingsTable).set({ haltedReason: null, updatedAt: new Date() }).where(eq(cryptoBotSettingsTable.id, SETTINGS_ID));
+      await logCryptoEvent("resume", `New day: daily-loss halt from ${haltDay} cleared`);
+      settings.haltedReason = null;
+    }
     const stats = await dayStats(settings.mode, now);
     if (!settings.haltedReason && stats.pnlTodaySol <= -settings.maxDailyLossSol) {
-      const reason = `Daily loss limit: ${stats.pnlTodaySol.toFixed(3)} SOL (limit ${settings.maxDailyLossSol})`;
+      const reason = `${DAILY_HALT_PREFIX} ${stats.pnlTodaySol.toFixed(3)} SOL (limit ${settings.maxDailyLossSol}) on ${utcDayStart(now).toISOString().slice(0, 10)}`;
       await db.update(cryptoBotSettingsTable).set({ haltedReason: reason, updatedAt: new Date() }).where(eq(cryptoBotSettingsTable.id, SETTINGS_ID));
-      await logCryptoEvent("halt", `${reason}. No new entries until you clear the halt; open positions keep their exits.`);
+      await logCryptoEvent("halt", `${reason}. No new entries until the next UTC day (or until you clear the halt); open positions keep their exits.`);
       notifyAdmins({ level: "critical", title: "Crypto bot halted: daily loss limit", body: reason, dedupeKey: `crypto-halt:${utcDayStart(now).toISOString()}` });
       return;
     }
@@ -540,6 +568,7 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
 
     if (!candidates.length) return;
     scannerStats.passedRules += candidates.length;
+    scannerStats.funnel.candidates += candidates.length;
     candidates.sort((a, b) => b.screen.score - a.screen.score);
 
     // 4. Entries.
@@ -558,15 +587,19 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
       await recordShadow(c.strategy, c.pair, feat, now).catch(() => undefined);
       const symv3 = c.pair.baseToken.symbol || c.pair.baseToken.address.slice(0, 6);
       if (!feat.timingOk || !feat.rugOk) {
+        if (!feat.rugOk) scannerStats.funnel.rug++;
+        else scannerStats.funnel.timing++;
         remember({ at: now, mint: c.pair.baseToken.address, symbol: symv3, strategy: c.strategy, ok: false, note: !feat.rugOk ? `rug check: ${feat.rug}` : `timing: ${feat.timing}` });
         continue;
       }
       const stage = await playbookStage(c.strategy);
-      if (stageSize(stage) === 0 || (settings.mode === "live" && stage !== "active")) {
+      const mode = settings.mode as "paper" | "live";
+      if (stageSize(stage, mode) === 0 || (mode === "live" && stage !== "active")) {
+        scannerStats.funnel.stage++;
         remember({ at: now, mint: c.pair.baseToken.address, symbol: symv3, strategy: c.strategy, ok: false, note: stage === "study" ? "playbook in study: shadow trade only" : `playbook in ${stage}: live needs active` });
         continue;
       }
-      const stageMult = stageSize(stage) * (feat.top10Share === null ? 0.5 : 1);
+      const stageMult = stageSize(stage, mode) * (feat.top10Share === null ? 0.5 : 1);
       const sizeSol = Math.min(MAX_SOL_PER_TRADE, Number((settings.tradeSizeSol * ctx.size[c.strategy] * stageMult).toFixed(4)));
       const gate = canEnter({
         enabled: true,
@@ -584,6 +617,7 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
       });
       const sym = c.pair.baseToken.symbol || c.pair.baseToken.address.slice(0, 6);
       if (!gate.ok) {
+        scannerStats.funnel.gate++;
         remember({ at: now, mint: c.pair.baseToken.address, symbol: sym, strategy: c.strategy, ok: false, note: gate.reason });
         if (/positions open|trades today|daily loss|SOL free/.test(gate.reason)) break;
         continue;
@@ -592,6 +626,7 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
       const rumor = await checkTokenRumors({ mint: c.pair.baseToken.address, name: c.pair.baseToken.name, symbol: sym }).catch(() => null);
       const blocked = rumorBlocks(rumor);
       if (blocked) {
+        scannerStats.funnel.factCheck++;
         remember({ at: now, mint: c.pair.baseToken.address, symbol: sym, strategy: c.strategy, ok: false, note: `fact-check: ${blocked}` });
         await logCryptoEvent("skip", `Fact-check blocked ${sym}: ${blocked}`, { mint: c.pair.baseToken.address, symbol: sym });
         continue;
@@ -601,6 +636,8 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
         pair: c.pair,
         screen: c.screen,
         context: ctx,
+        // Paper mode: an AI outage falls back to the rules instead of skipping (live still fails closed).
+        failOpen: settings.mode === "paper",
         extra: {
           ...(c.launch ? { launchAgeMin: Math.round((now - c.launch.at) / 60_000), creatorBuySol: c.launch.initialBuySol } : {}),
           ...(c.copy ? { smartMoney: { reason: c.copy.reason, wallets: c.copy.wallets.length, verified: c.copy.verified, minutesAgo: Math.round((now - c.copy.firstBuyAt) / 60_000) } } : {}),
@@ -609,6 +646,7 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
       });
       if (!read.take) {
         scannerStats.specialistVetoes++;
+        scannerStats.funnel.specialist++;
         remember({ at: now, mint: c.pair.baseToken.address, symbol: sym, strategy: c.strategy, ok: false, note: `specialist: ${read.reason}` });
         await logCryptoEvent("skip", `Specialist passed on ${sym} (${c.strategy.replace("_", " ")}): ${read.reason}`, { mint: c.pair.baseToken.address, symbol: sym });
         continue;
@@ -649,12 +687,13 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
             ...(rumor ? { rumor: { verdict: rumor.verdict, summary: rumor.summary } } : {}),
           } as any,
         });
+        scannerStats.funnel.bought++;
         openCount++;
         tradesToday++;
         freeSol -= fill.entrySol;
         recentMints.add(c.pair.baseToken.address);
         remember({ at: now, mint: c.pair.baseToken.address, symbol: sym, strategy: c.strategy, ok: true, note: `bought ${fill.entrySol.toFixed(3)} SOL` });
-        const ex = c.strategy === "new_launch" ? "stop −20%, take half at +35%, break-even after +20%, rest at +120%, trail 25%" : "stop −12%, take half at +25%, break-even after +20%, rest at +70%, trail 18%";
+        const ex = c.strategy === "new_launch" ? "stop −20%, take half at +35%, lock +8% after +20%, rest at +120%, trail 25%" : "stop −12%, take half at +20%, lock +5% after +15%, rest at +70%, trail 18%";
         const msg = `${settings.mode === "paper" ? "Paper-bought" : "Bought"} ${sym} for ${fill.entrySol.toFixed(4)} SOL (${c.strategy.replace("_", " ")}): ${c.screen.reasons.join("; ")}. Specialist: ${read.reason}`;
         await logCryptoEvent("buy", msg, { mint: c.pair.baseToken.address, symbol: sym, payload: { signature: fill.signature, sizeSol } });
         alert(settings, {
@@ -671,10 +710,10 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
                 ["Size", `${fill.entrySol.toFixed(4)} SOL${solUsd ? ` (~$${(fill.entrySol * solUsd).toFixed(2)})` : ""}`],
                 ["Entry price", `${entryPrice.toExponential(4)} SOL`],
                 ["Stop", `${(entryPrice * (1 - (c.strategy === "new_launch" ? 0.2 : 0.12))).toExponential(4)} SOL`],
-                ["Target 1 (sell half)", `${(entryPrice * (c.strategy === "new_launch" ? 1.35 : 1.25)).toExponential(4)} SOL`],
+                ["Target 1 (sell half)", `${(entryPrice * (c.strategy === "new_launch" ? 1.35 : 1.2)).toExponential(4)} SOL`],
                 ["Target 2 (sell rest)", `${(entryPrice * (c.strategy === "new_launch" ? 2.2 : 1.7)).toExponential(4)} SOL`],
                 ["Entry checks", `${feat.timing}; ${feat.rug}`],
-                ["Playbook stage", `${stage} (${stageSize(stage) === 1 ? "full" : "half"} size)`],
+                ["Playbook stage", `${stage} (${stageSize(stage, mode) === 1 ? "full" : stageSize(stage, mode) === 0.5 ? "half" : "quarter"} size)`],
                 ["Market context", `${ctx.label}: ${ctx.notes.join(", ")}`],
               ],
               paragraphs: [...c.screen.reasons, `Specialist: ${read.reason}`],
@@ -686,6 +725,7 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
         });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
+        scannerStats.funnel.buyFailed++;
         await logCryptoEvent("buy_failed", `Buy ${sym} failed: ${message}`, { mint: c.pair.baseToken.address, symbol: sym });
         recentMints.add(c.pair.baseToken.address);
       }

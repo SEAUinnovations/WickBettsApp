@@ -11,6 +11,13 @@ import { exitDecision, type CryptoStrategy } from "./strategy.js";
 
 export type PlaybookStage = "study" | "test" | "active";
 export const STAGE_SIZE: Record<PlaybookStage, number> = { study: 0, test: 0.5, active: 1 };
+/**
+ * v4: in paper (demo) mode a playbook in study still paper-trades at a quarter
+ * size. With study at 0, a playbook that fell back to study (or new launches,
+ * which start there) never placed another trade, and paper fills are the only
+ * evidence that counts toward "active". Live money still needs "active".
+ */
+export const STUDY_PAPER_SIZE = 0.25;
 
 /** Costs per round trip in the replay: slippage both ways plus pump.fun / PumpPortal fees. */
 export const REPLAY_COST_PCT = 7;
@@ -84,7 +91,10 @@ export function nextPlaybookStage(stage: PlaybookStage, shadow: PlaybookStats, p
   const sh = `shadow ${shadow.n} trades, ${shadow.avgPct >= 0 ? "+" : ""}${shadow.avgPct.toFixed(1)}% avg, ${pct(shadow.winRate)} wins, PF ${pf(shadow)}`;
   if (stage === "study") {
     if (shadow.n >= R.shadowMinTrades && shadow.avgPct >= R.shadowMinAvgPct && good(shadow)) return { stage: "test", why: `${sh}: paper testing at half size` };
-    return { stage, why: `${sh} (needs ${R.shadowMinTrades}+, +${R.shadowMinAvgPct}% avg, ${pct(R.minWinRate)} wins, PF ${R.minProfitFactor})` };
+    // v4: quarter-size paper trades made in study can also earn the move up.
+    const recentOk = recentPaper.n >= R.paperMinTrades && recentPaper.avgPct > 0 && good(recentPaper);
+    if (recentOk) return { stage: "test", why: `last ${recentPaper.n} quarter-size paper trades +${recentPaper.avgPct.toFixed(1)}% avg, ${pct(recentPaper.winRate)} wins: paper testing at half size` };
+    return { stage, why: `${sh} (needs ${R.shadowMinTrades}+, +${R.shadowMinAvgPct}% avg, ${pct(R.minWinRate)} wins, PF ${R.minProfitFactor}; or ${R.paperMinTrades} profitable quarter-size paper trades)` };
   }
   const pp = `paper ${paper.n} trades over ${paper.days} days, ${paper.avgPct >= 0 ? "+" : ""}${paper.avgPct.toFixed(1)}% avg, ${pct(paper.winRate)} wins, PF ${pf(paper)}`;
   if (stage === "active") {
@@ -92,7 +102,8 @@ export function nextPlaybookStage(stage: PlaybookStage, shadow: PlaybookStats, p
     return { stage, why: pp };
   }
   // test
-  if (paper.n >= R.paperMinTrades && paper.avgPct < 0) return { stage: "study", why: `${pp}: losing, back to study` };
+  // Judged on the latest trades, so a bad first week can't keep pulling a fixed playbook back down.
+  if (recentPaper.n >= R.paperMinTrades && recentPaper.avgPct < 0) return { stage: "study", why: `last ${recentPaper.n} paper trades ${recentPaper.avgPct.toFixed(1)}% avg: losing, back to study` };
   if (paper.n >= R.paperMinTrades && paper.days >= R.paperMinDays && paper.avgPct > 0 && good(paper)) return { stage: "active", why: `${pp}: active, full size` };
   return { stage, why: `${pp} (needs ${R.paperMinTrades}+ over ${R.paperMinDays} days, profitable, ${pct(R.minWinRate)} wins, PF ${R.minProfitFactor})` };
 }

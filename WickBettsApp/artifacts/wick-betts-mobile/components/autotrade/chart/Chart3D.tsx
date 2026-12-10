@@ -101,6 +101,7 @@ export function Chart3D({ data, width, height, mood, crypto }: { data: ChartData
               </React.Fragment>
             );
           if (it.kind === 'line') return <Line key={i} x1={it.x1} y1={it.y1} x2={it.x2} y2={it.y2} stroke={it.stroke} strokeWidth={Math.max(0.8, it.width)} opacity={it.opacity} />;
+          if (it.kind === 'icon') return null;
           return (
             <SvgText key={i} x={it.x} y={it.y} fill={it.fill} fontSize={it.size} fontWeight="700" textAnchor="middle">
               {it.text}

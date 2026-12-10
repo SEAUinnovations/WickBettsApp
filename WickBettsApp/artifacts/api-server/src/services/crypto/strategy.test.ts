@@ -81,6 +81,11 @@ test("exits: stop, partial take-profit, trailing, time stop", () => {
   // Trailing in profit before TP1: up 35% at the high, now back to +1% → out; still +20% → hold.
   assert.match((exitDecision({ ...base, highPriceSol: 1.35 }, 1.01, NOW) as { reason: string }).reason, /break-even stop|trailing stop in profit/);
   assert.deepEqual(exitDecision({ ...base, highPriceSol: 1.35 }, 1.2, NOW), { action: "hold" });
+  // The break-even stop sits above round-trip costs: up 22%, back to +7% → out (a profit), +10% → hold.
+  assert.match((exitDecision({ ...base, highPriceSol: 1.22 }, 1.07, NOW) as { reason: string }).reason, /break-even stop/);
+  assert.deepEqual(exitDecision({ ...base, highPriceSol: 1.22 }, 1.1, NOW), { action: "hold" });
+  // Trending arms its floor at +15% and keeps +5%.
+  assert.match((exitDecision({ ...base, strategy: "trending", highPriceSol: 1.16 }, 1.04, NOW) as { reason: string }).reason, /break-even stop/);
   // Trending has more room.
   assert.deepEqual(exitDecision({ ...base, strategy: "trending" }, 0.9, NOW), { action: "hold" });
 });
@@ -90,7 +95,7 @@ test("context: BTC/SOL dumping pauses launches; strong tape allows full size", (
   assert.equal(off.label, "risk-off");
   assert.equal(off.size.trending, 0);
   const cautious = cryptoContext({ btcChange24hPct: -2.5, solChange24hPct: 0, btcTrend: 0, nasdaqBias: null, vixScore: null });
-  assert.deepEqual(cautious.size, { new_launch: 0, trending: 0.5 });
+  assert.deepEqual(cautious.size, { new_launch: 0.35, trending: 0.5 });
   const on = cryptoContext({ btcChange24hPct: 3, solChange24hPct: 4, btcTrend: 0.6, nasdaqBias: 0.3, vixScore: 0.2 });
   assert.equal(on.label, "risk-on");
   assert.equal(on.size.new_launch, 1);

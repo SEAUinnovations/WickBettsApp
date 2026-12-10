@@ -160,11 +160,20 @@ export const EXITS: Record<CryptoStrategy, {
   maxHoldMin: number;
   /** Once up this much, the stop moves to break-even (a winner can't turn into a loss). */
   breakevenAfterPct: number;
+  /**
+   * Where the "break-even" stop actually sits, in % above entry. Round-trip
+   * costs (fees + exit slippage) are several percent, so a stop at +1% closes
+   * red after costs; this keeps a real profit instead.
+   */
+  breakevenFloorPct: number;
 }> = {
   // v3 (Dec 2026): paper results showed winners reaching +40–56% and closing red,
   // so the first target is earlier and the stop goes to break-even at +20%.
-  new_launch: { tp1Pct: 35, tp1SellPct: 50, tp2Pct: 120, stopPct: 20, trailPct: 25, timeStopMin: 20, timeStopMinGainPct: 10, maxHoldMin: 120, breakevenAfterPct: 20 },
-  trending: { tp1Pct: 25, tp1SellPct: 50, tp2Pct: 70, stopPct: 12, trailPct: 18, timeStopMin: 240, timeStopMinGainPct: 5, maxHoldMin: 24 * 60, breakevenAfterPct: 20 },
+  // v4 (Dec 2026): the break-even stop sat at +1%, below round-trip costs, so
+  // every "break-even" exit lost 5–7%. It now locks in a profit above costs.
+  // Trending also takes its first half sooner (+20%) and arms the floor at +15%.
+  new_launch: { tp1Pct: 35, tp1SellPct: 50, tp2Pct: 120, stopPct: 20, trailPct: 25, timeStopMin: 20, timeStopMinGainPct: 10, maxHoldMin: 120, breakevenAfterPct: 20, breakevenFloorPct: 8 },
+  trending: { tp1Pct: 20, tp1SellPct: 50, tp2Pct: 70, stopPct: 12, trailPct: 18, timeStopMin: 240, timeStopMinGainPct: 5, maxHoldMin: 24 * 60, breakevenAfterPct: 15, breakevenFloorPct: 5 },
 };
 
 export type ExitDecision = { action: "hold" } | { action: "sell"; fraction: number; reason: string };
@@ -184,11 +193,11 @@ export function exitDecision(
   if (pos.tp1Done && fromHigh >= r.trailPct) return { action: "sell", fraction: 1, reason: `trailing stop: ${fromHigh.toFixed(0)}% off the high` };
   // Break-even stop: it was up breakevenAfterPct; never let it close red.
   const peak = (pos.highPriceSol / pos.entryPriceSol - 1) * 100;
-  if (peak >= r.breakevenAfterPct && gain <= 1) return { action: "sell", fraction: 1, reason: `break-even stop: was up ${peak.toFixed(0)}%, back to ${gain >= 0 ? "+" : ""}${gain.toFixed(1)}%` };
+  if (peak >= r.breakevenAfterPct && gain <= r.breakevenFloorPct) return { action: "sell", fraction: 1, reason: `break-even stop: was up ${peak.toFixed(0)}%, back to ${gain >= 0 ? "+" : ""}${gain.toFixed(1)}%` };
   // Trail whenever in profit: once the high is a full trail-distance above
   // entry, give back at most trailPct from the high and never let it go red.
   const highGain = (pos.highPriceSol / pos.entryPriceSol - 1) * 100;
-  if (highGain >= r.trailPct && (fromHigh >= r.trailPct || gain <= 2))
+  if (highGain >= r.trailPct && (fromHigh >= r.trailPct || gain <= r.breakevenFloorPct))
     return { action: "sell", fraction: 1, reason: `trailing stop in profit: ${fromHigh.toFixed(0)}% off the high (+${gain.toFixed(0)}% overall)` };
   if (heldMin >= r.maxHoldMin) return { action: "sell", fraction: 1, reason: `max hold ${r.maxHoldMin} min` };
   if (heldMin >= r.timeStopMin && gain < r.timeStopMinGainPct && !pos.tp1Done)
@@ -245,7 +254,9 @@ export function cryptoContext(i: CryptoContextInput): CryptoContext {
     if (i.nasdaqBias <= -0.4 && i.vixScore <= -0.4) pts -= 1;
   }
   if (pts <= -3) return { label: "risk-off", size: { new_launch: 0, trending: 0 }, notes };
-  if (pts <= -1) return { label: "cautious", size: { new_launch: 0, trending: 0.5 }, notes };
+  // v4: a mildly soft BTC/SOL day no longer switches launches off entirely
+  // (memecoin flows often run on their own); it trades them at a third size.
+  if (pts <= -1) return { label: "cautious", size: { new_launch: 0.35, trending: 0.5 }, notes };
   if (pts >= 2) return { label: "risk-on", size: { new_launch: 1, trending: 1 }, notes };
   return { label: "neutral", size: { new_launch: 0.75, trending: 1 }, notes };
 }

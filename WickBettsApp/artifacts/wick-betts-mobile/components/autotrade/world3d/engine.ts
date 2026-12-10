@@ -214,7 +214,20 @@ export interface Label {
   /** Hide when farther than this many pixels-per-unit threshold. */
   minScale?: number;
 }
-export type Shape = Face | Sphere | Beam | Label;
+/** A ticker's logo badge (Bot World watchlist): a disc that always faces the camera. */
+export interface Icon {
+  kind: "icon";
+  p: V3;
+  /** Radius in world units. */
+  r: number;
+  ticker: string;
+  /** Ring around the badge (state: searching, trading, open trade). */
+  ring: string;
+  glow?: number;
+  id?: string;
+  minScale?: number;
+}
+export type Shape = Face | Sphere | Beam | Label | Icon;
 
 const LIGHT: V3 = normalize([-0.45, 0.85, -0.35]);
 
@@ -315,7 +328,8 @@ export type DrawItem =
   | { kind: "poly"; z: number; layer: number; points: string; fill: string; opacity: number; id?: string }
   | { kind: "circle"; z: number; layer: number; x: number; y: number; r: number; fill: string; glow: number; opacity: number; id?: string }
   | { kind: "line"; z: number; layer: number; x1: number; y1: number; x2: number; y2: number; stroke: string; width: number; opacity: number }
-  | { kind: "text"; z: number; layer: number; x: number; y: number; text: string; fill: string; size: number; id?: string };
+  | { kind: "text"; z: number; layer: number; x: number; y: number; text: string; fill: string; size: number; id?: string }
+  | { kind: "icon"; z: number; layer: number; x: number; y: number; r: number; ticker: string; ring: string; glow: number; id?: string };
 
 /**
  * Projects, lights and depth-sorts shapes (by layer, then farthest first).
@@ -342,6 +356,10 @@ export function buildDrawList(shapes: Shape[], cam: Camera, fog?: { color: strin
       const b = project(sh.b, cam);
       if (a.z < 0.5 || b.z < 0.5) continue;
       out.push({ kind: "line", layer: 1, z: Math.max(a.z, b.z), x1: a.x, y1: a.y, x2: b.x, y2: b.y, stroke: sh.color, width: sh.width * ((a.s + b.s) / 2) * 0.05, opacity: sh.opacity ?? 0.7 });
+    } else if (sh.kind === "icon") {
+      const p = project(sh.p, cam);
+      if (p.z < 0.5 || (sh.minScale !== undefined && p.s < sh.minScale)) continue;
+      out.push({ kind: "icon", layer: 1, z: p.z, x: p.x, y: p.y, r: Math.max(5, Math.min(26, sh.r * p.s)), ticker: sh.ticker, ring: sh.ring, glow: sh.glow ?? 0, id: sh.id });
     } else {
       const p = project(sh.p, cam);
       if (p.z < 0.5 || (sh.minScale !== undefined && p.s < sh.minScale)) continue;

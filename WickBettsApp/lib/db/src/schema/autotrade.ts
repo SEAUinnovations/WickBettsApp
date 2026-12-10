@@ -370,3 +370,14 @@ export const paperCapitalTable = pgTable("paper_capital", {
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 export type PaperCapital = typeof paperCapitalTable.$inferSelect;
+
+/**
+ * The tickers each bot trades, chosen in the app's "Bot watchlist" step. Key
+ * "options" = the options lab and desks. Empty / missing = the built-in list.
+ */
+export const botWatchlistsTable = pgTable("bot_watchlists", {
+  id: text("id").primaryKey(),
+  tickers: jsonb("tickers").notNull(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+export type BotWatchlist = typeof botWatchlistsTable.$inferSelect;

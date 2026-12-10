@@ -37,6 +37,14 @@ test("ORB signal: first close above the opening range", () => {
   assert.equal(s.side, "call");
   assert.ok(s.closeMin >= 9 * 60 + 45);
   assert.equal(orbSignal(sessionBars(day(() => 6000))), null, "flat day: no breakout");
+  // No entry before 9:55: the first breakout candle counted closes at 9:55 or later.
+  const late = orbSignal(bars, 13 * 60, 15, 9 * 60 + 55)!;
+  assert.ok(late.closeMin >= 9 * 60 + 55);
+  assert.ok(late.closeMin > s.closeMin);
+  // A breakout that fades back into the range by 9:55 gives no signal then.
+  const fade = sessionBars(day((i) => (i === 4 ? 6050 : 6000)));
+  assert.ok(orbSignal(fade));
+  assert.equal(orbSignal(fade, 13 * 60, 15, 9 * 60 + 55), null);
 });
 
 test("trend day hits the target; reversal day hits the stop", () => {

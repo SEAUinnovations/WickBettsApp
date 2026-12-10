@@ -29,7 +29,7 @@ import { nyClock } from "../autotrade/sessions.js";
 import { impliedVol } from "./greeks.js";
 import { loadConnection, discoverTools } from "./connection.js";
 import { claudeWithRobinhood, saveProposal, settingsOf } from "./optionsAgents.js";
-import { TRADING_MIN_PER_YEAR, ZERO_DTE, nyDate, nyMinutes, orbSignal, runStudy, sessionBars, zeroDtePrice, type Bar5, type Study } from "./zeroDte.js";
+import { OPTIONS_FIRST_ENTRY_MIN, TRADING_MIN_PER_YEAR, ZERO_DTE, nyDate, nyMinutes, orbSignal, runStudy, sessionBars, zeroDtePrice, type Bar5, type Study } from "./zeroDte.js";
 
 /** Strike/price scale of each underlying vs SPX. */
 const SCALE: Record<"SPX" | "XSP" | "SPY", number> = { SPX: 1, XSP: 0.1, SPY: 0.1 };
@@ -80,6 +80,7 @@ let doneDay = "";
 export async function zeroDteTick(now = new Date()): Promise<void> {
   if (busy) return;
   const { minutes, weekday } = nyClock(now);
+  // Watching starts at 9:45; entries wait for OPTIONS_FIRST_ENTRY_MIN (orbSignal below).
   if (weekday < 1 || weekday > 5 || minutes < 9 * 60 + 45 || minutes > 16 * 60) return;
   const conn = await loadConnection().catch(() => null);
   if (!conn?.tokenCiphertext) return;
@@ -101,7 +102,7 @@ export async function zeroDteTick(now = new Date()): Promise<void> {
     }
     // Only use completed 5m bars.
     const done = bars.filter((b) => b.t + 300_000 <= now.getTime());
-    const sig = orbSignal(done, rules.cutoffMin, rules.orbMinutes);
+    const sig = orbSignal(done, rules.cutoffMin, rules.orbMinutes, OPTIONS_FIRST_ENTRY_MIN);
     if (!sig) return;
     doneDay = today; // one signal a day, taken or not
     // The SPX 0DTE lanes are studied in the options lab (backtest → test → active);
@@ -135,7 +136,8 @@ export interface LiveRules {
 /** The live desk follows the lab's best proven lane when there is one. */
 export async function liveRules(): Promise<LiveRules> {
   // The live desk trades SPX: it follows the best Active SPX 0DTE lane (any 0DTE lane as a fallback).
-  const lane = (await bestProvenLane("0dte", "SPX").catch(() => null)) ?? (await bestProvenLane("0dte").catch(() => null));
+  // The live desk's signal engine is the ORB, so it follows the best proven ORB lane (GenesisFX lanes trade in the lab).
+  const lane = (await bestProvenLane("0dte", "SPX", "orb").catch(() => null)) ?? (await bestProvenLane("0dte", undefined, "orb").catch(() => null));
   if (lane) {
     const p = lane.params;
     return { orbMinutes: p.orbMinutes, cutoffMin: p.cutoffMin, tpPct: p.tpPct, slPct: p.slPct, timeStopMin: p.timeStopMin, priceCap: p.priceCap, source: `options lab: ${describeLane(lane.underlying, p)}` };
@@ -207,7 +209,7 @@ async function watchOpen(bars: Bar5[], today: string, settings: ReturnType<typeo
     const risk = entry * (sl / 100);
     const best = Math.max(Number(z.best) || entry, value);
     let stop = Number(z.stop) || entry - risk;
-    const next = trailStop("buy", entry, risk, best, stop);
+    const next = trailStop("buy", entry, risk, best, stop, entry * (tp / 100));
     if (next !== null) stop = next;
     if (best !== z.best || stop !== z.stop) {
       d.zeroDte = { ...z, best, stop };

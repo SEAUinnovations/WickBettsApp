@@ -110,6 +110,8 @@ export {
   optionPaperTradesTable,
   paperCapitalTable,
   type PaperCapital,
+  botWatchlistsTable,
+  type BotWatchlist,
   type OptionPaperTrade,
   // Admin-only crypto bot (docs/adr/0013-crypto-bot.md)
   cryptoBotSettingsTable,

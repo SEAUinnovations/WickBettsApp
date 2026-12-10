@@ -85,6 +85,14 @@ export interface Pose {
 
 /** The animation for each mood at time t; seed staggers characters. */
 export function moodPose(mood: Mood, t: number, seed: number, walking = false): Pose {
+  const p = moodPoseStill(mood, t, seed, walking);
+  if (!walking || mood === 'idle') return p;
+  // Working bots pacing their booth: the mood's arms and head, with walking legs.
+  const st = Math.sin(t * 5 + seed * 1.7);
+  return { ...p, legL: -0.45 * st, legR: 0.45 * st, hop: Math.max(p.hop * 0.4, Math.abs(st) * 0.05) };
+}
+
+function moodPoseStill(mood: Mood, t: number, seed: number, walking: boolean): Pose {
   const s = Math.sin, ph = seed * 1.7;
   const base: Pose = { armL: 0.08, armR: 0.08, spreadL: 0.12, spreadR: 0.12, legL: 0, legR: 0, nod: 0, turn: 0, hop: 0, lean: 0, screen: false };
   switch (mood) {

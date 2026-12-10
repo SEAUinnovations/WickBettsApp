@@ -42,6 +42,7 @@ import { latestSectorScan } from "../autotrade/sectorScan.js";
 import { nyClock } from "../autotrade/sessions.js";
 import { RH_MCP_URL, accessToken, discoverTools, loadConnection } from "./connection.js";
 import { exitAdvice, project, ruleCheck, type Candidate, type Projection, type Thesis } from "./greeks.js";
+import { OPTIONS_FIRST_ENTRY_MIN } from "./zeroDte.js";
 
 export interface OptionsSettings {
   enabled: boolean;
@@ -220,7 +221,7 @@ let running = false;
 
 function inRegularHours(now: Date): boolean {
   const { minutes, weekday } = nyClock(now);
-  return weekday >= 1 && weekday <= 5 && minutes >= 9 * 60 + 45 && minutes < 15 * 60 + 45;
+  return weekday >= 1 && weekday <= 5 && minutes >= OPTIONS_FIRST_ENTRY_MIN && minutes < 15 * 60 + 45;
 }
 
 export interface RunSummary {
@@ -479,7 +480,7 @@ export async function recentProposals(limit = 30): Promise<OptionProposal[]> {
 
 // ── Schedule: 4 runs per US regular session ─────────────────────────────────
 
-const SLOTS_MIN = [9 * 60 + 50, 11 * 60 + 30, 13 * 60 + 30, 15 * 60];
+const SLOTS_MIN = [OPTIONS_FIRST_ENTRY_MIN, 11 * 60 + 30, 13 * 60 + 30, 15 * 60];
 let started = false;
 const slotDone = new Set<string>();
 

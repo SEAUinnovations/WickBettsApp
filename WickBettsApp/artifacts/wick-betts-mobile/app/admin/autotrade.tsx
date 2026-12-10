@@ -36,6 +36,7 @@ import { PipelineCard } from '@/components/autotrade/PipelineCard';
 import { Collapsible } from '@/components/autotrade/Collapsible';
 import { OptionsDeskCard } from '@/components/autotrade/OptionsDeskCard';
 import { OptionsLabCard } from '@/components/autotrade/OptionsLabCard';
+import { BotWatchlistPicker } from '@/components/autotrade/BotWatchlistPicker';
 import { DeskCard } from '@/components/autotrade/DeskCard';
 import { LivePricesStrip } from '@/components/autotrade/LivePricesStrip';
 
@@ -303,6 +304,10 @@ export default function AdminAutotradeScreen() {
               summary={crypto ? `${crypto.settings.enabled ? 'on' : 'off'} · today ${crypto.today.pnlSol >= 0 ? '+' : '−'}${Math.abs(crypto.today.pnlSol).toFixed(3)} SOL` : null}
               summaryColor={crypto ? (crypto.today.pnlSol >= 0 ? GREEN : colors.destructive) : undefined}>
               <CryptoBotCard data={crypto} api={adminApi} run={run} busy={busy} armed={armed} confirmTap={confirmTap} />
+            </Collapsible>
+            {/* Step one of starting the options bots: which tickers they search (shown in Bot World as logos). */}
+            <Collapsible id="watchlist" title="Bot watchlist · tickers the bots search">
+              <BotWatchlistPicker adminApi={adminApi} run={run} busy={busy} />
             </Collapsible>
             {/* One options bot: the lab learns on Alpaca paper; the desk trades Robinhood once the lab's record unlocks live. */}
             <Collapsible id="options" title="Options bot · lab (paper) & desk (Robinhood)" defaultOpen={false}>

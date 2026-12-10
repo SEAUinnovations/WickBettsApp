@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { trailStop } from "./trailing.js";
+import { breakevenTrigger, emergencyStop, stopBreached, trailStop } from "./trailing.js";
 
 test("no change until the trade is in profit", () => {
   assert.equal(trailStop("buy", 100, 2, 100, 98), null);
@@ -8,14 +8,37 @@ test("no change until the trade is in profit", () => {
 });
 
 test("follows the best price at 1R, locks break-even at +1R, tightens at +2R", () => {
-  assert.equal(trailStop("buy", 100, 2, 101, 98), 99); // +0.5R → stop at best − 1R
+  // Before 20% of the way to the target (default 2R target: +0.8): best − 1R.
+  assert.equal(trailStop("buy", 100, 2, 100.5, 98), 98.5);
+  // +0.5R is past 20% of the target: the stop goes to break-even (entry + 0.05R) at least.
+  assert.equal(trailStop("buy", 100, 2, 101, 98), 100.1);
   assert.equal(trailStop("buy", 100, 2, 102, 99), 100.2); // +1R → at least entry + 0.1R
   assert.equal(trailStop("buy", 100, 2, 105, 100.2), 103.5); // +2.5R → best − 0.75R
 });
 
 test("never loosens and ignores tiny moves; shorts mirror", () => {
-  assert.equal(trailStop("buy", 100, 2, 101, 99.5), null); // would be 99 < 99.5
-  assert.equal(trailStop("buy", 100, 2, 101.1, 99), null); // only 0.05R better
-  assert.equal(trailStop("sell", 100, 2, 99, 102), 101);
+  assert.equal(trailStop("buy", 100, 2, 100.6, 99), null); // trail would be 98.6 < 99, not yet at break-even
+  assert.equal(trailStop("buy", 100, 2, 101.1, 100.1), null); // only 0.05R better
+  assert.equal(trailStop("sell", 100, 2, 99.5, 102), 101.5);
+  assert.equal(trailStop("sell", 100, 2, 99, 102), 99.9); // past 20% of the target: break-even
   assert.equal(trailStop("sell", 100, 2, 95, 101), 96.5);
+});
+
+test("break-even at 20% of the way to the target", () => {
+  // Target 10 away: arms at +2 (20%), even though that's only +1R.
+  assert.equal(breakevenTrigger("buy", 100, 2, 10), 102);
+  assert.equal(trailStop("buy", 100, 2, 101.9, 98, 10), 99.9); // not armed: best − 1R
+  assert.equal(trailStop("buy", 100, 2, 102, 99.9, 10), 100.2); // armed at +2: entry + 0.1R from the +1R lock
+  // A 20%-armed trade with a small gain: the floor is entry + 0.05R.
+  assert.equal(trailStop("buy", 100, 4, 101, 96, 5), 100.2);
+  assert.equal(trailStop("sell", 100, 4, 99, 104, 5), 99.8);
+});
+
+test("the bot's own stop check and the emergency stop", () => {
+  assert.equal(stopBreached("buy", 3762, 3815.49), true); // the XAUUSD long that ran through its stop
+  assert.equal(stopBreached("buy", 3820, 3815.49), false);
+  assert.equal(stopBreached("sell", 101, 100), true);
+  assert.equal(stopBreached("sell", 0, 100), false); // no quote: no action
+  assert.equal(emergencyStop("buy", 3833.18).toFixed(2), "3794.85");
+  assert.equal(emergencyStop("sell", 100).toFixed(2), "101.00");
 });
