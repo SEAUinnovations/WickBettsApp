@@ -10,14 +10,16 @@ import { MarketBoard } from './MarketBoard';
 import { BalancesPanel, useCapital } from '../BalancesPanel';
 import { Image, PanResponder, Platform, Pressable, ScrollView, Text, View, type LayoutChangeEvent } from 'react-native';
 import { useRouter } from 'expo-router';
-import Svg, { Circle, ClipPath, Defs, G, Image as SvgImage, Line, LinearGradient, Polygon, Rect, Stop, Text as SvgText } from 'react-native-svg';
+import Svg, { Circle, ClipPath, Defs, Ellipse, G, Image as SvgImage, Line, LinearGradient, Polygon, Rect, Stop, Text as SvgText } from 'react-native-svg';
 import { tickerColor, tickerLogoUrl, watchlistBus } from '../TickerLogo';
 import { Ionicons } from '@expo/vector-icons';
 import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { GREEN, s, type Api } from '../shared';
-import { buildDrawList, type Camera } from './engine';
-import { MODE_COLOR, buildScene, idleBots, type Info, type WorldData, type WorldOptions, type WorldTrade, type WorldWatchlist } from './scene';
+import { buildDrawList, type Camera, type DrawItem } from './engine';
+import type { Board } from './heatmap';
+import { NEIGHBORHOOD_CAMERA, buildNeighborhood, neighborhoodStatic, skyAt } from './neighborhood';
+import { MODE_COLOR, buildScene, idleBots, type Info, type WorldData, type WorldOptions, type WorldProp, type WorldTrade, type WorldWatchlist } from './scene';
 
 /** Scene height: taller on wide screens. */
 const HEIGHT_FOR = (w: number) => (w >= 700 ? 620 : w >= 480 ? 540 : 480);
@@ -80,7 +82,18 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
   const { cap } = useCapital(api);
   const capTotal = cap?.rows.reduce((a, r) => a + (r.equityUsd ?? r.startUsd), 0) ?? 0;
   const capStart = cap?.rows.reduce((a, r) => a + r.startUsd, 0) ?? 0;
-  const cam = useRef({ yaw: 0.35, pitch: 0.62, dist: 36 });
+  // Two looks: the neighborhood (default: bots live where their P&L puts them) or the island.
+  const [style, setStyleState] = useState<'town' | 'island'>('town');
+  useEffect(() => {
+    AsyncStorage.getItem('botworld.style').then((v) => { if (v === 'town' || v === 'island') setStyleState(v); }).catch(() => undefined);
+  }, []);
+  const camFor = (st: 'town' | 'island') => (st === 'town' ? { ...NEIGHBORHOOD_CAMERA } : { yaw: 0.35, pitch: 0.66, dist: 41 });
+  const cam = useRef<{ yaw: number; pitch: number; dist: number }>(camFor('town'));
+  const setStyle = (st: 'town' | 'island') => {
+    setStyleState(st);
+    cam.current = camFor(st);
+    void AsyncStorage.setItem('botworld.style', st).catch(() => undefined);
+  };
   const lastTouch = useRef(0);
   const drag = useRef({ dx: 0, dy: 0 });
   const [, force] = useState(0);
@@ -126,6 +139,42 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
     const h = setInterval(() => void loadOptions(), 30_000);
     return () => clearInterval(h);
   }, [open, paused, loadOptions]);
+
+  // The market board (S&P heatmap, indexes, watchlist groups) for the neighborhood billboards.
+  const [board, setBoard] = useState<Board | null>(null);
+  useEffect(() => {
+    if (!open || paused || style !== 'town') return;
+    let stop = false;
+    const load = () => api<Board>('/autotrade/market-board').then((b) => { if (!stop) setBoard(b); }).catch(() => undefined);
+    void load();
+    const h = setInterval(load, 120_000);
+    return () => { stop = true; clearInterval(h); };
+  }, [api, open, paused, style]);
+
+  // Prop firm accounts' rule status for the PROP FIRMS district (every minute while open).
+  const [prop, setProp] = useState<WorldProp | null>(null);
+  useEffect(() => {
+    if (!open || paused) return;
+    let stop = false;
+    const load = async () => {
+      try {
+        const r = await api<{ accounts: Array<{ id: string; label: string; enabled?: boolean; environment: string; prop: null | { rules: { label: string; mll: { amount: number } }; status: { roomToMll: number; profit: number; goal: number; goalLabel: string; dayPnl: number; dayCap: number | null; lossBudget: number; stopForDay: string | null; goalReached: boolean; window: string }; open: unknown[] } }> }>('/autotrade/prop');
+        if (stop) return;
+        setProp({
+          accounts: r.accounts.filter((a) => a.prop).map((a) => ({
+            id: a.id, label: a.label, rules: a.prop!.rules.label, enabled: !!a.enabled, environment: a.environment, mllAmount: a.prop!.rules.mll.amount,
+            roomToMll: a.prop!.status.roomToMll, profit: a.prop!.status.profit, goal: a.prop!.status.goal, goalLabel: a.prop!.status.goalLabel, dayPnl: a.prop!.status.dayPnl,
+            dayCap: a.prop!.status.dayCap, lossBudget: a.prop!.status.lossBudget, stopForDay: a.prop!.status.stopForDay, goalReached: a.prop!.status.goalReached, window: a.prop!.status.window, open: a.prop!.open.length,
+          })),
+        });
+      } catch {
+        // keep the last good status
+      }
+    };
+    void load();
+    const h = setInterval(() => void load(), 60_000);
+    return () => { stop = true; clearInterval(h); };
+  }, [api, open, paused]);
 
   // The options bots' watchlist: logos around the options desk (refreshes when the picker saves).
   const [watch, setWatch] = useState<WorldWatchlist | null>(null);
@@ -229,17 +278,31 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
 
   tNow.current = t;
   const news = { unread: !!edition && edition.id !== readEdition, headline: edition?.headline ?? '', reader };
-  const world = data ? { ...data, trades, recent, options, news, watchlist: watch } : null;
-  const scene = world ? buildScene(world, t, cam.current.yaw) : null;
+  const capital = cap?.rows.map((r) => ({ key: r.key, pnlPct: r.pnlPct, pnlUsd: r.pnlUsd })) ?? null;
+  const world = data ? { ...data, trades, recent, options, news, watchlist: watch, prop, capital, board } : null;
+  const town = style === 'town';
+  // Time of day from this device's clock: sky, sun / moon, lights.
+  const sky = skyAt(new Date());
+  const night = town ? Math.round(sky.night * 20) / 20 : 0;
+  const scene = world ? (town ? buildNeighborhood(world, t, selected, night) : buildScene(world, t, cam.current.yaw)) : null;
   const HEIGHT = HEIGHT_FOR(width);
   const camera: Camera = { ...cam.current, cx: width / 2, cy: HEIGHT * 0.5, f: Math.min(width, 620) * 1.25, target: [0, 0.6, 0] };
-  const items = scene ? buildDrawList(scene.shapes, camera, { color: '#070B14', near: cam.current.dist - 6, far: cam.current.dist + 14 }) : [];
+  const items = scene ? buildDrawList(scene.shapes, camera, { color: town ? sky.fog : '#070B14', near: cam.current.dist - 8, far: cam.current.dist + (town ? 34 : 24) }, night) : [];
   const info: Info | null = selected && scene ? scene.info[selected] ?? null : null;
 
   const mode = data?.mode ?? 'demo';
   const glow = MODE_COLOR[mode];
   const select = (id?: string) => {
     lastTouch.current = Date.now();
+    if (id === 'board') {
+      // Billboards: open the full market board.
+      setShowBoard(true);
+      setShowNews(false);
+      setShowBalances(false);
+      setShowControls(false);
+      setSelected(null);
+      return;
+    }
     if (id === 'news' && newspaper) {
       // Open the paper; a free bot comes over to read along.
       setShowNews(true);
@@ -253,48 +316,12 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
     }
     if (id) setSelected((cur) => (cur === id ? null : id));
   };
-  const zoom = (k: number) => {
-    lastTouch.current = Date.now();
-    cam.current.dist = Math.max(14, Math.min(64, cam.current.dist * k));
-    force((n) => n + 1);
-  };
-
-  return (
-    <Card style={{ marginBottom: 14, padding: 0, overflow: 'hidden', borderColor: glow, borderWidth: 1 }}>
-      <Pressable onPress={() => setOpen((v) => !v)} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 14, paddingBottom: open ? 6 : 14 }}>
-        <View>
-          <Text style={[s.cardTitle, { color: colors.foreground, marginBottom: 0 }]}>Bot world</Text>
-          <Text style={[s.small, { color: colors.mutedForeground }]}>Drag to orbit · tap anything</Text>
-        </View>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <Tag tone={mode === 'live' ? 'orange' : 'green'}>{mode === 'live' ? 'LIVE' : 'DEMO'}</Tag>
-          <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={16} color={colors.mutedForeground} />
-        </View>
-      </Pressable>
-
-      {open ? (
-        <>
-        <View onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)} style={{ height: HEIGHT, overflow: 'hidden' }}>
-          {/* Drag layer: only the scene. Panels and buttons sit beside it, so a tap with a little finger movement isn't taken over by orbiting. */}
-          <View {...pan.panHandlers} style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 }}>
-          <Svg width={width} height={HEIGHT}>
-            <Defs>
-              <LinearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-                <Stop offset="0" stopColor={mode === 'live' ? '#2A0A06' : '#04161A'} />
-                <Stop offset="0.65" stopColor="#070B14" />
-                <Stop offset="1" stopColor={mode === 'live' ? '#1A0705' : '#061210'} />
-              </LinearGradient>
-            </Defs>
-            <Rect x={0} y={0} width={width} height={HEIGHT} fill="url(#sky)" onPress={() => setSelected(null)} />
-            {/* stars */}
-            {STARS.map(([x, y, r], i) => (
-              <Circle key={`s${i}`} cx={x * width} cy={y * HEIGHT * 0.5} r={r} fill="#ffffff" opacity={0.25 + 0.25 * Math.sin(t * 1.5 + i)} />
-            ))}
-            {items.map((it, i) => {
+  // One SVG element per draw item (used for the still town and for what moves).
+  const drawItem = (it: DrawItem, i: number | string): React.ReactNode => {
               const hot = 'id' in it && it.id !== undefined && it.id === selected;
               if (it.kind === 'poly') {
                 return (
-                  <Polygon key={i} points={it.points} fill={it.fill} opacity={it.opacity} stroke={hot ? '#ffffff' : 'rgba(0,0,0,0.25)'} strokeWidth={hot ? 1.2 : 0.4}
+                  <Polygon key={i} points={it.points} fill={it.fill} opacity={it.opacity} stroke={hot ? '#ffffff' : it.layer < 0.05 ? it.fill : 'rgba(0,0,0,0.25)'} strokeWidth={hot ? 1.2 : it.layer < 0.05 ? 0.6 : 0.4}
                     onPress={it.id ? () => select(it.id) : undefined} />
                 );
               }
@@ -340,12 +367,99 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
               if (it.kind === 'line') {
                 return <Line key={i} x1={it.x1} y1={it.y1} x2={it.x2} y2={it.y2} stroke={it.stroke} strokeWidth={Math.max(0.6, it.width)} opacity={it.opacity} />;
               }
+              const fw = it.font ? (it.weight ?? 'normal') : '700';
               return (
-                <SvgText key={i} x={it.x} y={it.y} fill={it.fill} fontSize={it.size} fontWeight="700" textAnchor="middle" onPress={it.id ? () => select(it.id) : undefined}>
-                  {it.text}
-                </SvgText>
+                <React.Fragment key={i}>
+                  {/* Outline first (a stroked copy), then the fill on top. */}
+                  {it.outline ? (
+                    <SvgText x={it.x} y={it.y} fill={it.outline} fontSize={it.size} fontFamily={it.font} fontWeight={fw} letterSpacing={it.letterSpacing}
+                      stroke={it.outline} strokeWidth={Math.max(1.5, it.size * 0.18)} strokeLinejoin="round" textAnchor="middle">
+                      {it.text}
+                    </SvgText>
+                  ) : null}
+                  <SvgText x={it.x} y={it.y} fill={it.fill} fontSize={it.size} fontFamily={it.font} fontWeight={fw} letterSpacing={it.letterSpacing}
+                    textAnchor="middle" onPress={it.id ? () => select(it.id) : undefined}>
+                    {it.text}
+                  </SvgText>
+                </React.Fragment>
               );
-            })}
+  };
+  // The still town: buildings, streets, billboards. Rebuilt only when the camera, size or market board changes.
+  const fog = { color: town ? sky.fog : '#070B14', near: cam.current.dist - 8, far: cam.current.dist + (town ? 34 : 24) };
+  const camKey = `${cam.current.yaw.toFixed(3)}|${cam.current.pitch.toFixed(3)}|${cam.current.dist.toFixed(2)}|${width}`;
+  const staticShapes = useMemo(() => (town ? neighborhoodStatic(board, sky.level) : []), [town, board, sky.level]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const staticItems = useMemo(() => (town ? buildDrawList(staticShapes, camera, fog, night) : []), [staticShapes, camKey, town, night, fog.color]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const staticEls = useMemo(() => staticItems.map((it, i) => drawItem(it, `s${i}`)), [staticItems, selected === 'board']);
+
+  const zoom = (k: number) => {
+    lastTouch.current = Date.now();
+    cam.current.dist = Math.max(16, Math.min(80, cam.current.dist * k));
+    force((n) => n + 1);
+  };
+
+  return (
+    <Card style={{ marginBottom: 14, padding: 0, overflow: 'hidden', borderColor: glow, borderWidth: 1 }}>
+      <Pressable onPress={() => setOpen((v) => !v)} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 14, paddingBottom: open ? 6 : 14 }}>
+        <View>
+          <Text style={[s.cardTitle, { color: colors.foreground, marginBottom: 0 }]}>Bot world</Text>
+          <Text style={[s.small, { color: colors.mutedForeground }]}>Drag to orbit · tap anything</Text>
+        </View>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <Tag tone={mode === 'live' ? 'orange' : 'green'}>{mode === 'live' ? 'LIVE' : 'DEMO'}</Tag>
+          <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={16} color={colors.mutedForeground} />
+        </View>
+      </Pressable>
+
+      {open ? (
+        <>
+        <View onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)} style={{ height: HEIGHT, overflow: 'hidden' }}>
+          {/* Drag layer: only the scene. Panels and buttons sit beside it, so a tap with a little finger movement isn't taken over by orbiting. */}
+          <View {...pan.panHandlers} style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 }}>
+          <Svg width={width} height={HEIGHT}>
+            <Defs>
+              <LinearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+                {(town
+                  ? sky.stops
+                  : [['0', mode === 'live' ? '#2A0A06' : '#04161A'], ['0.65', '#070B14'], ['1', mode === 'live' ? '#1A0705' : '#061210']]
+                ).map(([o, c]) => <Stop key={o} offset={o} stopColor={c} />)}
+              </LinearGradient>
+            </Defs>
+            <Rect x={0} y={0} width={width} height={HEIGHT} fill="url(#sky)" onPress={() => setSelected(null)} />
+            {town ? (
+              <>
+                {sky.sun ? (
+                  <>
+                    <Circle cx={width * sky.sun.x} cy={HEIGHT * sky.sun.y} r={48} fill={sky.elev < 8 ? '#FFB36B' : '#FFF3C4'} opacity={0.35} />
+                    <Circle cx={width * sky.sun.x} cy={HEIGHT * sky.sun.y} r={20} fill={sky.elev < 8 ? '#FFD08A' : '#FFF8DC'} opacity={0.95} />
+                  </>
+                ) : null}
+                {sky.moon ? (
+                  <>
+                    <Circle cx={width * sky.moon.x} cy={HEIGHT * sky.moon.y} r={26} fill="#E6ECFF" opacity={0.18 * sky.night} />
+                    <Circle cx={width * sky.moon.x} cy={HEIGHT * sky.moon.y} r={13} fill="#F1F4FF" opacity={sky.night} />
+                    <Circle cx={width * sky.moon.x + 5} cy={HEIGHT * sky.moon.y - 3} r={11} fill={sky.stops[0]![1]} opacity={sky.night * 0.9} />
+                  </>
+                ) : null}
+                {sky.night > 0.3 ? STARS.map(([x, y, r], i) => (
+                  <Circle key={`ns${i}`} cx={x * width} cy={y * HEIGHT * 0.45} r={r} fill="#ffffff" opacity={(0.3 + 0.3 * Math.sin(t * 1.5 + i)) * sky.night} />
+                )) : null}
+                {CLOUDS.map(([x, y, w], i) => (
+                  <G key={`c${i}`} opacity={0.8 * (1 - sky.night * 0.75)}>
+                    <Ellipse cx={((x + t * 0.004 * (i + 1)) % 1.2 - 0.1) * width} cy={y * HEIGHT} rx={w * width} ry={w * width * 0.32} fill="#FFFFFF" />
+                    <Ellipse cx={((x + t * 0.004 * (i + 1)) % 1.2 - 0.1) * width + w * width * 0.45} cy={y * HEIGHT - w * width * 0.12} rx={w * width * 0.6} ry={w * width * 0.3} fill="#FFFFFF" />
+                  </G>
+                ))}
+              </>
+            ) : null}
+            {/* stars */}
+            {(town ? [] : STARS).map(([x, y, r], i) => (
+              <Circle key={`s${i}`} cx={x * width} cy={y * HEIGHT * 0.5} r={r} fill="#ffffff" opacity={0.25 + 0.25 * Math.sin(t * 1.5 + i)} />
+            ))}
+            {/* The still town (cached while the camera rests), then everything that moves. */}
+            {town ? staticEls : null}
+            {items.map((it, i) => drawItem(it, i))}
           </Svg>
 
           </View>
@@ -374,7 +488,8 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
             <RoundBtn icon="grid-outline" onPress={() => { setShowBoard((v) => !v); setShowBalances(false); setShowControls(false); }} />
             <RoundBtn icon="add" onPress={() => zoom(0.85)} />
             <RoundBtn icon="remove" onPress={() => zoom(1.18)} />
-            <RoundBtn icon="refresh" onPress={() => { cam.current = { yaw: 0.35, pitch: 0.62, dist: 36 }; setSelected(null); force((n) => n + 1); }} />
+            <RoundBtn icon={town ? 'planet-outline' : 'home-outline'} onPress={() => { setStyle(town ? 'island' : 'town'); setSelected(null); }} />
+            <RoundBtn icon="refresh" onPress={() => { cam.current = camFor(style); setSelected(null); force((n) => n + 1); }} />
           </View>
 
           {showNews && newspaper ? (
@@ -507,6 +622,8 @@ function Legend({ color, text }: { color: string; text: string }) {
 }
 
 // Fixed star field (x, y as fractions; radius px).
+/** Day clouds: x, y (share of the scene), width (share of its width). */
+const CLOUDS: Array<[number, number, number]> = [[0.42, 0.08, 0.09], [0.78, 0.14, 0.07], [0.08, 0.2, 0.06], [0.62, 0.04, 0.05]];
 const STARS: Array<[number, number, number]> = Array.from({ length: 28 }, (_, i) => [
   ((i * 37) % 100) / 100,
   ((i * 53) % 100) / 100,

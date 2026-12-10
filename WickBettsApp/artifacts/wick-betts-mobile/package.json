@@ -61,6 +61,10 @@
     "zod-validation-error": "^3.4.0"
   },
   "dependencies": {
+    "@expo-google-fonts/black-ops-one": "^0.4.1",
+    "@expo-google-fonts/fredoka": "^0.4.1",
+    "@expo-google-fonts/permanent-marker": "^0.4.0",
+    "@expo-google-fonts/playfair-display": "^0.4.2",
     "expo-notifications": "^57.0.9",
     "expo-secure-store": "^15.0.8"
   }

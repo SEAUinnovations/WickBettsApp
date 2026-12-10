@@ -1,0 +1,1337 @@
+// Bot World as a neighborhood. Where a bot lives follows how it's doing:
+// its P&L since its starting capital is its "wealth", and that picks the part
+// of town; today's P&L and its state pick how it behaves there.
+//
+//   THE BLOCK     brick walk-ups, fire escapes, graffiti   (down 5%+)   sits on the stoop rolling up and smoking
+//   DOWNTOWN      the corner store and the street          (down 0–5%)  rides a bike, hangs out smoking
+//   THE SUBURBS   houses, lawns, picket fences, a hoop     (up 0–5%)    mows the lawn, shoots hoops
+//   THE HILLS     mansions on terraces, pool, fancy cars   (up 5%+)     champagne and cigars by the pool, strolls with a cigar
+// Only the Hills get champagne, cigars and fancy cars.
+//
+// When a bot's wealth crosses a line it walks down the street to its new home.
+// Nothing floats over the street: each bot shows only its name under it, in
+// the font of its part of town, colored by its state (trading, up/down today,
+// off, halted). Its trades, chart screen and watchlist appear only when you
+// tap it. The market is still here, just as part of the town: the water tower
+// on the roof is the coordinator (its light = average bias), the TV antennas
+// are the market agents, the newspaper box on the corner is the paper.
+//
+// Billboards carry the market: a rooftop S&P 500 heatmap (sectors → stocks,
+// sized by market cap, colored by today's change), a roadside board with the
+// indexes and breadth, and the watchlist groups over the corner store. Tap one
+// to open the full market board.
+//
+// The town is split in two: neighborhoodStatic() (buildings, streets,
+// billboards; rebuilt only when the market board changes, so the screen can
+// keep its drawing between frames) and buildNeighborhood() (bots, smoke, the
+// moving car). Pure apart from caches: the static town and each bot's walk.
+
+import { box, frustum, mix, prism, rotY, transform, type Face, type Shape, type V3 } from './engine';
+import { OPTIONS_TRAITS, PROP_TRAITS, TRAITS, ashhead, faceToward, moodPose, type Pose, type Traits } from './ashhead';
+import type { Info, WorldData, WorldTrade } from './scene';
+import { heatColor, squarify, type Board } from './heatmap';
+
+export type Tier = 'block' | 'downtown' | 'suburbs' | 'hills';
+export const TIER_LABEL: Record<Tier, string> = { block: 'The Block', downtown: 'Downtown', suburbs: 'The Suburbs', hills: 'The Hills' };
+/** Wealth lines (P&L % since the starting capital). */
+export const TIER_PCT = { block: -5, hills: 5 } as const;
+
+/** Fonts loaded in app/_layout.tsx, one per part of town. */
+export const TIER_FONT: Record<Tier, string> = {
+  block: 'PermanentMarker_400Regular',
+  downtown: 'BlackOpsOne_400Regular',
+  suburbs: 'Fredoka_600SemiBold',
+  hills: 'PlayfairDisplay_700Bold_Italic',
+};
+
+export const NEIGHBORHOOD_CAMERA = { yaw: -0.3, pitch: 0.56, dist: 54 } as const;
+export const NEIGHBORHOOD_FOG = '#E8DCC4';
+
+export type BotState = 'trading' | 'winning' | 'losing' | 'off' | 'halted';
+
+// ── Time of day ─────────────────────────────────────────────────────────────
+
+export interface Sky {
+  /** Sun elevation in degrees. */
+  elev: number;
+  /** 0 = full day … 1 = deep night. */
+  night: number;
+  /** 0 day, 1 dusk/dawn, 2 night: picks how many windows and lamps are lit. */
+  level: 0 | 1 | 2;
+  stops: Array<[string, string]>;
+  fog: string;
+  /** Where to draw the sun / moon (shares of the scene's width and height), null when below the horizon. */
+  sun: { x: number; y: number } | null;
+  moon: { x: number; y: number } | null;
+}
+
+const lerp = (a: string, b: string, t: number) => mix(a, b, Math.max(0, Math.min(1, t)));
+
+/**
+ * The sky for a moment: the sun's elevation from the date, the clock and the
+ * device's time zone (longitude ≈ −UTC offset × 15°, latitude 40°N), then
+ * day / golden hour / night colors blended by it.
+ */
+export function skyAt(date: Date, latDeg = 40): Sky {
+  const rad = Math.PI / 180;
+  const start = Date.UTC(date.getUTCFullYear(), 0, 0);
+  const dayOfYear = Math.floor((date.getTime() - start) / 86_400_000);
+  const lon = -date.getTimezoneOffset() / 4;
+  const decl = 23.44 * Math.sin(((2 * Math.PI) / 365) * (dayOfYear - 81));
+  const solarHours = date.getUTCHours() + date.getUTCMinutes() / 60 + lon / 15;
+  const ha = 15 * (solarHours - 12);
+  const elev = Math.asin(Math.sin(latDeg * rad) * Math.sin(decl * rad) + Math.cos(latDeg * rad) * Math.cos(decl * rad) * Math.cos(ha * rad)) / rad;
+  const night = Math.max(0, Math.min(1, (6 - elev) / 14));
+  const warm = Math.max(0, 1 - Math.abs(elev - 1) / 7);
+  const DAY = ['#8EC3E6', '#F3E5C8', '#D9C9A8'];
+  const DUSK = ['#4B5C93', '#F29A5C', '#E3B98C'];
+  const NIGHT = ['#050817', '#141C3A', '#1A2133'];
+  const stops = DAY.map((d, i) => lerp(lerp(d, NIGHT[i]!, night), DUSK[i]!, warm * 0.75));
+  const fog = lerp(lerp('#E8DCC4', '#141B2E', night), '#D9A27A', warm * 0.6);
+  const level: 0 | 1 | 2 = night > 0.75 ? 2 : night > 0.2 ? 1 : 0;
+  // Sun moves east → west across the sky with the hour angle; the moon sits opposite.
+  const across = Math.max(-1, Math.min(1, ha / 110));
+  const sun = elev > -3 ? { x: 0.5 + across * 0.42, y: 0.5 - (Math.max(-3, elev) / 70) * 0.48 } : null;
+  const moon = night > 0.35 ? { x: 0.5 - across * 0.38, y: 0.12 + 0.1 * Math.abs(across) } : null;
+  return { elev, night, level, stops: [['0', stops[0]!], ['0.55', stops[1]!], ['1', stops[2]!]], fog, sun, moon };
+}
+
+export function tierFor(pnlPct: number | null): Tier {
+  if (pnlPct === null || !Number.isFinite(pnlPct)) return 'suburbs';
+  if (pnlPct <= TIER_PCT.block) return 'block';
+  if (pnlPct < 0) return 'downtown';
+  if (pnlPct < TIER_PCT.hills) return 'suburbs';
+  return 'hills';
+}
+
+/** Name style: the part of town picks the font; the bot's state tints it. */
+export function nameStyle(tier: Tier, state: BotState): { font: string; color: string; outline: string; letterSpacing: number } {
+  const base: Record<Tier, { color: string; outline: string; letterSpacing: number }> = {
+    block: { color: '#F8FAFC', outline: '#111111', letterSpacing: 0.5 },
+    downtown: { color: '#FACC15', outline: '#1F2937', letterSpacing: 1.2 },
+    suburbs: { color: '#FFFFFF', outline: '#2F6B3A', letterSpacing: 0.3 },
+    hills: { color: '#F5D27A', outline: '#4A3410', letterSpacing: 0.4 },
+  };
+  const b = base[tier];
+  const color =
+    state === 'halted' ? '#EF4444'
+    : state === 'off' ? mix(b.color, '#9CA3AF', 0.6)
+    : state === 'winning' ? mix(b.color, '#4ADE80', 0.4)
+    : state === 'losing' ? mix(b.color, '#F87171', 0.45)
+    : b.color;
+  return { font: TIER_FONT[tier], color, outline: state === 'off' ? '#374151' : b.outline, letterSpacing: state === 'halted' ? 0 : b.letterSpacing };
+}
+
+// ── The street and the homes ────────────────────────────────────────────────
+
+/** Center line of the main street, from the Block (front-left) up to the Hills' gate. */
+const STREET: V3[] = [[-3.5, 0, -20], [-3.5, 0, -6], [-1.6, 0, 0], [2.4, 0, 3.6], [6.6, 0, 5.4], [9.2, 1.0, 8.4]];
+
+type Act = 'stoop' | 'bike' | 'hangout' | 'mow' | 'hoops' | 'toast' | 'stroll';
+interface Home {
+  at: V3;
+  act: Act;
+  /** Faces this point (stoop, hangout, toast). */
+  look?: V3;
+  /** Back-and-forth route (bike, mow), or a loop center (stroll). */
+  path?: [V3, V3];
+}
+
+const STEP_TOP = 0.54;
+const HOMES: Record<Tier, Home[]> = {
+  block: [
+    { at: [-5.7, STEP_TOP, -15.6], act: 'stoop', look: [0, 0, -15.6] },
+    { at: [-5.7, STEP_TOP, -3.4], act: 'stoop', look: [0, 0, -3.4] },
+    { at: [-5.8, 0.34, -12.6], act: 'stoop', look: [0, 0, -12.6] },
+    { at: [-5.8, 0.34, 0.4], act: 'stoop', look: [0, 0, 0.4] },
+  ],
+  downtown: [
+    { at: [-2.7, 0, -17], act: 'bike', path: [[-2.7, 0, -17.5], [-2.7, 0, -9]] },
+    { at: [-5.9, 0, -9.6], act: 'hangout', look: [-2, 0, -9.6] },
+    { at: [-4.4, 0, -8.8], act: 'bike', path: [[-4.4, 0, -8.6], [-4.4, 0, -16.8]] },
+    { at: [-5.9, 0, -11.4], act: 'hangout', look: [-2, 0, -11.4] },
+  ],
+  suburbs: [
+    { at: [1.2, 0, -16.6], act: 'mow', path: [[1.0, 0, -17.2], [1.0, 0, -13.6]] },
+    { at: [2.4, 0, -8.6], act: 'hoops', look: [2.4, 0, -6.6] },
+    { at: [1.2, 0, -5.4], act: 'mow', path: [[1.0, 0, -5.8], [1.0, 0, -2.4]] },
+    { at: [3.0, 0, -11.6], act: 'mow', path: [[3.0, 0, -12.2], [3.0, 0, -10.6]] },
+  ],
+  hills: [
+    { at: [10.8, 2.2, 10.8], act: 'toast', look: [16.0, 2.2, 10.9] },
+    { at: [12.4, 1.0, 7.4], act: 'toast', look: [10.0, 1.0, 8.2] },
+    { at: [6.2, 1.0, 10.8], act: 'stroll', path: [[6.2, 1.0, 10.8], [6.2, 1.0, 10.8]] },
+    { at: [16.2, 2.2, 10.6], act: 'toast', look: [10.8, 2.2, 10.8] },
+  ],
+};
+
+// ── Bots ────────────────────────────────────────────────────────────────────
+
+interface Bot {
+  id: string;
+  name: string;
+  traits: Traits;
+  tier: Tier;
+  state: BotState;
+  wealthPct: number | null;
+  todayUsd: number | null;
+  /** Trades shown over its head when selected. */
+  trades: WorldTrade[];
+  info: Info;
+  seed: number;
+}
+
+const money = (n: number | null | undefined) => (n === null || n === undefined ? '—' : `${n >= 0 ? '+' : '−'}$${Math.abs(n).toLocaleString('en-US', { maximumFractionDigits: 2, minimumFractionDigits: 2 })}`);
+const pct = (n: number | null) => (n === null ? '—' : `${n >= 0 ? '+' : ''}${n.toFixed(1)}%`);
+
+function stateOf(active: boolean, halted: boolean, today: number | null): BotState {
+  if (halted) return 'halted';
+  if (!active) return 'off';
+  if (today === null || Math.abs(today) < 0.005) return 'trading';
+  return today > 0 ? 'winning' : 'losing';
+}
+const STATE_TEXT: Record<BotState, string> = { trading: 'Trading', winning: 'Up today', losing: 'Down today', off: 'Bot off', halted: 'Halted' };
+
+function botsOf(d: WorldData): Bot[] {
+  const live = d.mode === 'live';
+  const cap = new Map((d.capital ?? []).map((r) => [r.key, r]));
+  const out: Bot[] = [];
+  const fxTrades = d.trades.filter((tr) => tr.source === 'genesisfx');
+
+  d.accounts.filter((a) => !a.propFirm).slice(0, 4).forEach((a, i) => {
+    const active = a.enabled && (live ? a.environment === 'live' : a.environment === 'demo') && !a.haltedReason;
+    const today = a.lastEquity !== null && a.dayStartEquity !== null ? a.lastEquity - a.dayStartEquity : null;
+    const row = cap.get(`account:${a.id}`);
+    const wealth = row?.pnlPct ?? null;
+    const tier = tierFor(wealth);
+    const state = stateOf(active, !!a.haltedReason, today);
+    out.push({
+      id: `acct:${a.id}`, name: a.label, traits: TRAITS[i % TRAITS.length]!, tier, state, wealthPct: wealth, todayUsd: today,
+      trades: fxTrades.filter((tr) => tr.account === a.label), seed: i,
+      info: {
+        title: `${a.label} · ${TIER_LABEL[tier]}`,
+        lines: [
+          `${STATE_TEXT[state]}${a.haltedReason ? `: ${a.haltedReason}` : ''}`,
+          `Since its starting capital: ${pct(wealth)}${row?.pnlUsd != null ? ` (${money(row.pnlUsd)})` : ''}`,
+          `Today ${money(today)} · equity ${a.lastEquity === null ? '—' : `$${a.lastEquity.toLocaleString('en-US', { maximumFractionDigits: 2 })}`}`,
+          `${a.environment === 'live' ? 'LIVE' : 'Demo'} account`,
+        ],
+        tone: a.environment === 'live' ? 'live' : state === 'winning' ? 'good' : state === 'losing' || state === 'halted' ? 'bad' : 'neutral',
+        image: TRAITS[i % TRAITS.length]!.image,
+      },
+    });
+  });
+
+  // The Prop bot: wealth = the Lucid accounts' progress to their goals; a near-limit account sends it to the Block.
+  const props = d.accounts.filter((a) => a.propFirm);
+  if (props.length) {
+    const st = d.prop?.accounts ?? [];
+    const profit = st.reduce((s, p) => s + p.profit, 0);
+    const goal = st.reduce((s, p) => s + p.goal, 0);
+    const nearLimit = st.some((p) => p.roomToMll / Math.max(1, p.mllAmount) < 0.35);
+    const progress = goal > 0 ? profit / goal : 0;
+    const tier: Tier = nearLimit ? 'block' : progress < 0 ? 'downtown' : progress < 0.5 ? 'suburbs' : 'hills';
+    const activeAccts = props.filter((a) => a.enabled && (live ? a.environment === 'live' : a.environment === 'demo') && !a.haltedReason);
+    const today = st.length ? st.reduce((s, p) => s + p.dayPnl, 0) : null;
+    const allStopped = st.length > 0 && st.every((p) => p.stopForDay);
+    const state = stateOf(activeAccts.length > 0, allStopped, today);
+    out.push({
+      id: 'prop', name: 'Prop bot', traits: PROP_TRAITS, tier, state, wealthPct: progress * 100, todayUsd: today,
+      trades: fxTrades.filter((tr) => props.some((a) => a.label === tr.account)), seed: 13,
+      info: {
+        title: `Prop bot · ${TIER_LABEL[tier]}`,
+        lines: [
+          `${STATE_TEXT[state]} · ${activeAccts.length} of ${props.length} Lucid account${props.length === 1 ? '' : 's'} trading`,
+          `Progress to goals: ${Math.round(progress * 100)}% (${money(profit)} of $${goal.toLocaleString('en-US', { maximumFractionDigits: 0 })})`,
+          ...st.map((p) => `${p.label}: ${p.goalLabel.toLowerCase()} ${Math.round((p.profit / Math.max(1, p.goal)) * 100)}%, room to max loss ${money(p.roomToMll)}${p.stopForDay ? ' · done for today' : ''}`),
+          ...(nearLimit ? ['An account is close to its max loss limit'] : []),
+        ],
+        tone: live ? 'live' : state === 'halted' || nearLimit ? 'bad' : state === 'winning' ? 'good' : 'neutral',
+      },
+    });
+  }
+
+  // pump.fun bot.
+  {
+    const c = d.crypto;
+    const row = cap.get('pumpfun');
+    const wealth = row?.pnlPct ?? null;
+    const tier = tierFor(wealth);
+    const pump = d.trades.filter((tr) => tr.source === 'pumpfun');
+    const state = stateOf(!!c?.enabled, !!c?.halted, c ? c.todayPnlSol : null);
+    out.push({
+      id: 'pumpfun', name: 'pump.fun bot', traits: TRAITS[1]!, tier, state, wealthPct: wealth, todayUsd: null, trades: pump, seed: 7,
+      info: {
+        title: `pump.fun bot · ${TIER_LABEL[tier]}`,
+        lines: c
+          ? [
+              `${STATE_TEXT[state]}${c.halted ? `: ${c.halted}` : ''}`,
+              `Since its starting capital: ${pct(wealth)}${row?.pnlUsd != null ? ` (${money(row.pnlUsd)})` : ''}`,
+              `Today ${c.todayPnlSol >= 0 ? '+' : '−'}${Math.abs(c.todayPnlSol).toFixed(3)} SOL · ${pump.length} open`,
+              c.feedConnected ? `Live feed: ${c.launchesSeen} launches seen` : 'Live feed not connected',
+            ]
+          : ['Loading…'],
+        tone: live ? 'live' : state === 'winning' ? 'good' : state === 'losing' || state === 'halted' ? 'bad' : 'neutral',
+        image: TRAITS[1]!.image,
+      },
+    });
+  }
+
+  // Options desk bot.
+  {
+    const o = d.options;
+    const row = cap.get('optionslab');
+    const wealth = row?.pnlPct ?? null;
+    const tier = tierFor(wealth);
+    const on = !!o?.connected && (o.enabled || o.zeroDte);
+    const state = stateOf(on, false, null);
+    out.push({
+      id: 'options', name: 'Options desk', traits: OPTIONS_TRAITS, tier, state, wealthPct: wealth, todayUsd: null, trades: [], seed: 11,
+      info: {
+        title: `Options desk · ${TIER_LABEL[tier]}`,
+        lines: !o
+          ? ['Loading…']
+          : [
+              !o.connected ? 'Not connected to Robinhood' : `${STATE_TEXT[state]} · day & swing ${o.enabled ? 'on' : 'off'} · 0DTE ${o.zeroDte ? 'on' : 'off'}`,
+              `Lab since its starting capital: ${pct(wealth)}${row?.pnlUsd != null ? ` (${money(row.pnlUsd)})` : ''}`,
+              o.pending.length ? `${o.pending.length} proposal(s) waiting for your approval` : `${o.open.length} open position(s)`,
+              ...(o.locks ? [`Live: ${o.locks}`] : []),
+            ],
+        tone: !o?.connected ? 'neutral' : live ? 'live' : on ? 'good' : 'neutral',
+        image: 'ashhead-p',
+      },
+    });
+  }
+  return out;
+}
+
+// ── Moving between homes ────────────────────────────────────────────────────
+
+interface Walk {
+  tier: Tier;
+  slot: number;
+  route: V3[] | null;
+  start: number;
+  len: number;
+}
+const walks = new Map<string, Walk>();
+let lastT = 0;
+const WALK = 1.5;
+
+function nearestOnStreet(p: V3): number {
+  let best = 0;
+  let bd = Infinity;
+  STREET.forEach((q, i) => {
+    const dd = Math.hypot(q[0] - p[0], q[2] - p[2]);
+    if (dd < bd) {
+      bd = dd;
+      best = i;
+    }
+  });
+  return best;
+}
+
+/** From one home to another along the street. */
+function routeBetween(a: V3, b: V3): V3[] {
+  const i = nearestOnStreet(a);
+  const j = nearestOnStreet(b);
+  const mid = i <= j ? STREET.slice(i, j + 1) : STREET.slice(j, i + 1).reverse();
+  return [a, ...mid, b];
+}
+
+function routeLen(r: V3[]): number {
+  let s = 0;
+  for (let k = 1; k < r.length; k++) s += Math.hypot(r[k]![0] - r[k - 1]![0], r[k]![1] - r[k - 1]![1], r[k]![2] - r[k - 1]![2]);
+  return s;
+}
+
+function alongRoute(r: V3[], dist: number): { p: V3; dir: V3 } {
+  let left = dist;
+  for (let k = 1; k < r.length; k++) {
+    const a = r[k - 1]!;
+    const b = r[k]!;
+    const seg = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    if (left <= seg || k === r.length - 1) {
+      const f = seg > 0 ? Math.min(1, left / seg) : 1;
+      return { p: [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f], dir: [b[0] - a[0], 0, b[2] - a[2]] };
+    }
+    left -= seg;
+  }
+  return { p: r.at(-1)!, dir: [0, 0, 1] };
+}
+
+// ── Static town (built once) ────────────────────────────────────────────────
+
+/** Share of windows lit for the town being built (set per time-of-day level). */
+let LIT = 0;
+const lit = (x: number, y: number, z: number) => {
+  const h = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453;
+  return h - Math.floor(h) < LIT;
+};
+/** Lamps (head position) collected while building, for the night glow pass. */
+let LAMP_HEADS: V3[] = [];
+const ground = (faces: Shape[], layer: number) => faces.map((f) => (f.kind === 'face' ? { ...f, layer } : f));
+const group = (faces: Shape[], g: string) => faces.map((f) => ({ ...f, group: g }) as Shape);
+const quad = (a: V3, b: V3, c: V3, d: V3, color: string, extra: Partial<Face> = {}): Face => ({ kind: 'face', pts: [a, b, c, d], color, ...extra });
+
+/** Flat strip along a polyline (streets, sidewalks). */
+function strip(line: V3[], w: number, color: string, y = 0.01): Face[] {
+  const out: Face[] = [];
+  for (let k = 1; k < line.length; k++) {
+    const a = line[k - 1]!;
+    const b = line[k]!;
+    const dx = b[0] - a[0];
+    const dz = b[2] - a[2];
+    const L = Math.hypot(dx, dz) || 1;
+    const nx = (-dz / L) * (w / 2);
+    const nz = (dx / L) * (w / 2);
+    // Overlap a little at the joints so curves have no gaps.
+    const ex = (dx / L) * 0.4;
+    const ez = (dz / L) * 0.4;
+    out.push(quad([a[0] + nx - ex, a[1] + y, a[2] + nz - ez], [b[0] + nx + ex, b[1] + y, b[2] + nz + ez], [b[0] - nx + ex, b[1] + y, b[2] - nz + ez], [a[0] - nx - ex, a[1] + y, a[2] - nz - ez], color));
+  }
+  return out;
+}
+
+/** Windows on the two faces the camera sees (+x street side, −z front). */
+function windows(c: V3, w: number, d: number, h: number, floors: number, cols: { x: number; z: number }, color: string, frame: string): Face[] {
+  const out: Face[] = [];
+  const fh = h / floors;
+  for (let f = 0; f < floors; f++) {
+    const y0 = c[1] + f * fh + fh * 0.3;
+    const y1 = y0 + fh * 0.45;
+    for (let k = 0; k < cols.x; k++) {
+      // +x face: windows spread along z.
+      const z = c[2] - d / 2 + ((k + 0.5) / cols.x) * d;
+      const X = c[0] + w / 2 + 0.02;
+      out.push(quad([X, y0 - 0.06, z - 0.36], [X, y0 - 0.06, z + 0.36], [X, y1 + 0.06, z + 0.36], [X, y1 + 0.06, z - 0.36], frame, { bias: 0.2 }));
+      const on = lit(X, y0, z);
+      out.push(quad([X + 0.005, y0, z - 0.28], [X + 0.005, y0, z + 0.28], [X + 0.005, y1, z + 0.28], [X + 0.005, y1, z - 0.28], on ? '#F7D98B' : color, { bias: 0.3, flat: on }));
+    }
+    for (let k = 0; k < cols.z; k++) {
+      const x = c[0] - w / 2 + ((k + 0.5) / cols.z) * w;
+      const Z = c[2] - d / 2 - 0.02;
+      out.push(quad([x - 0.36, y0 - 0.06, Z], [x + 0.36, y0 - 0.06, Z], [x + 0.36, y1 + 0.06, Z], [x - 0.36, y1 + 0.06, Z], frame, { bias: 0.2 }));
+      const on = lit(x, y0, Z);
+      out.push(quad([x - 0.28, y0, Z - 0.005], [x + 0.28, y0, Z - 0.005], [x + 0.28, y1, Z - 0.005], [x - 0.28, y1, Z - 0.005], on ? '#F7D98B' : color, { bias: 0.3, flat: on }));
+    }
+  }
+  return out;
+}
+
+/** A brick walk-up: body, cornice, windows, fire escape on the street side, a rooftop. */
+function walkUp(id: string, c: V3, w: number, d: number, h: number, color: string, opts: { fireEscape?: boolean; store?: string; graffiti?: boolean } = {}): Shape[] {
+  const s: Shape[] = [];
+  const floors = Math.max(2, Math.round(h / 1.45));
+  s.push(...box(c, w, h, d, color));
+  s.push(...box([c[0], c[1] + h, c[2]], w + 0.3, 0.28, d + 0.3, mix(color, '#2B1B16', 0.35)));
+  s.push(...windows(c, w, d, h, floors, { x: Math.max(2, Math.round(d / 1.4)), z: Math.max(2, Math.round(w / 1.5)) }, '#2A3442', '#E8DCC6'));
+  if (opts.store) {
+    // Storefront on the street side: glass, sign, striped awning.
+    const X = c[0] + w / 2 + 0.03;
+    s.push(quad([X, 0.15, c[2] - d / 2 + 0.4], [X, 0.15, c[2] + d / 2 - 0.4], [X, 1.5, c[2] + d / 2 - 0.4], [X, 1.5, c[2] - d / 2 + 0.4], '#4A6670', { bias: 0.35 }));
+    s.push(quad([X + 0.01, 1.55, c[2] - d / 2 + 0.3], [X + 0.01, 1.55, c[2] + d / 2 - 0.3], [X + 0.01, 2.0, c[2] + d / 2 - 0.3], [X + 0.01, 2.0, c[2] - d / 2 + 0.3], opts.store, { bias: 0.4, flat: true }));
+    for (let k = 0; k < 6; k++) {
+      const z0 = c[2] - d / 2 + 0.3 + (k * (d - 0.6)) / 6;
+      const z1 = z0 + (d - 0.6) / 6;
+      s.push(quad([X, 2.1, z0], [X, 2.1, z1], [X + 1.1, 1.65, z1], [X + 1.1, 1.65, z0], k % 2 ? '#EDE6D6' : '#3F7D5C', { bias: 0.5 }));
+    }
+  }
+  if (opts.graffiti) {
+    const X = c[0] + w / 2 + 0.03;
+    const cols = ['#E11D48', '#22D3EE', '#FACC15', '#A855F7'];
+    for (let k = 0; k < 5; k++) {
+      const z = c[2] + d / 2 - 0.6 - k * 0.45;
+      const y = 0.25 + ((k * 37) % 5) * 0.08;
+      s.push(quad([X + 0.008, y, z - 0.25], [X + 0.008, y, z + 0.2], [X + 0.008, y + 0.5 + (k % 2) * 0.2, z + 0.25], [X + 0.008, y + 0.45, z - 0.2], cols[k % cols.length]!, { bias: 0.45, opacity: 0.85 }));
+    }
+  }
+  if (opts.fireEscape) {
+    const X = c[0] + w / 2 + 0.55;
+    const z0 = c[2] - 1.1;
+    const z1 = c[2] + 1.1;
+    for (let f = 1; f < floors; f++) {
+      const y = c[1] + (f * h) / floors;
+      s.push(...box([X, y, c[2]], 1.0, 0.06, 2.3, '#1F2329'));
+      s.push({ kind: 'beam', a: [X + 0.5, y + 0.55, z0], b: [X + 0.5, y + 0.55, z1], color: '#1F2329', width: 0.8, opacity: 0.95 });
+      s.push({ kind: 'beam', a: [X + 0.5, y, z0], b: [X + 0.5, y + 0.55, z0], color: '#1F2329', width: 0.8, opacity: 0.95 });
+      s.push({ kind: 'beam', a: [X + 0.5, y, z1], b: [X + 0.5, y + 0.55, z1], color: '#1F2329', width: 0.8, opacity: 0.95 });
+      // Ladder down to the floor below.
+      s.push({ kind: 'beam', a: [X + 0.1, y, z0 + 0.25], b: [X + 0.1, y - h / floors + 0.06, z1 - 0.3], color: '#2B3036', width: 0.9, opacity: 0.95 });
+    }
+  }
+  // Rooftop: AC box, a vent stack, a parapet cap.
+  s.push(...box([c[0] - w * 0.2, c[1] + h + 0.28, c[2] + d * 0.15], 0.9, 0.5, 0.7, '#9CA3AF'));
+  s.push(...prism([c[0] + w * 0.25, c[1] + h + 0.28, c[2] - d * 0.2], 0.12, 0.7, 6, '#6B7280'));
+  s.push(...baseBand(c, w, d, color));
+  return [shadow(c, w, d, h), ...group(s, id)];
+}
+
+/** Three stone steps up to a door on the street side (x, z of the bottom step), with railings. */
+function stoop(id: string, x: number, z: number): Shape[] {
+  const s: Shape[] = [];
+  for (let k = 0; k < 3; k++) s.push(...box([x - k * 0.35, k * 0.18, z], 0.7, 0.18, 1.6, '#B8AFA2'));
+  s.push({ kind: 'beam', a: [x + 0.4, 0.2, z - 0.85], b: [x - 0.7, 0.75, z - 0.85], color: '#1F2329', width: 0.7 });
+  s.push({ kind: 'beam', a: [x + 0.4, 0.2, z + 0.85], b: [x - 0.7, 0.75, z + 0.85], color: '#1F2329', width: 0.7 });
+  return group(s, id);
+}
+
+/** A house facing −x (the street): walls, gable roof (ridge along z), door, windows, chimney. */
+function house(id: string, c: V3, w: number, d: number, h: number, wall: string, roof: string, trim = '#F8F5EE'): Shape[] {
+  const s: Shape[] = [];
+  s.push(...box(c, w, h, d, wall));
+  const x0 = c[0] - w / 2 - 0.25, x1 = c[0] + w / 2 + 0.25, z0 = c[2] - d / 2 - 0.25, z1 = c[2] + d / 2 + 0.25;
+  const y0 = c[1] + h;
+  const yr = y0 + Math.min(w, 4) * 0.42;
+  s.push(quad([x0, y0, z0], [x0, y0, z1], [c[0], yr, z1], [c[0], yr, z0], roof));
+  s.push(quad([x1, y0, z0], [c[0], yr, z0], [c[0], yr, z1], [x1, y0, z1], mix(roof, '#000000', 0.15)));
+  s.push({ kind: 'face', pts: [[c[0] - w / 2, y0, c[2] - d / 2], [c[0] + w / 2, y0, c[2] - d / 2], [c[0], yr, c[2] - d / 2]], color: wall });
+  s.push({ kind: 'face', pts: [[c[0] - w / 2, y0, c[2] + d / 2], [c[0] + w / 2, y0, c[2] + d / 2], [c[0], yr, c[2] + d / 2]], color: wall });
+  const X = c[0] - w / 2 - 0.02;
+  // Door with a little porch, two windows with shutters.
+  s.push(quad([X, c[1], c[2] - 0.35], [X, c[1], c[2] + 0.35], [X, c[1] + 1.5, c[2] + 0.35], [X, c[1] + 1.5, c[2] - 0.35], '#8B2F2A', { bias: 0.3 }));
+  for (const z of [c[2] - d / 2 + 0.75, c[2] + d / 2 - 0.75]) {
+    s.push(quad([X, c[1] + 0.85, z - 0.42], [X, c[1] + 0.85, z + 0.42], [X, c[1] + 1.85, z + 0.42], [X, c[1] + 1.85, z - 0.42], trim, { bias: 0.2 }));
+    const on = lit(X, c[1], z);
+    s.push(quad([X - 0.005, c[1] + 0.93, z - 0.33], [X - 0.005, c[1] + 0.93, z + 0.33], [X - 0.005, c[1] + 1.77, z + 0.33], [X - 0.005, c[1] + 1.77, z - 0.33], on ? '#F5CF7E' : '#3B4A5A', { bias: 0.3, flat: on }));
+    for (const sz of [-0.58, 0.48]) s.push(quad([X - 0.004, c[1] + 0.85, z + sz], [X - 0.004, c[1] + 0.85, z + sz + 0.12], [X - 0.004, c[1] + 1.85, z + sz + 0.12], [X - 0.004, c[1] + 1.85, z + sz], '#2F5D50', { bias: 0.35 }));
+  }
+  s.push(...box([c[0] - w / 2 - 0.45, c[1], c[2]], 0.9, 0.14, 1.3, '#D6D0C4'));
+  s.push(...box([c[0] + w * 0.15, y0 + 0.2, c[2] + d * 0.25], 0.45, 1.3, 0.45, '#8C4A3A'));
+  // Porch light by the door (on from dusk).
+  s.push({ kind: 'sphere', c: [X - 0.05, c[1] + 1.75, c[2] + 0.55], r: 0.07, color: LIT > 0 ? '#FFE3A3' : '#D1D5DB', glow: LIT > 0 ? 0.9 : 0 });
+  // Garage door on the front (−z) gable side.
+  const Z = c[2] - d / 2 - 0.02;
+  s.push(quad([c[0] - 0.9, c[1], Z], [c[0] + 0.9, c[1], Z], [c[0] + 0.9, c[1] + 1.7, Z], [c[0] - 0.9, c[1] + 1.7, Z], '#ECE8DF', { bias: 0.3 }));
+  for (let k = 1; k < 4; k++) s.push({ kind: 'beam', a: [c[0] - 0.88, c[1] + k * 0.42, Z - 0.01], b: [c[0] + 0.88, c[1] + k * 0.42, Z - 0.01], color: '#B9B3A6', width: 0.3, opacity: 1 });
+  s.push(...baseBand(c, w, d, wall));
+  // Foundation shrubs under the front windows.
+  for (const z of [c[2] - d / 2 + 0.75, c[2] + d / 2 - 0.75]) s.push({ kind: 'sphere', c: [c[0] - w / 2 - 0.3, c[1] + 0.3, z], r: 0.38, color: '#3D6B35' });
+  return [shadow(c, w + 0.4, d + 0.4, h + 1.4, 0.18), ...group(s, id)];
+}
+
+/** A mansion facing −z: body, mansard roof, columns, turret, chimneys. */
+function mansion(id: string, c: V3, w: number, d: number, h: number, wall: string, roof: string, turretSide: -1 | 1): Shape[] {
+  const s: Shape[] = [];
+  s.push(...box(c, w, h, d, wall));
+  s.push(...box([c[0], c[1] + h, c[2]], w + 0.3, 0.2, d + 0.3, '#EDE7DA'));
+  s.push(...frustum([c[0], c[1] + h + 0.2, c[2]], (w / 2) * 1.05, (w / 2) * 0.6, 1.6, 4, roof, undefined, true).map((f) => f));
+  const Z = c[2] - d / 2 - 0.02;
+  const floors = 2;
+  for (let f = 0; f < floors; f++) {
+    for (let k = 0; k < 5; k++) {
+      const x = c[0] - w / 2 + ((k + 0.5) / 5) * w;
+      const y0 = c[1] + 0.5 + f * (h / 2);
+      s.push(quad([x - 0.35, y0, Z], [x + 0.35, y0, Z], [x + 0.35, y0 + 1.2, Z], [x - 0.35, y0 + 1.2, Z], '#F4EFE6', { bias: 0.2 }));
+      const on = lit(x, y0, Z) || (LIT > 0 && (f + k) % 2 === 0);
+      s.push(quad([x - 0.27, y0 + 0.08, Z - 0.005], [x + 0.27, y0 + 0.08, Z - 0.005], [x + 0.27, y0 + 1.12, Z - 0.005], [x - 0.27, y0 + 1.12, Z - 0.005], on ? '#F7D98B' : '#3E5468', { bias: 0.3, flat: on }));
+    }
+  }
+  // Portico: steps and four columns.
+  s.push(...box([c[0], c[1], c[2] - d / 2 - 0.7], 2.6, 0.18, 1.4, '#E5DFD3'));
+  for (const dx of [-1.0, -0.35, 0.35, 1.0]) s.push(...prism([c[0] + dx, c[1] + 0.18, c[2] - d / 2 - 1.15], 0.12, 2.0, 8, '#F8F5EE'));
+  s.push(...box([c[0], c[1] + 2.18, c[2] - d / 2 - 0.75], 2.8, 0.22, 1.5, '#F1ECE2'));
+  // Turret with a pointed roof.
+  const tx = c[0] + turretSide * (w / 2 - 0.2);
+  s.push(...prism([tx, c[1], c[2] - d / 2 + 0.6], 1.0, h + 1.4, 10, mix(wall, '#000000', 0.05)));
+  s.push(...frustum([tx, c[1] + h + 1.4, c[2] - d / 2 + 0.6], 1.15, 0.02, 2.0, 10, roof, undefined, false));
+  for (const dx of [-0.3, 0.3]) s.push(...box([c[0] + dx * w, c[1] + h + 0.3, c[2] + d * 0.2], 0.5, 2.2, 0.5, '#8C4A3A'));
+  return group(s, id);
+}
+
+function tree(c: V3, h = 1.8, r = 1.0, color = '#4D7C3A'): Shape[] {
+  // Trunk, three overlapping crowns (shaded side, body, sunlit side), and a round shadow.
+  const shade: Shape = { kind: 'face', pts: Array.from({ length: 10 }, (_, i) => { const a = (i / 10) * Math.PI * 2; return [c[0] + SUN.dx * (h + r) + Math.cos(a) * r * 1.1, c[1] + 0.035, c[2] + SUN.dz * (h + r) + Math.sin(a) * r * 0.9] as V3; }), color: '#1B2433', opacity: 0.18, flat: true, layer: 0.1 };
+  return [
+    shade,
+    ...prism(c, 0.14, h, 6, '#6B4A2F'),
+    { kind: 'sphere', c: [c[0] + r * 0.3, c[1] + h + r * 0.45, c[2] + r * 0.3], r: r * 0.85, color: mix(color, '#1F3A1A', 0.35) },
+    { kind: 'sphere', c: [c[0], c[1] + h + r * 0.6, c[2]], r, color },
+    { kind: 'sphere', c: [c[0] - r * 0.35, c[1] + h + r * 0.85, c[2] - r * 0.3], r: r * 0.6, color: mix(color, '#A3D06F', 0.3) },
+  ];
+}
+const cypress = (c: V3, h = 3.2) => [...prism(c, 0.1, 0.3, 5, '#6B4A2F'), ...frustum([c[0], c[1] + 0.3, c[2]], 0.5, 0.05, h, 7, '#2F5A32')];
+
+function picketFence(a: V3, b: V3): Shape[] {
+  const out: Shape[] = [];
+  const L = Math.hypot(b[0] - a[0], b[2] - a[2]);
+  const n = Math.max(2, Math.round(L / 0.35));
+  for (let k = 0; k <= n; k++) {
+    const f = k / n;
+    out.push(...box([a[0] + (b[0] - a[0]) * f, a[1], a[2] + (b[2] - a[2]) * f], 0.08, 0.6, 0.08, '#F8F6F0'));
+  }
+  out.push({ kind: 'beam', a: [a[0], a[1] + 0.45, a[2]], b: [b[0], b[1] + 0.45, b[2]], color: '#F8F6F0', width: 0.9, opacity: 1 });
+  return out;
+}
+
+function car(c: V3, yaw: number, color: string, id?: string): Shape[] {
+  const parts: Shape[] = [...box([0, 0.25, 0], 1.0, 0.5, 2.3, color, id), ...box([0, 0.75, 0.1], 0.9, 0.42, 1.2, mix(color, '#FFFFFF', 0.15), id)];
+  parts.push(quad([-0.46, 0.8, -0.51], [0.46, 0.8, -0.51], [0.42, 1.13, -0.5], [-0.42, 1.13, -0.5], '#2A3B4D', { bias: 0.3 }));
+  for (const [x, z] of [[-0.52, -0.75], [0.52, -0.75], [-0.52, 0.75], [0.52, 0.75]] as const) parts.push({ kind: 'sphere', c: [x, 0.24, z], r: 0.24, color: '#111111' });
+  const placed = transform(parts, (p: V3): V3 => {
+    const r = rotY(yaw)(p);
+    return [r[0] + c[0], r[1] + c[1], r[2] + c[2]];
+  });
+  return [shadow(c, Math.abs(Math.cos(yaw)) * 1.0 + Math.abs(Math.sin(yaw)) * 2.3, Math.abs(Math.sin(yaw)) * 1.0 + Math.abs(Math.cos(yaw)) * 2.3, 0.6, 0.2), ...placed];
+}
+
+// ── Realism helpers ─────────────────────────────────────────────────────────
+
+/** Sun from the front-left: shadows fall back and to the right. */
+const SUN = { dx: 0.42, dz: 0.34 } as const;
+
+function hull(pts: Array<[number, number]>): Array<[number, number]> {
+  const p = [...pts].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross = (o: [number, number], a: [number, number], b: [number, number]) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lo: Array<[number, number]> = [];
+  for (const q of p) {
+    while (lo.length >= 2 && cross(lo[lo.length - 2]!, lo[lo.length - 1]!, q) <= 0) lo.pop();
+    lo.push(q);
+  }
+  const up: Array<[number, number]> = [];
+  for (const q of [...p].reverse()) {
+    while (up.length >= 2 && cross(up[up.length - 2]!, up[up.length - 1]!, q) <= 0) up.pop();
+    up.push(q);
+  }
+  return [...lo.slice(0, -1), ...up.slice(0, -1)];
+}
+
+/** Soft ground shadow of a box footprint (w × d at c) of height h. */
+function shadow(c: V3, w: number, d: number, h: number, strength = 0.22): Shape {
+  const corners: Array<[number, number]> = [[c[0] - w / 2, c[2] - d / 2], [c[0] + w / 2, c[2] - d / 2], [c[0] + w / 2, c[2] + d / 2], [c[0] - w / 2, c[2] + d / 2]];
+  const shifted = corners.map(([x, z]) => [x + SUN.dx * h, z + SUN.dz * h] as [number, number]);
+  return { kind: 'face', pts: hull([...corners, ...shifted]).map(([x, z]) => [x, c[1] + 0.035, z] as V3), color: '#1B2433', opacity: strength, flat: true, layer: 0.1 };
+}
+
+/** Darker band where walls meet the ground (contact shading). */
+function baseBand(c: V3, w: number, d: number, color: string): Face[] {
+  const y0 = c[1] + 0.01;
+  const y1 = c[1] + 0.32;
+  const dark = mix(color, '#000000', 0.32);
+  const X1 = c[0] + w / 2 + 0.012;
+  const Z0 = c[2] - d / 2 - 0.012;
+  return [
+    quad([X1, y0, c[2] - d / 2], [X1, y0, c[2] + d / 2], [X1, y1, c[2] + d / 2], [X1, y1, c[2] - d / 2], dark, { bias: 0.15 }),
+    quad([c[0] - w / 2, y0, Z0], [c[0] + w / 2, y0, Z0], [c[0] + w / 2, y1, Z0], [c[0] - w / 2, y1, Z0], dark, { bias: 0.15 }),
+  ];
+}
+
+/** Utility poles along a line with sagging wires between them. */
+function powerLine(points: V3[], h = 4.2): Shape[] {
+  const out: Shape[] = [];
+  for (const p of points) {
+    out.push(...prism(p, 0.09, h, 6, '#6B5A48'));
+    out.push({ kind: 'beam', a: [p[0] - 0.55, p[1] + h - 0.3, p[2]], b: [p[0] + 0.55, p[1] + h - 0.3, p[2]], color: '#5B4B3B', width: 0.8, opacity: 1 });
+    out.push(shadow(p, 0.2, 0.2, h, 0.12));
+  }
+  for (let k = 1; k < points.length; k++) {
+    const a = points[k - 1]!;
+    const b = points[k]!;
+    for (const off of [-0.45, 0.45]) {
+      const seg = 6;
+      for (let i = 0; i < seg; i++) {
+        const f0 = i / seg;
+        const f1 = (i + 1) / seg;
+        const sag = (f: number) => -0.45 * 4 * f * (1 - f);
+        const at = (f: number): V3 => [a[0] + (b[0] - a[0]) * f + off, a[1] + h - 0.3 + sag(f), a[2] + (b[2] - a[2]) * f];
+        out.push({ kind: 'beam', a: at(f0), b: at(f1), color: '#1F2329', width: 0.35, opacity: 0.85 });
+      }
+    }
+  }
+  return out;
+}
+
+/** Cobra-head street light (its head is lit from dusk; see lampGlow). */
+function streetLight(p: V3, toward: 1 | -1): Shape[] {
+  LAMP_HEADS.push([p[0] + toward * 1.2, p[1] + 3.92, p[2]]);
+  return [
+    ...prism(p, 0.07, 4.0, 6, '#4B5563'),
+    { kind: 'beam', a: [p[0], p[1] + 4.0, p[2]], b: [p[0] + toward * 1.1, p[1] + 4.15, p[2]], color: '#4B5563', width: 0.8, opacity: 1 },
+    ...box([p[0] + toward * 1.2, p[1] + 3.98, p[2]], 0.5, 0.14, 0.26, '#9CA3AF'),
+    shadow(p, 0.16, 0.16, 4.0, 0.1),
+  ];
+}
+
+/** Lamp heads glowing and pools of light on the ground (dusk and night). */
+function lampGlow(level: number): Shape[] {
+  if (level === 0) return [];
+  const out: Shape[] = [];
+  const k = level === 2 ? 1 : 0.55;
+  for (const h of LAMP_HEADS) {
+    out.push({ kind: 'sphere', c: [h[0], h[1] - 0.05, h[2]], r: 0.16, color: '#FFE7A8', glow: k });
+    const ground = h[1] - 3.92;
+    out.push({ kind: 'face', pts: Array.from({ length: 14 }, (_, i) => { const a = (i / 14) * Math.PI * 2; return [h[0] + Math.cos(a) * 2.1, ground + 0.045, h[2] + Math.sin(a) * 1.7] as V3; }), color: '#FFD58A', opacity: 0.16 * k, flat: true, layer: 0.12 });
+    out.push({ kind: 'face', pts: Array.from({ length: 12 }, (_, i) => { const a = (i / 12) * Math.PI * 2; return [h[0] + Math.cos(a) * 1.05, ground + 0.05, h[2] + Math.sin(a) * 0.85] as V3; }), color: '#FFE2A0', opacity: 0.2 * k, flat: true, layer: 0.13 });
+    out.push({ kind: 'face', pts: [[h[0] - 0.12, h[1] - 0.1, h[2]], [h[0] + 0.12, h[1] - 0.1, h[2]], [h[0] + 1.3, ground + 0.06, h[2]], [h[0] - 1.3, ground + 0.06, h[2]]], color: '#FFE7A8', opacity: 0.07 * k, flat: true });
+  }
+  return out;
+}
+
+// ── Billboards (market heatmap) ─────────────────────────────────────────────
+
+/** A billboard facing −z: steel legs, frame, lamps; returns its corners for content. */
+function billboardFrame(c: V3, w: number, h: number, legH: number): { shapes: Shape[]; x0: number; x1: number; y0: number; y1: number; z: number } {
+  const id = 'board';
+  const s: Shape[] = [];
+  const y0 = c[1] + legH;
+  for (const dx of [-w * 0.32, w * 0.32]) {
+    s.push(...prism([c[0] + dx, c[1], c[2] + 0.25], 0.12, legH + h * 0.5, 6, '#3F454D', id));
+    s.push({ kind: 'beam', a: [c[0] + dx, c[1], c[2] + 1.0], b: [c[0] + dx, y0 + 0.2, c[2] + 0.3], color: '#3F454D', width: 0.8, opacity: 1 });
+  }
+  s.push(...box([c[0], y0 - 0.12, c[2] - 0.15], w + 0.3, 0.1, 0.7, '#4B5158', id));
+  s.push(...box([c[0], y0, c[2]], w + 0.24, h + 0.24, 0.18, '#1F242B', id));
+  for (const dx of [-w * 0.33, 0, w * 0.33]) {
+    s.push({ kind: 'beam', a: [c[0] + dx, y0 + h + 0.15, c[2] - 0.1], b: [c[0] + dx, y0 + h + 0.5, c[2] - 0.6], color: '#2B3036', width: 0.6, opacity: 1 });
+    s.push(...box([c[0] + dx, y0 + h + 0.38, c[2] - 0.65], 0.32, 0.12, 0.2, '#9CA3AF', id));
+  }
+  return { shapes: s, x0: c[0] - w / 2, x1: c[0] + w / 2, y0, y1: y0 + h, z: c[2] - 0.1 };
+}
+
+let boardGroup = 'board1';
+const panel = (x0: number, y0: number, x1: number, y1: number, z: number, color: string, bias = 0.4): Face => ({ kind: 'face', pts: [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]], color, flat: true, id: 'board', group: boardGroup, bias });
+const tag = (x: number, y: number, z: number, text: string, color = '#FFFFFF', size = 20, minScale?: number): Shape => ({ kind: 'label', p: [x, y, z], text, color, size, maxPx: 11, outline: '#0B1220', id: 'board', ...(minScale ? { minScale } : {}) });
+const sgn = (n: number) => `${n >= 0 ? '+' : ''}${n.toFixed(1)}%`;
+
+function billboards(b: Board | null): Shape[] {
+  const out: Shape[] = [];
+  // 1. Rooftop S&P 500 heatmap on building 1.
+  {
+    boardGroup = 'board1';
+    const f = billboardFrame([-10, 7.48, -17.2], 6.6, 3.8, 0.9);
+    out.push(...group(f.shapes, boardGroup));
+    const z = f.z - 0.02;
+    out.push(panel(f.x0, f.y1 - 0.5, f.x1, f.y1, z, '#0B1220'));
+    out.push(tag((f.x0 + f.x1) / 2, f.y1 - 0.34, z - 0.02, 'S&P 500 TODAY', '#E5E7EB', 22));
+    const W = f.x1 - f.x0;
+    const H = f.y1 - 0.55 - f.y0;
+    if (b?.sectors.length) {
+      const secs = squarify(b.sectors.map((x) => x.cap), { x: 0, y: 0, w: W, h: H });
+      b.sectors.forEach((sec, i) => {
+        const r = secs[i];
+        if (!r) return;
+        const inner = { x: r.x + 0.03, y: r.y + 0.03, w: Math.max(0.01, r.w - 0.06), h: Math.max(0.01, r.h - 0.06) };
+        const stocks = sec.stocks.slice(0, 14);
+        const boxes = squarify(stocks.map((x) => x.cap), inner);
+        out.push(panel(f.x0 + r.x, f.y1 - 0.55 - r.y - r.h, f.x0 + r.x + r.w, f.y1 - 0.55 - r.y, z, '#0B1220', 0.42));
+        stocks.forEach((st, k) => {
+          const q = boxes[k];
+          if (!q) return;
+          const x0 = f.x0 + q.x + 0.012;
+          const x1 = f.x0 + q.x + q.w - 0.012;
+          const yT = f.y1 - 0.55 - q.y - 0.012;
+          const yB = f.y1 - 0.55 - q.y - q.h + 0.012;
+          out.push(panel(x0, yB, x1, yT, z - 0.005, heatColor(st.pct), 0.45));
+          if (q.w * q.h > 0.45 && q.w > 0.75) out.push(tag((x0 + x1) / 2, (yT + yB) / 2 - 0.05, z - 0.03, `${st.s} ${sgn(st.pct)}`, '#FFFFFF', 18, 21));
+        });
+      });
+    } else {
+      out.push(panel(f.x0, f.y0, f.x1, f.y1 - 0.5, z, '#1E293B'));
+      out.push(tag((f.x0 + f.x1) / 2, (f.y0 + f.y1) / 2, z - 0.02, 'Market data loading…', '#94A3B8', 18));
+    }
+  }
+  // 2. Roadside board by the suburbs: the indexes and breadth.
+  {
+    boardGroup = 'board2';
+    const f = billboardFrame([3.4, 0, 1.6], 4.6, 2.4, 3.2);
+    out.push(...group(f.shapes, boardGroup));
+    out.push(shadow([3.4, 0, 1.6], 4.6, 0.5, 5.6, 0.14));
+    const z = f.z - 0.02;
+    out.push(panel(f.x0, f.y0, f.x1, f.y1, z, '#0B1220'));
+    const idx = (b?.indexes ?? []).slice(0, 4);
+    const rowH = (f.y1 - f.y0 - 0.55) / Math.max(1, idx.length);
+    out.push(tag((f.x0 + f.x1) / 2, f.y1 - 0.32, z - 0.02, 'MARKETS', '#FDE68A', 22));
+    idx.forEach((ix, k) => {
+      const yT = f.y1 - 0.5 - k * rowH;
+      out.push(panel(f.x0 + 0.1, yT - rowH + 0.06, f.x1 - 0.1, yT, z - 0.005, heatColor(ix.pct), 0.45));
+      out.push(tag((f.x0 + f.x1) / 2, yT - rowH / 2 - 0.06, z - 0.03, `${ix.s} ${sgn(ix.pct)}`, '#FFFFFF', 18, 10));
+    });
+    if (b) {
+      // Breadth bar along the bottom: green share of advancers.
+      const up = b.breadth.up / Math.max(1, b.breadth.up + b.breadth.down);
+      const xm = f.x0 + 0.1 + (f.x1 - f.x0 - 0.2) * up;
+      out.push(panel(f.x0 + 0.1, f.y0 + 0.06, xm, f.y0 + 0.16, z - 0.006, '#22C55E', 0.46));
+      out.push(panel(xm, f.y0 + 0.06, f.x1 - 0.1, f.y0 + 0.16, z - 0.006, '#EF4444', 0.46));
+    }
+  }
+  // 3. On building 3's roof: the watchlist groups as a small heatmap.
+  {
+    boardGroup = 'board3';
+    const f = billboardFrame([-9.6, 5.68, -4.6], 3.8, 1.9, 0.7);
+    out.push(...group(f.shapes, boardGroup));
+    const z = f.z - 0.02;
+    out.push(panel(f.x0, f.y0, f.x1, f.y1, z, '#0B1220'));
+    out.push(tag((f.x0 + f.x1) / 2, f.y1 - 0.28, z - 0.02, 'WATCHLIST', '#FDE68A', 20));
+    const groups = (b?.groups ?? []).filter((g) => g.pct !== null).slice(0, 6);
+    const cols = Math.min(3, Math.max(1, groups.length));
+    const rows = Math.ceil(groups.length / cols) || 1;
+    const cw = (f.x1 - f.x0 - 0.16) / cols;
+    const ch = (f.y1 - f.y0 - 0.5) / rows;
+    groups.forEach((g, k) => {
+      const cx = f.x0 + 0.08 + (k % cols) * cw;
+      const yT = f.y1 - 0.45 - Math.floor(k / cols) * ch;
+      out.push(panel(cx + 0.03, yT - ch + 0.04, cx + cw - 0.03, yT, z - 0.005, heatColor(g.pct ?? 0), 0.45));
+      out.push(tag(cx + cw / 2, yT - ch / 2 - 0.05, z - 0.03, `${g.label.slice(0, 10)} ${sgn(g.pct ?? 0)}`, '#FFFFFF', 16, 19));
+    });
+  }
+  return out;
+}
+
+let STATIC: { key: string; shapes: Shape[] } | null = null;
+const TOWNS = new Map<number, { shapes: Shape[]; lamps: V3[] }>();
+/**
+ * Buildings, streets and billboards for a time-of-day level (0 day, 1 dusk,
+ * 2 night: lit windows, porch lights, street lamps). Rebuilt only when the
+ * market board or the level changes.
+ */
+export function neighborhoodStatic(board: Board | null, level: 0 | 1 | 2 = 0): Shape[] {
+  const key = `${board?.at ?? 0}|${level}`;
+  if (STATIC && STATIC.key === key) return STATIC.shapes;
+  let town = TOWNS.get(level);
+  if (!town) {
+    LIT = level === 0 ? 0 : level === 1 ? 0.3 : 0.62;
+    LAMP_HEADS = [];
+    town = { shapes: buildTown(), lamps: LAMP_HEADS };
+    TOWNS.set(level, town);
+  }
+  LAMP_HEADS = town.lamps;
+  STATIC = { key, shapes: [...town.shapes, ...lampGlow(level), ...billboards(board)] };
+  return STATIC.shapes;
+}
+
+/** Hills only: a long luxury sedan (chrome grille, white-wall wheels). */
+function luxuryCar(c: V3, yaw: number, color: string): Shape[] {
+  const parts: Shape[] = [
+    ...box([0, 0.28, 0], 1.15, 0.5, 3.0, color), ...box([0, 0.78, 0.25], 1.0, 0.46, 1.5, color),
+    ...box([0, 0.3, -1.52], 0.9, 0.34, 0.06, '#E5E7EB'),
+    { kind: 'sphere', c: [0, 0.62, -1.5], r: 0.06, color: '#F8FAFC', glow: 0.4 },
+  ];
+  parts.push(quad([-0.48, 0.84, -0.52], [0.48, 0.84, -0.52], [0.44, 1.2, -0.48], [-0.44, 1.2, -0.48], '#1F2937', { bias: 0.3 }));
+  for (const [x, z] of [[-0.6, -1.0], [0.6, -1.0], [-0.6, 1.0], [0.6, 1.0]] as const) parts.push({ kind: 'sphere', c: [x, 0.28, z], r: 0.28, color: '#111111' }, { kind: 'sphere', c: [x * 1.04, 0.28, z], r: 0.15, color: '#F1F5F9' });
+  const placed = transform(parts, (p: V3): V3 => { const r = rotY(yaw)(p); return [r[0] + c[0], r[1] + c[1], r[2] + c[2]]; });
+  return placed;
+}
+
+/** Hills only: a low red sports car with a spoiler. */
+function sportsCar(c: V3, yaw: number, color: string): Shape[] {
+  const parts: Shape[] = [
+    ...box([0, 0.18, 0], 1.1, 0.34, 2.4, color), ...box([0, 0.52, 0.2], 0.9, 0.28, 1.0, mix(color, '#000000', 0.15)),
+    ...box([0, 0.62, 1.15], 1.0, 0.06, 0.25, '#111111'),
+    { kind: 'beam', a: [-0.35, 0.52, 1.1], b: [-0.35, 0.62, 1.15], color: '#111111', width: 0.8, opacity: 1 },
+    { kind: 'beam', a: [0.35, 0.52, 1.1], b: [0.35, 0.62, 1.15], color: '#111111', width: 0.8, opacity: 1 },
+  ];
+  parts.push(quad([-0.42, 0.55, -0.32], [0.42, 0.55, -0.32], [0.38, 0.78, -0.18], [-0.38, 0.78, -0.18], '#1E293B', { bias: 0.3 }));
+  for (const [x, z] of [[-0.58, -0.8], [0.58, -0.8], [-0.58, 0.85], [0.58, 0.85]] as const) parts.push({ kind: 'sphere', c: [x, 0.22, z], r: 0.22, color: '#111111' }, { kind: 'sphere', c: [x * 1.05, 0.22, z], r: 0.1, color: '#D1D5DB' });
+  return transform(parts, (p: V3): V3 => { const r = rotY(yaw)(p); return [r[0] + c[0], r[1] + c[1], r[2] + c[2]]; });
+}
+
+function buildTown(): Shape[] {
+  const s: Shape[] = [];
+  // Land: concrete city, lawns, and the hill's terraces (built separately).
+  // Countryside running out into the haze, so the town doesn't sit on a slab.
+  // (Tiles, not one face: a face with a corner behind the camera isn't drawn.)
+  for (let x = -70; x < 70; x += 14) for (let z = -70; z < 70; z += 14) {
+    s.push(...ground([quad([x, -0.02, z], [x + 14, -0.02, z], [x + 14, -0.02, z + 14], [x, -0.02, z + 14], '#8E9A72')], 0));
+  }
+  s.push(...ground(box([0, -0.4, 0], 40, 0.4, 40, '#8E9A72'), 0.01));
+  // Tree lines out in the fields.
+  for (const [x, z, r] of [[-24, -6, 1.6], [-26, 4, 1.9], [-23, 14, 1.5], [-12, 24, 1.8], [2, 25, 2.0], [14, 24, 1.7], [24, 18, 1.9], [26, 6, 1.6], [25, -8, 1.8], [24, -20, 1.5], [-25, -20, 1.7]] as const) {
+    s.push(...tree([x, 0, z], 2.0, r, '#4A7436'), ...tree([x + 2.2, 0, z + 1.4], 1.7, r * 0.8, '#557E3C'));
+  }
+  s.push(...ground([quad([-19, 0.005, -20], [-0.7, 0.005, -20], [-0.7, 0.005, 3], [-19, 0.005, 3], '#9B9A93')], 0.02));
+  s.push(...ground([quad([-0.7, 0.005, -20], [16, 0.005, -20], [16, 0.005, 2], [-0.7, 0.005, 2], '#7FA65C')], 0.02));
+  // Streets and sidewalks.
+  s.push(...ground(strip(STREET.slice(0, 5), 5.6, '#C9C3B6', 0.012), 0.05));
+  s.push(...ground(strip(STREET, 3.2, '#3E4247', 0.02), 0.08));
+  s.push(...ground(strip([[-19, 0, -7.4], [-3.5, 0, -7.4]], 2.8, '#3E4247', 0.021), 0.08));
+  for (let z = -19; z < -6.5; z += 1.6) s.push(...ground([quad([-3.58, 0.03, z], [-3.42, 0.03, z], [-3.42, 0.03, z + 0.8], [-3.58, 0.03, z + 0.8], '#E9D57A', { flat: true })], 0.09));
+  // Curbs along both sides of the main street.
+  for (const off of [-1.66, 1.66]) {
+    const line = STREET.slice(0, 5).map((p, k, arr) => {
+      const n = arr[Math.min(k + 1, arr.length - 1)]!;
+      const pv = arr[Math.max(k - 1, 0)]!;
+      const dx = n[0] - pv[0];
+      const dz = n[2] - pv[2];
+      const L = Math.hypot(dx, dz) || 1;
+      return [p[0] + (-dz / L) * off, p[1], p[2] + (dx / L) * off] as V3;
+    });
+    s.push(...ground(strip(line, 0.16, '#E2DED4', 0.04), 0.085));
+  }
+  // Manholes and grass variation.
+  for (const [x, z] of [[-3.0, -14.5], [-4.1, -2.5]] as const) s.push(...ground([{ kind: 'face', pts: Array.from({ length: 10 }, (_, i) => { const a = (i / 10) * Math.PI * 2; return [x + Math.cos(a) * 0.35, 0.035, z + Math.sin(a) * 0.35] as V3; }), color: '#2B2E32' }], 0.09));
+  for (const [x, z, r, col] of [[2.4, -10.2, 1.6, '#86AE62'], [9.6, -5.2, 2.2, '#759C55'], [14.6, -17.4, 2.0, '#8DB56A'], [10.0, -15.6, 1.4, '#6E9650']] as const) {
+    s.push(...ground([{ kind: 'face', pts: Array.from({ length: 9 }, (_, i) => { const a = (i / 9) * Math.PI * 2; return [x + Math.cos(a) * r * (1 + 0.2 * Math.sin(a * 3)), 0.012, z + Math.sin(a) * r * 0.8] as V3; }), color: col }], 0.03));
+  }
+  // Crosswalk.
+  for (let k = 0; k < 6; k++) s.push(...ground([quad([-5.0 + k * 0.5, 0.031, -9.0], [-4.75 + k * 0.5, 0.031, -9.0], [-4.75 + k * 0.5, 0.031, -10.0], [-5.0 + k * 0.5, 0.031, -10.0], '#ECE8DE', { flat: true })], 0.09));
+
+  // ── The Block and Downtown (left of the street) ──
+  s.push(...walkUp('b1', [-10, 0, -15.6], 7.4, 5.0, 7.2, '#8B4436', { fireEscape: true, graffiti: true }));
+  s.push(...walkUp('b2', [-10, 0, -11.2], 7.4, 3.6, 5.8, '#A0583F', { store: '#C2410C' }));
+  s.push(...walkUp('b3', [-10.4, 0, -3.4], 7.0, 4.6, 5.4, '#7A3B30', { fireEscape: true, graffiti: true }));
+  s.push(...walkUp('b4', [-11, 0, 1.4], 6.2, 3.8, 8.6, '#9C5B48', { fireEscape: true }));
+  for (const [x, z, h, col] of [[-14, 7, 11, '#8C8F9A'], [-9.5, 9, 13, '#A2A6AF'], [-15.5, 12.5, 9, '#7C808B'], [-6.5, 12, 10, '#959AA4']] as const) {
+    s.push(...group([...box([x, 0, z], 3.6, h, 3.6, col), ...windows([x, 0, z], 3.6, 3.6, h, Math.round(h / 1.6), { x: 2, z: 2 }, '#3A4552', '#C7CBD2')], `tower${x}`));
+  }
+  s.push(...stoop('st1', -6.0, -15.6));
+  s.push(...stoop('st2', -6.0, -3.4));
+  // Street furniture: milk crates, trash cans, a hydrant, a chain-link fence, lamps.
+  for (const z of [-12.6, 0.4]) s.push(...box([-5.8, 0, z], 0.5, 0.34, 0.5, '#2563EB'));
+  for (const [x, z] of [[-6.1, -14.0], [-6.1, -13.4], [-6.0, -1.8]] as const) s.push(...frustum([x, 0, z], 0.26, 0.3, 0.75, 8, '#5B6470'));
+  s.push(...prism([-5.4, 0, -6.2], 0.16, 0.55, 8, '#C81E1E'), { kind: 'sphere', c: [-5.4, 0.62, -6.2], r: 0.16, color: '#C81E1E' });
+  for (let z = -19; z <= -17; z += 0.5) s.push({ kind: 'beam', a: [-6.4, 0, z], b: [-6.4, 1.3, z], color: '#9CA3AF', width: 0.4, opacity: 0.7 });
+  // Utility poles and wires along the suburban side; street lights on the city side.
+  s.push(...powerLine([[-0.5, 0, -19.5], [-0.5, 0, -13], [-0.5, 0, -6.6], [0.2, 0, -0.4], [4.0, 0, 3.0]]));
+  for (const z of [-17.6, -12.4, -6.2, -1.2]) s.push(...streetLight([-5.6, 0, z], 1));
+  // Suburban side, the bend, and up the hill road.
+  for (const z of [-16.4, -10.6, -4.8]) s.push(...streetLight([-0.4, 0, z], -1));
+  s.push(...streetLight([0.6, 0, 3.2], -1), ...streetLight([5.6, 0, 7.2], -1), ...streetLight([11.4, 1.0, 9.6], -1));
+  // Cross street, deeper in the city.
+  s.push(...streetLight([-12.6, 0, -8.9], 1));
+  // Mailboxes at the curb.
+  for (const z of [-15.6, -9.8, -4.2]) s.push(...prism([0.25, 0, z + 1.4], 0.04, 0.9, 5, '#4B5563'), ...box([0.25, 0.9, z + 1.4], 0.28, 0.24, 0.45, '#1F2937'));
+  // Parked cars on the curb.
+  s.push(...car([-5.0, 0, -13.2], 0, '#B45309'), ...car([-1.9, 0, -18.6], 0, '#6B7280'), ...car([-5.0, 0, -4.6], 0, '#1E3A8A'));
+
+  // ── The Suburbs (right of the street) ──
+  s.push(...house('h1', [6.6, 0, -15.6], 4.4, 4.0, 2.6, '#A7C4A0', '#5B4A44'));
+  s.push(...house('h2', [6.6, 0, -9.8], 4.2, 3.8, 2.5, '#EADFAF', '#6B4E3D'));
+  s.push(...house('h3', [6.6, 0, -4.2], 4.4, 3.8, 2.6, '#9FB6CC', '#4B5563'));
+  s.push(...house('h4', [12.6, 0, -14.2], 4.2, 3.8, 2.4, '#D9C7A6', '#5E4B3C'));
+  s.push(...house('h5', [12.6, 0, -7.6], 4.0, 3.6, 2.4, '#C9D6C4', '#4F4A45'));
+  s.push(...picketFence([-0.1, 0, -18.6], [-0.1, 0, -13.4]), ...picketFence([-0.1, 0, -12.0], [-0.1, 0, -6.6]), ...picketFence([-0.1, 0, -5.8], [-0.1, 0, -1.6]));
+  // Driveway and hoop at house 2.
+  s.push(...ground([quad([-0.1, 0.03, -7.7], [4.4, 0.03, -7.7], [4.4, 0.03, -6.3], [-0.1, 0.03, -6.3], '#C8C2B5')], 0.09));
+  s.push({ kind: 'beam', a: [2.4, 0, -6.2], b: [2.4, 2.9, -6.2], color: '#2D3138', width: 1.0, opacity: 1 });
+  s.push(...box([2.4, 2.7, -6.25], 1.1, 0.75, 0.06, '#F5F5F4'));
+  s.push({ kind: 'beam', a: [2.15, 2.8, -6.55], b: [2.65, 2.8, -6.55], color: '#EA580C', width: 0.8, opacity: 1 });
+  s.push(...car([3.5, 0, -12.6], Math.PI / 2, '#9CA3AF'));
+  for (const [x, z] of [[0.8, -19.4], [0.8, -12.8], [0.8, -1.0], [9.6, -18.6], [9.6, -11.8], [15.6, -10.8], [9.6, -1.2]] as const) s.push(...tree([x, 0, z], 1.6, 1.0));
+  for (const [x, z] of [[4.0, -14.4], [4.0, -3.0]] as const) s.push({ kind: 'sphere', c: [x, 0.35, z], r: 0.45, color: '#3F7A3A' });
+
+  // ── The Hills (back right): two terraces with stone walls ──
+  s.push(...group([...box([10.5, 0, 12], 15, 1.0, 12, '#A29C8E'), ...box([10.5, 1.0, 12], 15, 0.04, 12, '#6FA35A')], 't1'));
+  s.push(...group([...box([13, 1.0, 14], 10, 1.2, 8, '#B5AE9E'), ...box([13, 2.2, 14], 10, 0.04, 8, '#78AE60')], 't2'));
+  s.push(...mansion('m1', [13.6, 2.2, 15.4], 7.0, 3.8, 4.0, '#ECE2CF', '#3E4A5A', -1));
+  s.push(...mansion('m2', [6.0, 1.0, 14.6], 5.4, 3.6, 3.4, '#A2513E', '#2F3743', 1));
+  // Pool and loungers.
+  s.push(...ground([quad([10.6, 2.25, 11.4], [15.6, 2.25, 11.4], [15.6, 2.25, 13.0], [10.6, 2.25, 13.0], '#EDE7DA')], 0.3));
+  s.push(...ground([quad([11.0, 2.27, 11.7], [15.2, 2.27, 11.7], [15.2, 2.27, 12.7], [11.0, 2.27, 12.7], '#38BDF8', { flat: true })], 0.31));
+  // Gate and hedges on the first terrace's edge.
+  for (const x of [7.6, 10.8]) s.push(...box([x, 1.0, 6.4], 0.5, 1.8, 0.5, '#D6CFC0'));
+  for (let x = 7.9; x < 10.6; x += 0.25) s.push({ kind: 'beam', a: [x, 1.0, 6.4], b: [x, 2.4 + 0.2 * Math.sin(((x - 7.9) / 2.7) * Math.PI), 6.4], color: '#1C1F24', width: 0.5, opacity: 1 });
+  for (const [x0, x1] of [[3.4, 7.2], [11.2, 17.6]] as const) s.push(...box([(x0 + x1) / 2, 1.0, 6.5], x1 - x0, 0.7, 0.6, '#3E7A3A'));
+  for (let x = 8.6; x < 17.6; x += 1.6) s.push(...cypress([x, 2.2, 17.4]));
+  for (const x of [3.8, 17.4]) s.push(...cypress([x, 1.0, 8.0], 2.6));
+  s.push(...car([10.2, 1.0, 8.3], -0.4, '#7F1D1D'));
+  // Fancy cars: a black-and-gold luxury sedan by the gate, a red sports car by the pool.
+  s.push(...luxuryCar([14.2, 1.0, 7.6], Math.PI / 2 + 0.15, '#111111'));
+  s.push(...sportsCar([9.4, 2.2, 11.6], -0.5, '#DC2626'));
+  // Ramp up to the gate.
+  s.push(...ground(strip([[6.6, 0, 5.4], [9.2, 1.0, 8.4]], 3.2, '#3E4247', 0.03), 0.4));
+  return s;
+}
+
+// ── Characters ──────────────────────────────────────────────────────────────
+
+/** Character scale: about door height, so the buildings read at true scale. */
+const K = 0.6;
+/** Props (bikes, mowers, glasses, blunts) were drawn for scale 0.95; shrink them with the characters. */
+const KF = K / 0.95;
+const pingPong = (t: number, period: number) => {
+  const ph = (t % period) / period;
+  return ph < 0.5 ? ph * 2 : 2 - ph * 2;
+};
+
+/** World point of a hand (side −1 left / +1 right) for an arm swing, for held props. */
+function handAt(pos: V3, yaw: number, side: -1 | 1, swing: number): V3 {
+  const local: V3 = [side * 0.63 * K, (1.32 - 0.78 * Math.cos(swing)) * K, -0.78 * Math.sin(swing) * K];
+  const r = rotY(yaw)(local);
+  return [r[0] + pos[0], r[1] + pos[1], r[2] + pos[2]];
+}
+
+function placeProp(parts: Shape[], pos: V3, yaw: number, offset: V3 = [0, 0, 0]): Shape[] {
+  const scaled = parts.map((sh) => (sh.kind === 'sphere' ? { ...sh, r: sh.r * KF } : sh));
+  return transform(scaled, (p: V3): V3 => {
+    const r = rotY(yaw)([(p[0] + offset[0]) * KF, (p[1] + offset[1]) * KF, (p[2] + offset[2]) * KF]);
+    return [r[0] + pos[0], r[1] + pos[1], r[2] + pos[2]];
+  });
+}
+
+function bicycle(t: number): Shape[] {
+  const out: Shape[] = [];
+  const wheel = (z: number) => {
+    for (let k = 0; k < 10; k++) {
+      const a0 = (k / 10) * Math.PI * 2 + t * 6;
+      const a1 = ((k + 1) / 10) * Math.PI * 2 + t * 6;
+      out.push({ kind: 'beam', a: [0, 0.42 + Math.sin(a0) * 0.4, z + Math.cos(a0) * 0.4], b: [0, 0.42 + Math.sin(a1) * 0.4, z + Math.cos(a1) * 0.4], color: '#111111', width: 0.9, opacity: 1 });
+    }
+  };
+  wheel(-0.75);
+  wheel(0.75);
+  const c = '#0EA5E9';
+  out.push({ kind: 'beam', a: [0, 0.42, 0.75], b: [0, 0.95, 0.05], color: c, width: 1.1, opacity: 1 });
+  out.push({ kind: 'beam', a: [0, 0.95, 0.05], b: [0, 0.42, -0.75], color: c, width: 1.1, opacity: 1 });
+  out.push({ kind: 'beam', a: [0, 0.42, 0.0], b: [0, 0.95, 0.05], color: c, width: 1.1, opacity: 1 });
+  out.push({ kind: 'beam', a: [0, 0.42, -0.75], b: [0, 1.15, -0.55], color: c, width: 1.0, opacity: 1 });
+  out.push({ kind: 'beam', a: [-0.3, 1.15, -0.55], b: [0.3, 1.15, -0.55], color: '#111111', width: 0.9, opacity: 1 });
+  return out;
+}
+
+function mower(): Shape[] {
+  return [...box([0, 0.08, -0.95], 0.6, 0.28, 0.6, '#DC2626'), { kind: 'beam', a: [-0.2, 0.35, -0.75], b: [-0.2, 0.95, -0.35], color: '#1F2937', width: 0.7, opacity: 1 }, { kind: 'beam', a: [0.2, 0.35, -0.75], b: [0.2, 0.95, -0.35], color: '#1F2937', width: 0.7, opacity: 1 }];
+}
+
+/** Rising smoke puffs from a point (chimneys, ashtray heads). */
+function smoke(out: Shape[], at: V3, t: number, seed: number, scale = 1, n = 3): void {
+  for (let k = 0; k < n; k++) {
+    const ph = (t * 0.35 + k / n + seed * 0.13) % 1;
+    out.push({ kind: 'sphere', c: [at[0] + Math.sin(ph * 5 + seed) * 0.25 * scale, at[1] + ph * 2.2 * scale, at[2] + ph * 0.6 * scale], r: (0.18 + ph * 0.45) * scale, color: '#F8FAFC', opacity: 0.22 * (1 - ph) * Math.min(1, ph * 6) });
+  }
+}
+
+// ── Smoking ─────────────────────────────────────────────────────────────────
+
+/** Approximate world point of a hand, with the arm swung forward and turned in (spread < 0) or out. */
+function handAtSpread(pos: V3, yaw: number, side: -1 | 1, swing: number, spread: number): V3 {
+  const local: V3 = [side * (0.63 + 0.62 * Math.sin(spread)) * K, (1.32 - 0.78 * Math.cos(swing)) * K, -0.78 * Math.sin(swing) * K];
+  const r = rotY(yaw)(local);
+  return [r[0] + pos[0], r[1] + pos[1], r[2] + pos[2]];
+}
+
+/** The mouth, on the front of the head. */
+function mouthAt(pos: V3, yaw: number, nod = 0): V3 {
+  const r = rotY(yaw)([0, (1.72 - nod * 0.2) * K, -0.46 * K]);
+  return [r[0] + pos[0], r[1] + pos[1], r[2] + pos[2]];
+}
+
+type SmokeKind = 'blunt' | 'cigar';
+
+/**
+ * One smoker's loop (seconds): roll up (blunts only), light it, then hits:
+ * the hand comes up to the mouth, holds, comes down, and the smoke is blown
+ * out. Cigars skip the rolling and puff slower.
+ */
+function smokingCycle(t: number, ph: number, kind: SmokeKind): { stage: 'roll' | 'light' | 'smoke'; swing: number; spread: number; atMouth: boolean; exhale: number } {
+  const period = kind === 'blunt' ? 22 : 16;
+  const c = (t + ph * 3) % period;
+  const rollEnd = kind === 'blunt' ? 6 : 0;
+  if (c < rollEnd) return { stage: 'roll', swing: 1.2, spread: -0.42, atMouth: false, exhale: 0 };
+  if (c < rollEnd + 1.4) return { stage: 'light', swing: 2.05, spread: -0.4, atMouth: true, exhale: 0 };
+  const hitEvery = kind === 'blunt' ? 4 : 5.5;
+  const h = (c - rollEnd - 1.4) % hitEvery;
+  // 0–0.6 raise, 0.6–1.5 drag, 1.5–2.1 lower, then blow smoke out.
+  const up = h < 0.6 ? h / 0.6 : h < 1.5 ? 1 : h < 2.1 ? 1 - (h - 1.5) / 0.6 : 0;
+  const swing = 0.75 + (2.05 - 0.75) * up;
+  const spread = -0.05 - 0.35 * up;
+  const exhale = h >= 2.0 && h < 3.4 ? (h - 2.0) / 1.4 : 0;
+  return { stage: 'smoke', swing, spread, atMouth: up > 0.9, exhale };
+}
+
+/**
+ * The blunt or cigar in a hand: a short stick pointing out from the fingers,
+ * a burning tip (brighter on a drag), smoke curling off the tip, a lighter
+ * flame while lighting, and the exhale from the mouth.
+ */
+function smokeProps(out: Shape[], pos: V3, yaw: number, side: -1 | 1, cyc: ReturnType<typeof smokingCycle>, kind: SmokeKind, t: number, seed: number, nod = 0): void {
+  const hand = handAtSpread(pos, yaw, side, cyc.swing, cyc.spread);
+  if (cyc.stage === 'roll') {
+    // Both hands at the chest twisting the paper.
+    const other = handAtSpread(pos, yaw, side === 1 ? -1 : 1, cyc.swing, cyc.spread);
+    const mid: V3 = [(hand[0] + other[0]) / 2, (hand[1] + other[1]) / 2 + 0.04 * Math.sin(t * 9 + seed), (hand[2] + other[2]) / 2];
+    const twist = 0.08 * Math.sin(t * 7 + seed);
+    const half = 0.16 * KF;
+    out.push({ kind: 'beam', a: [mid[0] - half, mid[1] + twist * KF, mid[2]], b: [mid[0] + half, mid[1] - twist * KF, mid[2]], color: '#F3EBDD', width: 2.2, opacity: 1 });
+    out.push({ kind: 'beam', a: [mid[0] - half * 0.75, mid[1] + twist * KF + 0.01, mid[2] - 0.005], b: [mid[0] + half * 0.75, mid[1] - twist * KF + 0.01, mid[2] - 0.005], color: '#7A5A35', width: 1.2, opacity: 1 });
+    return;
+  }
+  // Stick pointing forward and a little out from the fingers.
+  const dir = rotY(yaw)([side * 0.12 * KF, 0.02 * KF, -0.3 * KF]);
+  const len = kind === 'cigar' ? 1.25 : 1.0;
+  const tip: V3 = [hand[0] + dir[0] * len, hand[1] + dir[1] * len, hand[2] + dir[2] * len];
+  out.push({ kind: 'beam', a: hand, b: tip, color: kind === 'cigar' ? '#4A2C17' : '#7B5A36', width: kind === 'cigar' ? 2.6 : 1.7, opacity: 1 });
+  if (kind === 'cigar') {
+    const band: V3 = [hand[0] + dir[0] * 0.35, hand[1] + dir[1] * 0.35, hand[2] + dir[2] * 0.35];
+    out.push({ kind: 'sphere', c: band, r: 0.035 * KF, color: '#D4AF37' });
+  }
+  const lit = cyc.stage === 'smoke';
+  const drag = cyc.atMouth && lit;
+  out.push({ kind: 'sphere', c: tip, r: (kind === 'cigar' ? 0.05 : 0.04) * KF, color: lit ? (drag ? '#FF6A1A' : '#E2572B') : '#9CA3AF', glow: lit ? (drag ? 1 : 0.45 + 0.15 * Math.sin(t * 3 + seed)) : 0 });
+  if (cyc.stage === 'light') {
+    // Lighter in the other hand, flame at the tip.
+    const flick = 0.03 * Math.sin(t * 30);
+    out.push({ kind: 'sphere', c: [tip[0], tip[1] - (0.06 - flick) * KF, tip[2]], r: 0.05 * KF, color: '#FDE047', glow: 1 });
+    out.push({ kind: 'sphere', c: [tip[0], tip[1] - 0.16 * KF, tip[2]], r: 0.05 * KF, color: '#DC2626' });
+  }
+  if (lit) {
+    // Thin smoke off the tip.
+    for (let k = 0; k < 3; k++) {
+      const f = (t * 0.45 + k / 3 + seed * 0.21) % 1;
+      out.push({ kind: 'sphere', c: [tip[0] + Math.sin(f * 6 + seed) * 0.08 * KF, tip[1] + f * 0.9 * KF, tip[2] + f * 0.15 * KF], r: (0.04 + f * 0.12) * KF, color: '#E5E7EB', opacity: 0.35 * (1 - f) });
+    }
+  }
+  if (cyc.exhale > 0) {
+    // The exhale: a cloud pushed out from the mouth that drifts up and spreads.
+    const m = mouthAt(pos, yaw, nod);
+    const fwd = rotY(yaw)([0, 0, -1]);
+    const e = cyc.exhale;
+    for (let k = 0; k < 4; k++) {
+      const f = Math.min(1, e + k * 0.08);
+      const d = (0.25 + f * (kind === 'cigar' ? 0.9 : 1.2)) * KF;
+      out.push({ kind: 'sphere', c: [m[0] + fwd[0] * d + Math.sin(k * 2 + seed) * 0.12 * f * KF, m[1] + (f * 0.55 + k * 0.05) * KF, m[2] + fwd[2] * d], r: (0.1 + f * (kind === 'cigar' ? 0.32 : 0.42)) * KF, color: '#F1F5F9', opacity: 0.5 * (1 - f) });
+    }
+  }
+}
+
+interface Placed {
+  pos: V3;
+  yaw: number;
+  pose: Pose;
+  props: Shape[];
+}
+
+function animate(bot: Bot, home: Home, t: number): Placed {
+  const ph = bot.seed * 1.7;
+  const s = Math.sin;
+  const halted = bot.state === 'halted';
+  const down = bot.state === 'losing';
+  const up = bot.state === 'winning';
+  const base: Pose = { armL: 0.08, armR: 0.08, spreadL: 0.12, spreadR: 0.12, legL: 0, legR: 0, nod: 0, turn: 0, hop: 0, lean: 0, screen: false };
+  const yawTo = (from: V3, to: V3) => faceToward(from, to);
+  switch (home.act) {
+    case 'stoop': {
+      // Sitting on the steps rolling up, lighting it and smoking. Halted: hands on head.
+      const pos: V3 = [home.at[0], home.at[1] - 0.55 * K, home.at[2]];
+      const yaw = yawTo(home.at, home.look!);
+      if (halted) return { pos, yaw, pose: { ...base, legL: 1.45, legR: 1.45, armL: 2.55, armR: 2.55, spreadL: -0.45, spreadR: -0.45, nod: 0.35 }, props: [] };
+      const cyc = smokingCycle(t, ph, 'blunt');
+      const nod = cyc.stage === 'roll' ? 0.35 : cyc.atMouth ? -0.05 : down ? 0.4 : 0.12;
+      const pose: Pose =
+        cyc.stage === 'roll'
+          ? { ...base, legL: 1.45, legR: 1.4, armL: cyc.swing, armR: cyc.swing, spreadL: cyc.spread, spreadR: cyc.spread, nod }
+          : { ...base, legL: 1.45, legR: 1.4, armR: cyc.swing, spreadR: cyc.spread, armL: cyc.stage === 'light' ? 1.9 : 0.95, spreadL: cyc.stage === 'light' ? -0.4 : 0.1, nod, turn: cyc.atMouth ? 0 : 0.3 * s(t * 0.25 + ph) };
+      const props: Shape[] = [];
+      smokeProps(props, pos, yaw, 1, cyc, 'blunt', t, bot.seed, nod);
+      return { pos, yaw, pose, props };
+    }
+    case 'bike': {
+      const [a, b] = home.path!;
+      if (halted) return { pos: a, yaw: yawTo(a, b), pose: { ...base, armL: 2.55, armR: 2.55, spreadL: -0.45, spreadR: -0.45, nod: 0.3 }, props: placeProp(bicycle(0), a, yawTo(a, b), [0.6, 0, 0]) };
+      const period = (Math.hypot(b[0] - a[0], b[2] - a[2]) / (down ? 1.6 : 2.6)) * 2;
+      const f = pingPong(t + ph, period);
+      const goingBack = ((t + ph) % period) / period >= 0.5;
+      const pos: V3 = [a[0] + (b[0] - a[0]) * f, 0.42 * KF, a[2] + (b[2] - a[2]) * f];
+      const yaw = goingBack ? yawTo(b, a) : yawTo(a, b);
+      const pedal = s(t * 7);
+      return { pos, yaw, pose: { ...base, legL: 0.9 + 0.55 * pedal, legR: 0.9 - 0.55 * pedal, armL: 1.25, armR: 1.25, spreadL: 0.2, spreadR: 0.2, lean: 0.2, nod: down ? 0.3 : -0.05 }, props: placeProp(bicycle(t), [pos[0], 0, pos[2]], yaw) };
+    }
+    case 'hangout': {
+      // Leaning by the store, rolling up and smoking.
+      const yaw = yawTo(home.at, home.look!);
+      if (halted) return { pos: home.at, yaw, pose: { ...base, armL: 2.55, armR: 2.55, spreadL: -0.45, spreadR: -0.45, nod: 0.3 }, props: [] };
+      const cyc = smokingCycle(t, ph + 2, 'blunt');
+      const nod = cyc.stage === 'roll' ? 0.3 : cyc.atMouth ? -0.05 : down ? 0.4 : 0.05;
+      const pose: Pose =
+        cyc.stage === 'roll'
+          ? { ...base, armL: cyc.swing, armR: cyc.swing, spreadL: cyc.spread, spreadR: cyc.spread, nod, lean: 0.05 }
+          : { ...base, armR: cyc.swing, spreadR: cyc.spread, armL: cyc.stage === 'light' ? 1.9 : 0.1, spreadL: cyc.stage === 'light' ? -0.4 : 0.15, nod, lean: down ? 0.1 : 0, turn: cyc.atMouth ? 0 : 0.35 * s(t * 0.35 + ph) };
+      const props: Shape[] = [];
+      smokeProps(props, home.at, yaw, 1, cyc, 'blunt', t, bot.seed, nod);
+      return { pos: home.at, yaw, pose, props };
+    }
+    case 'mow': {
+      const [a, b] = home.path!;
+      if (halted) return { pos: a, yaw: yawTo(a, b), pose: { ...base, armL: 2.55, armR: 2.55, spreadL: -0.45, spreadR: -0.45, nod: 0.3 }, props: placeProp(mower(), a, yawTo(a, b)) };
+      const period = (Math.hypot(b[0] - a[0], b[2] - a[2]) / 0.8) * 2;
+      const f = pingPong(t + ph, period);
+      const goingBack = ((t + ph) % period) / period >= 0.5;
+      const pos: V3 = [a[0] + (b[0] - a[0]) * f, a[1], a[2] + (b[2] - a[2]) * f];
+      const yaw = goingBack ? yawTo(b, a) : yawTo(a, b);
+      const st = s(t * 4.5 + ph);
+      return { pos, yaw, pose: { ...base, armL: 0.95, armR: 0.95, legL: -0.4 * st, legR: 0.4 * st, nod: down ? 0.3 : 0.1, hop: Math.abs(st) * 0.03 }, props: placeProp(mower(), pos, yaw) };
+    }
+    case 'hoops': {
+      const cyc = (t + ph) % 4;
+      const pos = home.at;
+      const yaw = yawTo(pos, home.look!);
+      const rim: V3 = [2.4, 2.8, -6.55];
+      if (halted) return { pos, yaw, pose: { ...base, armL: 2.55, armR: 2.55, spreadL: -0.45, spreadR: -0.45, nod: 0.3 }, props: [{ kind: 'sphere', c: [pos[0] + 0.5, 0.15, pos[2]], r: 0.15 * KF, color: '#EA580C' }] };
+      if (cyc < 2.6) {
+        const hand = handAt(pos, yaw, 1, 0.7);
+        const bounce = Math.abs(s(cyc * Math.PI * 1.6));
+        return { pos, yaw, pose: { ...base, armR: 0.7 + 0.25 * s(cyc * Math.PI * 3.2), nod: 0.2, legL: 0.15, legR: -0.1 }, props: [{ kind: 'sphere', c: [hand[0], 0.15 + bounce * (hand[1] - 0.25), hand[2]], r: 0.15 * KF, color: '#EA580C' }] };
+      }
+      if (cyc < 3.0) {
+        const hand = handAt(pos, yaw, 1, 2.8);
+        return { pos, yaw, pose: { ...base, armL: 2.7, armR: 2.8, spreadL: 0.1, spreadR: 0.1, nod: -0.25, hop: 0.25 * s(((cyc - 2.6) / 0.4) * Math.PI) }, props: [{ kind: 'sphere', c: [hand[0], hand[1] + 0.2, hand[2]], r: 0.15 * KF, color: '#EA580C' }] };
+      }
+      // Ball in flight to the rim (it goes in when the bot is up today).
+      const f = (cyc - 3.0) / 1.0;
+      const from = handAt(pos, yaw, 1, 2.8);
+      const to: V3 = up || !down ? rim : [rim[0] + 0.5, rim[1] + 0.2, rim[2]];
+      const ball: V3 = [from[0] + (to[0] - from[0]) * f, from[1] + (to[1] - from[1]) * f + 1.6 * f * (1 - f) * 2, from[2] + (to[2] - from[2]) * f];
+      return { pos, yaw, pose: { ...base, armR: 2.2 - f * 1.5, armL: 1.6 - f * 1.2, nod: -0.2 }, props: [{ kind: 'sphere', c: ball, r: 0.15 * KF, color: '#EA580C' }] };
+    }
+    case 'toast': {
+      const pos = home.at;
+      const yaw = yawTo(pos, home.look!);
+      if (halted) return { pos, yaw, pose: { ...base, armL: 2.55, armR: 2.55, spreadL: -0.45, spreadR: -0.45, nod: 0.3 }, props: [] };
+      const clink = (t + ph) % 5 > 4.2;
+      const swing = clink ? 2.2 : 1.55 + 0.08 * s(t * 1.3 + ph);
+      const hand = handAt(pos, yaw, 1, swing);
+      const glass: Shape[] = [...frustum([hand[0], hand[1], hand[2]], 0.03 * KF, 0.12 * KF, 0.28 * KF, 8, '#F8FAFC'), { kind: 'sphere', c: [hand[0], hand[1] + 0.2 * KF, hand[2]], r: 0.08 * KF, color: '#FBBF24', glow: 0.3 }];
+      // Champagne in the right hand, a cigar in the left.
+      const cyc = smokingCycle(t, ph + 1, 'cigar');
+      const pose: Pose = up && !cyc.atMouth
+        ? { ...base, armR: swing, armL: cyc.swing, spreadL: cyc.spread, hop: Math.abs(s(t * 4 + ph)) * 0.12, nod: -0.2 }
+        : { ...base, armR: swing, armL: cyc.swing, spreadL: cyc.spread, nod: cyc.atMouth ? -0.05 : down ? 0.25 : -0.05, turn: cyc.atMouth ? 0 : 0.2 * s(t * 0.4 + ph) };
+      const props: Shape[] = [...glass];
+      smokeProps(props, pos, yaw, -1, cyc, 'cigar', t, bot.seed, pose.nod);
+      return { pos, yaw, pose, props };
+    }
+    case 'stroll':
+    default: {
+      const r = 1.3;
+      const a = (t * (down ? 0.25 : 0.4) + ph) % (Math.PI * 2);
+      const pos: V3 = [home.at[0] + Math.cos(a) * r, home.at[1], home.at[2] + Math.sin(a) * r];
+      const next: V3 = [home.at[0] + Math.cos(a + 0.1) * r, home.at[1], home.at[2] + Math.sin(a + 0.1) * r];
+      const st = s(t * 3 + ph);
+      if (halted) return { pos: home.at, yaw: 0, pose: { ...base, armL: 2.55, armR: 2.55, spreadL: -0.45, spreadR: -0.45, nod: 0.3 }, props: [] };
+      // Strolling the grounds with a cigar, the other hand behind the back.
+      const yaw = yawTo(pos, next);
+      const cyc = smokingCycle(t, ph + 4, 'cigar');
+      const nod = cyc.atMouth ? -0.05 : up ? -0.15 : 0.05;
+      const props: Shape[] = [];
+      smokeProps(props, pos, yaw, 1, cyc, 'cigar', t, bot.seed, nod);
+      return { pos, yaw, pose: { ...base, armL: -0.25, armR: cyc.swing, spreadL: 0.05, spreadR: cyc.spread, legL: -0.3 * st, legR: 0.3 * st, nod }, props };
+    }
+  }
+}
+
+// ── Scene ───────────────────────────────────────────────────────────────────
+
+export function buildNeighborhood(d: WorldData, t: number, selected: string | null, night = 0): { shapes: Shape[]; info: Record<string, Info> } {
+  if (t < lastT) walks.clear(); // remounted
+  lastT = t;
+  // The static town comes from neighborhoodStatic(); this is only what moves.
+  const shapes: Shape[] = [];
+  const info: Record<string, Info> = {
+    board: { title: 'Billboards · market heatmap', lines: [d.board ? `S&P 500 breadth: ${d.board.breadth.up} up, ${d.board.breadth.down} down` : 'Loading market data…', 'Tap again to open the full market board.'], tone: 'neutral' },
+  };
+
+  // Chimney smoke.
+  for (const [i, at] of ([[ -7.4, 8.0, -14.8], [7.6, 3.9, -14.6], [7.4, 3.8, -9.0], [11.5, 7.0, 15.9], [15.7, 7.0, 15.9], [4.4, 5.0, 15.3]] as V3[]).entries()) smoke(shapes, at, t, i, 0.9);
+
+  // The coordinator as a water tower on building 4's roof; its light is the average bias.
+  {
+    const biases = Object.values(d.symbols);
+    const avg = biases.length ? biases.reduce((s, v) => s + v.bias, 0) / biases.length : 0;
+    const top: V3 = [-11.6, 8.6, 1.6];
+    for (const [dx, dz] of [[-0.6, -0.6], [0.6, -0.6], [-0.6, 0.6], [0.6, 0.6]] as const) shapes.push({ kind: 'beam', a: [top[0] + dx, top[1], top[2] + dz], b: [top[0] + dx * 0.8, top[1] + 1.6, top[2] + dz * 0.8], color: '#3B3F45', width: 0.9, opacity: 1, });
+    shapes.push(...group([...prism([top[0], top[1] + 1.6, top[2]], 0.95, 1.5, 12, '#7B5B3E', 'core'), ...frustum([top[0], top[1] + 3.1, top[2]], 1.05, 0.05, 0.7, 12, '#4B3A2C', 'core', false)], 'core'));
+    const col = avg > 0.1 ? '#22C55E' : avg < -0.1 ? '#EF4444' : '#FACC15';
+    shapes.push({ kind: 'sphere', c: [top[0], top[1] + 3.85, top[2]], r: 0.16, color: col, glow: 0.7 + 0.3 * Math.sin(t * 2), id: 'core' });
+    info.core = {
+      title: `Water tower · market coordinator${d.regime ? ` · ${d.regime}` : ''}`,
+      lines: [`Average bias ${avg >= 0 ? '+' : ''}${avg.toFixed(2)} across ${biases.length} symbols (light: green up, red down)`, ...Object.entries(d.symbols).sort((a, b) => Math.abs(b[1].bias) - Math.abs(a[1].bias)).slice(0, 6).map(([sym, v]) => `${sym} ${v.bias >= 0 ? '+' : ''}${v.bias.toFixed(2)}${v.drivers[0] ? ` · ${v.drivers[0]}` : ''}`)],
+      tone: avg > 0.1 ? 'good' : avg < -0.1 ? 'bad' : 'neutral',
+    };
+    // Market agents: TV antennas on the rooftops, tip lit by status.
+    const roofs: V3[] = [[-8.6, 7.5, -16.6], [-11.6, 7.5, -14.4], [-8.4, 6.1, -11.8], [-8.8, 5.7, -4.2], [-12.0, 5.7, -2.6], [-9.4, 13, 9], [-14, 11, 7]];
+    d.agents.slice(0, roofs.length).forEach((ag, i) => {
+      const r = roofs[i]!;
+      const id = `agent:${ag.name}`;
+      shapes.push({ kind: 'beam', a: r, b: [r[0], r[1] + 1.3, r[2]], color: '#2B2F35', width: 0.6, opacity: 1 });
+      shapes.push({ kind: 'beam', a: [r[0] - 0.5, r[1] + 1.0, r[2]], b: [r[0] + 0.5, r[1] + 1.0, r[2]], color: '#2B2F35', width: 0.6, opacity: 1 });
+      shapes.push({ kind: 'beam', a: [r[0] - 0.35, r[1] + 1.2, r[2]], b: [r[0] + 0.35, r[1] + 1.2, r[2]], color: '#2B2F35', width: 0.6, opacity: 1 });
+      shapes.push({ kind: 'sphere', c: [r[0], r[1] + 1.35, r[2]], r: 0.1, color: ag.status === 'ok' ? '#22D3EE' : ag.status === 'unavailable' ? '#F59E0B' : '#EF4444', glow: 0.5 + 0.4 * Math.sin(t * 2.5 + i), id });
+      info[id] = { title: `Antenna · ${ag.name}`, lines: [`Status: ${ag.status}`, ag.detail], tone: ag.status === 'ok' ? 'good' : 'bad' };
+    });
+  }
+
+  // The paper: a newspaper box on the corner.
+  {
+    const id = 'news';
+    const at: V3 = [-5.9, 0, -8.6];
+    shapes.push(...group([...box(at, 0.6, 0.9, 0.5, '#1D4ED8', id), ...box([at[0], 0.9, at[2]], 0.64, 0.1, 0.54, '#1E3A8A', id), { kind: 'face', pts: [[at[0] + 0.31, 0.45, at[2] - 0.2], [at[0] + 0.31, 0.45, at[2] + 0.2], [at[0] + 0.31, 0.8, at[2] + 0.2], [at[0] + 0.31, 0.8, at[2] - 0.2]], color: d.news?.unread ? '#FDE68A' : '#E5E7EB', id, flat: true, bias: 0.3 } as Face], id));
+    info[id] = { title: `Newspaper box${d.news?.unread ? ' · new edition' : ''}`, lines: [d.news?.headline ?? 'Market context and the AI analyst\'s brief.', 'Tap to open the paper.'], tone: 'neutral' };
+  }
+
+  // A car driving up the street now and then.
+  {
+    const period = 26;
+    const f = (t % period) / period;
+    if (f < 0.6) {
+      const r: V3[] = [[-2.7, 0, -20], ...STREET.slice(1)];
+      const { p, dir } = alongRoute(r, (f / 0.6) * routeLen(r));
+      const yaw = Math.atan2(dir[0], dir[2]);
+      shapes.push(...car(p, yaw, '#0F766E'));
+      if (night > 0.3) {
+        // Headlights and the light they throw on the road ahead.
+        const fwd = rotY(yaw)([0, 0, 1]);
+        const side = rotY(yaw)([1, 0, 0]);
+        for (const sx of [-0.35, 0.35]) shapes.push({ kind: 'sphere', c: [p[0] + fwd[0] * 1.17 + side[0] * sx, p[1] + 0.35, p[2] + fwd[2] * 1.17 + side[2] * sx], r: 0.09, color: '#FFF7D6', glow: 1 });
+        const a: V3 = [p[0] + fwd[0] * 1.2, p[1] + 0.05, p[2] + fwd[2] * 1.2];
+        shapes.push({ kind: 'face', pts: [[a[0] - side[0] * 0.5, a[1], a[2] - side[2] * 0.5], [a[0] + side[0] * 0.5, a[1], a[2] + side[2] * 0.5], [a[0] + fwd[0] * 4 + side[0] * 1.3, a[1], a[2] + fwd[2] * 4 + side[2] * 1.3], [a[0] + fwd[0] * 4 - side[0] * 1.3, a[1], a[2] + fwd[2] * 4 - side[2] * 1.3]], color: '#FFF1BF', opacity: 0.18 * night, flat: true, layer: 0.14 });
+      }
+    }
+  }
+
+  // Bots: each lives where its wealth puts it, slots filled in order.
+  const bots = botsOf(d);
+  const used: Record<Tier, number> = { block: 0, downtown: 0, suburbs: 0, hills: 0 };
+  for (const bot of bots) {
+    const slot = used[bot.tier]++ % HOMES[bot.tier].length;
+    const home = HOMES[bot.tier][slot]!;
+    // Moving house: walk the street from the old home to the new one.
+    const prev = walks.get(bot.id);
+    if (!prev) walks.set(bot.id, { tier: bot.tier, slot, route: null, start: t, len: 0 });
+    else if (prev.tier !== bot.tier || prev.slot !== slot) {
+      const from = HOMES[prev.tier][prev.slot]!.at;
+      const route = routeBetween(from, home.at);
+      walks.set(bot.id, { tier: bot.tier, slot, route, start: t, len: routeLen(route) });
+    }
+    const w = walks.get(bot.id)!;
+    let placed: Placed;
+    if (w.route && (t - w.start) * WALK < w.len) {
+      const { p, dir } = alongRoute(w.route, (t - w.start) * WALK);
+      const st = Math.sin(t * 5 + bot.seed);
+      placed = { pos: p, yaw: Math.atan2(-dir[0], -dir[2]), pose: { armL: 0.35 * st, armR: -0.35 * st, spreadL: 0.12, spreadR: 0.12, legL: -0.45 * st, legR: 0.45 * st, nod: 0, turn: 0, hop: Math.abs(st) * 0.05, lean: 0, screen: false }, props: [] };
+    } else {
+      placed = animate(bot, home, t);
+    }
+    const isSel = selected === bot.id;
+    const pose = isSel && (bot.state === 'trading' || bot.state === 'winning' || bot.state === 'losing') ? { ...placed.pose, screen: true } : placed.pose;
+    shapes.push(...ashhead({ id: bot.id, pos: placed.pos, yaw: placed.yaw, scale: K, traits: bot.traits, pose, t, seed: bot.seed, candles: bot.trades.map((tr) => tr.pnlUsd ?? tr.pnlPct ?? 0) }));
+    shapes.push(...placed.props);
+    // A little smoke from the ashtray head.
+    smoke(shapes, [placed.pos[0], placed.pos[1] + 2.4 * K, placed.pos[2]], t, bot.seed, 0.45, 2);
+    // Only the name, in its part of town's font, tinted by state.
+    const ns = nameStyle(bot.tier, bot.state);
+    shapes.push({ kind: 'label', p: [placed.pos[0], placed.pos[1] - 0.25, placed.pos[2]], text: bot.name.slice(0, 18), color: ns.color, size: 34, maxPx: 15, font: ns.font, outline: ns.outline, letterSpacing: ns.letterSpacing, id: bot.id });
+    info[bot.id] = bot.info;
+    // Tapped: its open trades float above it, and the options desk shows its watchlist.
+    if (isSel) {
+      bot.trades.slice(0, 8).forEach((tr, k) => {
+        const n = Math.min(8, bot.trades.length);
+        const a = t * 0.5 + (k / n) * Math.PI * 2;
+        const p: V3 = [placed.pos[0] + Math.cos(a) * 1.1, placed.pos[1] + 2.3, placed.pos[2] + Math.sin(a) * 1.1];
+        const v = tr.pnlUsd ?? tr.pnlPct ?? 0;
+        const col = v >= 0 ? '#22C55E' : '#EF4444';
+        const id = `trade:${tr.id}`;
+        shapes.push({ kind: 'sphere', c: p, r: 0.22, color: col, glow: 0.5, id });
+        shapes.push({ kind: 'label', p: [p[0], p[1] + 0.42, p[2]], text: `${tr.symbol} ${tr.pnlUsd !== null ? money(tr.pnlUsd) : `${(tr.pnlPct ?? 0) >= 0 ? '+' : ''}${(tr.pnlPct ?? 0).toFixed(0)}%`}`, color: col, size: 24, id });
+        info[id] = { title: `${tr.symbol} ${tr.side ?? ''}`.trim(), lines: [`Open P&L ${tr.pnlUsd !== null ? money(tr.pnlUsd) : `${(tr.pnlPct ?? 0).toFixed(1)}%`}`], tone: v >= 0 ? 'good' : 'bad' };
+      });
+      if (bot.id === 'options' && d.watchlist?.tickers.length) {
+        const all = ['SPX', ...d.watchlist.tickers.filter((x) => x !== 'SPX')].slice(0, 12);
+        all.forEach((tk, k) => {
+          const a = t * 0.15 + (k / all.length) * Math.PI * 2;
+          const p: V3 = [placed.pos[0] + Math.cos(a) * 1.8, placed.pos[1] + 2.2, placed.pos[2] + Math.sin(a) * 1.8];
+          shapes.push({ kind: 'icon', p, r: 0.32, ticker: tk, ring: d.watchlist!.open.includes(tk) ? '#4ADE80' : d.watchlist!.trading.includes(tk) ? '#60A5FA' : '#64748B', id: `watch:${tk}` });
+          info[`watch:${tk}`] = { title: `${tk} · options watchlist`, lines: [d.watchlist!.open.includes(tk) ? 'A trade is open on it' : d.watchlist!.trading.includes(tk) ? 'A lane is trading it' : 'Being watched'], tone: 'neutral' };
+        });
+      }
+    }
+  }
+  return { shapes, info };
+}
