@@ -29,7 +29,7 @@ import { nyClock } from "../autotrade/sessions.js";
 import { impliedVol } from "./greeks.js";
 import { loadConnection, discoverTools } from "./connection.js";
 import { claudeWithRobinhood, saveProposal, settingsOf } from "./optionsAgents.js";
-import { TRADING_MIN_PER_YEAR, ZERO_DTE, nyDate, nyMinutes, orbSignal, runStudy, sessionBars, zeroDtePrice, type Bar5, type Study } from "./zeroDte.js";
+import { OPTIONS_FIRST_ENTRY_MIN, TRADING_MIN_PER_YEAR, ZERO_DTE, nyDate, nyMinutes, orbSignal, runStudy, sessionBars, zeroDtePrice, type Bar5, type Study } from "./zeroDte.js";
 
 /** Strike/price scale of each underlying vs SPX. */
 const SCALE: Record<"SPX" | "XSP" | "SPY", number> = { SPX: 1, XSP: 0.1, SPY: 0.1 };
@@ -80,6 +80,7 @@ let doneDay = "";
 export async function zeroDteTick(now = new Date()): Promise<void> {
   if (busy) return;
   const { minutes, weekday } = nyClock(now);
+  // Watching starts at 9:45; entries wait for OPTIONS_FIRST_ENTRY_MIN (orbSignal below).
   if (weekday < 1 || weekday > 5 || minutes < 9 * 60 + 45 || minutes > 16 * 60) return;
   const conn = await loadConnection().catch(() => null);
   if (!conn?.tokenCiphertext) return;
@@ -101,7 +102,7 @@ export async function zeroDteTick(now = new Date()): Promise<void> {
     }
     // Only use completed 5m bars.
     const done = bars.filter((b) => b.t + 300_000 <= now.getTime());
-    const sig = orbSignal(done, rules.cutoffMin, rules.orbMinutes);
+    const sig = orbSignal(done, rules.cutoffMin, rules.orbMinutes, OPTIONS_FIRST_ENTRY_MIN);
     if (!sig) return;
     doneDay = today; // one signal a day, taken or not
     // The SPX 0DTE lanes are studied in the options lab (backtest → test → active);

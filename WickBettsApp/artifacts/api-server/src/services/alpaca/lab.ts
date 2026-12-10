@@ -24,7 +24,7 @@ import { db, optionLanesTable, optionPaperTradesTable, type OptionLane, type Opt
 import { logger } from "../../lib/logger.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { nyClock } from "../autotrade/sessions.js";
-import { nyDate, nyMinutes, orbSignal, sessionBars, type Bar5 } from "../robinhood/zeroDte.js";
+import { nyDate, nyMinutes, OPTIONS_FIRST_ENTRY_MIN, orbSignal, sessionBars, type Bar5 } from "../robinhood/zeroDte.js";
 import * as alpaca from "./client.js";
 import { calendarDaysBetween, dailyExpiry, isExpiryDay, nextExpiry, strikeStep, swingExpiry } from "../options/watchlist.js";
 import { projectTakeProfit, type Projection } from "./projection.js";
@@ -49,6 +49,8 @@ export const LAB = {
   swingEntryMin: 15 * 60 + 45,
   /** Swing backtest: most recent signals replayed per ticker. */
   swingSignals: 60,
+  /** Failed or skipped entry tries a 0DTE / day lane may make in one day before it waits for tomorrow. */
+  maxRetriesPerDay: 3,
 } as const;
 
 const status = { lastBacktestAt: null as number | null, lastLearnAt: null as number | null, lastError: null as string | null, running: false, keyCheck: null as string | null };
@@ -513,7 +515,8 @@ export async function paperEntries(now = Date.now()): Promise<void> {
   if (entryBusy || !alpaca.alpacaConfigured()) return;
   const { minutes, weekday } = nyClock(new Date(now));
   const swingTime = minutes >= LAB.swingEntryMin && minutes < LAB.flattenMin;
-  if (weekday < 1 || weekday > 5 || minutes < 9 * 60 + 45 || (minutes > 14 * 60 + 30 && !swingTime)) return;
+  // No entries before 9:55 ET (8:55 Central): the open gets time to find its direction.
+  if (weekday < 1 || weekday > 5 || minutes < OPTIONS_FIRST_ENTRY_MIN || (minutes > 14 * 60 + 30 && !swingTime)) return;
   entryBusy = true;
   try {
     const day = nyDate(now);
@@ -524,7 +527,17 @@ export async function paperEntries(now = Date.now()): Promise<void> {
     const lanes = [...all].sort((a, b) => rank(a) - rank(b) || (b.score ?? 0) - (a.score ?? 0));
     const cap = await optionsCapital().catch(() => null);
     capRun = cap ? { equity: cap.equity, openCost: cap.openCost } : null;
-    const tradedToday = new Set(((await db.select({ laneId: optionPaperTradesTable.laneId }).from(optionPaperTradesTable).where(eq(optionPaperTradesTable.day, day))) as Array<{ laneId: string }>).map((r) => r.laneId));
+    // A lane's day is used up only by a trade that actually went in. A skip (budget, no contract
+    // under the cap, low reach chance) or an unfilled order used to end the lane's day too, which
+    // is why the lab stopped after its first couple of trades. Now the lane waits for its next
+    // fresh breakout candle after the failed try.
+    const todays = (await db.select({ laneId: optionPaperTradesTable.laneId, status: optionPaperTradesTable.status, openedAt: optionPaperTradesTable.openedAt }).from(optionPaperTradesTable).where(eq(optionPaperTradesTable.day, day))) as Array<{ laneId: string; status: string; openedAt: Date }>;
+    const tradedToday = new Set(todays.filter((r) => r.status !== "failed").map((r) => r.laneId));
+    const lastFailMin = new Map<string, number>();
+    for (const r of todays) if (r.status === "failed") lastFailMin.set(r.laneId, Math.max(lastFailMin.get(r.laneId) ?? 0, nyMinutes(r.openedAt.getTime())));
+    // Failed tries per lane today are capped so a lane can't spam the account.
+    const failsToday = new Map<string, number>();
+    for (const r of todays) if (r.status === "failed") failsToday.set(r.laneId, (failsToday.get(r.laneId) ?? 0) + 1);
     const openLanes = new Set(((await db.select({ laneId: optionPaperTradesTable.laneId }).from(optionPaperTradesTable).where(eq(optionPaperTradesTable.status, "open"))) as Array<{ laneId: string }>).map((r) => r.laneId));
     const chains = new Map<string, alpaca.ChainQuote[]>();
     const chainFor = async (u: string, expiry: string, side: "call" | "put") => {
@@ -561,8 +574,11 @@ export async function paperEntries(now = Date.now()): Promise<void> {
       // 0DTE and day trades: opening-range breakout.
       if (p.horizon === "0dte" && !isExpiryDay(l.underlying, day)) continue;
       if (minutes > p.cutoffMin) continue;
+      if ((failsToday.get(l.id) ?? 0) >= LAB.maxRetriesPerDay) continue;
       const bars = (await liveBars(l.underlying, now)).filter((b) => b.t + 300_000 <= now);
-      const sig = orbSignal(bars, p.cutoffMin, p.orbMinutes);
+      // After a failed try, only a breakout candle closing after it counts.
+      const failedAt = lastFailMin.get(l.id);
+      const sig = orbSignal(bars, p.cutoffMin, p.orbMinutes, Math.max(OPTIONS_FIRST_ENTRY_MIN, failedAt !== undefined ? failedAt + 1 : 0));
       if (!sig) continue;
       // Only act on a fresh signal (its candle closed in the last 10 minutes).
       if (now - (bars[sig.index]!.t + 300_000) > 10 * 60_000) continue;
@@ -701,7 +717,7 @@ export async function estimateLane(laneId: string, now = Date.now()): Promise<{
   const u = l.underlying;
   const day = nyDate(now);
   const bars = (await liveBars(u, now).catch(() => [] as Bar5[])).filter((b) => b.t + 300_000 <= now);
-  const sig = bars.length ? orbSignal(bars, p.cutoffMin, p.orbMinutes) : null;
+  const sig = bars.length ? orbSignal(bars, p.cutoffMin, p.orbMinutes, OPTIONS_FIRST_ENTRY_MIN) : null;
   const daily = !bars.length ? await dailyBars(u, new Date(now).toISOString()).catch(() => [] as Bar5[]) : [];
   const spot = bars[bars.length - 1]?.c ?? daily[daily.length - 1]?.c ?? 0;
   if (!(spot > 0)) throw new Error(`No live ${u} price right now`);

@@ -350,7 +350,7 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
     const mood: Mood = !o?.connected || !on ? 'idle' : 'trading';
     const { pos, yaw, walking, reading } = placeBot(id, [stage[0], 0.28, stage[2]], mood, t, 11, 0.0);
     // Waiting on your approval: arms up and waving to get your attention.
-    const pose = reading ? readingPose(t, 11) : waiting ? moodPose('winning', t, 11) : moodPose(mood, t, 11, walking);
+    const pose = reading ? readingPose(t, 11) : waiting ? moodPose('winning', t, 11, walking) : moodPose(mood, t, 11, walking);
     if (reading) shapes.push(...heldPaper(pos, yaw, 1.25, t));
     shapes.push(...ashhead({ id, pos, yaw, scale: 1.25, traits: OPTIONS_TRAITS, pose, t, seed: 11, candles: [1, -1, 1, 1, -1, 1] }));
     shapes.push({ kind: 'label', p: [stage[0], 0.02, stage[2] - 2.2], text: 'options desk', color: '#FECACA', size: 32, id, minScale: 12 });
@@ -586,7 +586,7 @@ function stationOrWander(home: V3, mood: Mood, t: number, seed: number, y = 0, r
 
 function routeAt(home: V3, mood: Mood, t: number, seed: number, y = 0, _radius = 0.9): { pos: V3; yaw: number; walking: boolean } {
   const base: V3 = [home[0], y || home[1], home[2]];
-  if (mood !== 'idle') return { pos: base, yaw: faceToward(base, VIEWER), walking: false };
+  if (mood !== 'idle') return paceAt(base, t, seed);
   const speed = 1.1; // world units per second
   const homeA = Math.atan2(base[2], base[0]);
   const ring = (a: number): V3 => [Math.cos(a) * STROLL_R, base[1], Math.sin(a) * STROLL_R];
@@ -631,6 +631,40 @@ function routeAt(home: V3, mood: Mood, t: number, seed: number, y = 0, _radius =
   k -= pause;
   // 4. home again, then rest at the station
   if (k < out / speed) return walk(exit, base, out);
+  return { pos: base, yaw: faceToward(base, VIEWER), walking: false };
+}
+
+/**
+ * Working bots walk too: they pace their booth (out to one side, across, back
+ * to the middle) and stop facing you between laps, so every bot on the island
+ * is moving, not only the idle ones. They stay within PACE_SPAN of home.
+ */
+export const PACE_SPAN = 1.0;
+function paceAt(base: V3, t: number, seed: number): { pos: V3; yaw: number; walking: boolean } {
+  const speed = 0.7;
+  const a: V3 = [base[0] - PACE_SPAN, base[1], base[2] + 0.35];
+  const b: V3 = [base[0] + PACE_SPAN, base[1], base[2] + 0.35];
+  const legs: Array<{ from: V3; to: V3; still?: number }> = [
+    { from: base, to: a },
+    { from: a, to: a, still: 1.5 },
+    { from: a, to: b },
+    { from: b, to: b, still: 1.5 },
+    { from: b, to: base },
+    { from: base, to: base, still: 3 + (seed % 3) },
+  ];
+  const dur = (l: (typeof legs)[number]) => l.still ?? Math.hypot(l.to[0] - l.from[0], l.to[2] - l.from[2]) / speed;
+  const period = legs.reduce((s, l) => s + dur(l), 0);
+  let k = ((t + seed * 5.1) % period + period) % period;
+  for (const l of legs) {
+    const d = dur(l);
+    if (k < d) {
+      if (l.still !== undefined) return { pos: l.from, yaw: faceToward(l.from, VIEWER), walking: false };
+      const f = k / d;
+      const pos: V3 = [l.from[0] + (l.to[0] - l.from[0]) * f, base[1], l.from[2] + (l.to[2] - l.from[2]) * f];
+      return { pos, yaw: faceToward(pos, l.to), walking: true };
+    }
+    k -= d;
+  }
   return { pos: base, yaw: faceToward(base, VIEWER), walking: false };
 }
 

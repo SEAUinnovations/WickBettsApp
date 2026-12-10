@@ -11,7 +11,7 @@
 // consistency first (winning weeks, not one lucky day), the best ones breed
 // variants, and losers retire.
 
-import { nyDate, nyMinutes, orbSignal, sessionBars, ZERO_DTE, zeroDtePrice, type Bar5 } from "../robinhood/zeroDte.js";
+import { nyDate, nyMinutes, OPTIONS_FIRST_ENTRY_MIN, orbSignal, sessionBars, ZERO_DTE, zeroDtePrice, type Bar5 } from "../robinhood/zeroDte.js";
 import { trailStop } from "../autotrade/trailing.js";
 import { projectTakeProfit } from "./projection.js";
 import { watchlist } from "../options/watchlist.js";
@@ -188,10 +188,11 @@ export const COST = { slipPct: 3, minSlip: 0.01, feesUsd: 0.1 };
  * closest to the money whose next-bar open is within the cap, then its own
  * bars decide the exit (stop checked before target in the same bar).
  */
-export function replayDay(underlying: Bar5[], options: OptionBarsDay, p: LaneParams): ReplayTrade | null {
+export function replayDay(underlying: Bar5[], options: OptionBarsDay, p: LaneParams, firstEntryMin: number = OPTIONS_FIRST_ENTRY_MIN): ReplayTrade | null {
   const day = sessionBars(underlying);
   if (day.length < 20) return null;
-  const sig = orbSignal(day, p.cutoffMin, p.orbMinutes);
+  // Same 9:55 ET first entry as live, so the backtest scores what the bot can actually trade.
+  const sig = orbSignal(day, p.cutoffMin, p.orbMinutes, firstEntryMin);
   if (!sig) return null;
   const entryT = day[sig.index]!.t + 5 * 60_000;
   const cands = Object.entries(options)

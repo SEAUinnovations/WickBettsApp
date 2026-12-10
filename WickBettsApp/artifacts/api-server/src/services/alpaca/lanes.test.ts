@@ -59,13 +59,17 @@ test("replay on real-style option bars: breakout up, call under the cap hits its
   assert.equal(t.reason, "target");
   assert.ok(t.entry <= 2.0 + 0.1);
   assert.ok(t.pnlUsd > 0 && t.r > 1.5);
+  // With the default 9:55 ET first entry, the trade goes in on a later candle, never before 9:55.
+  const late = replayDay(u, opts, P);
+  assert.ok(!late || late.entryMin === undefined || late.entryMin >= 9 * 60 + 55);
 });
 
 test("replay: the stop is taken before the target in the same bar", () => {
   const u = underlying((i) => (i < 3 ? 600 : 600 + (i - 2) * 0.2));
   const bars = optBars(() => 1);
   bars[4] = { ...bars[4]!, h: 3, l: 0.3 };
-  const t = replayDay(u, { SPY260310C00601000: { strike: 601, type: "call", bars } }, P)!;
+  // Exit mechanics on the 9:45 candle (0 = no first-entry wait).
+  const t = replayDay(u, { SPY260310C00601000: { strike: 601, type: "call", bars } }, P, 0)!;
   assert.equal(t.reason, "stop");
   assert.ok(t.pnlUsd < 0);
 });
@@ -93,7 +97,7 @@ test("replay trails profits like GenesisFX: a run-up that fades exits on the tra
   const u = underlying((i) => (i < 3 ? 600 : 600 + (i - 2) * 0.2));
   // Option runs from 1.00 to ~1.90 (below the +100% target) then falls back.
   const bars = optBars((i) => (i < 3 ? 1 : i < 9 ? 1 + (i - 3) * 0.15 : Math.max(0.2, 1.9 - (i - 9) * 0.2)));
-  const t = replayDay(u, { SPY260310C00601000: { strike: 601, type: "call", bars } }, P)!;
+  const t = replayDay(u, { SPY260310C00601000: { strike: 601, type: "call", bars } }, P, 0)!;
   assert.equal(t.reason, "trail");
   assert.ok(t.pnlUsd > 0, `trail locked a profit (${t.pnlUsd})`);
 });

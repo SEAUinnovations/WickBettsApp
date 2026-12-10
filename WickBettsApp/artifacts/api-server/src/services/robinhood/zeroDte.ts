@@ -100,8 +100,21 @@ export function sessionBars(bars: Bar5[]): Bar5[] {
   });
 }
 
-/** First 5m close outside the 15-minute opening range, before the cutoff. Pure. */
-export function orbSignal(day: Bar5[], entryCutoffMin: number = ZERO_DTE.entryCutoffMin, orbMinutes: number = ZERO_DTE.orbMinutes): { index: number; side: "call" | "put"; price: number; closeMin: number; rangeHigh: number; rangeLow: number } | null {
+/**
+ * No options entry before this New York minute (9:55 ET = 8:55 Central): the
+ * open gets 25 minutes to find its direction. OPTIONS_FIRST_ENTRY_ET overrides it ("HH:MM", New York time).
+ */
+export const OPTIONS_FIRST_ENTRY_MIN = (() => {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(process.env.OPTIONS_FIRST_ENTRY_ET ?? "");
+  return m ? Number(m[1]) * 60 + Number(m[2]) : 9 * 60 + 55;
+})();
+
+/**
+ * First 5m close outside the opening range, before the cutoff. Pure.
+ * earliestCloseMin: only candles closing at or after this minute count, so a
+ * breakout at the open only triggers if price is still outside the range then.
+ */
+export function orbSignal(day: Bar5[], entryCutoffMin: number = ZERO_DTE.entryCutoffMin, orbMinutes: number = ZERO_DTE.orbMinutes, earliestCloseMin = 0): { index: number; side: "call" | "put"; price: number; closeMin: number; rangeHigh: number; rangeLow: number } | null {
   const orEnd = 9 * 60 + 30 + orbMinutes;
   const orBars = day.filter((b) => nyMinutes(b.t) < orEnd);
   if (orBars.length < orbMinutes / 5) return null;
@@ -111,6 +124,7 @@ export function orbSignal(day: Bar5[], entryCutoffMin: number = ZERO_DTE.entryCu
     const b = day[i]!;
     const closeMin = nyMinutes(b.t) + 5;
     if (nyMinutes(b.t) < orEnd) continue;
+    if (closeMin < earliestCloseMin) continue;
     if (closeMin > entryCutoffMin) return null;
     const side = b.c > hi ? "call" : b.c < lo ? "put" : null;
     if (side) return { index: i, side, price: b.c, closeMin, rangeHigh: hi, rangeLow: lo };
@@ -123,7 +137,7 @@ export function simulateDay(bars: Bar5[], vix: number, cfg: { priceCap: number; 
   const day = sessionBars(bars);
   if (day.length < 20) return null;
   const iv = (vix / 100) * ZERO_DTE.ivFromVix;
-  const sig = orbSignal(day, cfg.entryCutoffMin);
+  const sig = orbSignal(day, cfg.entryCutoffMin, ZERO_DTE.orbMinutes, OPTIONS_FIRST_ENTRY_MIN);
   if (!sig) return null;
   {
     const i = sig.index;
