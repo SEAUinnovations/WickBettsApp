@@ -76,7 +76,7 @@ export function PropFirmCard({ api, run, busy, confirmTap }: { api: Api; run: Ru
       <Text style={[ui.fieldLabel, { color: colors.mutedForeground, marginTop: 8 }]}>HOW LUCID CONNECTS</Text>
       {cat.connect.platforms.map((p) => (
         <Text key={p.key} style={[ui.small, { color: p.ready ? colors.foreground : ORANGE }]}>
-          {p.ready ? '✓' : '…'} {p.label}: {p.how}
+          {p.ready ? '✓' : '✕'} {p.label}: {p.how}
         </Text>
       ))}
       <Text style={[ui.small, { color: colors.mutedForeground }]}>{cat.connect.notTradelocker}</Text>

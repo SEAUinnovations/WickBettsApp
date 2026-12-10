@@ -33,7 +33,7 @@ const CONNECT = {
       key: "rithmic",
       label: "Rithmic",
       ready: false,
-      how: "Not connectable yet: Rithmic's R|Protocol API needs Rithmic to approve the app (conformance test). Until then, pick Tradovate at Lucid checkout.",
+      how: "Not supported: WickBetts connects Lucid accounts through Tradovate only. Pick Tradovate (CQG) at Lucid checkout; Rithmic-based platforms such as Tradesea can't be traded by the bot.",
     },
   ],
   notTradelocker: "Lucid doesn't offer TradeLocker; GenesisFX stays on TradeLocker.",
