@@ -1,0 +1,834 @@
+// Bot World as a neighborhood. Where a bot lives follows how it's doing:
+// its P&L since its starting capital is its "wealth", and that picks the part
+// of town; today's P&L and its state pick how it behaves there.
+//
+//   THE BLOCK     brick walk-ups, fire escapes, graffiti   (down 5%+)   sits on the stoop
+//   DOWNTOWN      the corner store and the street          (down 0–5%)  rides a bike, hangs out
+//   THE SUBURBS   houses, lawns, picket fences, a hoop     (up 0–5%)    mows the lawn, shoots hoops
+//   THE HILLS     mansions on terraces, pool, iron gate    (up 5%+)     toasts by the pool, strolls
+//
+// When a bot's wealth crosses a line it walks down the street to its new home.
+// Nothing floats over the street: each bot shows only its name under it, in
+// the font of its part of town, colored by its state (trading, up/down today,
+// off, halted). Its trades, chart screen and watchlist appear only when you
+// tap it. The market is still here, just as part of the town: the water tower
+// on the roof is the coordinator (its light = average bias), the TV antennas
+// are the market agents, the newspaper box on the corner is the paper.
+//
+// Pure apart from two caches: the static town (built once) and each bot's
+// walk between homes (so a move animates instead of jumping).
+
+import { box, frustum, mix, prism, rotY, transform, type Face, type Shape, type V3 } from './engine';
+import { OPTIONS_TRAITS, PROP_TRAITS, TRAITS, ashhead, faceToward, moodPose, type Pose, type Traits } from './ashhead';
+import type { Info, WorldData, WorldTrade } from './scene';
+
+export type Tier = 'block' | 'downtown' | 'suburbs' | 'hills';
+export const TIER_LABEL: Record<Tier, string> = { block: 'The Block', downtown: 'Downtown', suburbs: 'The Suburbs', hills: 'The Hills' };
+/** Wealth lines (P&L % since the starting capital). */
+export const TIER_PCT = { block: -5, hills: 5 } as const;
+
+/** Fonts loaded in app/_layout.tsx, one per part of town. */
+export const TIER_FONT: Record<Tier, string> = {
+  block: 'PermanentMarker_400Regular',
+  downtown: 'BlackOpsOne_400Regular',
+  suburbs: 'Fredoka_600SemiBold',
+  hills: 'PlayfairDisplay_700Bold_Italic',
+};
+
+export const NEIGHBORHOOD_CAMERA = { yaw: -0.3, pitch: 0.56, dist: 54 } as const;
+export const NEIGHBORHOOD_FOG = '#E8DCC4';
+
+export type BotState = 'trading' | 'winning' | 'losing' | 'off' | 'halted';
+
+export function tierFor(pnlPct: number | null): Tier {
+  if (pnlPct === null || !Number.isFinite(pnlPct)) return 'suburbs';
+  if (pnlPct <= TIER_PCT.block) return 'block';
+  if (pnlPct < 0) return 'downtown';
+  if (pnlPct < TIER_PCT.hills) return 'suburbs';
+  return 'hills';
+}
+
+/** Name style: the part of town picks the font; the bot's state tints it. */
+export function nameStyle(tier: Tier, state: BotState): { font: string; color: string; outline: string; letterSpacing: number } {
+  const base: Record<Tier, { color: string; outline: string; letterSpacing: number }> = {
+    block: { color: '#F8FAFC', outline: '#111111', letterSpacing: 0.5 },
+    downtown: { color: '#FACC15', outline: '#1F2937', letterSpacing: 1.2 },
+    suburbs: { color: '#FFFFFF', outline: '#2F6B3A', letterSpacing: 0.3 },
+    hills: { color: '#F5D27A', outline: '#4A3410', letterSpacing: 0.4 },
+  };
+  const b = base[tier];
+  const color =
+    state === 'halted' ? '#EF4444'
+    : state === 'off' ? mix(b.color, '#9CA3AF', 0.6)
+    : state === 'winning' ? mix(b.color, '#4ADE80', 0.4)
+    : state === 'losing' ? mix(b.color, '#F87171', 0.45)
+    : b.color;
+  return { font: TIER_FONT[tier], color, outline: state === 'off' ? '#374151' : b.outline, letterSpacing: state === 'halted' ? 0 : b.letterSpacing };
+}
+
+// ── The street and the homes ────────────────────────────────────────────────
+
+/** Center line of the main street, from the Block (front-left) up to the Hills' gate. */
+const STREET: V3[] = [[-3.5, 0, -20], [-3.5, 0, -6], [-1.6, 0, 0], [2.4, 0, 3.6], [6.6, 0, 5.4], [9.2, 1.0, 8.4]];
+
+type Act = 'stoop' | 'bike' | 'hangout' | 'mow' | 'hoops' | 'toast' | 'stroll';
+interface Home {
+  at: V3;
+  act: Act;
+  /** Faces this point (stoop, hangout, toast). */
+  look?: V3;
+  /** Back-and-forth route (bike, mow), or a loop center (stroll). */
+  path?: [V3, V3];
+}
+
+const STEP_TOP = 0.54;
+const HOMES: Record<Tier, Home[]> = {
+  block: [
+    { at: [-5.7, STEP_TOP, -15.6], act: 'stoop', look: [0, 0, -15.6] },
+    { at: [-5.7, STEP_TOP, -3.4], act: 'stoop', look: [0, 0, -3.4] },
+    { at: [-5.8, 0.34, -12.6], act: 'stoop', look: [0, 0, -12.6] },
+    { at: [-5.8, 0.34, 0.4], act: 'stoop', look: [0, 0, 0.4] },
+  ],
+  downtown: [
+    { at: [-2.7, 0, -17], act: 'bike', path: [[-2.7, 0, -17.5], [-2.7, 0, -9]] },
+    { at: [-5.9, 0, -9.6], act: 'hangout', look: [-2, 0, -9.6] },
+    { at: [-4.4, 0, -8.8], act: 'bike', path: [[-4.4, 0, -8.6], [-4.4, 0, -16.8]] },
+    { at: [-5.9, 0, -11.4], act: 'hangout', look: [-2, 0, -11.4] },
+  ],
+  suburbs: [
+    { at: [1.2, 0, -16.6], act: 'mow', path: [[1.0, 0, -17.2], [1.0, 0, -13.6]] },
+    { at: [2.4, 0, -8.6], act: 'hoops', look: [2.4, 0, -6.6] },
+    { at: [1.2, 0, -5.4], act: 'mow', path: [[1.0, 0, -5.8], [1.0, 0, -2.4]] },
+    { at: [3.0, 0, -11.6], act: 'mow', path: [[3.0, 0, -12.2], [3.0, 0, -10.6]] },
+  ],
+  hills: [
+    { at: [10.8, 2.2, 10.8], act: 'toast', look: [16.0, 2.2, 10.9] },
+    { at: [12.4, 1.0, 7.4], act: 'toast', look: [10.0, 1.0, 8.2] },
+    { at: [6.2, 1.0, 10.8], act: 'stroll', path: [[6.2, 1.0, 10.8], [6.2, 1.0, 10.8]] },
+    { at: [16.2, 2.2, 10.6], act: 'toast', look: [10.8, 2.2, 10.8] },
+  ],
+};
+
+// ── Bots ────────────────────────────────────────────────────────────────────
+
+interface Bot {
+  id: string;
+  name: string;
+  traits: Traits;
+  tier: Tier;
+  state: BotState;
+  wealthPct: number | null;
+  todayUsd: number | null;
+  /** Trades shown over its head when selected. */
+  trades: WorldTrade[];
+  info: Info;
+  seed: number;
+}
+
+const money = (n: number | null | undefined) => (n === null || n === undefined ? '—' : `${n >= 0 ? '+' : '−'}$${Math.abs(n).toLocaleString('en-US', { maximumFractionDigits: 2, minimumFractionDigits: 2 })}`);
+const pct = (n: number | null) => (n === null ? '—' : `${n >= 0 ? '+' : ''}${n.toFixed(1)}%`);
+
+function stateOf(active: boolean, halted: boolean, today: number | null): BotState {
+  if (halted) return 'halted';
+  if (!active) return 'off';
+  if (today === null || Math.abs(today) < 0.005) return 'trading';
+  return today > 0 ? 'winning' : 'losing';
+}
+const STATE_TEXT: Record<BotState, string> = { trading: 'Trading', winning: 'Up today', losing: 'Down today', off: 'Bot off', halted: 'Halted' };
+
+function botsOf(d: WorldData): Bot[] {
+  const live = d.mode === 'live';
+  const cap = new Map((d.capital ?? []).map((r) => [r.key, r]));
+  const out: Bot[] = [];
+  const fxTrades = d.trades.filter((tr) => tr.source === 'genesisfx');
+
+  d.accounts.filter((a) => !a.propFirm).slice(0, 4).forEach((a, i) => {
+    const active = a.enabled && (live ? a.environment === 'live' : a.environment === 'demo') && !a.haltedReason;
+    const today = a.lastEquity !== null && a.dayStartEquity !== null ? a.lastEquity - a.dayStartEquity : null;
+    const row = cap.get(`account:${a.id}`);
+    const wealth = row?.pnlPct ?? null;
+    const tier = tierFor(wealth);
+    const state = stateOf(active, !!a.haltedReason, today);
+    out.push({
+      id: `acct:${a.id}`, name: a.label, traits: TRAITS[i % TRAITS.length]!, tier, state, wealthPct: wealth, todayUsd: today,
+      trades: fxTrades.filter((tr) => tr.account === a.label), seed: i,
+      info: {
+        title: `${a.label} · ${TIER_LABEL[tier]}`,
+        lines: [
+          `${STATE_TEXT[state]}${a.haltedReason ? `: ${a.haltedReason}` : ''}`,
+          `Since its starting capital: ${pct(wealth)}${row?.pnlUsd != null ? ` (${money(row.pnlUsd)})` : ''}`,
+          `Today ${money(today)} · equity ${a.lastEquity === null ? '—' : `$${a.lastEquity.toLocaleString('en-US', { maximumFractionDigits: 2 })}`}`,
+          `${a.environment === 'live' ? 'LIVE' : 'Demo'} account`,
+        ],
+        tone: a.environment === 'live' ? 'live' : state === 'winning' ? 'good' : state === 'losing' || state === 'halted' ? 'bad' : 'neutral',
+        image: TRAITS[i % TRAITS.length]!.image,
+      },
+    });
+  });
+
+  // The Prop bot: wealth = the Lucid accounts' progress to their goals; a near-limit account sends it to the Block.
+  const props = d.accounts.filter((a) => a.propFirm);
+  if (props.length) {
+    const st = d.prop?.accounts ?? [];
+    const profit = st.reduce((s, p) => s + p.profit, 0);
+    const goal = st.reduce((s, p) => s + p.goal, 0);
+    const nearLimit = st.some((p) => p.roomToMll / Math.max(1, p.mllAmount) < 0.35);
+    const progress = goal > 0 ? profit / goal : 0;
+    const tier: Tier = nearLimit ? 'block' : progress < 0 ? 'downtown' : progress < 0.5 ? 'suburbs' : 'hills';
+    const activeAccts = props.filter((a) => a.enabled && (live ? a.environment === 'live' : a.environment === 'demo') && !a.haltedReason);
+    const today = st.length ? st.reduce((s, p) => s + p.dayPnl, 0) : null;
+    const allStopped = st.length > 0 && st.every((p) => p.stopForDay);
+    const state = stateOf(activeAccts.length > 0, allStopped, today);
+    out.push({
+      id: 'prop', name: 'Prop bot', traits: PROP_TRAITS, tier, state, wealthPct: progress * 100, todayUsd: today,
+      trades: fxTrades.filter((tr) => props.some((a) => a.label === tr.account)), seed: 13,
+      info: {
+        title: `Prop bot · ${TIER_LABEL[tier]}`,
+        lines: [
+          `${STATE_TEXT[state]} · ${activeAccts.length} of ${props.length} Lucid account${props.length === 1 ? '' : 's'} trading`,
+          `Progress to goals: ${Math.round(progress * 100)}% (${money(profit)} of $${goal.toLocaleString('en-US', { maximumFractionDigits: 0 })})`,
+          ...st.map((p) => `${p.label}: ${p.goalLabel.toLowerCase()} ${Math.round((p.profit / Math.max(1, p.goal)) * 100)}%, room to max loss ${money(p.roomToMll)}${p.stopForDay ? ' · done for today' : ''}`),
+          ...(nearLimit ? ['An account is close to its max loss limit'] : []),
+        ],
+        tone: live ? 'live' : state === 'halted' || nearLimit ? 'bad' : state === 'winning' ? 'good' : 'neutral',
+      },
+    });
+  }
+
+  // pump.fun bot.
+  {
+    const c = d.crypto;
+    const row = cap.get('pumpfun');
+    const wealth = row?.pnlPct ?? null;
+    const tier = tierFor(wealth);
+    const pump = d.trades.filter((tr) => tr.source === 'pumpfun');
+    const state = stateOf(!!c?.enabled, !!c?.halted, c ? c.todayPnlSol : null);
+    out.push({
+      id: 'pumpfun', name: 'pump.fun bot', traits: TRAITS[1]!, tier, state, wealthPct: wealth, todayUsd: null, trades: pump, seed: 7,
+      info: {
+        title: `pump.fun bot · ${TIER_LABEL[tier]}`,
+        lines: c
+          ? [
+              `${STATE_TEXT[state]}${c.halted ? `: ${c.halted}` : ''}`,
+              `Since its starting capital: ${pct(wealth)}${row?.pnlUsd != null ? ` (${money(row.pnlUsd)})` : ''}`,
+              `Today ${c.todayPnlSol >= 0 ? '+' : '−'}${Math.abs(c.todayPnlSol).toFixed(3)} SOL · ${pump.length} open`,
+              c.feedConnected ? `Live feed: ${c.launchesSeen} launches seen` : 'Live feed not connected',
+            ]
+          : ['Loading…'],
+        tone: live ? 'live' : state === 'winning' ? 'good' : state === 'losing' || state === 'halted' ? 'bad' : 'neutral',
+        image: TRAITS[1]!.image,
+      },
+    });
+  }
+
+  // Options desk bot.
+  {
+    const o = d.options;
+    const row = cap.get('optionslab');
+    const wealth = row?.pnlPct ?? null;
+    const tier = tierFor(wealth);
+    const on = !!o?.connected && (o.enabled || o.zeroDte);
+    const state = stateOf(on, false, null);
+    out.push({
+      id: 'options', name: 'Options desk', traits: OPTIONS_TRAITS, tier, state, wealthPct: wealth, todayUsd: null, trades: [], seed: 11,
+      info: {
+        title: `Options desk · ${TIER_LABEL[tier]}`,
+        lines: !o
+          ? ['Loading…']
+          : [
+              !o.connected ? 'Not connected to Robinhood' : `${STATE_TEXT[state]} · day & swing ${o.enabled ? 'on' : 'off'} · 0DTE ${o.zeroDte ? 'on' : 'off'}`,
+              `Lab since its starting capital: ${pct(wealth)}${row?.pnlUsd != null ? ` (${money(row.pnlUsd)})` : ''}`,
+              o.pending.length ? `${o.pending.length} proposal(s) waiting for your approval` : `${o.open.length} open position(s)`,
+              ...(o.locks ? [`Live: ${o.locks}`] : []),
+            ],
+        tone: !o?.connected ? 'neutral' : live ? 'live' : on ? 'good' : 'neutral',
+        image: 'ashhead-p',
+      },
+    });
+  }
+  return out;
+}
+
+// ── Moving between homes ────────────────────────────────────────────────────
+
+interface Walk {
+  tier: Tier;
+  slot: number;
+  route: V3[] | null;
+  start: number;
+  len: number;
+}
+const walks = new Map<string, Walk>();
+let lastT = 0;
+const WALK = 1.5;
+
+function nearestOnStreet(p: V3): number {
+  let best = 0;
+  let bd = Infinity;
+  STREET.forEach((q, i) => {
+    const dd = Math.hypot(q[0] - p[0], q[2] - p[2]);
+    if (dd < bd) {
+      bd = dd;
+      best = i;
+    }
+  });
+  return best;
+}
+
+/** From one home to another along the street. */
+function routeBetween(a: V3, b: V3): V3[] {
+  const i = nearestOnStreet(a);
+  const j = nearestOnStreet(b);
+  const mid = i <= j ? STREET.slice(i, j + 1) : STREET.slice(j, i + 1).reverse();
+  return [a, ...mid, b];
+}
+
+function routeLen(r: V3[]): number {
+  let s = 0;
+  for (let k = 1; k < r.length; k++) s += Math.hypot(r[k]![0] - r[k - 1]![0], r[k]![1] - r[k - 1]![1], r[k]![2] - r[k - 1]![2]);
+  return s;
+}
+
+function alongRoute(r: V3[], dist: number): { p: V3; dir: V3 } {
+  let left = dist;
+  for (let k = 1; k < r.length; k++) {
+    const a = r[k - 1]!;
+    const b = r[k]!;
+    const seg = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    if (left <= seg || k === r.length - 1) {
+      const f = seg > 0 ? Math.min(1, left / seg) : 1;
+      return { p: [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f], dir: [b[0] - a[0], 0, b[2] - a[2]] };
+    }
+    left -= seg;
+  }
+  return { p: r.at(-1)!, dir: [0, 0, 1] };
+}
+
+// ── Static town (built once) ────────────────────────────────────────────────
+
+let TOWN: Shape[] | null = null;
+const ground = (faces: Shape[], layer: number) => faces.map((f) => (f.kind === 'face' ? { ...f, layer } : f));
+const group = (faces: Shape[], g: string) => faces.map((f) => ({ ...f, group: g }) as Shape);
+const quad = (a: V3, b: V3, c: V3, d: V3, color: string, extra: Partial<Face> = {}): Face => ({ kind: 'face', pts: [a, b, c, d], color, ...extra });
+
+/** Flat strip along a polyline (streets, sidewalks). */
+function strip(line: V3[], w: number, color: string, y = 0.01): Face[] {
+  const out: Face[] = [];
+  for (let k = 1; k < line.length; k++) {
+    const a = line[k - 1]!;
+    const b = line[k]!;
+    const dx = b[0] - a[0];
+    const dz = b[2] - a[2];
+    const L = Math.hypot(dx, dz) || 1;
+    const nx = (-dz / L) * (w / 2);
+    const nz = (dx / L) * (w / 2);
+    // Overlap a little at the joints so curves have no gaps.
+    const ex = (dx / L) * 0.4;
+    const ez = (dz / L) * 0.4;
+    out.push(quad([a[0] + nx - ex, a[1] + y, a[2] + nz - ez], [b[0] + nx + ex, b[1] + y, b[2] + nz + ez], [b[0] - nx + ex, b[1] + y, b[2] - nz + ez], [a[0] - nx - ex, a[1] + y, a[2] - nz - ez], color));
+  }
+  return out;
+}
+
+/** Windows on the two faces the camera sees (+x street side, −z front). */
+function windows(c: V3, w: number, d: number, h: number, floors: number, cols: { x: number; z: number }, color: string, frame: string): Face[] {
+  const out: Face[] = [];
+  const fh = h / floors;
+  for (let f = 0; f < floors; f++) {
+    const y0 = c[1] + f * fh + fh * 0.3;
+    const y1 = y0 + fh * 0.45;
+    for (let k = 0; k < cols.x; k++) {
+      // +x face: windows spread along z.
+      const z = c[2] - d / 2 + ((k + 0.5) / cols.x) * d;
+      const X = c[0] + w / 2 + 0.02;
+      out.push(quad([X, y0 - 0.06, z - 0.36], [X, y0 - 0.06, z + 0.36], [X, y1 + 0.06, z + 0.36], [X, y1 + 0.06, z - 0.36], frame, { bias: 0.2 }));
+      out.push(quad([X + 0.005, y0, z - 0.28], [X + 0.005, y0, z + 0.28], [X + 0.005, y1, z + 0.28], [X + 0.005, y1, z - 0.28], (f + k) % 4 === 0 ? '#F7D98B' : color, { bias: 0.3, flat: (f + k) % 4 === 0 }));
+    }
+    for (let k = 0; k < cols.z; k++) {
+      const x = c[0] - w / 2 + ((k + 0.5) / cols.z) * w;
+      const Z = c[2] - d / 2 - 0.02;
+      out.push(quad([x - 0.36, y0 - 0.06, Z], [x + 0.36, y0 - 0.06, Z], [x + 0.36, y1 + 0.06, Z], [x - 0.36, y1 + 0.06, Z], frame, { bias: 0.2 }));
+      out.push(quad([x - 0.28, y0, Z - 0.005], [x + 0.28, y0, Z - 0.005], [x + 0.28, y1, Z - 0.005], [x - 0.28, y1, Z - 0.005], (f + k) % 5 === 1 ? '#F7D98B' : color, { bias: 0.3, flat: (f + k) % 5 === 1 }));
+    }
+  }
+  return out;
+}
+
+/** A brick walk-up: body, cornice, windows, fire escape on the street side, a rooftop. */
+function walkUp(id: string, c: V3, w: number, d: number, h: number, color: string, opts: { fireEscape?: boolean; store?: string; graffiti?: boolean } = {}): Shape[] {
+  const s: Shape[] = [];
+  const floors = Math.max(2, Math.round(h / 1.45));
+  s.push(...box(c, w, h, d, color));
+  s.push(...box([c[0], c[1] + h, c[2]], w + 0.3, 0.28, d + 0.3, mix(color, '#2B1B16', 0.35)));
+  s.push(...windows(c, w, d, h, floors, { x: Math.max(2, Math.round(d / 1.4)), z: Math.max(2, Math.round(w / 1.5)) }, '#2A3442', '#E8DCC6'));
+  if (opts.store) {
+    // Storefront on the street side: glass, sign, striped awning.
+    const X = c[0] + w / 2 + 0.03;
+    s.push(quad([X, 0.15, c[2] - d / 2 + 0.4], [X, 0.15, c[2] + d / 2 - 0.4], [X, 1.5, c[2] + d / 2 - 0.4], [X, 1.5, c[2] - d / 2 + 0.4], '#4A6670', { bias: 0.35 }));
+    s.push(quad([X + 0.01, 1.55, c[2] - d / 2 + 0.3], [X + 0.01, 1.55, c[2] + d / 2 - 0.3], [X + 0.01, 2.0, c[2] + d / 2 - 0.3], [X + 0.01, 2.0, c[2] - d / 2 + 0.3], opts.store, { bias: 0.4, flat: true }));
+    for (let k = 0; k < 6; k++) {
+      const z0 = c[2] - d / 2 + 0.3 + (k * (d - 0.6)) / 6;
+      const z1 = z0 + (d - 0.6) / 6;
+      s.push(quad([X, 2.1, z0], [X, 2.1, z1], [X + 1.1, 1.65, z1], [X + 1.1, 1.65, z0], k % 2 ? '#EDE6D6' : '#3F7D5C', { bias: 0.5 }));
+    }
+  }
+  if (opts.graffiti) {
+    const X = c[0] + w / 2 + 0.03;
+    const cols = ['#E11D48', '#22D3EE', '#FACC15', '#A855F7'];
+    for (let k = 0; k < 5; k++) {
+      const z = c[2] + d / 2 - 0.6 - k * 0.45;
+      const y = 0.25 + ((k * 37) % 5) * 0.08;
+      s.push(quad([X + 0.008, y, z - 0.25], [X + 0.008, y, z + 0.2], [X + 0.008, y + 0.5 + (k % 2) * 0.2, z + 0.25], [X + 0.008, y + 0.45, z - 0.2], cols[k % cols.length]!, { bias: 0.45, opacity: 0.85 }));
+    }
+  }
+  if (opts.fireEscape) {
+    const X = c[0] + w / 2 + 0.55;
+    const z0 = c[2] - 1.1;
+    const z1 = c[2] + 1.1;
+    for (let f = 1; f < floors; f++) {
+      const y = c[1] + (f * h) / floors;
+      s.push(...box([X, y, c[2]], 1.0, 0.06, 2.3, '#1F2329'));
+      s.push({ kind: 'beam', a: [X + 0.5, y + 0.55, z0], b: [X + 0.5, y + 0.55, z1], color: '#1F2329', width: 0.8, opacity: 0.95 });
+      s.push({ kind: 'beam', a: [X + 0.5, y, z0], b: [X + 0.5, y + 0.55, z0], color: '#1F2329', width: 0.8, opacity: 0.95 });
+      s.push({ kind: 'beam', a: [X + 0.5, y, z1], b: [X + 0.5, y + 0.55, z1], color: '#1F2329', width: 0.8, opacity: 0.95 });
+      // Ladder down to the floor below.
+      s.push({ kind: 'beam', a: [X + 0.1, y, z0 + 0.25], b: [X + 0.1, y - h / floors + 0.06, z1 - 0.3], color: '#2B3036', width: 0.9, opacity: 0.95 });
+    }
+  }
+  // Rooftop: AC box and a vent.
+  s.push(...box([c[0] - w * 0.2, c[1] + h + 0.28, c[2] + d * 0.15], 0.9, 0.5, 0.7, '#9CA3AF'));
+  return group(s, id);
+}
+
+/** Three stone steps up to a door on the street side (x, z of the bottom step), with railings. */
+function stoop(id: string, x: number, z: number): Shape[] {
+  const s: Shape[] = [];
+  for (let k = 0; k < 3; k++) s.push(...box([x - k * 0.35, k * 0.18, z], 0.7, 0.18, 1.6, '#B8AFA2'));
+  s.push({ kind: 'beam', a: [x + 0.4, 0.2, z - 0.85], b: [x - 0.7, 0.75, z - 0.85], color: '#1F2329', width: 0.7 });
+  s.push({ kind: 'beam', a: [x + 0.4, 0.2, z + 0.85], b: [x - 0.7, 0.75, z + 0.85], color: '#1F2329', width: 0.7 });
+  return group(s, id);
+}
+
+/** A house facing −x (the street): walls, gable roof (ridge along z), door, windows, chimney. */
+function house(id: string, c: V3, w: number, d: number, h: number, wall: string, roof: string, trim = '#F8F5EE'): Shape[] {
+  const s: Shape[] = [];
+  s.push(...box(c, w, h, d, wall));
+  const x0 = c[0] - w / 2 - 0.25, x1 = c[0] + w / 2 + 0.25, z0 = c[2] - d / 2 - 0.25, z1 = c[2] + d / 2 + 0.25;
+  const y0 = c[1] + h;
+  const yr = y0 + Math.min(w, 4) * 0.42;
+  s.push(quad([x0, y0, z0], [x0, y0, z1], [c[0], yr, z1], [c[0], yr, z0], roof));
+  s.push(quad([x1, y0, z0], [c[0], yr, z0], [c[0], yr, z1], [x1, y0, z1], mix(roof, '#000000', 0.15)));
+  s.push({ kind: 'face', pts: [[c[0] - w / 2, y0, c[2] - d / 2], [c[0] + w / 2, y0, c[2] - d / 2], [c[0], yr, c[2] - d / 2]], color: wall });
+  s.push({ kind: 'face', pts: [[c[0] - w / 2, y0, c[2] + d / 2], [c[0] + w / 2, y0, c[2] + d / 2], [c[0], yr, c[2] + d / 2]], color: wall });
+  const X = c[0] - w / 2 - 0.02;
+  // Door with a little porch, two windows with shutters.
+  s.push(quad([X, c[1], c[2] - 0.35], [X, c[1], c[2] + 0.35], [X, c[1] + 1.5, c[2] + 0.35], [X, c[1] + 1.5, c[2] - 0.35], '#8B2F2A', { bias: 0.3 }));
+  for (const z of [c[2] - d / 2 + 0.75, c[2] + d / 2 - 0.75]) {
+    s.push(quad([X, c[1] + 0.85, z - 0.42], [X, c[1] + 0.85, z + 0.42], [X, c[1] + 1.85, z + 0.42], [X, c[1] + 1.85, z - 0.42], trim, { bias: 0.2 }));
+    s.push(quad([X - 0.005, c[1] + 0.93, z - 0.33], [X - 0.005, c[1] + 0.93, z + 0.33], [X - 0.005, c[1] + 1.77, z + 0.33], [X - 0.005, c[1] + 1.77, z - 0.33], '#3B4A5A', { bias: 0.3 }));
+    for (const sz of [-0.58, 0.48]) s.push(quad([X - 0.004, c[1] + 0.85, z + sz], [X - 0.004, c[1] + 0.85, z + sz + 0.12], [X - 0.004, c[1] + 1.85, z + sz + 0.12], [X - 0.004, c[1] + 1.85, z + sz], '#2F5D50', { bias: 0.35 }));
+  }
+  s.push(...box([c[0] - w / 2 - 0.45, c[1], c[2]], 0.9, 0.14, 1.3, '#D6D0C4'));
+  s.push(...box([c[0] + w * 0.15, y0 + 0.2, c[2] + d * 0.25], 0.45, 1.3, 0.45, '#8C4A3A'));
+  return group(s, id);
+}
+
+/** A mansion facing −z: body, mansard roof, columns, turret, chimneys. */
+function mansion(id: string, c: V3, w: number, d: number, h: number, wall: string, roof: string, turretSide: -1 | 1): Shape[] {
+  const s: Shape[] = [];
+  s.push(...box(c, w, h, d, wall));
+  s.push(...box([c[0], c[1] + h, c[2]], w + 0.3, 0.2, d + 0.3, '#EDE7DA'));
+  s.push(...frustum([c[0], c[1] + h + 0.2, c[2]], (w / 2) * 1.05, (w / 2) * 0.6, 1.6, 4, roof, undefined, true).map((f) => f));
+  const Z = c[2] - d / 2 - 0.02;
+  const floors = 2;
+  for (let f = 0; f < floors; f++) {
+    for (let k = 0; k < 5; k++) {
+      const x = c[0] - w / 2 + ((k + 0.5) / 5) * w;
+      const y0 = c[1] + 0.5 + f * (h / 2);
+      s.push(quad([x - 0.35, y0, Z], [x + 0.35, y0, Z], [x + 0.35, y0 + 1.2, Z], [x - 0.35, y0 + 1.2, Z], '#F4EFE6', { bias: 0.2 }));
+      s.push(quad([x - 0.27, y0 + 0.08, Z - 0.005], [x + 0.27, y0 + 0.08, Z - 0.005], [x + 0.27, y0 + 1.12, Z - 0.005], [x - 0.27, y0 + 1.12, Z - 0.005], (f + k) % 3 === 0 ? '#F7D98B' : '#3E5468', { bias: 0.3, flat: (f + k) % 3 === 0 }));
+    }
+  }
+  // Portico: steps and four columns.
+  s.push(...box([c[0], c[1], c[2] - d / 2 - 0.7], 2.6, 0.18, 1.4, '#E5DFD3'));
+  for (const dx of [-1.0, -0.35, 0.35, 1.0]) s.push(...prism([c[0] + dx, c[1] + 0.18, c[2] - d / 2 - 1.15], 0.12, 2.0, 8, '#F8F5EE'));
+  s.push(...box([c[0], c[1] + 2.18, c[2] - d / 2 - 0.75], 2.8, 0.22, 1.5, '#F1ECE2'));
+  // Turret with a pointed roof.
+  const tx = c[0] + turretSide * (w / 2 - 0.2);
+  s.push(...prism([tx, c[1], c[2] - d / 2 + 0.6], 1.0, h + 1.4, 10, mix(wall, '#000000', 0.05)));
+  s.push(...frustum([tx, c[1] + h + 1.4, c[2] - d / 2 + 0.6], 1.15, 0.02, 2.0, 10, roof, undefined, false));
+  for (const dx of [-0.3, 0.3]) s.push(...box([c[0] + dx * w, c[1] + h + 0.3, c[2] + d * 0.2], 0.5, 2.2, 0.5, '#8C4A3A'));
+  return group(s, id);
+}
+
+function tree(c: V3, h = 1.8, r = 1.0, color = '#4D7C3A'): Shape[] {
+  return [...prism(c, 0.14, h, 6, '#6B4A2F'), { kind: 'sphere', c: [c[0], c[1] + h + r * 0.55, c[2]], r, color }, { kind: 'sphere', c: [c[0] + r * 0.45, c[1] + h + r * 0.25, c[2] - r * 0.2], r: r * 0.7, color: mix(color, '#9CCB6A', 0.25) }];
+}
+const cypress = (c: V3, h = 3.2) => [...prism(c, 0.1, 0.3, 5, '#6B4A2F'), ...frustum([c[0], c[1] + 0.3, c[2]], 0.5, 0.05, h, 7, '#2F5A32')];
+
+function picketFence(a: V3, b: V3): Shape[] {
+  const out: Shape[] = [];
+  const L = Math.hypot(b[0] - a[0], b[2] - a[2]);
+  const n = Math.max(2, Math.round(L / 0.35));
+  for (let k = 0; k <= n; k++) {
+    const f = k / n;
+    out.push(...box([a[0] + (b[0] - a[0]) * f, a[1], a[2] + (b[2] - a[2]) * f], 0.08, 0.6, 0.08, '#F8F6F0'));
+  }
+  out.push({ kind: 'beam', a: [a[0], a[1] + 0.45, a[2]], b: [b[0], b[1] + 0.45, b[2]], color: '#F8F6F0', width: 0.9, opacity: 1 });
+  return out;
+}
+
+function car(c: V3, yaw: number, color: string, id?: string): Shape[] {
+  const parts: Shape[] = [...box([0, 0.25, 0], 1.0, 0.5, 2.3, color, id), ...box([0, 0.75, 0.1], 0.9, 0.42, 1.2, mix(color, '#FFFFFF', 0.15), id)];
+  parts.push(quad([-0.46, 0.8, -0.51], [0.46, 0.8, -0.51], [0.42, 1.13, -0.5], [-0.42, 1.13, -0.5], '#2A3B4D', { bias: 0.3 }));
+  for (const [x, z] of [[-0.52, -0.75], [0.52, -0.75], [-0.52, 0.75], [0.52, 0.75]] as const) parts.push({ kind: 'sphere', c: [x, 0.24, z], r: 0.24, color: '#111111' });
+  return transform(parts, (p: V3): V3 => {
+    const r = rotY(yaw)(p);
+    return [r[0] + c[0], r[1] + c[1], r[2] + c[2]];
+  });
+}
+
+function buildTown(): Shape[] {
+  const s: Shape[] = [];
+  // Land: concrete city, lawns, and the hill's terraces (built separately).
+  s.push(...ground(box([0, -0.4, 0], 40, 0.4, 40, '#8A8F7A'), 0));
+  s.push(...ground([quad([-19, 0.005, -20], [-0.7, 0.005, -20], [-0.7, 0.005, 3], [-19, 0.005, 3], '#9B9A93')], 0.02));
+  s.push(...ground([quad([-0.7, 0.005, -20], [16, 0.005, -20], [16, 0.005, 2], [-0.7, 0.005, 2], '#7FA65C')], 0.02));
+  // Streets and sidewalks.
+  s.push(...ground(strip(STREET.slice(0, 5), 5.6, '#C9C3B6', 0.012), 0.05));
+  s.push(...ground(strip(STREET, 3.2, '#3E4247', 0.02), 0.08));
+  s.push(...ground(strip([[-19, 0, -7.4], [-3.5, 0, -7.4]], 2.8, '#3E4247', 0.021), 0.08));
+  for (let z = -19; z < -6.5; z += 1.6) s.push(...ground([quad([-3.58, 0.03, z], [-3.42, 0.03, z], [-3.42, 0.03, z + 0.8], [-3.58, 0.03, z + 0.8], '#E9D57A', { flat: true })], 0.09));
+  // Crosswalk.
+  for (let k = 0; k < 6; k++) s.push(...ground([quad([-5.0 + k * 0.5, 0.031, -9.0], [-4.75 + k * 0.5, 0.031, -9.0], [-4.75 + k * 0.5, 0.031, -10.0], [-5.0 + k * 0.5, 0.031, -10.0], '#ECE8DE', { flat: true })], 0.09));
+
+  // ── The Block and Downtown (left of the street) ──
+  s.push(...walkUp('b1', [-10, 0, -15.6], 7.4, 5.0, 7.2, '#8B4436', { fireEscape: true, graffiti: true }));
+  s.push(...walkUp('b2', [-10, 0, -11.2], 7.4, 3.6, 5.8, '#A0583F', { store: '#C2410C' }));
+  s.push(...walkUp('b3', [-10.4, 0, -3.4], 7.0, 4.6, 5.4, '#7A3B30', { fireEscape: true, graffiti: true }));
+  s.push(...walkUp('b4', [-11, 0, 1.4], 6.2, 3.8, 8.6, '#9C5B48', { fireEscape: true }));
+  for (const [x, z, h, col] of [[-14, 7, 11, '#8C8F9A'], [-9.5, 9, 13, '#A2A6AF'], [-15.5, 12.5, 9, '#7C808B'], [-6.5, 12, 10, '#959AA4']] as const) {
+    s.push(...group([...box([x, 0, z], 3.6, h, 3.6, col), ...windows([x, 0, z], 3.6, 3.6, h, Math.round(h / 1.6), { x: 2, z: 2 }, '#3A4552', '#C7CBD2')], `tower${x}`));
+  }
+  s.push(...stoop('st1', -6.0, -15.6));
+  s.push(...stoop('st2', -6.0, -3.4));
+  // Street furniture: milk crates, trash cans, a hydrant, a chain-link fence, lamps.
+  for (const z of [-12.6, 0.4]) s.push(...box([-5.8, 0, z], 0.5, 0.34, 0.5, '#2563EB'));
+  for (const [x, z] of [[-6.1, -14.0], [-6.1, -13.4], [-6.0, -1.8]] as const) s.push(...frustum([x, 0, z], 0.26, 0.3, 0.75, 8, '#5B6470'));
+  s.push(...prism([-5.4, 0, -6.2], 0.16, 0.55, 8, '#C81E1E'), { kind: 'sphere', c: [-5.4, 0.62, -6.2], r: 0.16, color: '#C81E1E' });
+  for (let z = -19; z <= -17; z += 0.5) s.push({ kind: 'beam', a: [-6.4, 0, z], b: [-6.4, 1.3, z], color: '#9CA3AF', width: 0.4, opacity: 0.7 });
+  for (const z of [-17.5, -10, -2.5]) {
+    s.push(...prism([-6.0, 0, z], 0.06, 3.4, 5, '#3B4048'));
+    s.push({ kind: 'beam', a: [-6.0, 3.4, z], b: [-5.2, 3.5, z], color: '#3B4048', width: 0.8, opacity: 1 });
+  }
+  // Parked cars on the curb.
+  s.push(...car([-5.0, 0, -13.2], 0, '#B45309'), ...car([-1.9, 0, -18.6], 0, '#6B7280'), ...car([-5.0, 0, -4.6], 0, '#1E3A8A'));
+
+  // ── The Suburbs (right of the street) ──
+  s.push(...house('h1', [6.6, 0, -15.6], 4.4, 4.0, 2.6, '#A7C4A0', '#5B4A44'));
+  s.push(...house('h2', [6.6, 0, -9.8], 4.2, 3.8, 2.5, '#EADFAF', '#6B4E3D'));
+  s.push(...house('h3', [6.6, 0, -4.2], 4.4, 3.8, 2.6, '#9FB6CC', '#4B5563'));
+  s.push(...house('h4', [12.6, 0, -14.2], 4.2, 3.8, 2.4, '#D9C7A6', '#5E4B3C'));
+  s.push(...house('h5', [12.6, 0, -7.6], 4.0, 3.6, 2.4, '#C9D6C4', '#4F4A45'));
+  s.push(...picketFence([-0.1, 0, -18.6], [-0.1, 0, -13.4]), ...picketFence([-0.1, 0, -12.0], [-0.1, 0, -6.6]), ...picketFence([-0.1, 0, -5.8], [-0.1, 0, -1.6]));
+  // Driveway and hoop at house 2.
+  s.push(...ground([quad([-0.1, 0.03, -7.7], [4.4, 0.03, -7.7], [4.4, 0.03, -6.3], [-0.1, 0.03, -6.3], '#C8C2B5')], 0.09));
+  s.push({ kind: 'beam', a: [2.4, 0, -6.2], b: [2.4, 2.9, -6.2], color: '#2D3138', width: 1.0, opacity: 1 });
+  s.push(...box([2.4, 2.7, -6.25], 1.1, 0.75, 0.06, '#F5F5F4'));
+  s.push({ kind: 'beam', a: [2.15, 2.8, -6.55], b: [2.65, 2.8, -6.55], color: '#EA580C', width: 0.8, opacity: 1 });
+  s.push(...car([3.5, 0, -12.6], Math.PI / 2, '#9CA3AF'));
+  for (const [x, z] of [[0.8, -19.4], [0.8, -12.8], [0.8, -1.0], [9.6, -18.6], [9.6, -11.8], [15.6, -10.8], [9.6, -1.2]] as const) s.push(...tree([x, 0, z], 1.6, 1.0));
+  for (const [x, z] of [[4.0, -14.4], [4.0, -3.0]] as const) s.push({ kind: 'sphere', c: [x, 0.35, z], r: 0.45, color: '#3F7A3A' });
+
+  // ── The Hills (back right): two terraces with stone walls ──
+  s.push(...group([...box([10.5, 0, 12], 15, 1.0, 12, '#A29C8E'), ...box([10.5, 1.0, 12], 15, 0.04, 12, '#6FA35A')], 't1'));
+  s.push(...group([...box([13, 1.0, 14], 10, 1.2, 8, '#B5AE9E'), ...box([13, 2.2, 14], 10, 0.04, 8, '#78AE60')], 't2'));
+  s.push(...mansion('m1', [13.6, 2.2, 15.4], 7.0, 3.8, 4.0, '#ECE2CF', '#3E4A5A', -1));
+  s.push(...mansion('m2', [6.0, 1.0, 14.6], 5.4, 3.6, 3.4, '#A2513E', '#2F3743', 1));
+  // Pool and loungers.
+  s.push(...ground([quad([10.6, 2.25, 11.4], [15.6, 2.25, 11.4], [15.6, 2.25, 13.0], [10.6, 2.25, 13.0], '#EDE7DA')], 0.3));
+  s.push(...ground([quad([11.0, 2.27, 11.7], [15.2, 2.27, 11.7], [15.2, 2.27, 12.7], [11.0, 2.27, 12.7], '#38BDF8', { flat: true })], 0.31));
+  // Gate and hedges on the first terrace's edge.
+  for (const x of [7.6, 10.8]) s.push(...box([x, 1.0, 6.4], 0.5, 1.8, 0.5, '#D6CFC0'));
+  for (let x = 7.9; x < 10.6; x += 0.25) s.push({ kind: 'beam', a: [x, 1.0, 6.4], b: [x, 2.4 + 0.2 * Math.sin(((x - 7.9) / 2.7) * Math.PI), 6.4], color: '#1C1F24', width: 0.5, opacity: 1 });
+  for (const [x0, x1] of [[3.4, 7.2], [11.2, 17.6]] as const) s.push(...box([(x0 + x1) / 2, 1.0, 6.5], x1 - x0, 0.7, 0.6, '#3E7A3A'));
+  for (let x = 8.6; x < 17.6; x += 1.6) s.push(...cypress([x, 2.2, 17.4]));
+  for (const x of [3.8, 17.4]) s.push(...cypress([x, 1.0, 8.0], 2.6));
+  s.push(...car([10.2, 1.0, 8.3], -0.4, '#7F1D1D'));
+  // Ramp up to the gate.
+  s.push(...ground(strip([[6.6, 0, 5.4], [9.2, 1.0, 8.4]], 3.2, '#3E4247', 0.03), 0.4));
+  return s;
+}
+
+// ── Characters ──────────────────────────────────────────────────────────────
+
+const K = 0.95; // character scale
+const pingPong = (t: number, period: number) => {
+  const ph = (t % period) / period;
+  return ph < 0.5 ? ph * 2 : 2 - ph * 2;
+};
+
+/** World point of a hand (side −1 left / +1 right) for an arm swing, for held props. */
+function handAt(pos: V3, yaw: number, side: -1 | 1, swing: number): V3 {
+  const local: V3 = [side * 0.63 * K, (1.32 - 0.78 * Math.cos(swing)) * K, -0.78 * Math.sin(swing) * K];
+  const r = rotY(yaw)(local);
+  return [r[0] + pos[0], r[1] + pos[1], r[2] + pos[2]];
+}
+
+function placeProp(parts: Shape[], pos: V3, yaw: number, offset: V3 = [0, 0, 0]): Shape[] {
+  return transform(parts, (p: V3): V3 => {
+    const r = rotY(yaw)([p[0] + offset[0], p[1] + offset[1], p[2] + offset[2]]);
+    return [r[0] + pos[0], r[1] + pos[1], r[2] + pos[2]];
+  });
+}
+
+function bicycle(t: number): Shape[] {
+  const out: Shape[] = [];
+  const wheel = (z: number) => {
+    for (let k = 0; k < 10; k++) {
+      const a0 = (k / 10) * Math.PI * 2 + t * 6;
+      const a1 = ((k + 1) / 10) * Math.PI * 2 + t * 6;
+      out.push({ kind: 'beam', a: [0, 0.42 + Math.sin(a0) * 0.4, z + Math.cos(a0) * 0.4], b: [0, 0.42 + Math.sin(a1) * 0.4, z + Math.cos(a1) * 0.4], color: '#111111', width: 0.9, opacity: 1 });
+    }
+  };
+  wheel(-0.75);
+  wheel(0.75);
+  const c = '#0EA5E9';
+  out.push({ kind: 'beam', a: [0, 0.42, 0.75], b: [0, 0.95, 0.05], color: c, width: 1.1, opacity: 1 });
+  out.push({ kind: 'beam', a: [0, 0.95, 0.05], b: [0, 0.42, -0.75], color: c, width: 1.1, opacity: 1 });
+  out.push({ kind: 'beam', a: [0, 0.42, 0.0], b: [0, 0.95, 0.05], color: c, width: 1.1, opacity: 1 });
+  out.push({ kind: 'beam', a: [0, 0.42, -0.75], b: [0, 1.15, -0.55], color: c, width: 1.0, opacity: 1 });
+  out.push({ kind: 'beam', a: [-0.3, 1.15, -0.55], b: [0.3, 1.15, -0.55], color: '#111111', width: 0.9, opacity: 1 });
+  return out;
+}
+
+function mower(): Shape[] {
+  return [...box([0, 0.08, -0.95], 0.6, 0.28, 0.6, '#DC2626'), { kind: 'beam', a: [-0.2, 0.35, -0.75], b: [-0.2, 0.95, -0.35], color: '#1F2937', width: 0.7, opacity: 1 }, { kind: 'beam', a: [0.2, 0.35, -0.75], b: [0.2, 0.95, -0.35], color: '#1F2937', width: 0.7, opacity: 1 }];
+}
+
+/** Rising smoke puffs from a point (chimneys, ashtray heads). */
+function smoke(out: Shape[], at: V3, t: number, seed: number, scale = 1, n = 3): void {
+  for (let k = 0; k < n; k++) {
+    const ph = (t * 0.35 + k / n + seed * 0.13) % 1;
+    out.push({ kind: 'sphere', c: [at[0] + Math.sin(ph * 5 + seed) * 0.25 * scale, at[1] + ph * 2.2 * scale, at[2] + ph * 0.6 * scale], r: (0.18 + ph * 0.45) * scale, color: '#F8FAFC', opacity: 0.22 * (1 - ph) * Math.min(1, ph * 6) });
+  }
+}
+
+interface Placed {
+  pos: V3;
+  yaw: number;
+  pose: Pose;
+  props: Shape[];
+}
+
+function animate(bot: Bot, home: Home, t: number): Placed {
+  const ph = bot.seed * 1.7;
+  const s = Math.sin;
+  const halted = bot.state === 'halted';
+  const down = bot.state === 'losing';
+  const up = bot.state === 'winning';
+  const base: Pose = { armL: 0.08, armR: 0.08, spreadL: 0.12, spreadR: 0.12, legL: 0, legR: 0, nod: 0, turn: 0, hop: 0, lean: 0, screen: false };
+  const yawTo = (from: V3, to: V3) => faceToward(from, to);
+  switch (home.act) {
+    case 'stoop': {
+      // Sitting on the steps: legs forward, forearms on knees. Halted: hands on head.
+      const pos: V3 = [home.at[0], home.at[1] - 0.55 * K, home.at[2]];
+      const pose: Pose = halted
+        ? { ...base, legL: 1.45, legR: 1.45, armL: 2.55, armR: 2.55, spreadL: -0.45, spreadR: -0.45, nod: 0.35 }
+        : { ...base, legL: 1.45, legR: 1.4, armL: 0.95, armR: 0.9 + 0.05 * s(t * 0.7 + ph), nod: down ? 0.45 : 0.12 + 0.05 * s(t * 0.4 + ph), turn: 0.35 * s(t * 0.25 + ph) };
+      return { pos, yaw: yawTo(home.at, home.look!), pose, props: [] };
+    }
+    case 'bike': {
+      const [a, b] = home.path!;
+      if (halted) return { pos: a, yaw: yawTo(a, b), pose: { ...base, armL: 2.55, armR: 2.55, spreadL: -0.45, spreadR: -0.45, nod: 0.3 }, props: placeProp(bicycle(0), a, yawTo(a, b), [0.6, 0, 0]) };
+      const period = (Math.hypot(b[0] - a[0], b[2] - a[2]) / (down ? 1.6 : 2.6)) * 2;
+      const f = pingPong(t + ph, period);
+      const goingBack = ((t + ph) % period) / period >= 0.5;
+      const pos: V3 = [a[0] + (b[0] - a[0]) * f, 0.42, a[2] + (b[2] - a[2]) * f];
+      const yaw = goingBack ? yawTo(b, a) : yawTo(a, b);
+      const pedal = s(t * 7);
+      return { pos, yaw, pose: { ...base, legL: 0.9 + 0.55 * pedal, legR: 0.9 - 0.55 * pedal, armL: 1.25, armR: 1.25, spreadL: 0.2, spreadR: 0.2, lean: 0.2, nod: down ? 0.3 : -0.05 }, props: placeProp(bicycle(t), [pos[0], 0, pos[2]], yaw) };
+    }
+    case 'hangout': {
+      const pose: Pose = halted
+        ? { ...base, armL: 2.55, armR: 2.55, spreadL: -0.45, spreadR: -0.45, nod: 0.3 }
+        : down ? { ...base, nod: 0.45, lean: 0.12, turn: 0.15 * s(t * 0.5 + ph) }
+          : { ...base, armR: 1.9 + 0.2 * s(t * 0.8 + ph), spreadR: 0.1, turn: 0.4 * s(t * 0.35 + ph), nod: 0.05 };
+      return { pos: home.at, yaw: yawTo(home.at, home.look!), pose, props: [] };
+    }
+    case 'mow': {
+      const [a, b] = home.path!;
+      if (halted) return { pos: a, yaw: yawTo(a, b), pose: { ...base, armL: 2.55, armR: 2.55, spreadL: -0.45, spreadR: -0.45, nod: 0.3 }, props: placeProp(mower(), a, yawTo(a, b)) };
+      const period = (Math.hypot(b[0] - a[0], b[2] - a[2]) / 0.8) * 2;
+      const f = pingPong(t + ph, period);
+      const goingBack = ((t + ph) % period) / period >= 0.5;
+      const pos: V3 = [a[0] + (b[0] - a[0]) * f, a[1], a[2] + (b[2] - a[2]) * f];
+      const yaw = goingBack ? yawTo(b, a) : yawTo(a, b);
+      const st = s(t * 4.5 + ph);
+      return { pos, yaw, pose: { ...base, armL: 0.95, armR: 0.95, legL: -0.4 * st, legR: 0.4 * st, nod: down ? 0.3 : 0.1, hop: Math.abs(st) * 0.03 }, props: placeProp(mower(), pos, yaw) };
+    }
+    case 'hoops': {
+      const cyc = (t + ph) % 4;
+      const pos = home.at;
+      const yaw = yawTo(pos, home.look!);
+      const rim: V3 = [2.4, 2.8, -6.55];
+      if (halted) return { pos, yaw, pose: { ...base, armL: 2.55, armR: 2.55, spreadL: -0.45, spreadR: -0.45, nod: 0.3 }, props: [{ kind: 'sphere', c: [pos[0] + 0.5, 0.15, pos[2]], r: 0.15, color: '#EA580C' }] };
+      if (cyc < 2.6) {
+        const hand = handAt(pos, yaw, 1, 0.7);
+        const bounce = Math.abs(s(cyc * Math.PI * 1.6));
+        return { pos, yaw, pose: { ...base, armR: 0.7 + 0.25 * s(cyc * Math.PI * 3.2), nod: 0.2, legL: 0.15, legR: -0.1 }, props: [{ kind: 'sphere', c: [hand[0], 0.15 + bounce * (hand[1] - 0.25), hand[2]], r: 0.15, color: '#EA580C' }] };
+      }
+      if (cyc < 3.0) {
+        const hand = handAt(pos, yaw, 1, 2.8);
+        return { pos, yaw, pose: { ...base, armL: 2.7, armR: 2.8, spreadL: 0.1, spreadR: 0.1, nod: -0.25, hop: 0.25 * s(((cyc - 2.6) / 0.4) * Math.PI) }, props: [{ kind: 'sphere', c: [hand[0], hand[1] + 0.2, hand[2]], r: 0.15, color: '#EA580C' }] };
+      }
+      // Ball in flight to the rim (it goes in when the bot is up today).
+      const f = (cyc - 3.0) / 1.0;
+      const from = handAt(pos, yaw, 1, 2.8);
+      const to: V3 = up || !down ? rim : [rim[0] + 0.5, rim[1] + 0.2, rim[2]];
+      const ball: V3 = [from[0] + (to[0] - from[0]) * f, from[1] + (to[1] - from[1]) * f + 1.6 * f * (1 - f) * 2, from[2] + (to[2] - from[2]) * f];
+      return { pos, yaw, pose: { ...base, armR: 2.2 - f * 1.5, armL: 1.6 - f * 1.2, nod: -0.2 }, props: [{ kind: 'sphere', c: ball, r: 0.15, color: '#EA580C' }] };
+    }
+    case 'toast': {
+      const pos = home.at;
+      const yaw = yawTo(pos, home.look!);
+      if (halted) return { pos, yaw, pose: { ...base, armL: 2.55, armR: 2.55, spreadL: -0.45, spreadR: -0.45, nod: 0.3 }, props: [] };
+      const clink = (t + ph) % 5 > 4.2;
+      const swing = clink ? 2.2 : 1.55 + 0.08 * s(t * 1.3 + ph);
+      const hand = handAt(pos, yaw, 1, swing);
+      const glass: Shape[] = [...frustum([hand[0], hand[1], hand[2]], 0.03, 0.12, 0.28, 8, '#F8FAFC'), { kind: 'sphere', c: [hand[0], hand[1] + 0.2, hand[2]], r: 0.08, color: '#FBBF24', glow: 0.3 }];
+      const pose: Pose = up
+        ? { ...base, armR: swing, armL: 2.4 + 0.3 * s(t * 5 + ph), spreadL: 0.3, hop: Math.abs(s(t * 4 + ph)) * 0.15, nod: -0.2 }
+        : { ...base, armR: swing, armL: 0.3, nod: down ? 0.25 : -0.05, turn: 0.2 * s(t * 0.4 + ph) };
+      return { pos, yaw, pose, props: glass };
+    }
+    case 'stroll':
+    default: {
+      const r = 1.3;
+      const a = (t * (down ? 0.25 : 0.4) + ph) % (Math.PI * 2);
+      const pos: V3 = [home.at[0] + Math.cos(a) * r, home.at[1], home.at[2] + Math.sin(a) * r];
+      const next: V3 = [home.at[0] + Math.cos(a + 0.1) * r, home.at[1], home.at[2] + Math.sin(a + 0.1) * r];
+      const st = s(t * 3 + ph);
+      if (halted) return { pos: home.at, yaw: 0, pose: { ...base, armL: 2.55, armR: 2.55, spreadL: -0.45, spreadR: -0.45, nod: 0.3 }, props: [] };
+      return { pos, yaw: yawTo(pos, next), pose: { ...base, armL: -0.25, armR: -0.25, spreadL: 0.05, spreadR: 0.05, legL: -0.3 * st, legR: 0.3 * st, nod: up ? -0.15 : 0.05 }, props: [] };
+    }
+  }
+}
+
+// ── Scene ───────────────────────────────────────────────────────────────────
+
+export function buildNeighborhood(d: WorldData, t: number, selected: string | null): { shapes: Shape[]; info: Record<string, Info> } {
+  if (t < lastT) walks.clear(); // remounted
+  lastT = t;
+  TOWN ??= buildTown();
+  const shapes: Shape[] = [...TOWN];
+  const info: Record<string, Info> = {};
+
+  // Chimney smoke.
+  for (const [i, at] of ([[ -7.4, 8.0, -14.8], [7.6, 3.9, -14.6], [7.4, 3.8, -9.0], [11.5, 7.0, 15.9], [15.7, 7.0, 15.9], [4.4, 5.0, 15.3]] as V3[]).entries()) smoke(shapes, at, t, i, 0.9);
+
+  // The coordinator as a water tower on building 4's roof; its light is the average bias.
+  {
+    const biases = Object.values(d.symbols);
+    const avg = biases.length ? biases.reduce((s, v) => s + v.bias, 0) / biases.length : 0;
+    const top: V3 = [-11.6, 8.6, 1.6];
+    for (const [dx, dz] of [[-0.6, -0.6], [0.6, -0.6], [-0.6, 0.6], [0.6, 0.6]] as const) shapes.push({ kind: 'beam', a: [top[0] + dx, top[1], top[2] + dz], b: [top[0] + dx * 0.8, top[1] + 1.6, top[2] + dz * 0.8], color: '#3B3F45', width: 0.9, opacity: 1, });
+    shapes.push(...group([...prism([top[0], top[1] + 1.6, top[2]], 0.95, 1.5, 12, '#7B5B3E', 'core'), ...frustum([top[0], top[1] + 3.1, top[2]], 1.05, 0.05, 0.7, 12, '#4B3A2C', 'core', false)], 'core'));
+    const col = avg > 0.1 ? '#22C55E' : avg < -0.1 ? '#EF4444' : '#FACC15';
+    shapes.push({ kind: 'sphere', c: [top[0], top[1] + 3.85, top[2]], r: 0.16, color: col, glow: 0.7 + 0.3 * Math.sin(t * 2), id: 'core' });
+    info.core = {
+      title: `Water tower · market coordinator${d.regime ? ` · ${d.regime}` : ''}`,
+      lines: [`Average bias ${avg >= 0 ? '+' : ''}${avg.toFixed(2)} across ${biases.length} symbols (light: green up, red down)`, ...Object.entries(d.symbols).sort((a, b) => Math.abs(b[1].bias) - Math.abs(a[1].bias)).slice(0, 6).map(([sym, v]) => `${sym} ${v.bias >= 0 ? '+' : ''}${v.bias.toFixed(2)}${v.drivers[0] ? ` · ${v.drivers[0]}` : ''}`)],
+      tone: avg > 0.1 ? 'good' : avg < -0.1 ? 'bad' : 'neutral',
+    };
+    // Market agents: TV antennas on the rooftops, tip lit by status.
+    const roofs: V3[] = [[-8.6, 7.5, -16.6], [-11.6, 7.5, -14.4], [-8.4, 6.1, -11.8], [-8.8, 5.7, -4.2], [-12.0, 5.7, -2.6], [-9.4, 13, 9], [-14, 11, 7]];
+    d.agents.slice(0, roofs.length).forEach((ag, i) => {
+      const r = roofs[i]!;
+      const id = `agent:${ag.name}`;
+      shapes.push({ kind: 'beam', a: r, b: [r[0], r[1] + 1.3, r[2]], color: '#2B2F35', width: 0.6, opacity: 1 });
+      shapes.push({ kind: 'beam', a: [r[0] - 0.5, r[1] + 1.0, r[2]], b: [r[0] + 0.5, r[1] + 1.0, r[2]], color: '#2B2F35', width: 0.6, opacity: 1 });
+      shapes.push({ kind: 'beam', a: [r[0] - 0.35, r[1] + 1.2, r[2]], b: [r[0] + 0.35, r[1] + 1.2, r[2]], color: '#2B2F35', width: 0.6, opacity: 1 });
+      shapes.push({ kind: 'sphere', c: [r[0], r[1] + 1.35, r[2]], r: 0.1, color: ag.status === 'ok' ? '#22D3EE' : ag.status === 'unavailable' ? '#F59E0B' : '#EF4444', glow: 0.5 + 0.4 * Math.sin(t * 2.5 + i), id });
+      info[id] = { title: `Antenna · ${ag.name}`, lines: [`Status: ${ag.status}`, ag.detail], tone: ag.status === 'ok' ? 'good' : 'bad' };
+    });
+  }
+
+  // The paper: a newspaper box on the corner.
+  {
+    const id = 'news';
+    const at: V3 = [-5.9, 0, -8.6];
+    shapes.push(...group([...box(at, 0.6, 0.9, 0.5, '#1D4ED8', id), ...box([at[0], 0.9, at[2]], 0.64, 0.1, 0.54, '#1E3A8A', id), { kind: 'face', pts: [[at[0] + 0.31, 0.45, at[2] - 0.2], [at[0] + 0.31, 0.45, at[2] + 0.2], [at[0] + 0.31, 0.8, at[2] + 0.2], [at[0] + 0.31, 0.8, at[2] - 0.2]], color: d.news?.unread ? '#FDE68A' : '#E5E7EB', id, flat: true, bias: 0.3 } as Face], id));
+    info[id] = { title: `Newspaper box${d.news?.unread ? ' · new edition' : ''}`, lines: [d.news?.headline ?? 'Market context and the AI analyst\'s brief.', 'Tap to open the paper.'], tone: 'neutral' };
+  }
+
+  // A car driving up the street now and then.
+  {
+    const period = 26;
+    const f = (t % period) / period;
+    if (f < 0.6) {
+      const r: V3[] = [[-2.7, 0, -20], ...STREET.slice(1)];
+      const { p, dir } = alongRoute(r, (f / 0.6) * routeLen(r));
+      shapes.push(...car(p, Math.atan2(dir[0], dir[2]), '#0F766E'));
+    }
+  }
+
+  // Bots: each lives where its wealth puts it, slots filled in order.
+  const bots = botsOf(d);
+  const used: Record<Tier, number> = { block: 0, downtown: 0, suburbs: 0, hills: 0 };
+  for (const bot of bots) {
+    const slot = used[bot.tier]++ % HOMES[bot.tier].length;
+    const home = HOMES[bot.tier][slot]!;
+    // Moving house: walk the street from the old home to the new one.
+    const prev = walks.get(bot.id);
+    if (!prev) walks.set(bot.id, { tier: bot.tier, slot, route: null, start: t, len: 0 });
+    else if (prev.tier !== bot.tier || prev.slot !== slot) {
+      const from = HOMES[prev.tier][prev.slot]!.at;
+      const route = routeBetween(from, home.at);
+      walks.set(bot.id, { tier: bot.tier, slot, route, start: t, len: routeLen(route) });
+    }
+    const w = walks.get(bot.id)!;
+    let placed: Placed;
+    if (w.route && (t - w.start) * WALK < w.len) {
+      const { p, dir } = alongRoute(w.route, (t - w.start) * WALK);
+      const st = Math.sin(t * 5 + bot.seed);
+      placed = { pos: p, yaw: Math.atan2(-dir[0], -dir[2]), pose: { armL: 0.35 * st, armR: -0.35 * st, spreadL: 0.12, spreadR: 0.12, legL: -0.45 * st, legR: 0.45 * st, nod: 0, turn: 0, hop: Math.abs(st) * 0.05, lean: 0, screen: false }, props: [] };
+    } else {
+      placed = animate(bot, home, t);
+    }
+    const isSel = selected === bot.id;
+    const pose = isSel && (bot.state === 'trading' || bot.state === 'winning' || bot.state === 'losing') ? { ...placed.pose, screen: true } : placed.pose;
+    shapes.push(...ashhead({ id: bot.id, pos: placed.pos, yaw: placed.yaw, scale: K, traits: bot.traits, pose, t, seed: bot.seed, candles: bot.trades.map((tr) => tr.pnlUsd ?? tr.pnlPct ?? 0) }));
+    shapes.push(...placed.props);
+    // A little smoke from the ashtray head.
+    smoke(shapes, [placed.pos[0], placed.pos[1] + 2.4 * K, placed.pos[2]], t, bot.seed, 0.45, 2);
+    // Only the name, in its part of town's font, tinted by state.
+    const ns = nameStyle(bot.tier, bot.state);
+    shapes.push({ kind: 'label', p: [placed.pos[0], placed.pos[1] - 0.25, placed.pos[2]], text: bot.name.slice(0, 18), color: ns.color, size: 34, maxPx: 15, font: ns.font, outline: ns.outline, letterSpacing: ns.letterSpacing, id: bot.id });
+    info[bot.id] = bot.info;
+    // Tapped: its open trades float above it, and the options desk shows its watchlist.
+    if (isSel) {
+      bot.trades.slice(0, 8).forEach((tr, k) => {
+        const n = Math.min(8, bot.trades.length);
+        const a = t * 0.5 + (k / n) * Math.PI * 2;
+        const p: V3 = [placed.pos[0] + Math.cos(a) * 1.4, placed.pos[1] + 3.2, placed.pos[2] + Math.sin(a) * 1.4];
+        const v = tr.pnlUsd ?? tr.pnlPct ?? 0;
+        const col = v >= 0 ? '#22C55E' : '#EF4444';
+        const id = `trade:${tr.id}`;
+        shapes.push({ kind: 'sphere', c: p, r: 0.22, color: col, glow: 0.5, id });
+        shapes.push({ kind: 'label', p: [p[0], p[1] + 0.42, p[2]], text: `${tr.symbol} ${tr.pnlUsd !== null ? money(tr.pnlUsd) : `${(tr.pnlPct ?? 0) >= 0 ? '+' : ''}${(tr.pnlPct ?? 0).toFixed(0)}%`}`, color: col, size: 24, id });
+        info[id] = { title: `${tr.symbol} ${tr.side ?? ''}`.trim(), lines: [`Open P&L ${tr.pnlUsd !== null ? money(tr.pnlUsd) : `${(tr.pnlPct ?? 0).toFixed(1)}%`}`], tone: v >= 0 ? 'good' : 'bad' };
+      });
+      if (bot.id === 'options' && d.watchlist?.tickers.length) {
+        const all = ['SPX', ...d.watchlist.tickers.filter((x) => x !== 'SPX')].slice(0, 12);
+        all.forEach((tk, k) => {
+          const a = t * 0.15 + (k / all.length) * Math.PI * 2;
+          const p: V3 = [placed.pos[0] + Math.cos(a) * 2.2, placed.pos[1] + 3.0, placed.pos[2] + Math.sin(a) * 2.2];
+          shapes.push({ kind: 'icon', p, r: 0.32, ticker: tk, ring: d.watchlist!.open.includes(tk) ? '#4ADE80' : d.watchlist!.trading.includes(tk) ? '#60A5FA' : '#64748B', id: `watch:${tk}` });
+          info[`watch:${tk}`] = { title: `${tk} · options watchlist`, lines: [d.watchlist!.open.includes(tk) ? 'A trade is open on it' : d.watchlist!.trading.includes(tk) ? 'A lane is trading it' : 'Being watched'], tone: 'neutral' };
+        });
+      }
+    }
+  }
+  return { shapes, info };
+}

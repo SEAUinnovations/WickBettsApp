@@ -15,6 +15,11 @@ import {
   Inter_700Bold,
   useFonts,
 } from '@expo-google-fonts/inter';
+// Bot World neighborhood name fonts (one per part of town; see world3d/neighborhood.ts).
+import { PermanentMarker_400Regular } from '@expo-google-fonts/permanent-marker/400Regular';
+import { BlackOpsOne_400Regular } from '@expo-google-fonts/black-ops-one/400Regular';
+import { Fredoka_600SemiBold } from '@expo-google-fonts/fredoka/600SemiBold';
+import { PlayfairDisplay_700Bold_Italic } from '@expo-google-fonts/playfair-display/700Bold_Italic';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
@@ -141,6 +146,10 @@ export default function RootLayout() {
     Inter_500Medium,
     Inter_600SemiBold,
     Inter_700Bold,
+    PermanentMarker_400Regular,
+    BlackOpsOne_400Regular,
+    Fredoka_600SemiBold,
+    PlayfairDisplay_700Bold_Italic,
   });
 
   useEffect(() => {

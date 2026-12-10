@@ -17,6 +17,7 @@ import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { GREEN, s, type Api } from '../shared';
 import { buildDrawList, type Camera } from './engine';
+import { NEIGHBORHOOD_CAMERA, NEIGHBORHOOD_FOG, buildNeighborhood } from './neighborhood';
 import { MODE_COLOR, buildScene, idleBots, type Info, type WorldData, type WorldOptions, type WorldProp, type WorldTrade, type WorldWatchlist } from './scene';
 
 /** Scene height: taller on wide screens. */
@@ -80,7 +81,18 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
   const { cap } = useCapital(api);
   const capTotal = cap?.rows.reduce((a, r) => a + (r.equityUsd ?? r.startUsd), 0) ?? 0;
   const capStart = cap?.rows.reduce((a, r) => a + r.startUsd, 0) ?? 0;
-  const cam = useRef({ yaw: 0.35, pitch: 0.66, dist: 41 });
+  // Two looks: the neighborhood (default: bots live where their P&L puts them) or the island.
+  const [style, setStyleState] = useState<'town' | 'island'>('town');
+  useEffect(() => {
+    AsyncStorage.getItem('botworld.style').then((v) => { if (v === 'town' || v === 'island') setStyleState(v); }).catch(() => undefined);
+  }, []);
+  const camFor = (st: 'town' | 'island') => (st === 'town' ? { ...NEIGHBORHOOD_CAMERA } : { yaw: 0.35, pitch: 0.66, dist: 41 });
+  const cam = useRef<{ yaw: number; pitch: number; dist: number }>(camFor('town'));
+  const setStyle = (st: 'town' | 'island') => {
+    setStyleState(st);
+    cam.current = camFor(st);
+    void AsyncStorage.setItem('botworld.style', st).catch(() => undefined);
+  };
   const lastTouch = useRef(0);
   const drag = useRef({ dx: 0, dy: 0 });
   const [, force] = useState(0);
@@ -254,11 +266,13 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
 
   tNow.current = t;
   const news = { unread: !!edition && edition.id !== readEdition, headline: edition?.headline ?? '', reader };
-  const world = data ? { ...data, trades, recent, options, news, watchlist: watch, prop } : null;
-  const scene = world ? buildScene(world, t, cam.current.yaw) : null;
+  const capital = cap?.rows.map((r) => ({ key: r.key, pnlPct: r.pnlPct, pnlUsd: r.pnlUsd })) ?? null;
+  const world = data ? { ...data, trades, recent, options, news, watchlist: watch, prop, capital } : null;
+  const town = style === 'town';
+  const scene = world ? (town ? buildNeighborhood(world, t, selected) : buildScene(world, t, cam.current.yaw)) : null;
   const HEIGHT = HEIGHT_FOR(width);
   const camera: Camera = { ...cam.current, cx: width / 2, cy: HEIGHT * 0.5, f: Math.min(width, 620) * 1.25, target: [0, 0.6, 0] };
-  const items = scene ? buildDrawList(scene.shapes, camera, { color: '#070B14', near: cam.current.dist - 8, far: cam.current.dist + 24 }) : [];
+  const items = scene ? buildDrawList(scene.shapes, camera, { color: town ? NEIGHBORHOOD_FOG : '#070B14', near: cam.current.dist - 8, far: cam.current.dist + (town ? 34 : 24) }) : [];
   const info: Info | null = selected && scene ? scene.info[selected] ?? null : null;
 
   const mode = data?.mode ?? 'demo';
@@ -305,14 +319,15 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
           <Svg width={width} height={HEIGHT}>
             <Defs>
               <LinearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-                <Stop offset="0" stopColor={mode === 'live' ? '#2A0A06' : '#04161A'} />
-                <Stop offset="0.65" stopColor="#070B14" />
-                <Stop offset="1" stopColor={mode === 'live' ? '#1A0705' : '#061210'} />
+                {(town
+                  ? [['0', '#8EC3E6'], ['0.55', '#F3E5C8'], ['1', '#D9C9A8']]
+                  : [['0', mode === 'live' ? '#2A0A06' : '#04161A'], ['0.65', '#070B14'], ['1', mode === 'live' ? '#1A0705' : '#061210']]
+                ).map(([o, c]) => <Stop key={o} offset={o} stopColor={c} />)}
               </LinearGradient>
             </Defs>
             <Rect x={0} y={0} width={width} height={HEIGHT} fill="url(#sky)" onPress={() => setSelected(null)} />
             {/* stars */}
-            {STARS.map(([x, y, r], i) => (
+            {(town ? [] : STARS).map(([x, y, r], i) => (
               <Circle key={`s${i}`} cx={x * width} cy={y * HEIGHT * 0.5} r={r} fill="#ffffff" opacity={0.25 + 0.25 * Math.sin(t * 1.5 + i)} />
             ))}
             {items.map((it, i) => {
@@ -365,10 +380,21 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
               if (it.kind === 'line') {
                 return <Line key={i} x1={it.x1} y1={it.y1} x2={it.x2} y2={it.y2} stroke={it.stroke} strokeWidth={Math.max(0.6, it.width)} opacity={it.opacity} />;
               }
+              const fw = it.font ? (it.weight ?? 'normal') : '700';
               return (
-                <SvgText key={i} x={it.x} y={it.y} fill={it.fill} fontSize={it.size} fontWeight="700" textAnchor="middle" onPress={it.id ? () => select(it.id) : undefined}>
-                  {it.text}
-                </SvgText>
+                <React.Fragment key={i}>
+                  {/* Outline first (a stroked copy), then the fill on top. */}
+                  {it.outline ? (
+                    <SvgText x={it.x} y={it.y} fill={it.outline} fontSize={it.size} fontFamily={it.font} fontWeight={fw} letterSpacing={it.letterSpacing}
+                      stroke={it.outline} strokeWidth={Math.max(1.5, it.size * 0.18)} strokeLinejoin="round" textAnchor="middle">
+                      {it.text}
+                    </SvgText>
+                  ) : null}
+                  <SvgText x={it.x} y={it.y} fill={it.fill} fontSize={it.size} fontFamily={it.font} fontWeight={fw} letterSpacing={it.letterSpacing}
+                    textAnchor="middle" onPress={it.id ? () => select(it.id) : undefined}>
+                    {it.text}
+                  </SvgText>
+                </React.Fragment>
               );
             })}
           </Svg>
@@ -399,7 +425,8 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
             <RoundBtn icon="grid-outline" onPress={() => { setShowBoard((v) => !v); setShowBalances(false); setShowControls(false); }} />
             <RoundBtn icon="add" onPress={() => zoom(0.85)} />
             <RoundBtn icon="remove" onPress={() => zoom(1.18)} />
-            <RoundBtn icon="refresh" onPress={() => { cam.current = { yaw: 0.35, pitch: 0.66, dist: 41 }; setSelected(null); force((n) => n + 1); }} />
+            <RoundBtn icon={town ? 'planet-outline' : 'home-outline'} onPress={() => { setStyle(town ? 'island' : 'town'); setSelected(null); }} />
+            <RoundBtn icon="refresh" onPress={() => { cam.current = camFor(style); setSelected(null); force((n) => n + 1); }} />
           </View>
 
           {showNews && newspaper ? (

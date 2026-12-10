@@ -75,6 +75,8 @@ export interface WorldData {
   watchlist?: WorldWatchlist | null;
   /** Prop firm accounts (Lucid) and their rule status, from /autotrade/prop. */
   prop?: WorldProp | null;
+  /** Each bot's P&L since its starting capital (/autotrade/capital rows): picks its neighborhood. */
+  capital?: Array<{ key: string; pnlPct: number | null; pnlUsd: number | null }> | null;
   /** The newspaper (market context + AI analyst) on the platform. */
   news?: WorldNews | null;
 }
