@@ -77,6 +77,34 @@ export interface TvPosition {
   netPrice: number | null;
 }
 
+export interface TvFill {
+  at: number;
+  side: "buy" | "sell";
+  qty: number;
+  price: number;
+}
+
+/** Pure: Tradovate fill rows → this contract's fills since a time (optionally only these orders), oldest first. */
+export function parseFills(rows: unknown, contractId: number, sinceMs: number, orderIds: Set<number> | null): TvFill[] {
+  return (Array.isArray(rows) ? rows : [])
+    .filter((f: any) => Number(f.contractId) === contractId && f.active !== false && (!orderIds || orderIds.has(Number(f.orderId))))
+    .map((f: any) => ({ at: Date.parse(String(f.timestamp)), side: /buy/i.test(String(f.action)) ? ("buy" as const) : ("sell" as const), qty: Number(f.qty) || 0, price: Number(f.price) }))
+    .filter((f) => Number.isFinite(f.at) && f.at >= sinceMs && f.qty > 0 && Number.isFinite(f.price))
+    .sort((a, b) => a.at - b.at);
+}
+
+/**
+ * Pure: a round trip from fills. Entry = fills on the trade's side, exit =
+ * fills on the other side; prices are qty-weighted. Null until both exist.
+ */
+export function roundTrip(fills: TvFill[], side: "buy" | "sell"): { entry: number; exit: number; openedAt: number; closedAt: number; qty: number } | null {
+  const ins = fills.filter((f) => f.side === side);
+  const outs = fills.filter((f) => f.side !== side && ins.length && f.at >= ins[0]!.at);
+  if (!ins.length || !outs.length) return null;
+  const avg = (xs: TvFill[]) => xs.reduce((a, f) => a + f.price * f.qty, 0) / xs.reduce((a, f) => a + f.qty, 0);
+  return { entry: avg(ins), exit: avg(outs), openedAt: ins[0]!.at, closedAt: outs.at(-1)!.at, qty: outs.reduce((a, f) => a + f.qty, 0) };
+}
+
 export class TradovateError extends Error {
   readonly status?: number;
   constructor(message: string, status?: number) {
@@ -272,6 +300,30 @@ export class TradovateClient {
       (r: any) => Number(r.accountId) === accountId && Number(r.contractId) === contractId && /Working|Accepted/i.test(String(r.ordStatus)) && /Stop/i.test(String(r.orderType ?? "Stop")),
     );
     return o ? { id: Number(o.id), qty: Number(o.orderQty ?? 1), stopPrice: o.stopPrice ?? null } : null;
+  }
+
+  /**
+   * Fills on one contract of one account since a time, oldest first. Fills
+   * don't carry the account, so orders (which do) map them back.
+   */
+  async fillsSince(accountId: number, contractId: number, sinceMs: number): Promise<TvFill[]> {
+    const [fills, orders] = await Promise.all([this.call("GET", "/fill/list"), this.call("GET", "/order/list")]);
+    const mine = new Set((Array.isArray(orders) ? orders : []).filter((o: any) => Number(o.accountId) === accountId).map((o: any) => Number(o.id)));
+    return parseFills(fills, contractId, sinceMs, mine.size ? mine : null);
+  }
+
+  /** The working take-profit (limit) leg on a contract, if any. */
+  async workingTarget(accountId: number, contractId: number): Promise<{ id: number; qty: number; price: number | null } | null> {
+    const rows = await this.call("GET", "/order/list");
+    const o = (Array.isArray(rows) ? rows : []).find(
+      (r: any) => Number(r.accountId) === accountId && Number(r.contractId) === contractId && /Working|Accepted/i.test(String(r.ordStatus)) && /Limit/i.test(String(r.orderType ?? "")),
+    );
+    return o ? { id: Number(o.id), qty: Number(o.orderQty ?? 1), price: o.price ?? null } : null;
+  }
+
+  /** Moves a working limit (the bracket's take-profit leg keeps its OCO link). */
+  async moveTarget(orderId: number, qty: number, price: number): Promise<void> {
+    await this.call("POST", "/order/modifyOrder", { orderId, orderQty: qty, orderType: "Limit", price, isAutomated: true });
   }
 
   async moveStop(orderId: number, qty: number, stopPrice: number): Promise<void> {

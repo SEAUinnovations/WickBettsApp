@@ -71,7 +71,46 @@ export const autotradeAccountsTable = pgTable("autotrade_accounts", {
   haltedAt: timestamp("halted_at"),
   lastTickAt: timestamp("last_tick_at"),
   lastError: text("last_error"),
+
+  // ── Prop firm (0039, services/autotrade/propfirm) ─────────────────────
+  /** "lucid" when this Tradovate account is a prop firm account; null = normal account. */
+  propFirm: text("prop_firm"),
+  /** Lucid: flex | pro | direct | daily. */
+  propPlan: text("prop_plan"),
+  /** eval | funded */
+  propPhase: text("prop_phase"),
+  /** 25000 | 50000 | 100000 | 150000 */
+  propSize: integer("prop_size"),
+  /** Checkout choices: { dll?, consistency50?, drawdown? } (propfirm/lucid.ts PropOptions). */
+  propOptions: jsonb("prop_options").notNull().default({}),
+  /** Bot settings: { minHoldSec?, stopMode?, maxEntriesPerDay?, rrs? }. */
+  propSettings: jsonb("prop_settings").notNull().default({}),
+  /** Rule bookkeeping (propfirm/guard.ts PropState). */
+  propState: jsonb("prop_state"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+/**
+ * Prop bot lanes: one GenesisFX playbook on one CME micro at a fixed reward:risk
+ * (1:2, 1:3, 1:4), replayed on futures bars under the prop rules (hold ≥ 2 min,
+ * trail from the first profit). Shared by every prop account.
+ */
+export const propLanesTable = pgTable("prop_lanes", {
+  /** `${playbook}|${symbol}|${rr}` */
+  id: text("id").primaryKey(),
+  playbook: text("playbook").notNull(),
+  symbol: text("symbol").notNull(),
+  rr: real("rr").notNull(),
+  /** learning | probation | active | benched (pipeline.ts stageFor). */
+  stage: text("stage").notNull().default("learning"),
+  stageReason: text("stage_reason"),
+  stats: jsonb("stats"),
+  /** Recent replayed R multiples (for the pass-odds Monte Carlo). */
+  rs: jsonb("rs").notNull().default([]),
+  tradesPerDay: real("trades_per_day").notNull().default(0),
+  historyDays: integer("history_days").notNull().default(0),
+  gradedAt: timestamp("graded_at"),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 
@@ -188,6 +227,7 @@ export const autotradeBacktestsTable = pgTable("autotrade_backtests", {
 
 export type AutotradeAccount = typeof autotradeAccountsTable.$inferSelect;
 export type AutotradeStrategy = typeof autotradeStrategiesTable.$inferSelect;
+export type PropLane = typeof propLanesTable.$inferSelect;
 export type AutotradeEvent = typeof autotradeEventsTable.$inferSelect;
 export type AutotradeBacktest = typeof autotradeBacktestsTable.$inferSelect;
 

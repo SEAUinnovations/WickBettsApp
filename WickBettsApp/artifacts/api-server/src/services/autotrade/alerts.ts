@@ -40,7 +40,10 @@ export function alertFor(e: AlertableEvent, acct: Pick<AutotradeAccount, "id" | 
         title: `${live ? "LIVE " : "Demo "}${(e.side ?? "").toUpperCase()} ${e.lots ?? ""} ${e.symbol ?? ""}`.replace(/\s+/g, " ").trim(),
         body: e.plan
           ? `${where}: ${orderPushBody(e.plan)}`
-          : `${where}: entry ~${e.entryPrice ?? "?"}, stop ${e.stopLoss ?? "?"}, target ${e.takeProfit ?? "?"}`,
+          : e.message.startsWith("[prop ")
+            ? // The prop bot's message is the full preview: entry, stop, trail, target.
+              `${where}: ${e.message.replace(/^\[prop [^\]]*\] /, "").split(" · ").slice(0, 5).join(" · ")}`
+            : `${where}: entry ~${e.entryPrice ?? "?"}, stop ${e.stopLoss ?? "?"}, target ${e.takeProfit ?? "?"}`,
         details: [e.message],
         sections: e.plan ? orderPlanSections(e.plan) : undefined,
         email: true,

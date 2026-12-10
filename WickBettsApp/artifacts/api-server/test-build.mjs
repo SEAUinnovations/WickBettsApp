@@ -34,6 +34,7 @@ const testEntries = {
   "email-budget.test": path.resolve(artifactDir, "src/utils/emailBudget.test.ts"),
   "capital-math.test": path.resolve(artifactDir, "src/services/capitalMath.test.ts"),
   "autotrade-tradeplan.test": path.resolve(artifactDir, "src/services/autotrade/tradePlan.test.ts"),
+  "autotrade-propfirm.test": path.resolve(artifactDir, "src/services/autotrade/propfirm/propfirm.test.ts"),
   "secretbox.test": path.resolve(artifactDir, "src/lib/secretBox.test.ts"),
   "crypto-solana.test": path.resolve(artifactDir, "src/services/crypto/solana.test.ts"),
   "crypto-strategy.test": path.resolve(artifactDir, "src/services/crypto/strategy.test.ts"),

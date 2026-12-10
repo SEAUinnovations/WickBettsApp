@@ -42,6 +42,7 @@ import { goalMultiplier, updateGoal } from "./goalsRunner.js";
 import { RISK_LIMITS } from "./risk.js";
 import { volumeConfluence } from "./volume.js";
 import { flattenTradovate, tickTradovateAccount } from "./tradovateRunner.js";
+import { isProp, tickPropAccount } from "./propfirm/runner.js";
 import { databentoStatus } from "./databento.js";
 
 /** TradeLocker (GenesisFX) vs Tradovate accounts share the table. */
@@ -84,6 +85,7 @@ import {
 } from "./risk.js";
 
 const TICK_MS = 60_000;
+const propObservedAt = new Map<string, number>();
 
 /**
  * Server-wide kill switch. On by default: trading is controlled per account
@@ -152,14 +154,14 @@ export async function logEvent(e: EventInput, plan?: TradePlan | null): Promise<
   // Alert admins for the events that matter (see alerts.ts). Never blocks trading.
   try {
     const [acct] = await db
-      .select({ id: autotradeAccountsTable.id, label: autotradeAccountsTable.label, environment: autotradeAccountsTable.environment, provider: autotradeAccountsTable.provider })
+      .select({ id: autotradeAccountsTable.id, label: autotradeAccountsTable.label, environment: autotradeAccountsTable.environment, provider: autotradeAccountsTable.provider, propFirm: autotradeAccountsTable.propFirm })
       .from(autotradeAccountsTable)
       .where(eq(autotradeAccountsTable.id, e.accountId));
     // Tell the other bots (desk bus): signals, orders and closes.
     const deskKind = e.kind === "signal" ? "signal" : e.kind === "order_placed" ? "order" : e.kind === "position_closed" ? "close" : null;
     if (acct && deskKind && e.symbol) {
       report({
-        bot: acct.provider === "tradovate" ? "tradovate" : "genesisfx",
+        bot: acct.propFirm ? "prop" : acct.provider === "tradovate" ? "tradovate" : "genesisfx",
         accountId: acct.id,
         live: acct.environment === "live",
         kind: deskKind,
@@ -360,8 +362,14 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
           })(),
       );
     }
+    // Prop accounts the bot isn't trading still get their Lucid rule tracking every 5 minutes.
+    for (const acct of all.filter((a: AutotradeAccount) => isProp(a) && !(a.enabled && accountTradesIn(a.environment, mode)))) {
+      if (Date.now() - (propObservedAt.get(acct.id) ?? 0) < 5 * 60_000) continue;
+      propObservedAt.set(acct.id, Date.now());
+      await tickPropAccount(acct, now, { observe: true }).catch((err) => logger.warn(`[prop] observe ${acct.label}: ${err instanceof Error ? err.message : String(err)}`));
+    }
     for (const acct of enabled.filter((a: AutotradeAccount) => accountTradesIn(a.environment, mode))) {
-      await (isTradovate(acct) ? tickTradovateAccount(acct, now, session) : tickAccount(acct, now, session)).then(() => trackTickHealth(acct, true)).catch(async (err) => {
+      await (isProp(acct) ? tickPropAccount(acct, now) : isTradovate(acct) ? tickTradovateAccount(acct, now, session) : tickAccount(acct, now, session)).then(() => trackTickHealth(acct, true)).catch(async (err) => {
         const message = err instanceof Error ? err.message : String(err);
         trackTickHealth(acct, false, message);
         logger.error({ err, accountId: acct.id }, "[autotrade] tick failed");
