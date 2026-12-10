@@ -596,7 +596,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
           <Legend color="#22D3EE" text="agent online" />
           <Legend color="#4ADE80" text="trade up / win" />
           <Legend color="#F87171" text="trade down / loss" />
-          <Legend color="#FACC15" text="pump.fun coin" />
+          <Legend color="#FACC15" text="Crypto coin" />
         </View>
         </>
       ) : null}

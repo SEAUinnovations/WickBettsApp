@@ -340,8 +340,8 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
   const spots = FUTURES_SPOTS;
   if (!accounts) {
     shapes.push(...onGround(prism(spots[0]!, 1.3, 0.25, 10, '#1E3A5F', 'fx:none', '#25476F')));
-    shapes.push({ kind: 'label', p: [spots[0]![0], 0.3, spots[0]![2] - 1.6], text: 'connect GenesisFX', color: '#93C5FD', size: 30, id: 'fx:none', minScale: 12 });
-    info['fx:none'] = { title: 'No GenesisFX account yet', lines: ['Connect a demo account below and its ashhead shows up here.'], tone: 'neutral' };
+    shapes.push({ kind: 'label', p: [spots[0]![0], 0.3, spots[0]![2] - 1.6], text: 'connect Futures', color: '#93C5FD', size: 30, id: 'fx:none', minScale: 12 });
+    info['fx:none'] = { title: 'No Futures account yet', lines: ['Connect a GenesisFX demo account below and its ashhead shows up here.'], tone: 'neutral' };
   }
   (accounts ?? []).slice(0, spots.length).forEach((a, i) => {
     const home = spots[i]!;
@@ -357,10 +357,10 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
     const { pos, yaw, walking, reading } = placeBot(id, home, mood, t, i, 0.22);
     shapes.push(...ashhead({ id, pos, yaw, scale: 1.25, traits, pose: reading ? readingPose(t, i) : moodPose(mood, t, i, walking), t, seed: i, candles: mine.map((tr) => tr.pnlUsd ?? 0) }));
     if (reading) shapes.push(...heldPaper(pos, yaw, 1.25, t));
-    shapes.push({ kind: 'label', p: [home[0], 0.02, home[2] - 2.1], text: a.label.slice(0, 18), color: '#E2E8F0', size: 30, id, minScale: 12 });
+    shapes.push({ kind: 'label', p: [home[0], 0.02, home[2] - 2.1], text: (accounts!.length > 1 ? `Futures ${i + 1}` : 'Futures'), color: '#E2E8F0', size: 30, id, minScale: 12 });
     const today = a.lastEquity !== null && a.dayStartEquity !== null ? a.lastEquity - a.dayStartEquity : null;
     info[id] = {
-      title: `${a.label} · ${a.environment.toUpperCase()}`,
+      title: `Futures · ${a.label} · ${a.environment.toUpperCase()}`,
       lines: [
         MOOD_TEXT[mood],
         activeNow ? 'Trading now' : a.haltedReason ? `Halted: ${a.haltedReason}` : a.enabled ? `On, waiting for ${a.environment === 'live' ? 'LIVE' : 'DEMO'} mode` : 'Bot off',
@@ -393,9 +393,9 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
     shapes.push(...ashhead({ id: padId, pos, yaw, scale: 1.25, traits: TRAITS[1]!, pose: reading ? readingPose(t, 7) : moodPose(cryptoMood, t, 7, walking), t, seed: 7, candles: pump.map((tr) => tr.pnlPct ?? 0) }));
     if (reading) shapes.push(...heldPaper(pos, yaw, 1.25, t));
   }
-  shapes.push({ kind: 'label', p: [pad[0], 0.02, pad[2] - 2.3], text: 'pump.fun bot', color: '#E9D5FF', size: 32, id: padId, minScale: 12 });
+  shapes.push({ kind: 'label', p: [pad[0], 0.02, pad[2] - 2.3], text: 'Crypto bot', color: '#E9D5FF', size: 32, id: padId, minScale: 12 });
   info[padId] = {
-    title: `pump.fun bot · ${live ? 'real SOL' : 'paper'}`,
+    title: `Crypto bot · ${live ? 'real SOL' : 'paper'}`,
     lines: c
       ? [
           MOOD_TEXT[cryptoMood],
@@ -470,7 +470,7 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
       info[b.key] = { title: b.title, lines: [b.line], tone: 'neutral', image: 'ashhead-p' };
     });
     info[id] = {
-      title: 'Options desk · Robinhood',
+      title: 'Options · Robinhood',
       lines: !o
         ? ['Loading…']
         : !o.connected
@@ -845,7 +845,7 @@ function buildPropDistrict(shapes: Shape[], info: Record<string, Info>, d: World
   info[id] = {
     title: 'Prop bot · Lucid Trading',
     lines: !accts.length
-      ? ['No Lucid account yet: connect it with Sign in with Tradovate, then set it up in "Prop firm bot · Lucid".', 'Trades the GenesisFX playbooks at 1:2 / 1:3 / 1:4 inside each account\'s rules.']
+      ? ['No Lucid account yet: follow the Setup guide (Prop bot tab) to connect it with Sign in with Tradovate.', 'Trades the GenesisFX playbooks at 1:2 / 1:3 / 1:4 inside each account\'s rules.']
       : [
           MOOD_TEXT[mood],
           `${active.length} of ${accts.length} Lucid account${accts.length === 1 ? '' : 's'} trading · today ${money(active.length ? dayPnl : null)}`,

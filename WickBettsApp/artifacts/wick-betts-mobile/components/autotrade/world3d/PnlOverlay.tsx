@@ -115,7 +115,7 @@ export function PnlOverlay({ api, rows, today, mode = 'demo', defaultOpen = true
       {/* Scrolls inside its own box so it never runs over the scene or the legend. */}
       <ScrollView style={{ flexGrow: 0 }} nestedScrollEnabled showsVerticalScrollIndicator>
       <Section title="FUTURES · GenesisFX" open={oF} today={tF} month={month ? month.futures : null} />
-      <Section title="CRYPTO · pump.fun" open={oC} today={tC} month={month ? month.crypto : null} todayLabel="Today closed" />
+      <Section title="CRYPTO" open={oC} today={tC} month={month ? month.crypto : null} todayLabel="Today closed" />
       <View style={{ marginTop: 6, borderTopWidth: 1, borderTopColor: '#1E293B', paddingTop: 6 }}>
         <Text style={{ color: MUTED, fontSize: 9, fontFamily: 'Inter_700Bold', letterSpacing: 0.8 }}>ALL BOTS · CLOSED · {mode === 'live' ? 'LIVE' : 'DEMO / PAPER'}</Text>
         {periods

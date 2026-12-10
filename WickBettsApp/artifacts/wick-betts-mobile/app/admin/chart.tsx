@@ -93,7 +93,7 @@ export default function AdminChartScreen() {
           </Pressable>
           <View style={{ flex: 1 }}>
             <Text style={[styles.eyebrow, { color: colors.primary }]}>CHART MODE</Text>
-            <Text style={[styles.title, { color: colors.foreground }]} numberOfLines={1}>{data?.title ?? (crypto ? 'pump.fun trade' : symbol)}</Text>
+            <Text style={[styles.title, { color: colors.foreground }]} numberOfLines={1}>{data?.title ?? (crypto ? 'Crypto trade' : symbol)}</Text>
             {data ? <Text style={[ui.small, { color: colors.mutedForeground }]} numberOfLines={1}>{data.subtitle}</Text> : null}
           </View>
           {data?.live ? <LiveDot /> : <Tag tone="muted">{data ? 'NO OPEN TRADE' : '…'}</Tag>}

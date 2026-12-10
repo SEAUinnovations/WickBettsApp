@@ -53,6 +53,10 @@ import {
 } from "./guard.js";
 import { bestRisk, type Odds } from "./quant.js";
 import { PROP_RRS, allPropLanes, gradePropLanes, propLaneIdea, tradableLanes } from "./lanes.js";
+import { accountTradesIn, getBotMode } from "../../botMode.js";
+import { closeLink, copyIndex, followingGroup, recordLink } from "../copy/groups.js";
+import { copyCheck, propCopyRiskUsd, withTimeout } from "../copy/plan.js";
+import { termsAcceptedByOwner } from "../terms.js";
 
 // ── Account config ──────────────────────────────────────────────────────────
 
@@ -123,12 +127,34 @@ interface Tracked {
   why: string;
   /** Entry re-anchored to the broker's average fill price. */
   filled?: boolean;
+  /** A copy of a leader account's trade (copy trading). */
+  copyOf?: { leaderId: string; contractId: number; linkId: string };
 }
 const tracked = new Map<string, Tracked>(); // `${acctId}:${contractId}`
 const lastSignal = new Map<string, number>(); // `${acctId}:${laneId}` → bar time
 const accounts = new Map<string, AutotradeAccount>();
 const oddsCache = new Map<string, { at: number; riskUsd: number; odds: Odds } | null>();
 const lastStatus = new Map<string, { at: number; status: PropStatus; rules: string }>();
+/** Newest rule state per account (a copy can change a follower's state between its own ticks). */
+const stateMem = new Map<string, PropState>();
+/** When each account's open trades were last reconciled with the broker (for mirroring exits). */
+const managedAt = new Map<string, number>();
+/** One pass at a time per account: its own tick and a copy onto it never interleave. */
+const locks = new Map<string, Promise<unknown>>();
+/** Routes that rewrite an account's prop state call this so the runner rereads it. */
+export function forgetPropState(accountId: string): void {
+  stateMem.delete(accountId);
+}
+/** The newest prop state for an account (memory first, then the row). */
+export function currentPropState(a: AutotradeAccount): PropState | null {
+  return (stateMem.get(a.id) ?? a.propState ?? null) as PropState | null;
+}
+function withLock<T>(accountId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = locks.get(accountId) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(fn);
+  locks.set(accountId, next.catch(() => undefined));
+  return next;
+}
 
 export function propStatusOf(accountId: string) {
   return lastStatus.get(accountId) ?? null;
@@ -140,11 +166,12 @@ export function trackedFor(accountId: string) {
 async function saveState(acct: AutotradeAccount, state: PropState): Promise<void> {
   state = { ...state, open: trackedFor(acct.id) };
   acct.propState = state as any;
+  stateMem.set(acct.id, state);
   await db.update(autotradeAccountsTable).set({ propState: state as any, updatedAt: new Date() }).where(eq(autotradeAccountsTable.id, acct.id));
 }
 
 function stateOf(acct: AutotradeAccount, rules: PropRuleSet, balance: number): PropState {
-  const s = acct.propState as PropState | null;
+  const s = (stateMem.get(acct.id) ?? acct.propState) as PropState | null;
   return s && typeof s.startBalance === "number" && s.startBalance === rules.startBalance ? s : initialState(rules, balance);
 }
 
@@ -157,6 +184,10 @@ function stateOf(acct: AutotradeAccount, rules: PropRuleSet, balance: number): P
  * and flattens nothing: hand trading on the account still updates the MLL.
  */
 export async function tickPropAccount(acct: AutotradeAccount, now: Date, opts: { observe?: boolean } = {}): Promise<void> {
+  return withLock(acct.id, () => tickPropAccountNow(acct, now, opts));
+}
+
+async function tickPropAccountNow(acct: AutotradeAccount, now: Date, opts: { observe?: boolean } = {}): Promise<void> {
   const rules = propRulesOf(acct);
   if (!rules) throw new Error("Prop account has no valid Lucid plan/phase/size: set it on the account card");
   startDatabento();
@@ -232,7 +263,9 @@ export async function tickPropAccount(acct: AutotradeAccount, now: Date, opts: {
   st = status(rules, state, { balance, equity, nowMs });
   lastStatus.set(acct.id, { at: nowMs, status: st, rules: rules.label });
 
-  if (!flatReason && !acct.haltedReason) {
+  // Following a copy group: this account only takes the leader's trades (copyPropEntry).
+  const following = await followingGroup(acct.id).catch(() => null);
+  if (!flatReason && !acct.haltedReason && !following) {
     state = await findEntries(acct, client, rules, set, state, st, positions, nowMs, news);
   }
   await saveState(acct, state);
@@ -437,6 +470,9 @@ async function findEntries(acct: AutotradeAccount, client: TradovateClient, rule
           ` · ${lane.playbook}, pass odds ${(odds.odds.pass * 100).toFixed(0)}% · loss budget left $${st.lossBudget.toFixed(0)}; ${vol.note}`,
         payload: { order: r.raw, odds: odds.odds } as any,
       });
+      // Copy trading: followers get this trade now, in parallel, each inside its own Lucid limits.
+      const lt = tracked.get(`${acct.id}:${contractId}`);
+      if (lt) void copyPropEntry(acct, rules, { ...lt }).catch((err) => logger.warn(`[copy] prop ${acct.label}: ${err instanceof Error ? err.message : String(err)}`));
       return state; // one entry per tick
     } catch (err) {
       await logEvent({ ...base, kind: "order_failed", lots: qty, entryPrice: last, stopLoss: firstStop, takeProfit: target, message: err instanceof Error ? err.message : String(err) });
@@ -456,6 +492,7 @@ async function manageOpen(acct: AutotradeAccount, client: TradovateClient, posit
     const px = lastFuturesPrice(t.symbol)?.price ?? null;
     if (!open.has(k)) {
       tracked.delete(k);
+      if (t.copyOf) void closeLink(t.copyOf.linkId).catch(() => undefined);
       // Actual fills when Tradovate has them; otherwise estimate from the last price.
       let rt: ReturnType<typeof roundTrip> = null;
       try {
@@ -506,6 +543,20 @@ async function manageOpen(acct: AutotradeAccount, client: TradovateClient, posit
         t.filled = true;
       }
     }
+    // A copy whose leader trade has closed (and the leader was checked since): close it too.
+    if (t.copyOf && !tracked.has(`${t.copyOf.leaderId}:${t.copyOf.contractId}`) && (managedAt.get(t.copyOf.leaderId) ?? 0) > t.openedAt + 5_000) {
+      const g = (await copyIndex()).byLeader.get(t.copyOf.leaderId);
+      if (g?.group.mirrorExits ?? true) {
+        try {
+          await client.closePosition(accountId, t.contractId);
+          state = noteAction(state, nowMs);
+          await logEvent({ accountId: acct.id, symbol: t.symbol, side: t.side, kind: "copy_closed", message: `${t.contract}: the leader's trade closed, so this copy closed at market too` });
+          continue;
+        } catch (err) {
+          logger.warn(`[copy] mirror close ${t.contract}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    }
     state = await endHold(acct, client, t, state, nowMs);
     if (px === null) continue;
     t.best = t.side === "buy" ? Math.max(t.best, px) : Math.min(t.best, px);
@@ -529,6 +580,7 @@ async function manageOpen(acct: AutotradeAccount, client: TradovateClient, posit
       logger.warn(`[prop] trail ${t.contract}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
+  managedAt.set(acct.id, nowMs);
   return state;
 }
 
@@ -604,4 +656,142 @@ function startFastLoop(): void {
       });
   }, 5_000);
   fast.unref?.();
+}
+
+// ── Copy trading (copy/plan.ts) ─────────────────────────────────────────────
+
+/**
+ * The leader just opened `t`: copy it onto each follower at the leader's stop
+ * and target, sized by the follower's own account size and loss budget, through
+ * the follower's own Lucid guard (windows, MLL/DLL room, contracts, entries,
+ * hedging across accounts). The follower's own ticks then run the hold, the
+ * target and the trail exactly as for its own trades.
+ */
+async function copyPropEntry(leader: AutotradeAccount, leaderRules: PropRuleSet, t: Tracked): Promise<void> {
+  const g = (await copyIndex()).byLeader.get(leader.id);
+  if (!g || g.group.kind !== "prop" || !g.followers.length) return;
+  if (!(await termsAcceptedByOwner())) {
+    await logEvent({ accountId: leader.id, kind: "copy_skipped", symbol: t.symbol, side: t.side, message: "Copy trading paused: accept the automated trading terms in the Setup guide" });
+    return;
+  }
+  const mode = await getBotMode().catch(() => "demo" as const);
+  const rows = (await db.select().from(autotradeAccountsTable)) as AutotradeAccount[];
+  await Promise.allSettled(
+    g.followers.map((f) => {
+      const acct = rows.find((r) => r.id === f.accountId);
+      if (!acct) return Promise.resolve();
+      return withLock(acct.id, () => copyPropOne(leader, leaderRules, acct, f.multiplier, g.group.id, t, mode)).catch((err) =>
+        logger.warn(`[copy] prop ${acct.label}: ${err instanceof Error ? err.message : String(err)}`),
+      );
+    }),
+  );
+}
+
+async function copyPropOne(leader: AutotradeAccount, leaderRules: PropRuleSet, acct: AutotradeAccount, multiplier: number, groupId: string, t: Tracked, mode: "demo" | "live"): Promise<void> {
+  const base = { groupId, leaderAccountId: leader.id, followerAccountId: acct.id, symbol: t.symbol, side: t.side, leaderEntry: t.entry, leaderKey: String(t.contractId) };
+  const skip = async (reason: string) => {
+    await recordLink({ ...base, followerEntry: null, stopLoss: t.initialStop, takeProfit: t.target, qty: null, status: "skipped", reason });
+    await logEvent({ accountId: acct.id, kind: "copy_skipped", symbol: t.symbol, side: t.side, message: `Copy of ${leader.label}'s ${t.side} ${t.contract} skipped: ${reason}` });
+  };
+  const rules = propRulesOf(acct);
+  if (!rules) return skip("not set up as a Lucid account");
+  if (!acct.enabled) return skip("the bot can't trade this account (turn it on to receive copies)");
+  if (!accountTradesIn(acct.environment, mode)) return skip(`the app is in ${mode.toUpperCase()} mode`);
+  if (acct.haltedReason) return skip(`halted: ${acct.haltedReason}`);
+  accounts.set(acct.id, acct);
+  const set = settingsOf(acct);
+  const client = tradovateClientFor(acct);
+  const accountId = Number(acct.brokerAccountId);
+  const nowMs = Date.now();
+  const fut = FUTURES_ROOT[t.symbol]!;
+
+  const [eq0, rawPositions] = await Promise.all([client.getEquity(accountId), client.getPositions(accountId)]);
+  if (eq0.equity === null) return skip("couldn't read the account's equity");
+  const balance = eq0.equity - (eq0.openPnl ?? 0);
+  let state = rollDay(stateOf(acct, rules, balance), nowMs, balance).state;
+  state.peakIntradayEquity = Math.max(state.peakIntradayEquity, eq0.equity);
+  const st = status(rules, state, { balance, equity: eq0.equity, nowMs });
+  const positions = rawPositions.filter((p) => p.netPos !== 0);
+  if (positions.some((p) => !tracked.has(`${acct.id}:${p.contractId}`))) return skip("this account has positions that aren't the bot's");
+
+  const px = lastFuturesPrice(t.symbol)?.price ?? t.entry;
+  const onContract = positions.filter((p) => p.contractId === t.contractId).map((p) => (p.netPos > 0 ? ("buy" as const) : ("sell" as const)));
+  const chk = copyCheck({
+    trade: { symbol: t.symbol, side: t.side, entry: t.entry, stop: t.strategyStop, target: t.target, at: t.openedAt },
+    followerPrice: px,
+    nowMs,
+    followerSides: onContract,
+    alreadyCopied: tracked.has(`${acct.id}:${t.contractId}`),
+  });
+  if (!chk.ok) return skip(chk.reason);
+
+  let riskUsd = propCopyRiskUsd({ leaderRiskUsd: t.riskUsd, leaderSize: leaderRules.startBalance, followerSize: rules.startBalance, multiplier, lossBudget: st.lossBudget, maxRiskUsd: set.maxRiskUsd });
+  const room = capRoom(st);
+  if (room !== null) riskUsd = Math.min(riskUsd, Math.max(room, fut.pointValue * chk.stopDistance) / t.rr * 1.25);
+  const openLegs: OpenLeg[] = trackedFor(acct.id).map((o) => ({ market: marketOf(o.symbol) ?? o.symbol, dir: o.side === "buy" ? 1 : -1, riskUsd: Math.max(0, (o.side === "buy" ? o.entry - o.stop : o.stop - o.entry) * o.qty * FUTURES_ROOT[o.symbol]!.pointValue), micros: o.qty }));
+  const freeMicros = st.maxMicros - openLegs.reduce((a, o) => a + o.micros, 0);
+  const qty = contractsFor(riskUsd, chk.stopDistance, fut.pointValue, Math.max(0, freeMicros));
+  if (qty < 1) return skip(`1 ${t.contract} risks $${(chk.stopDistance * fut.pointValue).toFixed(0)}, over this account's $${riskUsd.toFixed(0)} budget for the copy`);
+  const dirN = t.side === "buy" ? (1 as const) : (-1 as const);
+  const desk: DeskLeg[] = deskSnapshot()
+    .positions.filter((p) => p.accountId !== acct.id)
+    .map((p) => ({ market: p.market, dir: p.dir === "long" ? (1 as const) : (-1 as const), who: `${p.bot === "prop" ? "Prop bot" : p.bot} (${p.symbol})` }));
+  const v = checkEntry(rules, state, st, { market: marketOf(t.symbol) ?? t.symbol, dir: dirN, riskUsd: qty * chk.stopDistance * fut.pointValue, micros: qty, nowMs }, { open: openLegs, desk, newsAt: usNewsNear(nowMs), maxEntriesPerDay: set.maxEntriesPerDay });
+  if (!v.ok) return skip(v.reason);
+
+  const parked = toTick(parkedTarget(t.side, px, chk.stopDistance, t.target), fut.tick);
+  const record = async (entry: number, orderId: string | null, note: string) => {
+    const linkId = await recordLink({ ...base, followerEntry: entry, stopLoss: t.initialStop, takeProfit: t.target, qty, status: "open", reason: null });
+    tracked.set(`${acct.id}:${t.contractId}`, {
+      ...t,
+      qty,
+      entry,
+      riskPts: chk.stopDistance,
+      riskUsd: qty * chk.stopDistance * fut.pointValue,
+      best: entry,
+      openedAt: nowMs,
+      holdUntil: nowMs + set.minHoldSec * 1000,
+      targetSet: false,
+      filled: false,
+      why: `copy of ${leader.label}: ${t.why}`,
+      copyOf: { leaderId: leader.id, contractId: t.contractId, linkId },
+    });
+    state = { ...state, entries: [...state.entries, nowMs] };
+    await saveState(acct, state);
+    await logEvent({
+      accountId: acct.id,
+      strategyId: null,
+      symbol: t.symbol,
+      side: t.side,
+      kind: "order_placed",
+      lots: qty,
+      entryPrice: entry,
+      stopLoss: t.initialStop,
+      takeProfit: t.target,
+      brokerOrderId: orderId,
+      message:
+        `[copy of ${leader.label} · ${rules.label}] ` +
+        orderPreview({ side: t.side, qty, contract: t.contract, entry, stop: t.initialStop, strategyStop: t.strategyStop, target: t.target, rr: t.rr, holdSec: set.minHoldSec, riskUsd: qty * chk.stopDistance * fut.pointValue }) +
+        note,
+    });
+  };
+  try {
+    const r = await withTimeout(client.placeBracket({ accountId, accountSpec: acct.brokerAccNum, contract: t.contract, side: t.side, qty, stop: t.initialStop, target: parked }));
+    await record(px, r.orderId !== null ? String(r.orderId) : null, "");
+  } catch (err) {
+    const timeout = Boolean((err as { timeout?: boolean })?.timeout);
+    if (timeout) {
+      // No answer: look before deciding. Never send it again blind.
+      const after = await client.getPositions(accountId).catch(() => null);
+      const landed = after?.find((p) => p.contractId === t.contractId && Math.sign(p.netPos) === dirN);
+      if (landed) {
+        await record(landed.netPrice ?? px, null, " · broker was slow, order confirmed on the account");
+        return;
+      }
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    await recordLink({ ...base, followerEntry: null, stopLoss: t.initialStop, takeProfit: t.target, qty, status: "failed", reason: message });
+    await logEvent({ accountId: acct.id, kind: "order_failed", symbol: t.symbol, side: t.side, message: `[copy of ${leader.label}] ${message}${timeout ? " (not retried; no matching position found)" : ""}` });
+    notifyAdmins({ level: "warning", title: `Copy failed: ${acct.label}`, body: `${t.side} ${t.contract} from ${leader.label}: ${message}. Nothing was retried; check the account in Tradovate.`, dedupeKey: `copyfail:${acct.id}:${t.contract}:${Math.floor(nowMs / 60_000)}` });
+  }
 }

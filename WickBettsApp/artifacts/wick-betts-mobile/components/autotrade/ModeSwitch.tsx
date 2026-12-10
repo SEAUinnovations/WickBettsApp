@@ -168,7 +168,7 @@ export function ModeSwitch({ status, api, onChanged, fixes }: { status: ModeStat
         <View style={{ marginTop: 10 }}>
           <Text style={[s.section, { color: colors.mutedForeground, marginTop: 0 }]}>TO UNLOCK LIVE</Text>
           <Side id="futures" title="Futures (GenesisFX) · demo record" side={status.futures} />
-          <Side id="crypto" title="Crypto (pump.fun) · paper record" side={status.crypto} />
+          <Side id="crypto" title="Crypto · paper record" side={status.crypto} />
           {status.options ? (
             <Side
               id="options"

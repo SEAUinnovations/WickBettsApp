@@ -87,6 +87,14 @@ export const autotradeAccountsTable = pgTable("autotrade_accounts", {
   propSettings: jsonb("prop_settings").notNull().default({}),
   /** Rule bookkeeping (propfirm/guard.ts PropState). */
   propState: jsonb("prop_state"),
+
+  // ── Sign-ins (0040) ───────────────────────────────────────────────────
+  /**
+   * Accounts connected from the same broker login (one TradeLocker email or one
+   * Sign in with Tradovate) share this id: one session, renewed once, and a new
+   * sign-in refreshes all of them together.
+   */
+  loginGroup: text("login_group"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
@@ -421,3 +429,85 @@ export const botWatchlistsTable = pgTable("bot_watchlists", {
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 export type BotWatchlist = typeof botWatchlistsTable.$inferSelect;
+
+// ── Copy trading (0040, services/autotrade/copy) ─────────────────────────────
+//
+// One account the bot trades leads; follower accounts mirror its entries on
+// the same side, each sized by its own risk rules (prop followers by their own
+// Lucid limits) and protected by its own stops and trailing. Followers stop
+// taking their own entries while they follow. Only between the owner's own
+// accounts, and only like with like: GenesisFX (TradeLocker) with GenesisFX,
+// Lucid with Lucid.
+
+export const autotradeCopyGroupsTable = pgTable("autotrade_copy_groups", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  /** "tradelocker" (GenesisFX) | "prop" (Lucid on Tradovate). */
+  kind: text("kind").notNull(),
+  leaderAccountId: text("leader_account_id")
+    .notNull()
+    .references(() => autotradeAccountsTable.id, { onDelete: "cascade" }),
+  enabled: boolean("enabled").notNull().default(false),
+  /** Also close the followers' copies when the leader's trade closes early (on by default). */
+  mirrorExits: boolean("mirror_exits").notNull().default(true),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+export type CopyGroup = typeof autotradeCopyGroupsTable.$inferSelect;
+
+/** An account follows at most one group. */
+export const autotradeCopyFollowersTable = pgTable("autotrade_copy_followers", {
+  accountId: text("account_id")
+    .primaryKey()
+    .references(() => autotradeAccountsTable.id, { onDelete: "cascade" }),
+  groupId: text("group_id")
+    .notNull()
+    .references(() => autotradeCopyGroupsTable.id, { onDelete: "cascade" }),
+  /** Scales the follower's own risk-based size (0.1 to 3). */
+  multiplier: real("multiplier").notNull().default(1),
+  enabled: boolean("enabled").notNull().default(true),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+export type CopyFollower = typeof autotradeCopyFollowersTable.$inferSelect;
+
+/** One leader trade copied (or skipped) on one follower. */
+export const autotradeCopyLinksTable = pgTable("autotrade_copy_links", {
+  id: text("id").primaryKey(),
+  groupId: text("group_id")
+    .notNull()
+    .references(() => autotradeCopyGroupsTable.id, { onDelete: "cascade" }),
+  leaderAccountId: text("leader_account_id").notNull(),
+  followerAccountId: text("follower_account_id").notNull(),
+  symbol: text("symbol").notNull(),
+  side: text("side").notNull(),
+  leaderEntry: real("leader_entry").notNull(),
+  followerEntry: real("follower_entry"),
+  stopLoss: real("stop_loss"),
+  takeProfit: real("take_profit"),
+  qty: real("qty"),
+  /** open | closed | skipped | failed */
+  status: text("status").notNull(),
+  reason: text("reason"),
+  /** Prop: the leader's contract id; TradeLocker: null (matched by symbol, side and entry). */
+  leaderKey: text("leader_key"),
+  openedAt: timestamp("opened_at").notNull().defaultNow(),
+  closedAt: timestamp("closed_at"),
+});
+export type CopyLink = typeof autotradeCopyLinksTable.$inferSelect;
+
+/**
+ * Acceptances of the automated trading and copy trading terms
+ * (api-server services/autotrade/terms.ts). Insert-only: never edited.
+ */
+export const autotradeAgreementsTable = pgTable("autotrade_agreements", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  version: text("version").notNull(),
+  /** SHA-256 of the exact text accepted. */
+  fingerprint: text("fingerprint").notNull(),
+  typedName: text("typed_name").notNull(),
+  ip: text("ip"),
+  userAgent: text("user_agent"),
+  acceptedAt: timestamp("accepted_at").notNull().defaultNow(),
+});
+export type AutotradeAgreement = typeof autotradeAgreementsTable.$inferSelect;

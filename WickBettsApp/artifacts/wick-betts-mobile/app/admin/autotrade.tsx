@@ -40,8 +40,14 @@ import { OptionsLabCard } from '@/components/autotrade/OptionsLabCard';
 import { BotWatchlistPicker } from '@/components/autotrade/BotWatchlistPicker';
 import { DeskCard } from '@/components/autotrade/DeskCard';
 import { LivePricesStrip } from '@/components/autotrade/LivePricesStrip';
+import { SetupGuide, type SetupState } from '@/components/autotrade/SetupGuide';
+import { TermsSheet } from '@/components/autotrade/TermsSheet';
+import { SignInPicker } from '@/components/autotrade/SignInPicker';
+import { AccountsTradeCard } from '@/components/autotrade/AccountsTradeCard';
+import { CopyTradingCard, copyRoles, type CopyState } from '@/components/autotrade/CopyTradingCard';
+import { setSectionScroller } from '@/components/autotrade/sectionBus';
 
-interface Choice { id: string; accNum: string; name: string; currency: string | null; balance: number | null }
+interface Choice { id: string; accNum: string; name: string; currency: string | null; balance: number | null; connected?: boolean }
 
 const RISK_FIELDS: Array<{ key: keyof Account; label: string; hint: string }> = [
   { key: 'riskPerTradePct', label: 'Default risk per trade %', hint: 'symbols can override' },
@@ -75,6 +81,18 @@ export default function AdminAutotradeScreen() {
 
   const [crypto, setCrypto] = useState<CryptoOverview | null>(null);
   const [modeStatus, setModeStatus] = useState<ModeStatus | null>(null);
+  // Setup guide, terms and copy trading reload whenever the screen reloads.
+  const [tick, setTick] = useState(0);
+  const [termsOpen, setTermsOpen] = useState(false);
+  const [setup, setSetup] = useState<SetupState | null>(null);
+  const [copy, setCopy] = useState<CopyState | null>(null);
+  const termsAccepted = setup?.termsAccepted ?? false;
+  const needTerms = useCallback(() => setTermsOpen(true), []);
+  const scrollRef = useRef<ScrollView | null>(null);
+  useEffect(() => {
+    setSectionScroller((y) => scrollRef.current?.scrollTo({ y, animated: true }));
+    return () => setSectionScroller(null);
+  }, []);
 
   /** Calls /api/admin<path>; `api` below is the /admin/autotrade shortcut. */
   const adminApi: Api = useCallback(
@@ -107,6 +125,7 @@ export default function AdminAutotradeScreen() {
         adminApi<ModeStatus>('/mode').catch(() => null),
       ]);
       setData(overview);
+      setTick((t) => t + 1);
       if (cryptoOverview) setCrypto(cryptoOverview);
       if (mode) setModeStatus(mode);
     } catch (e) {
@@ -132,6 +151,8 @@ export default function AdminAutotradeScreen() {
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Something went wrong.');
+      // Turning a bot on before the terms are accepted: open them right here.
+      if ((e as { json?: { reason?: string } }).json?.reason === 'terms') setTermsOpen(true);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
     } finally {
       setBusy(null);
@@ -185,7 +206,7 @@ export default function AdminAutotradeScreen() {
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled"
+      <ScrollView ref={scrollRef} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag" onScroll={onScroll} scrollEventThrottle={200}>
         <View style={styles.topBar}>
           <Pressable onPress={() => router.back()} style={styles.backButton} accessibilityRole="button">
@@ -224,10 +245,30 @@ export default function AdminAutotradeScreen() {
 
         {error ? <Text style={[ui.error, { color: colors.destructive }]}>{error}</Text> : null}
 
+        <TermsSheet visible={termsOpen} onClose={() => setTermsOpen(false)} api={api} onAccepted={() => void load()} />
+
         {loading || !data ? (
           <ActivityIndicator style={{ marginTop: 40 }} color={colors.primary} />
         ) : (
           <>
+            {/* First-time setup: one guide per bot, every step checked against the real state. */}
+            <Collapsible id="setup" title="Setup guide" defaultOpen={!setup || setup.guides.some((g) => !g.ready)}
+              summary={setup ? `${setup.guides.filter((g) => g.ready).length} of ${setup.guides.length} bots ready` : null}
+              summaryColor={setup && setup.guides.every((g) => g.ready) ? GREEN : undefined}>
+              <SetupGuide api={api} run={run} busy={busy} refreshKey={tick} onTerms={needTerms} onState={setSetup} />
+            </Collapsible>
+            <Collapsible id="signin" title="Sign in with Tradovate · Lucid accounts" defaultOpen>
+              <SignInPicker api={api} run={run} busy={busy} termsAccepted={termsAccepted} onNeedTerms={needTerms} refreshKey={tick} />
+              <TradovateConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} connected={data.accounts.filter((a) => (a as { provider?: string }).provider === 'tradovate')} />
+            </Collapsible>
+            <Collapsible id="accounts" title="Accounts the bots can trade" summary={`${data.accounts.filter((a) => a.enabled).length} of ${data.accounts.length} trading`}>
+              <AccountsTradeCard accounts={data.accounts} api={api} run={run} busy={busy} armed={armed} confirmTap={confirmTap} allowLive={Boolean(r?.allowLive)}
+                termsAccepted={termsAccepted} onNeedTerms={needTerms} roles={copyRoles(copy)} mode={modeStatus?.mode ?? 'demo'} />
+            </Collapsible>
+            <Collapsible id="copy" title="Copy trading · leader → followers" defaultOpen={false}
+              summary={copy ? `${copy.groups.filter((g) => g.enabled).length} on` : null}>
+              <CopyTradingCard api={api} run={run} busy={busy} armed={armed} confirmTap={confirmTap} termsAccepted={termsAccepted} onNeedTerms={needTerms} refreshKey={tick} onState={setCopy} />
+            </Collapsible>
             <View onLayout={(e) => { worldBox.current = { y: e.nativeEvent.layout.y, h: e.nativeEvent.layout.height }; }}>
             <BotWorld
               api={adminApi}
@@ -305,7 +346,7 @@ export default function AdminAutotradeScreen() {
               <LivePricesStrip api={adminApi} />
               <TradesDashboardCard api={adminApi} />
             </Collapsible>
-            <Collapsible id="crypto" title="Crypto bot · pump.fun"
+            <Collapsible id="crypto" title="Crypto bot"
               summary={crypto ? `${crypto.settings.enabled ? 'on' : 'off'} · today ${crypto.today.pnlSol >= 0 ? '+' : '−'}${Math.abs(crypto.today.pnlSol).toFixed(3)} SOL` : null}
               summaryColor={crypto ? (crypto.today.pnlSol >= 0 ? GREEN : colors.destructive) : undefined}>
               <CryptoBotCard data={crypto} api={adminApi} run={run} busy={busy} armed={armed} confirmTap={confirmTap} />
@@ -315,7 +356,7 @@ export default function AdminAutotradeScreen() {
               <BotWatchlistPicker adminApi={adminApi} run={run} busy={busy} />
             </Collapsible>
             {/* One options bot: the lab learns on Alpaca paper; the desk trades Robinhood once the lab's record unlocks live. */}
-            <Collapsible id="options" title="Options bot · lab (paper) & desk (Robinhood)" defaultOpen={false}>
+            <Collapsible id="options" title="Options · lab (paper) & desk (Robinhood)" defaultOpen={false}>
               <OptionsLabCard adminApi={adminApi} run={run} busy={busy} />
               <View style={{ height: 14 }} />
               <OptionsDeskCard adminApi={adminApi} run={run} busy={busy} confirmTap={confirmTap} />
@@ -342,7 +383,6 @@ export default function AdminAutotradeScreen() {
             <Collapsible id="connect" title="Connect brokers" defaultOpen={data.accounts.length === 0}
               summary={`${data.accounts.length} connected`}>
               <ConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} connected={data.accounts.filter((a) => (a as { provider?: string }).provider !== 'tradovate')} />
-              <TradovateConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} connected={data.accounts.filter((a) => (a as { provider?: string }).provider === 'tradovate')} />
               <RobinhoodConnectRow adminApi={adminApi} run={run} busy={busy} armed={armed} confirmTap={confirmTap} />
               <AlpacaRow adminApi={adminApi} />
             </Collapsible>
@@ -650,6 +690,9 @@ function ConnectCard({ busy, run, api, disabled, connected }: { busy: string | n
   const empty = { label: '', environment: 'demo' as 'demo' | 'live', server: 'GenFX', email: '', password: '' };
   const [form, setForm] = useState(empty);
   const [choices, setChoices] = useState<Choice[] | null>(null);
+  // Several accounts on one login: which to add, and which the Futures bot may trade.
+  const [addIds, setAddIds] = useState<string[]>([]);
+  const [tradeIds, setTradeIds] = useState<string[]>([]);
   const [formError, setFormError] = useState('');
   const [done, setDone] = useState('');
   const set = (p: Partial<typeof empty>) => {
@@ -657,27 +700,42 @@ function ConnectCard({ busy, run, api, disabled, connected }: { busy: string | n
     setFormError('');
   };
   const ready = form.email.trim().includes('@') && form.password.length > 0 && form.server.trim().length > 0;
+  const toggleIn = (list: string[], id: string) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
 
-  const submit = (brokerAccountId?: string) =>
+  const submit = (picked?: { add: string[]; trade: string[] }) =>
     run('connect', async () => {
       setFormError('');
       try {
-        const r = await api<{ note?: string | null }>('/accounts', 'POST', {
+        const r = await api<{ note?: string | null; accounts?: Array<{ label: string; enabled: boolean }> }>('/accounts', 'POST', {
           ...form,
           email: form.email.trim(),
           server: form.server.trim(),
-          label: form.label.trim() || `GenesisFX ${form.environment}`,
-          brokerAccountId,
+          label: form.label.trim() || 'GenesisFX',
+          ...(picked ? { brokerAccountIds: picked.add, tradeIds: picked.trade } : {}),
         });
         const env = form.environment;
         setForm(empty);
         setChoices(null);
+        setAddIds([]);
+        setTradeIds([]);
         setOpen(false);
-        setDone(`Connected.${r?.note ? ` ${r.note}.` : ''} ${env === 'demo' ? 'The demo bot is on, trading Gold, Nasdaq 100 and BTC on 15m. Change or pause it below.' : 'The LIVE bot stays off until you turn it on.'}`);
+        const added = r?.accounts ?? [];
+        const trading = added.filter((a) => a.enabled).length;
+        setDone(
+          `Connected ${added.length || 1} account${added.length === 1 ? '' : 's'}.${r?.note ? ` ${r.note}.` : ''} ` +
+            (env === 'demo'
+              ? trading
+                ? `The Futures bot trades ${trading} of them; change that any time in Accounts the bots can trade.`
+                : 'The bot is off on them until you switch them on in Accounts the bots can trade.'
+              : 'LIVE accounts stay off until you turn them on.'),
+        );
       } catch (e) {
         const err = e as Error & { status?: number; json?: { choices?: Choice[] } };
         if (err.status === 409 && err.json?.choices) {
+          const fresh = err.json.choices.filter((c) => !c.connected);
           setChoices(err.json.choices);
+          setAddIds(fresh.map((c) => c.id));
+          setTradeIds(form.environment === 'demo' ? fresh.map((c) => c.id) : []);
           return;
         }
         // Show the reason right here, next to the fields.
@@ -721,7 +779,7 @@ function ConnectCard({ busy, run, api, disabled, connected }: { busy: string | n
         help='GenesisFX uses "GenFX". Not the account number.' />
       <Field label="Name in this app" hint="optional" placeholder={`GenesisFX ${form.environment}`} value={form.label} onChange={(v) => set({ label: v })} />
       <Text style={{ color: colors.mutedForeground, fontSize: 10, marginTop: -4, marginBottom: 6 }}>
-        You don't need the account number (like D#2682389). If your login has more than one account, you'll pick it next.
+        You don't need the account number (like D#2682389). If your login has more than one account, you'll pick all the ones to add next.
       </Text>
 
       {formError ? (
@@ -733,10 +791,34 @@ function ConnectCard({ busy, run, api, disabled, connected }: { busy: string | n
 
       {choices ? (
         <>
-          <Text style={[ui.section, { color: colors.mutedForeground }]}>PICK YOUR TRADING ACCOUNT</Text>
-          {choices.map((c) => (
-            <Btn key={c.id} label={`${c.name} (#${c.accNum})${c.balance !== null ? ` · ${c.balance} ${c.currency ?? ''}` : ''}`} disabled={busy !== null} onPress={() => void submit(c.id)} />
-          ))}
+          <Text style={[ui.section, { color: colors.mutedForeground }]}>THIS LOGIN HAS {choices.length} ACCOUNTS: PICK THE ONES TO ADD</Text>
+          {choices.map((c) => {
+            const add = addIds.includes(c.id);
+            const trade = tradeIds.includes(c.id);
+            return (
+              <View key={c.id} style={[ui.subCard, { borderColor: add ? colors.primary : colors.border }]}>
+                <Pressable disabled={c.connected} onPress={() => { setAddIds((l) => toggleIn(l, c.id)); if (add) setTradeIds((l) => l.filter((x) => x !== c.id)); }}
+                  accessibilityRole="checkbox" accessibilityState={{ checked: add, disabled: !!c.connected }} style={{ flexDirection: 'row', gap: 10, alignItems: 'center' }}>
+                  <Ionicons name={c.connected ? 'checkmark-done' : add ? 'checkbox' : 'square-outline'} size={20} color={c.connected ? colors.mutedForeground : add ? GREEN : colors.mutedForeground} />
+                  <Text style={[ui.small, { color: colors.foreground, flex: 1 }]}>
+                    {c.name} (#{c.accNum}){c.balance !== null ? ` · ${c.balance} ${c.currency ?? ''}` : ''}{c.connected ? ' · already connected' : ''}
+                  </Text>
+                </Pressable>
+                {add && form.environment === 'demo' ? (
+                  <Pressable onPress={() => setTradeIds((l) => toggleIn(l, c.id))} accessibilityRole="switch" accessibilityState={{ checked: trade }} style={{ flexDirection: 'row', gap: 10, alignItems: 'center', marginTop: 6 }}>
+                    <Ionicons name={trade ? 'toggle' : 'toggle-outline'} size={24} color={trade ? GREEN : colors.mutedForeground} />
+                    <Text style={[ui.small, { color: colors.foreground }]}>Futures bot may trade it now</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            );
+          })}
+          {form.environment === 'live' ? <Text style={[ui.small, { color: ORANGE, marginTop: 6 }]}>LIVE accounts are added with the bot off; turn each on in its card.</Text> : null}
+          <View style={[ui.btnRow, { marginTop: 8 }]}>
+            <Btn label={busy === 'connect' ? 'Adding…' : `Add ${addIds.length} account${addIds.length === 1 ? '' : 's'}`} icon="add-circle-outline" tone="go" disabled={busy !== null || !addIds.length}
+              onPress={() => void submit({ add: addIds, trade: tradeIds.filter((id) => addIds.includes(id)) })} />
+            <Btn label="Cancel" onPress={() => { setOpen(false); setChoices(null); setFormError(''); }} />
+          </View>
         </>
       ) : (
         <View style={[ui.btnRow, { marginTop: 8 }]}>
@@ -777,7 +859,7 @@ function TradovateConnectCard({ busy, run, api, disabled, connected }: { busy: s
       try {
         const r = await api<{ url: string }>('/tradovate/oauth/start', 'POST', { environment: form.environment, label: form.label.trim() || undefined });
         await WebBrowser.openBrowserAsync(r.url);
-        setDone('Finish signing in on the Tradovate page. When it says Connected, come back and pull to refresh: your accounts appear below with the bot off.');
+        setDone('Finish signing in on the Tradovate page, then come back: your accounts appear right here to choose from (nothing is added until you pick).');
         setOpen(false);
       } catch (e) {
         setFormError((e as Error).message);
@@ -821,7 +903,7 @@ function TradovateConnectCard({ busy, run, api, disabled, connected }: { busy: s
 
   return (
     <Card style={styles.card}>
-      <Text style={[ui.cardTitle, { color: colors.foreground }]}>Connect Tradovate (CME futures)</Text>
+      <Text style={[ui.cardTitle, { color: colors.foreground }]}>Connect Tradovate (Lucid prop accounts, CME futures)</Text>
       <Text style={[ui.small, { color: colors.mutedForeground, marginBottom: 10 }]}>
         Trades micro futures (MNQ, MES, MYM, MGC, SIL) with the same proven strategies, sized by your risk %. Needs Tradovate's API Access add-on: in Tradovate go to Application Settings → API Access → Generate API Key, then copy the key ID (cid) and secret. Passwords and the secret are encrypted on the server and never shown again. Real-time prices come from Databento (DATABENTO_API_KEY in Railway).
       </Text>
@@ -841,7 +923,7 @@ function TradovateConnectCard({ busy, run, api, disabled, connected }: { busy: s
           <Btn label={busy === 'connect-tradovate' ? 'Opening Tradovate…' : 'Sign in with Tradovate'} icon="log-in-outline" tone="go"
             disabled={busy !== null || (oauth !== null && !oauth.configured)} onPress={() => void signIn()} />
           <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 6 }]}>
-            Opens Tradovate's own sign-in page; your password never touches this site. Sign out any time from the account card.
+            Opens Tradovate's own sign-in page; your password never touches this app. For Lucid accounts (evaluation or funded) pick DEMO and use the Tradovate username and password Lucid emailed you. Afterwards you choose which accounts to add and which are Lucid. Sign out any time from an account card.
           </Text>
           {oauth && !oauth.configured ? (
             <Text style={[ui.small, { color: ORANGE, marginTop: 6 }]}>

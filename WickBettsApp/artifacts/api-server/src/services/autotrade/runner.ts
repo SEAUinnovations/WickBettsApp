@@ -43,6 +43,8 @@ import { RISK_LIMITS } from "./risk.js";
 import { volumeConfluence } from "./volume.js";
 import { flattenTradovate, tickTradovateAccount } from "./tradovateRunner.js";
 import { isProp, tickPropAccount } from "./propfirm/runner.js";
+import { followingGroup } from "./copy/groups.js";
+import { copyTradeLockerEntry, mirrorTradeLockerClose, settleFollowerLinks } from "./copy/tradelocker.js";
 import { databentoStatus } from "./databento.js";
 
 /** TradeLocker (GenesisFX) vs Tradovate accounts share the table. */
@@ -104,11 +106,17 @@ export function liveTradingAllowed(): boolean {
 
 const clients = new Map<string, { key: string; client: TradeLockerClient }>();
 
-/** Cached per account; rebuilt if the saved login changes. */
+/** One client per TradeLocker login: every account on that login shares its session and rate budget. */
+export function loginKeyOf(acct: Pick<AutotradeAccount, "environment" | "server" | "email">): string {
+  return `${acct.environment}|${acct.server.toLowerCase()}|${acct.email.toLowerCase()}`;
+}
+
+/** Cached per login; rebuilt if the saved password changes. */
 export function clientFor(acct: AutotradeAccount): TradeLockerClient {
   if (isTradovate(acct)) throw new Error(`${acct.label} is a Tradovate account (use tradovateClientFor)`);
-  const key = `${acct.environment}|${acct.server}|${acct.email}|${acct.passwordCiphertext}`;
-  const hit = clients.get(acct.id);
+  const login = loginKeyOf(acct);
+  const key = `${login}|${acct.passwordCiphertext}`;
+  const hit = clients.get(login);
   if (hit && hit.key === key) return hit.client;
   const client = new TradeLockerClient({
     environment: acct.environment as TlEnvironment,
@@ -116,7 +124,7 @@ export function clientFor(acct: AutotradeAccount): TradeLockerClient {
     email: acct.email,
     password: decryptSecret(acct.passwordCiphertext),
   });
-  // Reuse the session from before a restart; save new tokens (encrypted).
+  // Reuse the session from before a restart; save new tokens (encrypted) on every account of this login.
   let saved: TlSession | null = null;
   try {
     saved = acct.sessionCiphertext ? (JSON.parse(decryptSecret(acct.sessionCiphertext)) as TlSession) : null;
@@ -127,16 +135,18 @@ export function clientFor(acct: AutotradeAccount): TradeLockerClient {
     void db
       .update(autotradeAccountsTable)
       .set({ sessionCiphertext: encryptSecret(JSON.stringify(s)) })
-      .where(eq(autotradeAccountsTable.id, acct.id))
+      .where(and(eq(autotradeAccountsTable.provider, "tradelocker"), eq(autotradeAccountsTable.environment, acct.environment), sql`lower(${autotradeAccountsTable.server}) = ${acct.server.toLowerCase()}`, sql`lower(${autotradeAccountsTable.email}) = ${acct.email.toLowerCase()}`))
       .catch(() => undefined);
   });
-  clients.set(acct.id, { key, client });
+  clients.set(login, { key, client });
   client.enableStream();
   return client;
 }
 
-export function forgetClient(accountId: string): void {
-  clients.delete(accountId);
+/** Drops the cached client of this account's login (after a reconnect or a delete). */
+export function forgetClient(accountId: string, acct?: Pick<AutotradeAccount, "environment" | "server" | "email">): void {
+  if (acct) clients.delete(loginKeyOf(acct));
+  else clients.delete(accountId);
 }
 
 // ── Events ───────────────────────────────────────────────────────────────────
@@ -424,6 +434,8 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
   // a halt stops new entries, never the protection of trades already open.
   await trailOpenPositions(acct, client).catch((err) => logger.warn(`[autotrade] protecting positions for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`));
   if (acct.haltedReason) return;
+  // Following a copy group: this account only takes the leader's trades.
+  if (await followingGroup(acct.id).catch(() => null)) return;
 
   // Weekly goal: pace check, and a permission request when behind.
   await updateGoal(acct, equity, rules.maxDailyLossPct, now, (e) => logEvent(e)).catch((err) =>
@@ -569,6 +581,9 @@ async function trailOpenPositions(acct: AutotradeAccount, client: TradeLockerCli
     await journalClosedTrade(acct, k.slice(acct.id.length + 1), st).catch((err) =>
       logger.warn(`[autotrade] journal write failed: ${err instanceof Error ? err.message : String(err)}`),
     );
+    // Copy trading: a leader's close reaches its followers; a follower's own close settles its copy record.
+    void mirrorTradeLockerClose(acct, { symbol: st.symbol, side: st.side, entry: st.entry }).catch((err) => logger.warn(`[copy] mirror close: ${err instanceof Error ? err.message : String(err)}`));
+    void settleFollowerLinks(acct, positions).catch(() => undefined);
   }
   if (!positions.length) return;
 
@@ -1087,6 +1102,10 @@ async function tickStrategy(
       payload: { order: response, plan } as any,
     }, plan);
     ctx.placed?.add(inst.ins.tradableInstrumentId);
+    // Copy trading: followers get this trade now, in parallel, each sized by its own rules.
+    void copyTradeLockerEntry(acct, { symbol: inst.symbol, side: idea.side, entry, stop: sl, target: tp, at: Date.now(), orderId }).catch((err) =>
+      logger.warn(`[copy] ${acct.label}: ${err instanceof Error ? err.message : String(err)}`),
+    );
     return true;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

@@ -134,7 +134,7 @@ export function deskSnapshot(): { positions: DeskPosition[]; notes: DeskNote[] }
 }
 
 export function botName(b: DeskBot): string {
-  return b === "genesisfx" ? "GenesisFX" : b === "tradovate" ? "Tradovate" : b === "prop" ? "Prop bot" : b === "zerodte" ? "0DTE desk" : "Options desk";
+  return b === "genesisfx" ? "Futures" : b === "tradovate" ? "Futures · Tradovate" : b === "prop" ? "Prop bot" : b === "zerodte" ? "Options · 0DTE" : "Options";
 }
 
 /** Tests only. */

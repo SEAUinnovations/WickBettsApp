@@ -5,6 +5,7 @@ import { Pressable, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useColors } from '@/hooks/useColors';
+import { onOpenSection, setSectionPosition } from './sectionBus';
 
 const KEY = (id: string) => `autotrade.section.${id}`;
 
@@ -30,6 +31,16 @@ export function Collapsible({ id, title, summary, summaryColor, defaultOpen = tr
       alive = false;
     };
   }, [id]);
+  // The setup guide can open this section ("Open copy trading").
+  useEffect(
+    () =>
+      onOpenSection((target) => {
+        if (target !== id) return;
+        setOpen(true);
+        void AsyncStorage.setItem(KEY(id), '1').catch(() => undefined);
+      }),
+    [id],
+  );
   const toggle = () => {
     setOpen((o) => {
       void AsyncStorage.setItem(KEY(id), o ? '0' : '1').catch(() => undefined);
@@ -37,7 +48,7 @@ export function Collapsible({ id, title, summary, summaryColor, defaultOpen = tr
     });
   };
   return (
-    <View style={{ marginBottom: open ? 4 : 10 }}>
+    <View style={{ marginBottom: open ? 4 : 10 }} onLayout={(e) => setSectionPosition(id, e.nativeEvent.layout.y)}>
       <Pressable onPress={toggle} accessibilityRole="button" accessibilityState={{ expanded: open }} accessibilityLabel={`${open ? 'Minimize' : 'Expand'} ${title}`} hitSlop={6}
         style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6, paddingHorizontal: 4, opacity: pressed ? 0.6 : 1, borderBottomWidth: open ? 0 : 1, borderBottomColor: colors.border })}>
         <Ionicons name={open ? 'chevron-down' : 'chevron-forward'} size={15} color={colors.mutedForeground} />

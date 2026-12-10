@@ -281,6 +281,13 @@
       "when": 1797030000000,
       "tag": "0039_prop_firm",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1797040000000,
+      "tag": "0040_copy_trading",
+      "breakpoints": true
     }
   ]
 }

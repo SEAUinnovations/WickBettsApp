@@ -15,7 +15,7 @@ import { logEvent } from "../services/autotrade/runner.js";
 import { LUCID_VERIFIED_AT, isLucidPlan, isSize, lucidCatalog, lucidRules, type PropOptions } from "../services/autotrade/propfirm/lucid.js";
 import { SAFETY, initialState, recordPayout, status, type PropState } from "../services/autotrade/propfirm/guard.js";
 import { PROP_RRS, allPropLanes, gradePropLanes, propGradingStatus, tradableLanes } from "../services/autotrade/propfirm/lanes.js";
-import { propRulesOf, propStatusOf, settingsOf, trackedFor, type PropSettings } from "../services/autotrade/propfirm/runner.js";
+import { currentPropState, forgetPropState, propRulesOf, propStatusOf, settingsOf, trackedFor, type PropSettings } from "../services/autotrade/propfirm/runner.js";
 
 const router = Router();
 
@@ -113,16 +113,28 @@ router.put("/accounts/:id", async (req: Request, res: Response) => {
     res.status(400).json({ error: "Lucid accounts run on Tradovate or Rithmic. Connect the Lucid account with Sign in with Tradovate first." });
     return;
   }
-  const b = req.body ?? {};
-  if (b.firm === null) {
-    await db.update(autotradeAccountsTable).set({ propFirm: null, propPlan: null, propPhase: null, propSize: null, propState: null, updatedAt: new Date() }).where(eq(autotradeAccountsTable.id, a.id));
-    await logEvent({ accountId: a.id, kind: "config", message: "No longer a prop firm account: the regular Tradovate bot trades it" });
-    res.json({ ok: true });
+  const r = await setLucid(a, req.body ?? {});
+  if (!r.ok) {
+    res.status(400).json({ error: r.error });
     return;
   }
+  res.json(r.rules ? { ok: true, rules: rulesJson(r.rules) } : { ok: true });
+});
+
+/**
+ * Marks a Tradovate account as a Lucid account (plan, phase, size, checkout
+ * options, bot settings), or clears it with { firm: null }. Shared by this
+ * route and the account picker after Sign in with Tradovate.
+ */
+export async function setLucid(a: AutotradeAccount, b: any): Promise<{ ok: true; rules: ReturnType<typeof lucidRules> | null } | { ok: false; error: string }> {
+  if (b.firm === null) {
+    await db.update(autotradeAccountsTable).set({ propFirm: null, propPlan: null, propPhase: null, propSize: null, propState: null, updatedAt: new Date() }).where(eq(autotradeAccountsTable.id, a.id));
+    forgetPropState(a.id);
+    await logEvent({ accountId: a.id, kind: "config", message: "No longer a prop firm account: the regular Tradovate bot trades it" });
+    return { ok: true as const, rules: null };
+  }
   if (b.firm !== "lucid" || !isLucidPlan(b.plan) || !isSize(b.size)) {
-    res.status(400).json({ error: "Pick Lucid, a plan (flex, pro, direct, daily) and a size (25000, 50000, 100000, 150000)." });
-    return;
+    return { ok: false as const, error: "Pick Lucid, a plan (flex, pro, direct, daily) and a size (25000, 50000, 100000, 150000)." };
   }
   const phase = b.plan === "direct" ? "funded" : b.phase === "funded" ? "funded" : "eval";
   const options: PropOptions = {
@@ -134,8 +146,7 @@ router.put("/accounts/:id", async (req: Request, res: Response) => {
   try {
     rules = lucidRules(b.plan, phase, Number(b.size) as never, options);
   } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-    return;
+    return { ok: false as const, error: err instanceof Error ? err.message : String(err) };
   }
   const s = (b.settings ?? {}) as PropSettings;
   const settings: PropSettings = {
@@ -164,9 +175,10 @@ router.put("/accounts/:id", async (req: Request, res: Response) => {
       updatedAt: new Date(),
     })
     .where(eq(autotradeAccountsTable.id, a.id));
+  if (changed) forgetPropState(a.id);
   await logEvent({ accountId: a.id, kind: "config", message: `Prop firm: ${rules.label}${changed ? " (rule tracking restarted)" : ""}. Hold ≥ ${settingsOf({ ...a, propSettings: settings } as AutotradeAccount).minHoldSec}s, flat by 4:40 PM ET.` });
-  res.json({ ok: true, rules: rulesJson(rules) });
-});
+  return { ok: true as const, rules };
+}
 
 router.post("/accounts/:id/payout", async (req: Request, res: Response) => {
   const [a] = (await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.id, String(req.params.id)))) as AutotradeAccount[];
@@ -180,9 +192,10 @@ router.post("/accounts/:id/payout", async (req: Request, res: Response) => {
     res.status(400).json({ error: `Enter the payout amount (Lucid's minimum is $${rules.payout!.minRequest})` });
     return;
   }
-  const st = (a.propState as PropState | null) ?? initialState(rules, a.lastEquity ?? rules.startBalance);
+  const st = currentPropState(a) ?? initialState(rules, a.lastEquity ?? rules.startBalance);
   const next = recordPayout(st, amount);
   await db.update(autotradeAccountsTable).set({ propState: next as any, updatedAt: new Date() }).where(eq(autotradeAccountsTable.id, a.id));
+  forgetPropState(a.id);
   await logEvent({ accountId: a.id, kind: "prop_payout", message: `Payout ${next.payouts} recorded ($${amount.toFixed(0)}): new cycle from $${next.cycleStartBalance.toFixed(0)}; MLL locked at $${rules.mll.lockedAt}` });
   res.json({ ok: true });
 });

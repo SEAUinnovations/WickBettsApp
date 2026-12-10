@@ -185,7 +185,7 @@ export async function balances(): Promise<{ startUsd: number | null; rows: Balan
       rows.push({
         ...base,
         bot: tradovate ? "tradovate" : "genesisfx",
-        label: `${tradovate ? "Tradovate" : "GenesisFX"} · ${a.label}`,
+        label: `${a.propFirm ? "Prop bot" : tradovate ? "Futures · Tradovate" : "Futures"} · ${a.label}`,
         brokerEquityUsd: c.brokerEquity,
         trades: Number(t?.n ?? 0),
         sizeSkips: skips,

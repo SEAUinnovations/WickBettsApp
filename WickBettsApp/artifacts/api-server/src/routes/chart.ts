@@ -342,7 +342,7 @@ router.get("/crypto/:id", async (req: Request, res: Response) => {
   const pnlPct = pos.entryPriceSol > 0 ? (pos.lastPriceSol / pos.entryPriceSol - 1) * 100 : 0;
   respond(res, {
     title: `${pos.symbol} · ${pos.name}`,
-    subtitle: `pump.fun ${pos.mode === "live" ? "LIVE" : "paper"} · ${pos.strategy.replace("_", " ")} · ${pos.status}`,
+    subtitle: `Crypto ${pos.mode === "live" ? "LIVE" : "paper"} · ${pos.strategy.replace("_", " ")} · ${pos.status}`,
     symbol: pos.symbol,
     tf,
     tfs: ["1m", "5m", "15m", "1H", "4H"],

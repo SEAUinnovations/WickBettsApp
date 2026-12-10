@@ -15,6 +15,7 @@ import { newTotpSecret, otpauthUri, verifyTotp } from "../services/crypto/totp.j
 import { randomBytes } from "node:crypto";
 import { decryptSecret } from "../lib/secretBox.js";
 import { getBotMode } from "../services/botMode.js";
+import { TERMS_REQUIRED, termsAccepted } from "../services/autotrade/terms.js";
 import { getSolBalance, rpcUrl } from "../services/crypto/rpc.js";
 import { pairsForMints } from "../services/crypto/dexscreener.js";
 import { evaluatePlaybooks, playbooksSnapshot, shadowDetail } from "../services/crypto/shadow.js";
@@ -186,6 +187,10 @@ router.patch("/settings", async (req: Request, res: Response) => {
   }
   const mode = cur.mode;
   const enabled = typeof b.enabled === "boolean" ? b.enabled : cur.enabled;
+  if (enabled && !cur.enabled && !(await termsAccepted(String((req as { dbUser?: { id?: unknown } }).dbUser?.id ?? "")))) {
+    res.status(400).json({ error: TERMS_REQUIRED, reason: "terms" });
+    return;
+  }
   await db
     .update(cryptoBotSettingsTable)
     .set({
@@ -356,7 +361,7 @@ router.post("/mfa/setup", async (req: Request, res: Response) => {
   if (!mfaOk(cur, req, res)) return;
   const secret = newTotpSecret();
   await db.update(cryptoBotSettingsTable).set({ mfaPendingCiphertext: encryptSecret(secret), updatedAt: new Date() }).where(eq(cryptoBotSettingsTable.id, cur.id));
-  res.json({ secret, uri: otpauthUri(secret, "pump.fun bot wallet") });
+  res.json({ secret, uri: otpauthUri(secret, "Crypto bot wallet") });
 });
 
 // POST /mfa/enable { code } — proves the app is set up, then turns MFA on.

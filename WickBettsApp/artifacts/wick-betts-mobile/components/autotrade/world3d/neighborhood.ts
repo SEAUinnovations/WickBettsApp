@@ -203,7 +203,8 @@ function botsOf(d: WorldData): Bot[] {
   const out: Bot[] = [];
   const fxTrades = d.trades.filter((tr) => tr.source === 'genesisfx');
 
-  d.accounts.filter((a) => !a.propFirm).slice(0, 4).forEach((a, i) => {
+  const futures = d.accounts.filter((a) => !a.propFirm).slice(0, 4);
+  futures.forEach((a, i) => {
     const active = a.enabled && (live ? a.environment === 'live' : a.environment === 'demo') && !a.haltedReason;
     const today = a.lastEquity !== null && a.dayStartEquity !== null ? a.lastEquity - a.dayStartEquity : null;
     const row = cap.get(`account:${a.id}`);
@@ -211,10 +212,10 @@ function botsOf(d: WorldData): Bot[] {
     const tier = tierFor(wealth);
     const state = stateOf(active, !!a.haltedReason, today);
     out.push({
-      id: `acct:${a.id}`, name: a.label, traits: TRAITS[i % TRAITS.length]!, tier, state, wealthPct: wealth, todayUsd: today,
+      id: `acct:${a.id}`, name: futures.length > 1 ? `Futures ${i + 1}` : 'Futures', traits: TRAITS[i % TRAITS.length]!, tier, state, wealthPct: wealth, todayUsd: today,
       trades: fxTrades.filter((tr) => tr.account === a.label), seed: i,
       info: {
-        title: `${a.label} · ${TIER_LABEL[tier]}`,
+        title: `Futures · ${a.label} · ${TIER_LABEL[tier]}`,
         lines: [
           `${STATE_TEXT[state]}${a.haltedReason ? `: ${a.haltedReason}` : ''}`,
           `Since its starting capital: ${pct(wealth)}${row?.pnlUsd != null ? ` (${money(row.pnlUsd)})` : ''}`,
@@ -237,7 +238,7 @@ function botsOf(d: WorldData): Bot[] {
         title: 'Prop bot · not set up',
         lines: [
           'No Lucid account is set up yet.',
-          'Connect it with Sign in with Tradovate, then pick its plan and size under Prop firm bot · Lucid.',
+          'Open the Setup guide (Prop bot tab): sign in with Tradovate, pick your Lucid accounts and their plan and size.',
         ],
         tone: 'neutral',
       },
@@ -278,9 +279,9 @@ function botsOf(d: WorldData): Bot[] {
     const pump = d.trades.filter((tr) => tr.source === 'pumpfun');
     const state = stateOf(!!c?.enabled, !!c?.halted, c ? c.todayPnlSol : null);
     out.push({
-      id: 'pumpfun', name: 'pump.fun bot', traits: TRAITS[1]!, tier, state, wealthPct: wealth, todayUsd: null, trades: pump, seed: 7,
+      id: 'pumpfun', name: 'Crypto bot', traits: TRAITS[1]!, tier, state, wealthPct: wealth, todayUsd: null, trades: pump, seed: 7,
       info: {
-        title: `pump.fun bot · ${TIER_LABEL[tier]}`,
+        title: `Crypto bot · ${TIER_LABEL[tier]}`,
         lines: c
           ? [
               `${STATE_TEXT[state]}${c.halted ? `: ${c.halted}` : ''}`,
@@ -304,7 +305,7 @@ function botsOf(d: WorldData): Bot[] {
     const on = !!o?.connected && (o.enabled || o.zeroDte);
     const state = stateOf(on, false, null);
     out.push({
-      id: 'options', name: 'Options desk', traits: OPTIONS_TRAITS, tier, state, wealthPct: wealth, todayUsd: null, trades: [], seed: 11,
+      id: 'options', name: 'Options', traits: OPTIONS_TRAITS, tier, state, wealthPct: wealth, todayUsd: null, trades: [], seed: 11,
       info: {
         title: `Options desk · ${TIER_LABEL[tier]}`,
         lines: !o
