@@ -17,6 +17,7 @@
 import { biasColor, box, compose, crystal, frustum, groundDisk, mix, prism, rotX, rotY, rotZ, transform, type Shape, type V3 } from './engine';
 import { OPTIONS_TRAITS, PROP_TRAITS, TRAITS, ashhead, faceToward, moodPose, type ArtKey, type Mood, type Pose } from './ashhead';
 import { chartHref } from '../chart/types';
+import type { Board } from './heatmap';
 
 export interface WorldAccount {
   id: string;
@@ -75,6 +76,8 @@ export interface WorldData {
   watchlist?: WorldWatchlist | null;
   /** Prop firm accounts (Lucid) and their rule status, from /autotrade/prop. */
   prop?: WorldProp | null;
+  /** S&P heatmap, indexes, watchlist groups (/autotrade/market-board), for the billboards. */
+  board?: Board | null;
   /** Each bot's P&L since its starting capital (/autotrade/capital rows): picks its neighborhood. */
   capital?: Array<{ key: string; pnlPct: number | null; pnlUsd: number | null }> | null;
   /** The newspaper (market context + AI analyst) on the platform. */

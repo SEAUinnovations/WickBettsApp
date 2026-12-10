@@ -15,12 +15,20 @@
 // on the roof is the coordinator (its light = average bias), the TV antennas
 // are the market agents, the newspaper box on the corner is the paper.
 //
-// Pure apart from two caches: the static town (built once) and each bot's
-// walk between homes (so a move animates instead of jumping).
+// Billboards carry the market: a rooftop S&P 500 heatmap (sectors → stocks,
+// sized by market cap, colored by today's change), a roadside board with the
+// indexes and breadth, and the watchlist groups over the corner store. Tap one
+// to open the full market board.
+//
+// The town is split in two: neighborhoodStatic() (buildings, streets,
+// billboards; rebuilt only when the market board changes, so the screen can
+// keep its drawing between frames) and buildNeighborhood() (bots, smoke, the
+// moving car). Pure apart from caches: the static town and each bot's walk.
 
 import { box, frustum, mix, prism, rotY, transform, type Face, type Shape, type V3 } from './engine';
 import { OPTIONS_TRAITS, PROP_TRAITS, TRAITS, ashhead, faceToward, moodPose, type Pose, type Traits } from './ashhead';
 import type { Info, WorldData, WorldTrade } from './scene';
+import { heatColor, squarify, type Board } from './heatmap';
 
 export type Tier = 'block' | 'downtown' | 'suburbs' | 'hills';
 export const TIER_LABEL: Record<Tier, string> = { block: 'The Block', downtown: 'Downtown', suburbs: 'The Suburbs', hills: 'The Hills' };
@@ -395,9 +403,11 @@ function walkUp(id: string, c: V3, w: number, d: number, h: number, color: strin
       s.push({ kind: 'beam', a: [X + 0.1, y, z0 + 0.25], b: [X + 0.1, y - h / floors + 0.06, z1 - 0.3], color: '#2B3036', width: 0.9, opacity: 0.95 });
     }
   }
-  // Rooftop: AC box and a vent.
+  // Rooftop: AC box, a vent stack, a parapet cap.
   s.push(...box([c[0] - w * 0.2, c[1] + h + 0.28, c[2] + d * 0.15], 0.9, 0.5, 0.7, '#9CA3AF'));
-  return group(s, id);
+  s.push(...prism([c[0] + w * 0.25, c[1] + h + 0.28, c[2] - d * 0.2], 0.12, 0.7, 6, '#6B7280'));
+  s.push(...baseBand(c, w, d, color));
+  return [shadow(c, w, d, h), ...group(s, id)];
 }
 
 /** Three stone steps up to a door on the street side (x, z of the bottom step), with railings. */
@@ -430,7 +440,14 @@ function house(id: string, c: V3, w: number, d: number, h: number, wall: string,
   }
   s.push(...box([c[0] - w / 2 - 0.45, c[1], c[2]], 0.9, 0.14, 1.3, '#D6D0C4'));
   s.push(...box([c[0] + w * 0.15, y0 + 0.2, c[2] + d * 0.25], 0.45, 1.3, 0.45, '#8C4A3A'));
-  return group(s, id);
+  // Garage door on the front (−z) gable side.
+  const Z = c[2] - d / 2 - 0.02;
+  s.push(quad([c[0] - 0.9, c[1], Z], [c[0] + 0.9, c[1], Z], [c[0] + 0.9, c[1] + 1.7, Z], [c[0] - 0.9, c[1] + 1.7, Z], '#ECE8DF', { bias: 0.3 }));
+  for (let k = 1; k < 4; k++) s.push({ kind: 'beam', a: [c[0] - 0.88, c[1] + k * 0.42, Z - 0.01], b: [c[0] + 0.88, c[1] + k * 0.42, Z - 0.01], color: '#B9B3A6', width: 0.3, opacity: 1 });
+  s.push(...baseBand(c, w, d, wall));
+  // Foundation shrubs under the front windows.
+  for (const z of [c[2] - d / 2 + 0.75, c[2] + d / 2 - 0.75]) s.push({ kind: 'sphere', c: [c[0] - w / 2 - 0.3, c[1] + 0.3, z], r: 0.38, color: '#3D6B35' });
+  return [shadow(c, w + 0.4, d + 0.4, h + 1.4, 0.18), ...group(s, id)];
 }
 
 /** A mansion facing −z: body, mansard roof, columns, turret, chimneys. */
@@ -462,7 +479,15 @@ function mansion(id: string, c: V3, w: number, d: number, h: number, wall: strin
 }
 
 function tree(c: V3, h = 1.8, r = 1.0, color = '#4D7C3A'): Shape[] {
-  return [...prism(c, 0.14, h, 6, '#6B4A2F'), { kind: 'sphere', c: [c[0], c[1] + h + r * 0.55, c[2]], r, color }, { kind: 'sphere', c: [c[0] + r * 0.45, c[1] + h + r * 0.25, c[2] - r * 0.2], r: r * 0.7, color: mix(color, '#9CCB6A', 0.25) }];
+  // Trunk, three overlapping crowns (shaded side, body, sunlit side), and a round shadow.
+  const shade: Shape = { kind: 'face', pts: Array.from({ length: 10 }, (_, i) => { const a = (i / 10) * Math.PI * 2; return [c[0] + SUN.dx * (h + r) + Math.cos(a) * r * 1.1, c[1] + 0.035, c[2] + SUN.dz * (h + r) + Math.sin(a) * r * 0.9] as V3; }), color: '#1B2433', opacity: 0.18, flat: true, layer: 0.1 };
+  return [
+    shade,
+    ...prism(c, 0.14, h, 6, '#6B4A2F'),
+    { kind: 'sphere', c: [c[0] + r * 0.3, c[1] + h + r * 0.45, c[2] + r * 0.3], r: r * 0.85, color: mix(color, '#1F3A1A', 0.35) },
+    { kind: 'sphere', c: [c[0], c[1] + h + r * 0.6, c[2]], r, color },
+    { kind: 'sphere', c: [c[0] - r * 0.35, c[1] + h + r * 0.85, c[2] - r * 0.3], r: r * 0.6, color: mix(color, '#A3D06F', 0.3) },
+  ];
 }
 const cypress = (c: V3, h = 3.2) => [...prism(c, 0.1, 0.3, 5, '#6B4A2F'), ...frustum([c[0], c[1] + 0.3, c[2]], 0.5, 0.05, h, 7, '#2F5A32')];
 
@@ -482,16 +507,221 @@ function car(c: V3, yaw: number, color: string, id?: string): Shape[] {
   const parts: Shape[] = [...box([0, 0.25, 0], 1.0, 0.5, 2.3, color, id), ...box([0, 0.75, 0.1], 0.9, 0.42, 1.2, mix(color, '#FFFFFF', 0.15), id)];
   parts.push(quad([-0.46, 0.8, -0.51], [0.46, 0.8, -0.51], [0.42, 1.13, -0.5], [-0.42, 1.13, -0.5], '#2A3B4D', { bias: 0.3 }));
   for (const [x, z] of [[-0.52, -0.75], [0.52, -0.75], [-0.52, 0.75], [0.52, 0.75]] as const) parts.push({ kind: 'sphere', c: [x, 0.24, z], r: 0.24, color: '#111111' });
-  return transform(parts, (p: V3): V3 => {
+  const placed = transform(parts, (p: V3): V3 => {
     const r = rotY(yaw)(p);
     return [r[0] + c[0], r[1] + c[1], r[2] + c[2]];
   });
+  return [shadow(c, Math.abs(Math.cos(yaw)) * 1.0 + Math.abs(Math.sin(yaw)) * 2.3, Math.abs(Math.sin(yaw)) * 1.0 + Math.abs(Math.cos(yaw)) * 2.3, 0.6, 0.2), ...placed];
+}
+
+// ── Realism helpers ─────────────────────────────────────────────────────────
+
+/** Sun from the front-left: shadows fall back and to the right. */
+const SUN = { dx: 0.42, dz: 0.34 } as const;
+
+function hull(pts: Array<[number, number]>): Array<[number, number]> {
+  const p = [...pts].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross = (o: [number, number], a: [number, number], b: [number, number]) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lo: Array<[number, number]> = [];
+  for (const q of p) {
+    while (lo.length >= 2 && cross(lo[lo.length - 2]!, lo[lo.length - 1]!, q) <= 0) lo.pop();
+    lo.push(q);
+  }
+  const up: Array<[number, number]> = [];
+  for (const q of [...p].reverse()) {
+    while (up.length >= 2 && cross(up[up.length - 2]!, up[up.length - 1]!, q) <= 0) up.pop();
+    up.push(q);
+  }
+  return [...lo.slice(0, -1), ...up.slice(0, -1)];
+}
+
+/** Soft ground shadow of a box footprint (w × d at c) of height h. */
+function shadow(c: V3, w: number, d: number, h: number, strength = 0.22): Shape {
+  const corners: Array<[number, number]> = [[c[0] - w / 2, c[2] - d / 2], [c[0] + w / 2, c[2] - d / 2], [c[0] + w / 2, c[2] + d / 2], [c[0] - w / 2, c[2] + d / 2]];
+  const shifted = corners.map(([x, z]) => [x + SUN.dx * h, z + SUN.dz * h] as [number, number]);
+  return { kind: 'face', pts: hull([...corners, ...shifted]).map(([x, z]) => [x, c[1] + 0.035, z] as V3), color: '#1B2433', opacity: strength, flat: true, layer: 0.1 };
+}
+
+/** Darker band where walls meet the ground (contact shading). */
+function baseBand(c: V3, w: number, d: number, color: string): Face[] {
+  const y0 = c[1] + 0.01;
+  const y1 = c[1] + 0.32;
+  const dark = mix(color, '#000000', 0.32);
+  const X1 = c[0] + w / 2 + 0.012;
+  const Z0 = c[2] - d / 2 - 0.012;
+  return [
+    quad([X1, y0, c[2] - d / 2], [X1, y0, c[2] + d / 2], [X1, y1, c[2] + d / 2], [X1, y1, c[2] - d / 2], dark, { bias: 0.15 }),
+    quad([c[0] - w / 2, y0, Z0], [c[0] + w / 2, y0, Z0], [c[0] + w / 2, y1, Z0], [c[0] - w / 2, y1, Z0], dark, { bias: 0.15 }),
+  ];
+}
+
+/** Utility poles along a line with sagging wires between them. */
+function powerLine(points: V3[], h = 4.2): Shape[] {
+  const out: Shape[] = [];
+  for (const p of points) {
+    out.push(...prism(p, 0.09, h, 6, '#6B5A48'));
+    out.push({ kind: 'beam', a: [p[0] - 0.55, p[1] + h - 0.3, p[2]], b: [p[0] + 0.55, p[1] + h - 0.3, p[2]], color: '#5B4B3B', width: 0.8, opacity: 1 });
+    out.push(shadow(p, 0.2, 0.2, h, 0.12));
+  }
+  for (let k = 1; k < points.length; k++) {
+    const a = points[k - 1]!;
+    const b = points[k]!;
+    for (const off of [-0.45, 0.45]) {
+      const seg = 6;
+      for (let i = 0; i < seg; i++) {
+        const f0 = i / seg;
+        const f1 = (i + 1) / seg;
+        const sag = (f: number) => -0.45 * 4 * f * (1 - f);
+        const at = (f: number): V3 => [a[0] + (b[0] - a[0]) * f + off, a[1] + h - 0.3 + sag(f), a[2] + (b[2] - a[2]) * f];
+        out.push({ kind: 'beam', a: at(f0), b: at(f1), color: '#1F2329', width: 0.35, opacity: 0.85 });
+      }
+    }
+  }
+  return out;
+}
+
+/** Cobra-head street light. */
+function streetLight(p: V3, toward: 1 | -1): Shape[] {
+  return [
+    ...prism(p, 0.07, 4.0, 6, '#4B5563'),
+    { kind: 'beam', a: [p[0], p[1] + 4.0, p[2]], b: [p[0] + toward * 1.1, p[1] + 4.15, p[2]], color: '#4B5563', width: 0.8, opacity: 1 },
+    ...box([p[0] + toward * 1.2, p[1] + 3.98, p[2]], 0.5, 0.14, 0.26, '#9CA3AF'),
+    shadow(p, 0.16, 0.16, 4.0, 0.1),
+  ];
+}
+
+// ── Billboards (market heatmap) ─────────────────────────────────────────────
+
+/** A billboard facing −z: steel legs, frame, lamps; returns its corners for content. */
+function billboardFrame(c: V3, w: number, h: number, legH: number): { shapes: Shape[]; x0: number; x1: number; y0: number; y1: number; z: number } {
+  const id = 'board';
+  const s: Shape[] = [];
+  const y0 = c[1] + legH;
+  for (const dx of [-w * 0.32, w * 0.32]) {
+    s.push(...prism([c[0] + dx, c[1], c[2] + 0.25], 0.12, legH + h * 0.5, 6, '#3F454D', id));
+    s.push({ kind: 'beam', a: [c[0] + dx, c[1], c[2] + 1.0], b: [c[0] + dx, y0 + 0.2, c[2] + 0.3], color: '#3F454D', width: 0.8, opacity: 1 });
+  }
+  s.push(...box([c[0], y0 - 0.12, c[2] - 0.15], w + 0.3, 0.1, 0.7, '#4B5158', id));
+  s.push(...box([c[0], y0, c[2]], w + 0.24, h + 0.24, 0.18, '#1F242B', id));
+  for (const dx of [-w * 0.33, 0, w * 0.33]) {
+    s.push({ kind: 'beam', a: [c[0] + dx, y0 + h + 0.15, c[2] - 0.1], b: [c[0] + dx, y0 + h + 0.5, c[2] - 0.6], color: '#2B3036', width: 0.6, opacity: 1 });
+    s.push(...box([c[0] + dx, y0 + h + 0.38, c[2] - 0.65], 0.32, 0.12, 0.2, '#9CA3AF', id));
+  }
+  return { shapes: s, x0: c[0] - w / 2, x1: c[0] + w / 2, y0, y1: y0 + h, z: c[2] - 0.1 };
+}
+
+let boardGroup = 'board1';
+const panel = (x0: number, y0: number, x1: number, y1: number, z: number, color: string, bias = 0.4): Face => ({ kind: 'face', pts: [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]], color, flat: true, id: 'board', group: boardGroup, bias });
+const tag = (x: number, y: number, z: number, text: string, color = '#FFFFFF', size = 20, minScale?: number): Shape => ({ kind: 'label', p: [x, y, z], text, color, size, maxPx: 11, outline: '#0B1220', id: 'board', ...(minScale ? { minScale } : {}) });
+const sgn = (n: number) => `${n >= 0 ? '+' : ''}${n.toFixed(1)}%`;
+
+function billboards(b: Board | null): Shape[] {
+  const out: Shape[] = [];
+  // 1. Rooftop S&P 500 heatmap on building 1.
+  {
+    boardGroup = 'board1';
+    const f = billboardFrame([-10, 7.48, -17.2], 6.6, 3.8, 0.9);
+    out.push(...group(f.shapes, boardGroup));
+    const z = f.z - 0.02;
+    out.push(panel(f.x0, f.y1 - 0.5, f.x1, f.y1, z, '#0B1220'));
+    out.push(tag((f.x0 + f.x1) / 2, f.y1 - 0.34, z - 0.02, 'S&P 500 TODAY', '#E5E7EB', 22));
+    const W = f.x1 - f.x0;
+    const H = f.y1 - 0.55 - f.y0;
+    if (b?.sectors.length) {
+      const secs = squarify(b.sectors.map((x) => x.cap), { x: 0, y: 0, w: W, h: H });
+      b.sectors.forEach((sec, i) => {
+        const r = secs[i];
+        if (!r) return;
+        const inner = { x: r.x + 0.03, y: r.y + 0.03, w: Math.max(0.01, r.w - 0.06), h: Math.max(0.01, r.h - 0.06) };
+        const stocks = sec.stocks.slice(0, 14);
+        const boxes = squarify(stocks.map((x) => x.cap), inner);
+        out.push(panel(f.x0 + r.x, f.y1 - 0.55 - r.y - r.h, f.x0 + r.x + r.w, f.y1 - 0.55 - r.y, z, '#0B1220', 0.42));
+        stocks.forEach((st, k) => {
+          const q = boxes[k];
+          if (!q) return;
+          const x0 = f.x0 + q.x + 0.012;
+          const x1 = f.x0 + q.x + q.w - 0.012;
+          const yT = f.y1 - 0.55 - q.y - 0.012;
+          const yB = f.y1 - 0.55 - q.y - q.h + 0.012;
+          out.push(panel(x0, yB, x1, yT, z - 0.005, heatColor(st.pct), 0.45));
+          if (q.w * q.h > 0.45 && q.w > 0.75) out.push(tag((x0 + x1) / 2, (yT + yB) / 2 - 0.05, z - 0.03, `${st.s} ${sgn(st.pct)}`, '#FFFFFF', 18, 21));
+        });
+      });
+    } else {
+      out.push(panel(f.x0, f.y0, f.x1, f.y1 - 0.5, z, '#1E293B'));
+      out.push(tag((f.x0 + f.x1) / 2, (f.y0 + f.y1) / 2, z - 0.02, 'Market data loading…', '#94A3B8', 18));
+    }
+  }
+  // 2. Roadside board by the suburbs: the indexes and breadth.
+  {
+    boardGroup = 'board2';
+    const f = billboardFrame([3.4, 0, 1.6], 4.6, 2.4, 3.2);
+    out.push(...group(f.shapes, boardGroup));
+    out.push(shadow([3.4, 0, 1.6], 4.6, 0.5, 5.6, 0.14));
+    const z = f.z - 0.02;
+    out.push(panel(f.x0, f.y0, f.x1, f.y1, z, '#0B1220'));
+    const idx = (b?.indexes ?? []).slice(0, 4);
+    const rowH = (f.y1 - f.y0 - 0.55) / Math.max(1, idx.length);
+    out.push(tag((f.x0 + f.x1) / 2, f.y1 - 0.32, z - 0.02, 'MARKETS', '#FDE68A', 22));
+    idx.forEach((ix, k) => {
+      const yT = f.y1 - 0.5 - k * rowH;
+      out.push(panel(f.x0 + 0.1, yT - rowH + 0.06, f.x1 - 0.1, yT, z - 0.005, heatColor(ix.pct), 0.45));
+      out.push(tag((f.x0 + f.x1) / 2, yT - rowH / 2 - 0.06, z - 0.03, `${ix.s} ${sgn(ix.pct)}`, '#FFFFFF', 18, 10));
+    });
+    if (b) {
+      // Breadth bar along the bottom: green share of advancers.
+      const up = b.breadth.up / Math.max(1, b.breadth.up + b.breadth.down);
+      const xm = f.x0 + 0.1 + (f.x1 - f.x0 - 0.2) * up;
+      out.push(panel(f.x0 + 0.1, f.y0 + 0.06, xm, f.y0 + 0.16, z - 0.006, '#22C55E', 0.46));
+      out.push(panel(xm, f.y0 + 0.06, f.x1 - 0.1, f.y0 + 0.16, z - 0.006, '#EF4444', 0.46));
+    }
+  }
+  // 3. On building 3's roof: the watchlist groups as a small heatmap.
+  {
+    boardGroup = 'board3';
+    const f = billboardFrame([-9.6, 5.68, -4.6], 3.8, 1.9, 0.7);
+    out.push(...group(f.shapes, boardGroup));
+    const z = f.z - 0.02;
+    out.push(panel(f.x0, f.y0, f.x1, f.y1, z, '#0B1220'));
+    out.push(tag((f.x0 + f.x1) / 2, f.y1 - 0.28, z - 0.02, 'WATCHLIST', '#FDE68A', 20));
+    const groups = (b?.groups ?? []).filter((g) => g.pct !== null).slice(0, 6);
+    const cols = Math.min(3, Math.max(1, groups.length));
+    const rows = Math.ceil(groups.length / cols) || 1;
+    const cw = (f.x1 - f.x0 - 0.16) / cols;
+    const ch = (f.y1 - f.y0 - 0.5) / rows;
+    groups.forEach((g, k) => {
+      const cx = f.x0 + 0.08 + (k % cols) * cw;
+      const yT = f.y1 - 0.45 - Math.floor(k / cols) * ch;
+      out.push(panel(cx + 0.03, yT - ch + 0.04, cx + cw - 0.03, yT, z - 0.005, heatColor(g.pct ?? 0), 0.45));
+      out.push(tag(cx + cw / 2, yT - ch / 2 - 0.05, z - 0.03, `${g.label.slice(0, 10)} ${sgn(g.pct ?? 0)}`, '#FFFFFF', 16, 19));
+    });
+  }
+  return out;
+}
+
+let STATIC: { key: number; shapes: Shape[] } | null = null;
+/** Buildings, streets and billboards: rebuilt only when the market board changes. */
+export function neighborhoodStatic(board: Board | null): Shape[] {
+  const key = board?.at ?? 0;
+  if (STATIC && STATIC.key === key) return STATIC.shapes;
+  TOWN ??= buildTown();
+  STATIC = { key, shapes: [...TOWN, ...billboards(board)] };
+  return STATIC.shapes;
 }
 
 function buildTown(): Shape[] {
   const s: Shape[] = [];
   // Land: concrete city, lawns, and the hill's terraces (built separately).
-  s.push(...ground(box([0, -0.4, 0], 40, 0.4, 40, '#8A8F7A'), 0));
+  // Countryside running out into the haze, so the town doesn't sit on a slab.
+  // (Tiles, not one face: a face with a corner behind the camera isn't drawn.)
+  for (let x = -70; x < 70; x += 14) for (let z = -70; z < 70; z += 14) {
+    s.push(...ground([quad([x, -0.02, z], [x + 14, -0.02, z], [x + 14, -0.02, z + 14], [x, -0.02, z + 14], '#8E9A72')], 0));
+  }
+  s.push(...ground(box([0, -0.4, 0], 40, 0.4, 40, '#8E9A72'), 0.01));
+  // Tree lines out in the fields.
+  for (const [x, z, r] of [[-24, -6, 1.6], [-26, 4, 1.9], [-23, 14, 1.5], [-12, 24, 1.8], [2, 25, 2.0], [14, 24, 1.7], [24, 18, 1.9], [26, 6, 1.6], [25, -8, 1.8], [24, -20, 1.5], [-25, -20, 1.7]] as const) {
+    s.push(...tree([x, 0, z], 2.0, r, '#4A7436'), ...tree([x + 2.2, 0, z + 1.4], 1.7, r * 0.8, '#557E3C'));
+  }
   s.push(...ground([quad([-19, 0.005, -20], [-0.7, 0.005, -20], [-0.7, 0.005, 3], [-19, 0.005, 3], '#9B9A93')], 0.02));
   s.push(...ground([quad([-0.7, 0.005, -20], [16, 0.005, -20], [16, 0.005, 2], [-0.7, 0.005, 2], '#7FA65C')], 0.02));
   // Streets and sidewalks.
@@ -499,6 +729,23 @@ function buildTown(): Shape[] {
   s.push(...ground(strip(STREET, 3.2, '#3E4247', 0.02), 0.08));
   s.push(...ground(strip([[-19, 0, -7.4], [-3.5, 0, -7.4]], 2.8, '#3E4247', 0.021), 0.08));
   for (let z = -19; z < -6.5; z += 1.6) s.push(...ground([quad([-3.58, 0.03, z], [-3.42, 0.03, z], [-3.42, 0.03, z + 0.8], [-3.58, 0.03, z + 0.8], '#E9D57A', { flat: true })], 0.09));
+  // Curbs along both sides of the main street.
+  for (const off of [-1.66, 1.66]) {
+    const line = STREET.slice(0, 5).map((p, k, arr) => {
+      const n = arr[Math.min(k + 1, arr.length - 1)]!;
+      const pv = arr[Math.max(k - 1, 0)]!;
+      const dx = n[0] - pv[0];
+      const dz = n[2] - pv[2];
+      const L = Math.hypot(dx, dz) || 1;
+      return [p[0] + (-dz / L) * off, p[1], p[2] + (dx / L) * off] as V3;
+    });
+    s.push(...ground(strip(line, 0.16, '#E2DED4', 0.04), 0.085));
+  }
+  // Manholes and grass variation.
+  for (const [x, z] of [[-3.0, -14.5], [-4.1, -2.5]] as const) s.push(...ground([{ kind: 'face', pts: Array.from({ length: 10 }, (_, i) => { const a = (i / 10) * Math.PI * 2; return [x + Math.cos(a) * 0.35, 0.035, z + Math.sin(a) * 0.35] as V3; }), color: '#2B2E32' }], 0.09));
+  for (const [x, z, r, col] of [[2.4, -10.2, 1.6, '#86AE62'], [9.6, -5.2, 2.2, '#759C55'], [14.6, -17.4, 2.0, '#8DB56A'], [10.0, -15.6, 1.4, '#6E9650']] as const) {
+    s.push(...ground([{ kind: 'face', pts: Array.from({ length: 9 }, (_, i) => { const a = (i / 9) * Math.PI * 2; return [x + Math.cos(a) * r * (1 + 0.2 * Math.sin(a * 3)), 0.012, z + Math.sin(a) * r * 0.8] as V3; }), color: col }], 0.03));
+  }
   // Crosswalk.
   for (let k = 0; k < 6; k++) s.push(...ground([quad([-5.0 + k * 0.5, 0.031, -9.0], [-4.75 + k * 0.5, 0.031, -9.0], [-4.75 + k * 0.5, 0.031, -10.0], [-5.0 + k * 0.5, 0.031, -10.0], '#ECE8DE', { flat: true })], 0.09));
 
@@ -517,10 +764,11 @@ function buildTown(): Shape[] {
   for (const [x, z] of [[-6.1, -14.0], [-6.1, -13.4], [-6.0, -1.8]] as const) s.push(...frustum([x, 0, z], 0.26, 0.3, 0.75, 8, '#5B6470'));
   s.push(...prism([-5.4, 0, -6.2], 0.16, 0.55, 8, '#C81E1E'), { kind: 'sphere', c: [-5.4, 0.62, -6.2], r: 0.16, color: '#C81E1E' });
   for (let z = -19; z <= -17; z += 0.5) s.push({ kind: 'beam', a: [-6.4, 0, z], b: [-6.4, 1.3, z], color: '#9CA3AF', width: 0.4, opacity: 0.7 });
-  for (const z of [-17.5, -10, -2.5]) {
-    s.push(...prism([-6.0, 0, z], 0.06, 3.4, 5, '#3B4048'));
-    s.push({ kind: 'beam', a: [-6.0, 3.4, z], b: [-5.2, 3.5, z], color: '#3B4048', width: 0.8, opacity: 1 });
-  }
+  // Utility poles and wires along the suburban side; street lights on the city side.
+  s.push(...powerLine([[-0.5, 0, -19.5], [-0.5, 0, -13], [-0.5, 0, -6.6], [0.2, 0, -0.4], [4.0, 0, 3.0]]));
+  for (const z of [-15.5, -6.2, 0.2]) s.push(...streetLight([-5.6, 0, z], 1));
+  // Mailboxes at the curb.
+  for (const z of [-15.6, -9.8, -4.2]) s.push(...prism([0.25, 0, z + 1.4], 0.04, 0.9, 5, '#4B5563'), ...box([0.25, 0.9, z + 1.4], 0.28, 0.24, 0.45, '#1F2937'));
   // Parked cars on the curb.
   s.push(...car([-5.0, 0, -13.2], 0, '#B45309'), ...car([-1.9, 0, -18.6], 0, '#6B7280'), ...car([-5.0, 0, -4.6], 0, '#1E3A8A'));
 
@@ -720,9 +968,11 @@ function animate(bot: Bot, home: Home, t: number): Placed {
 export function buildNeighborhood(d: WorldData, t: number, selected: string | null): { shapes: Shape[]; info: Record<string, Info> } {
   if (t < lastT) walks.clear(); // remounted
   lastT = t;
-  TOWN ??= buildTown();
-  const shapes: Shape[] = [...TOWN];
-  const info: Record<string, Info> = {};
+  // The static town comes from neighborhoodStatic(); this is only what moves.
+  const shapes: Shape[] = [];
+  const info: Record<string, Info> = {
+    board: { title: 'Billboards · market heatmap', lines: [d.board ? `S&P 500 breadth: ${d.board.breadth.up} up, ${d.board.breadth.down} down` : 'Loading market data…', 'Tap again to open the full market board.'], tone: 'neutral' },
+  };
 
   // Chimney smoke.
   for (const [i, at] of ([[ -7.4, 8.0, -14.8], [7.6, 3.9, -14.6], [7.4, 3.8, -9.0], [11.5, 7.0, 15.9], [15.7, 7.0, 15.9], [4.4, 5.0, 15.3]] as V3[]).entries()) smoke(shapes, at, t, i, 0.9);
