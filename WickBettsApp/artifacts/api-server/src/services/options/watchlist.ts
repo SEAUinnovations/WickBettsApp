@@ -21,8 +21,32 @@ function extra(): string[] {
   return (process.env.OPTIONS_WATCHLIST_EXTRA ?? "").split(",").map((t) => t.trim().toUpperCase()).filter((t) => /^[A-Z]{1,6}$/.test(t));
 }
 
-export function watchlist(): string[] {
+/** The built-in list (groups above plus OPTIONS_WATCHLIST_EXTRA). */
+export function defaultWatchlist(): string[] {
   return [...new Set([...Object.values(OPTIONS_WATCHLIST).flat(), ...extra()])];
+}
+
+/** The admin's pick from the app's "Bot watchlist" step (bot_watchlists row "options"); null = built-in list. */
+let chosen: string[] | null = null;
+
+export const TICKER_RE = /^[A-Z]{1,6}$/;
+
+/** Cleans a pasted / picked list: upper case, valid tickers, no repeats, at most 80. */
+export function cleanTickers(raw: unknown): string[] {
+  const arr = Array.isArray(raw) ? raw : [];
+  return [...new Set(arr.map((t) => String(t).trim().toUpperCase()).filter((t) => TICKER_RE.test(t)))].slice(0, 80);
+}
+
+export function setChosenWatchlist(tickers: string[] | null): void {
+  chosen = tickers && tickers.length ? cleanTickers(tickers) : null;
+}
+
+/** Whether the list in use is the admin's own pick. */
+export const watchlistIsCustom = () => chosen !== null;
+
+/** Tickers the options bots trade: the admin's pick if there is one, else the built-in list. */
+export function watchlist(): string[] {
+  return chosen ?? defaultWatchlist();
 }
 
 export function groupOf(ticker: string): WatchGroup {

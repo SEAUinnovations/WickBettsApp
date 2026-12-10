@@ -20,13 +20,13 @@
 
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, ne } from "drizzle-orm";
-import { db, optionLanesTable, optionPaperTradesTable, type OptionLane, type OptionPaperTrade } from "../../lib/db.js";
+import { botWatchlistsTable, db, optionLanesTable, optionPaperTradesTable, type BotWatchlist, type OptionLane, type OptionPaperTrade } from "../../lib/db.js";
 import { logger } from "../../lib/logger.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { nyClock } from "../autotrade/sessions.js";
 import { nyDate, nyMinutes, OPTIONS_FIRST_ENTRY_MIN, orbSignal, sessionBars, type Bar5 } from "../robinhood/zeroDte.js";
 import * as alpaca from "./client.js";
-import { calendarDaysBetween, dailyExpiry, isExpiryDay, nextExpiry, strikeStep, swingExpiry } from "../options/watchlist.js";
+import { calendarDaysBetween, cleanTickers, dailyExpiry, isExpiryDay, nextExpiry, setChosenWatchlist, strikeStep, swingExpiry, watchlist, watchlistIsCustom } from "../options/watchlist.js";
 import { projectTakeProfit, type Projection } from "./projection.js";
 import { assessReadiness, RECORD_DAYS_MAX, type Readiness } from "../options/liveReadiness.js";
 import { optionsCapital, optionsEntryBudget } from "../capital.js";
@@ -188,6 +188,38 @@ function replaySwingLane(setups: SwingSetup[], p: LaneParams): ReplayTrade[] {
   return trades;
 }
 
+// ── Bot watchlist (picked in the app) ───────────────────────────────────────
+
+/** SPX lanes are the live 0DTE desk's priority and always run. */
+const onWatchlist = (u: string) => u === "SPX" || watchlist().includes(u);
+
+/** Loads the admin's picked watchlist (bot_watchlists row "options") into memory. */
+export async function loadBotWatchlist(): Promise<void> {
+  const [row] = (await db.select().from(botWatchlistsTable).where(eq(botWatchlistsTable.id, "options"))) as BotWatchlist[];
+  setChosenWatchlist(row ? cleanTickers(row.tickers) : null);
+}
+
+/**
+ * Saves the picked list. New tickers get their seed lanes and a backtest right
+ * away (in the background); tickers taken off stop taking new paper trades
+ * (their open trades keep their exits, and their lanes and records are kept).
+ * An empty list goes back to the built-in watchlist.
+ */
+export async function saveBotWatchlist(raw: unknown): Promise<{ tickers: string[]; custom: boolean }> {
+  const tickers = cleanTickers(raw);
+  if (tickers.length) {
+    await db
+      .insert(botWatchlistsTable)
+      .values({ id: "options", tickers: tickers as any, updatedAt: new Date() })
+      .onConflictDoUpdate({ target: botWatchlistsTable.id, set: { tickers: tickers as any, updatedAt: new Date() } });
+  } else {
+    await db.delete(botWatchlistsTable).where(eq(botWatchlistsTable.id, "options"));
+  }
+  setChosenWatchlist(tickers.length ? tickers : null);
+  if (alpaca.alpacaConfigured() && !status.running) void ensureSeeded().then(() => backtestLanes()).catch(() => undefined);
+  return { tickers: watchlist(), custom: watchlistIsCustom() };
+}
+
 // ── Lanes ───────────────────────────────────────────────────────────────────
 
 /** Adds any seed lane that isn't there yet (new watchlist tickers get theirs). */
@@ -216,6 +248,8 @@ const paramsOf = (l: OptionLane): LaneParams => clampParams(l.params as Partial<
 export async function backtestLanes(only?: string[]): Promise<number> {
   const lanes = (await db.select().from(optionLanesTable).where(ne(optionLanesTable.stage, "retired"))).filter((l: OptionLane) => {
     if (only) return only.includes(l.id);
+    // Tickers off the watchlist aren't re-studied (their lanes are kept for when they come back).
+    if (!onWatchlist(l.underlying)) return false;
     const at = (l.backtest as { at?: number } | null)?.at ?? 0;
     return l.stage === "study" || Date.now() - at > 7 * 86_400_000;
   });
@@ -549,7 +583,8 @@ export async function paperEntries(now = Date.now()): Promise<void> {
   entryBusy = true;
   try {
     const day = nyDate(now);
-    const all = (await db.select().from(optionLanesTable).where(inArray(optionLanesTable.stage, ["paper", "proven"]))) as OptionLane[];
+    // Only tickers on the bot watchlist take new trades.
+    const all = ((await db.select().from(optionLanesTable).where(inArray(optionLanesTable.stage, ["paper", "proven"]))) as OptionLane[]).filter((l) => onWatchlist(l.underlying));
     if (!all.length) return;
     // With starting capital, lanes share one account: proven lanes first, then 0DTE (the priority), then by score.
     const rank = (l: OptionLane) => (l.stage === "proven" ? 0 : 2) + (paramsOf(l).horizon === "0dte" ? 0 : 1);
@@ -871,6 +906,7 @@ export function startOptionsLab(): void {
     // First run: seed the lanes and backtest them now, so passing lanes can
     // paper trade from the next session instead of waiting for tonight.
     setTimeout(async () => {
+      await loadBotWatchlist().catch((e) => logger.warn(`[options-lab] watchlist: ${e instanceof Error ? e.message : String(e)}`));
       // Key check: trading host and data host, so a bad key says which side refuses it.
       const trade = await alpaca.account().then(() => "accepted").catch((e) => (e instanceof alpaca.AlpacaError ? `refused (${e.status})` : "unreachable"));
       const data = await alpaca.stockBars("SPY", new Date(Date.now() - 5 * 86_400_000).toISOString(), new Date().toISOString(), "1Day").then(() => "accepted").catch((e) => (e instanceof alpaca.AlpacaError ? `refused (${e.status})` : "unreachable"));

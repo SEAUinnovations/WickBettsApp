@@ -63,6 +63,8 @@ export interface WorldData {
   } | null;
   /** Robinhood options desk (null until loaded). */
   options?: WorldOptions | null;
+  /** The options bots' watchlist: logos circling the options desk. */
+  watchlist?: WorldWatchlist | null;
   /** The newspaper (market context + AI analyst) on the platform. */
   news?: WorldNews | null;
 }
@@ -81,6 +83,17 @@ const READ_SECONDS = 9;
 const WALK_SPEED = 1.3;
 
 /** Bots that are free to go and read (not trading, not halted). */
+export interface WorldWatchlist {
+  tickers: string[];
+  /** Tickers with a lane paper/live trading them. */
+  trading: string[];
+  /** Tickers with a trade open right now. */
+  open: string[];
+}
+
+/** Most logos drawn around the desk; the rest are counted on a "+N" tag. */
+export const WATCH_RING_MAX = 18;
+
 export function idleBots(d: Pick<WorldData, 'mode' | 'accounts' | 'crypto' | 'options'>): string[] {
   const live = d.mode === 'live';
   const out: string[] = [];
@@ -379,6 +392,44 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
       tone: !o?.connected ? 'neutral' : live ? 'live' : on ? 'good' : 'neutral',
       image: 'ashhead-p',
     };
+  }
+
+  // ── The options watchlist: every ticker the bots search, as its logo ──────
+  // A slow carousel above the options stage. A scanner beam sweeps from the
+  // options bot to one logo after another (the ticker being searched now);
+  // a green ring = trade open, blue = a lane trading it, grey = watching.
+  {
+    const wl = d.watchlist;
+    if (wl && wl.tickers.length) {
+      const stage: V3 = [0.8, 0, -5.4];
+      const all = ['SPX', ...wl.tickers.filter((x) => x !== 'SPX')];
+      const shown = all.slice(0, WATCH_RING_MAX);
+      const open = new Set(wl.open);
+      const trading = new Set(wl.trading);
+      const n = shown.length;
+      const radius = 3.1 + Math.min(1.4, n * 0.06);
+      const scanning = Math.floor(t / 1.6) % n;
+      shown.forEach((tk, k) => {
+        const ang = t * 0.12 + (k / n) * Math.PI * 2;
+        const isScan = k === scanning;
+        const p: V3 = [stage[0] + Math.cos(ang) * radius, 2.6 + 0.12 * Math.sin(t * 1.4 + k) + (isScan ? 0.35 : 0), stage[2] + Math.sin(ang) * radius];
+        const id = `watch:${tk}`;
+        const ring = open.has(tk) ? '#4ADE80' : isScan ? '#FACC15' : trading.has(tk) ? '#60A5FA' : '#64748B';
+        if (isScan) shapes.push({ kind: 'beam', a: [stage[0], 2.1, stage[2]], b: p, color: '#FACC15', width: 0.5, opacity: 0.35 });
+        shapes.push({ kind: 'icon', p, r: isScan ? 0.52 : 0.4, ticker: tk, ring, glow: isScan || open.has(tk) ? 1 : 0, id, minScale: 10 });
+        shapes.push({ kind: 'label', p: [p[0], p[1] - 0.75, p[2]], text: tk, color: ring === '#64748B' ? '#CBD5E1' : ring, size: 22, id, minScale: 16 });
+        info[id] = {
+          title: `${tk} · options watchlist`,
+          lines: [
+            tk === 'SPX' ? 'SPX 0DTE: always on (the live desk\'s priority)' : 'On the bots\' watchlist',
+            open.has(tk) ? 'A trade is open on it now' : trading.has(tk) ? 'A lane is paper/live trading it' : 'Being watched; no lane trading it yet',
+            isScan ? 'Being searched right now' : 'Edit the list in "Bot watchlist" below',
+          ],
+          tone: open.has(tk) ? 'good' : 'neutral',
+        };
+      });
+      if (all.length > n) shapes.push({ kind: 'label', p: [stage[0], 3.9, stage[2]], text: `+${all.length - n} more`, color: '#CBD5E1', size: 24, id: 'watch:more', minScale: 12 });
+    }
   }
 
   // ── The newspaper: market context + the AI analyst's brief ───────────────

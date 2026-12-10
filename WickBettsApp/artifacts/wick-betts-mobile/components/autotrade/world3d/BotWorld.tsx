@@ -10,13 +10,14 @@ import { MarketBoard } from './MarketBoard';
 import { BalancesPanel, useCapital } from '../BalancesPanel';
 import { Image, PanResponder, Platform, Pressable, ScrollView, Text, View, type LayoutChangeEvent } from 'react-native';
 import { useRouter } from 'expo-router';
-import Svg, { Circle, Defs, Line, LinearGradient, Polygon, Rect, Stop, Text as SvgText } from 'react-native-svg';
+import Svg, { Circle, ClipPath, Defs, G, Image as SvgImage, Line, LinearGradient, Polygon, Rect, Stop, Text as SvgText } from 'react-native-svg';
+import { tickerColor, tickerLogoUrl, watchlistBus } from '../TickerLogo';
 import { Ionicons } from '@expo/vector-icons';
 import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { GREEN, s, type Api } from '../shared';
 import { buildDrawList, type Camera } from './engine';
-import { MODE_COLOR, buildScene, idleBots, type Info, type WorldData, type WorldOptions, type WorldTrade } from './scene';
+import { MODE_COLOR, buildScene, idleBots, type Info, type WorldData, type WorldOptions, type WorldTrade, type WorldWatchlist } from './scene';
 
 /** Scene height: taller on wide screens. */
 const HEIGHT_FOR = (w: number) => (w >= 700 ? 620 : w >= 480 ? 540 : 480);
@@ -59,6 +60,8 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
   const [today, setToday] = useState<DashToday | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [showBoard, setShowBoard] = useState(false);
+  /** Tickers whose logo failed to load (their badge shows letters instead). */
+  const [logoOk, setLogoOk] = useState<Record<string, boolean>>({});
   const [showBalances, setShowBalances] = useState(false);
   const [showControls, setShowControls] = useState(false);
   // The newspaper: rolled up until you open this edition; then it lies open.
@@ -123,6 +126,35 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
     const h = setInterval(() => void loadOptions(), 30_000);
     return () => clearInterval(h);
   }, [open, paused, loadOptions]);
+
+  // The options bots' watchlist: logos around the options desk (refreshes when the picker saves).
+  const [watch, setWatch] = useState<WorldWatchlist | null>(null);
+  const loadWatch = useCallback(async () => {
+    try {
+      const r = await api<WorldWatchlist>('/options-lab/watchlist');
+      setWatch({ tickers: r.tickers, trading: r.trading, open: r.open });
+    } catch {
+      // keep the last good list
+    }
+  }, [api]);
+  // Check each logo once; a ticker without one shows its letters on a colored badge.
+  useEffect(() => {
+    for (const tk of ['SPX', ...(watch?.tickers ?? [])]) {
+      if (logoOk[tk] !== undefined) continue;
+      setLogoOk((m) => ({ ...m, [tk]: true }));
+      Image.prefetch(tickerLogoUrl(tk)).then((ok) => { if (!ok) setLogoOk((m) => ({ ...m, [tk]: false })); }).catch(() => setLogoOk((m) => ({ ...m, [tk]: false })));
+    }
+  }, [watch, logoOk]);
+  useEffect(() => {
+    if (!open || paused) return;
+    void loadWatch();
+    const h = setInterval(() => void loadWatch(), 60_000);
+    const off = watchlistBus.on(() => void loadWatch());
+    return () => {
+      clearInterval(h);
+      off();
+    };
+  }, [open, paused, loadWatch]);
 
   // Live trades for the orbs and coins.
   const loadTrades = useCallback(async () => {
@@ -197,7 +229,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
 
   tNow.current = t;
   const news = { unread: !!edition && edition.id !== readEdition, headline: edition?.headline ?? '', reader };
-  const world = data ? { ...data, trades, recent, options, news } : null;
+  const world = data ? { ...data, trades, recent, options, news, watchlist: watch } : null;
   const scene = world ? buildScene(world, t, cam.current.yaw) : null;
   const HEIGHT = HEIGHT_FOR(width);
   const camera: Camera = { ...cam.current, cx: width / 2, cy: HEIGHT * 0.5, f: Math.min(width, 620) * 1.25, target: [0, 0.6, 0] };
@@ -273,6 +305,36 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
                     <Circle cx={it.x} cy={it.y} r={it.r} fill={it.fill} opacity={it.opacity} stroke={hot ? '#ffffff' : undefined} strokeWidth={hot ? 1.5 : 0} onPress={it.id ? () => select(it.id) : undefined} />
                     {it.r > 3 && it.opacity === 1 ? <Circle cx={it.x - it.r * 0.3} cy={it.y - it.r * 0.35} r={it.r * 0.28} fill="#ffffff" opacity={0.35} /> : null}
                   </React.Fragment>
+                );
+              }
+              if (it.kind === 'icon') {
+                // Ticker logo badge: white disc, logo clipped to it, letters underneath in case the logo is missing.
+                const cid = `wl${i}`;
+                return (
+                  <G key={i} onPress={it.id ? () => select(it.id) : undefined}>
+                    {it.glow > 0 ? <Circle cx={it.x} cy={it.y} r={it.r * 1.9} fill={it.ring} opacity={0.18 + 0.1 * Math.sin(t * 4)} /> : null}
+                    <Circle cx={it.x} cy={it.y} r={it.r + 2} fill={it.ring} />
+                    <Circle cx={it.x} cy={it.y} r={it.r} fill={tickerColor(it.ticker)} />
+                    <SvgText x={it.x} y={it.y + it.r * 0.3} fill="#ffffff" fontSize={Math.max(6, it.r * (it.ticker.length > 3 ? 0.55 : 0.75))} fontWeight="700" textAnchor="middle">{it.ticker.slice(0, 4)}</SvgText>
+                    <Defs>
+                      <ClipPath id={cid}>
+                        <Circle cx={it.x} cy={it.y} r={it.r} />
+                      </ClipPath>
+                    </Defs>
+                    <Circle cx={it.x} cy={it.y} r={it.r} fill="#ffffff" opacity={logoOk[it.ticker] === false ? 0 : 1} />
+                    {logoOk[it.ticker] === false ? null : (
+                      <SvgImage
+                        href={{ uri: tickerLogoUrl(it.ticker) }}
+                        x={it.x - it.r * 0.8}
+                        y={it.y - it.r * 0.8}
+                        width={it.r * 1.6}
+                        height={it.r * 1.6}
+                        preserveAspectRatio="xMidYMid meet"
+                        clipPath={`url(#${cid})`}
+                      />
+                    )}
+                    {hot ? <Circle cx={it.x} cy={it.y} r={it.r + 3.5} fill="none" stroke="#ffffff" strokeWidth={1.5} /> : null}
+                  </G>
                 );
               }
               if (it.kind === 'line') {
