@@ -18,7 +18,7 @@ import { useColors } from '@/hooks/useColors';
 import { GREEN, s, type Api } from '../shared';
 import { buildDrawList, type Camera, type DrawItem } from './engine';
 import type { Board } from './heatmap';
-import { NEIGHBORHOOD_CAMERA, NEIGHBORHOOD_FOG, buildNeighborhood, neighborhoodStatic } from './neighborhood';
+import { NEIGHBORHOOD_CAMERA, buildNeighborhood, neighborhoodStatic, skyAt } from './neighborhood';
 import { MODE_COLOR, buildScene, idleBots, type Info, type WorldData, type WorldOptions, type WorldProp, type WorldTrade, type WorldWatchlist } from './scene';
 
 /** Scene height: taller on wide screens. */
@@ -281,10 +281,13 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
   const capital = cap?.rows.map((r) => ({ key: r.key, pnlPct: r.pnlPct, pnlUsd: r.pnlUsd })) ?? null;
   const world = data ? { ...data, trades, recent, options, news, watchlist: watch, prop, capital, board } : null;
   const town = style === 'town';
-  const scene = world ? (town ? buildNeighborhood(world, t, selected) : buildScene(world, t, cam.current.yaw)) : null;
+  // Time of day from this device's clock: sky, sun / moon, lights.
+  const sky = skyAt(new Date());
+  const night = town ? Math.round(sky.night * 20) / 20 : 0;
+  const scene = world ? (town ? buildNeighborhood(world, t, selected, night) : buildScene(world, t, cam.current.yaw)) : null;
   const HEIGHT = HEIGHT_FOR(width);
   const camera: Camera = { ...cam.current, cx: width / 2, cy: HEIGHT * 0.5, f: Math.min(width, 620) * 1.25, target: [0, 0.6, 0] };
-  const items = scene ? buildDrawList(scene.shapes, camera, { color: town ? NEIGHBORHOOD_FOG : '#070B14', near: cam.current.dist - 8, far: cam.current.dist + (town ? 34 : 24) }) : [];
+  const items = scene ? buildDrawList(scene.shapes, camera, { color: town ? sky.fog : '#070B14', near: cam.current.dist - 8, far: cam.current.dist + (town ? 34 : 24) }, night) : [];
   const info: Info | null = selected && scene ? scene.info[selected] ?? null : null;
 
   const mode = data?.mode ?? 'demo';
@@ -382,11 +385,11 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
               );
   };
   // The still town: buildings, streets, billboards. Rebuilt only when the camera, size or market board changes.
-  const fog = { color: town ? NEIGHBORHOOD_FOG : '#070B14', near: cam.current.dist - 8, far: cam.current.dist + (town ? 34 : 24) };
+  const fog = { color: town ? sky.fog : '#070B14', near: cam.current.dist - 8, far: cam.current.dist + (town ? 34 : 24) };
   const camKey = `${cam.current.yaw.toFixed(3)}|${cam.current.pitch.toFixed(3)}|${cam.current.dist.toFixed(2)}|${width}`;
-  const staticShapes = useMemo(() => (town ? neighborhoodStatic(board) : []), [town, board]);
+  const staticShapes = useMemo(() => (town ? neighborhoodStatic(board, sky.level) : []), [town, board, sky.level]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const staticItems = useMemo(() => (town ? buildDrawList(staticShapes, camera, fog) : []), [staticShapes, camKey, town]);
+  const staticItems = useMemo(() => (town ? buildDrawList(staticShapes, camera, fog, night) : []), [staticShapes, camKey, town, night, fog.color]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const staticEls = useMemo(() => staticItems.map((it, i) => drawItem(it, `s${i}`)), [staticItems, selected === 'board']);
 
@@ -418,7 +421,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
             <Defs>
               <LinearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
                 {(town
-                  ? [['0', '#8EC3E6'], ['0.55', '#F3E5C8'], ['1', '#D9C9A8']]
+                  ? sky.stops
                   : [['0', mode === 'live' ? '#2A0A06' : '#04161A'], ['0.65', '#070B14'], ['1', mode === 'live' ? '#1A0705' : '#061210']]
                 ).map(([o, c]) => <Stop key={o} offset={o} stopColor={c} />)}
               </LinearGradient>
@@ -426,10 +429,24 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
             <Rect x={0} y={0} width={width} height={HEIGHT} fill="url(#sky)" onPress={() => setSelected(null)} />
             {town ? (
               <>
-                <Circle cx={width * 0.16} cy={HEIGHT * 0.1} r={46} fill="#FFF3C4" opacity={0.35} />
-                <Circle cx={width * 0.16} cy={HEIGHT * 0.1} r={20} fill="#FFF8DC" opacity={0.95} />
+                {sky.sun ? (
+                  <>
+                    <Circle cx={width * sky.sun.x} cy={HEIGHT * sky.sun.y} r={48} fill={sky.elev < 8 ? '#FFB36B' : '#FFF3C4'} opacity={0.35} />
+                    <Circle cx={width * sky.sun.x} cy={HEIGHT * sky.sun.y} r={20} fill={sky.elev < 8 ? '#FFD08A' : '#FFF8DC'} opacity={0.95} />
+                  </>
+                ) : null}
+                {sky.moon ? (
+                  <>
+                    <Circle cx={width * sky.moon.x} cy={HEIGHT * sky.moon.y} r={26} fill="#E6ECFF" opacity={0.18 * sky.night} />
+                    <Circle cx={width * sky.moon.x} cy={HEIGHT * sky.moon.y} r={13} fill="#F1F4FF" opacity={sky.night} />
+                    <Circle cx={width * sky.moon.x + 5} cy={HEIGHT * sky.moon.y - 3} r={11} fill={sky.stops[0]![1]} opacity={sky.night * 0.9} />
+                  </>
+                ) : null}
+                {sky.night > 0.3 ? STARS.map(([x, y, r], i) => (
+                  <Circle key={`ns${i}`} cx={x * width} cy={y * HEIGHT * 0.45} r={r} fill="#ffffff" opacity={(0.3 + 0.3 * Math.sin(t * 1.5 + i)) * sky.night} />
+                )) : null}
                 {CLOUDS.map(([x, y, w], i) => (
-                  <G key={`c${i}`} opacity={0.8}>
+                  <G key={`c${i}`} opacity={0.8 * (1 - sky.night * 0.75)}>
                     <Ellipse cx={((x + t * 0.004 * (i + 1)) % 1.2 - 0.1) * width} cy={y * HEIGHT} rx={w * width} ry={w * width * 0.32} fill="#FFFFFF" />
                     <Ellipse cx={((x + t * 0.004 * (i + 1)) % 1.2 - 0.1) * width + w * width * 0.45} cy={y * HEIGHT - w * width * 0.12} rx={w * width * 0.6} ry={w * width * 0.3} fill="#FFFFFF" />
                   </G>

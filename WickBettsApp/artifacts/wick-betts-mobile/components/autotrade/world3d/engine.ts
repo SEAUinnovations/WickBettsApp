@@ -343,7 +343,17 @@ export type DrawItem =
  * Projects, lights and depth-sorts shapes (by layer, then farthest first).
  * Fog blends far faces toward the sky color for depth.
  */
-export function buildDrawList(shapes: Shape[], cam: Camera, fog?: { color: string; near: number; far: number }): DrawItem[] {
+/** Night: 0 = full day … 1 = deep night. Lit surfaces (flat faces, glowing spheres) keep their color. */
+const NIGHT_BLUE: [number, number, number] = [18, 28, 64];
+function darken(color: string, night: number, k = 1): string {
+  if (!color.startsWith("#")) return color;
+  const [r, g, b] = hexToRgb(color);
+  const dim = k * (1 - 0.66 * night);
+  const c = (v: number, i: number) => Math.round(Math.max(0, Math.min(255, v * dim + (NIGHT_BLUE[i]! - v * dim) * 0.28 * night)));
+  return `rgb(${c(r, 0)},${c(g, 1)},${c(b, 2)})`;
+}
+
+export function buildDrawList(shapes: Shape[], cam: Camera, fog?: { color: string; near: number; far: number }, night = 0): DrawItem[] {
   const out: Array<DrawItem & { group?: string; bias?: number }> = [];
   for (const sh of shapes) {
     if (sh.kind === "face") {
@@ -353,17 +363,19 @@ export function buildDrawList(shapes: Shape[], cam: Camera, fog?: { color: strin
       const fogT = fog ? (z - fog.near) / (fog.far - fog.near) : 0;
       const fill = !sh.color.startsWith("#")
         ? sh.color
-        : shade(sh.color, sh.flat ? 1 : brightness(sh.pts), fog ? { color: fog.color, t: fogT * 0.6 } : undefined);
+        : night > 0 && !sh.flat
+          ? shade(darken(sh.color, night, brightness(sh.pts)).replace(/^rgb\((\d+),(\d+),(\d+)\)$/, (_m, r, g, b) => `#${[r, g, b].map((v: string) => Number(v).toString(16).padStart(2, "0")).join("")}`), 1, fog ? { color: fog.color, t: fogT * 0.6 } : undefined)
+          : shade(sh.color, sh.flat ? 1 : brightness(sh.pts), fog ? { color: fog.color, t: fogT * 0.6 } : undefined);
       out.push({ kind: "poly", z, layer: sh.layer ?? 1, points: pr.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" "), fill, opacity: sh.opacity ?? 1, id: sh.id, group: sh.group, bias: sh.bias });
     } else if (sh.kind === "sphere") {
       const p = project(sh.c, cam);
       if (p.z < 0.5) continue;
-      out.push({ kind: "circle", layer: 1, z: p.z - sh.r * 0.5, x: p.x, y: p.y, r: Math.max(1.5, sh.r * p.s), fill: sh.color, glow: sh.glow ?? 0, opacity: sh.opacity ?? 1, id: sh.id, group: sh.group, bias: sh.bias });
+      out.push({ kind: "circle", layer: 1, z: p.z - sh.r * 0.5, x: p.x, y: p.y, r: Math.max(1.5, sh.r * p.s), fill: night > 0 && !(sh.glow && sh.glow > 0) ? darken(sh.color, night) : sh.color, glow: sh.glow ?? 0, opacity: sh.opacity ?? 1, id: sh.id, group: sh.group, bias: sh.bias });
     } else if (sh.kind === "beam") {
       const a = project(sh.a, cam);
       const b = project(sh.b, cam);
       if (a.z < 0.5 || b.z < 0.5) continue;
-      out.push({ kind: "line", layer: 1, z: Math.max(a.z, b.z), x1: a.x, y1: a.y, x2: b.x, y2: b.y, stroke: sh.color, width: sh.width * ((a.s + b.s) / 2) * 0.05, opacity: sh.opacity ?? 0.7 });
+      out.push({ kind: "line", layer: 1, z: Math.max(a.z, b.z), x1: a.x, y1: a.y, x2: b.x, y2: b.y, stroke: night > 0 ? darken(sh.color, night) : sh.color, width: sh.width * ((a.s + b.s) / 2) * 0.05, opacity: sh.opacity ?? 0.7 });
     } else if (sh.kind === "icon") {
       const p = project(sh.p, cam);
       if (p.z < 0.5 || (sh.minScale !== undefined && p.s < sh.minScale)) continue;
