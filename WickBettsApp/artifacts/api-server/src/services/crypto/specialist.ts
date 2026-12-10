@@ -36,6 +36,8 @@ export async function reviewCandidate(input: {
   pair: DexPair;
   screen: Screen;
   context: CryptoContext;
+  /** When the AI is unreachable: trade on the rules (paper) instead of skipping (live). */
+  failOpen?: boolean;
   extra?: Record<string, unknown>;
 }): Promise<SpecialistRead> {
   if (!hasAnthropicKey()) return { take: true, confidence: null, reason: "rules only (no ANTHROPIC_API_KEY)" };
@@ -74,7 +76,8 @@ export async function reviewCandidate(input: {
     return parseSpecialist(raw);
   } catch (err) {
     logger.warn({ err: err instanceof Error ? err.message : String(err) }, "[crypto] specialist call failed");
-    // Fail closed: if the specialist is configured but errors, skip the trade.
+    // Live fails closed: if the specialist is configured but errors, skip the trade.
+    if (input.failOpen) return { take: true, confidence: null, reason: "rules only (specialist unavailable)" };
     return { take: false, confidence: null, reason: "specialist unavailable, skipped" };
   }
 }

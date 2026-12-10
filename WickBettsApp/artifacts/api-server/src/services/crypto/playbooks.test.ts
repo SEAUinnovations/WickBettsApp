@@ -61,5 +61,8 @@ test("stages: study → test → active, and back down", () => {
   assert.equal(nextPlaybookStage("test", goodShadow, paper, paper).stage, "active");
   const losing = playbookStats(rows(20, 8, 10));
   assert.equal(nextPlaybookStage("test", goodShadow, losing, losing).stage, "study");
+  // Profitable quarter-size paper trades in study earn the move to test even without the shadow record.
+  assert.equal(nextPlaybookStage("study", none, paper, paper).stage, "test");
+  assert.equal(nextPlaybookStage("study", none, losing, losing).stage, "study");
   assert.equal(nextPlaybookStage("active", goodShadow, paper, losing).stage, "test");
 });
