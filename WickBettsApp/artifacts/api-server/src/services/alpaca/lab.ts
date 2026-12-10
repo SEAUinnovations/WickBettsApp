@@ -272,7 +272,16 @@ export async function backtestLanes(only?: string[]): Promise<number> {
   }
   for (const [k, ls] of byU) {
     const [u, horizon] = k.split("|") as [string, Horizon];
-    const sessions = horizon === "swing" ? [] : await sessionsFor(u, LAB.backtestSessions, horizon);
+    // One ticker's data failing (a rate-limited source) skips that ticker tonight; the rest still get re-tested.
+    let sessions: Session[];
+    try {
+      sessions = horizon === "swing" ? [] : await sessionsFor(u, LAB.backtestSessions, horizon);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.warn(`[options-lab] backtest ${u} ${horizon} skipped tonight: ${msg}`);
+      status.lastError = `${u} ${horizon}: ${msg} (skipped; other tickers re-tested)`;
+      continue;
+    }
     const setups = horizon === "swing" ? await swingSetupsFor(u).catch(() => [] as SwingSetup[]) : [];
     for (const l of ls) {
       const p = paramsOf(l);

@@ -6,7 +6,36 @@ import { YAHOO_HEADERS } from "../httpHeaders.js";
 import { YAHOO_HOSTS } from "../intradayData.js";
 import { nyDate, type Bar5 } from "./zeroDte.js";
 
+/** Last good answer per request: a later rate limit (HTTP 429) falls back to it for up to 6 hours. */
+const lastGood = new Map<string, { at: number; bars: Bar5[] }>();
+const STALE_OK_MS = 6 * 3_600_000;
+
+/**
+ * Yahoo chart bars. Yahoo rate-limits bursts (HTTP 429), so each host is tried
+ * up to three passes with a pause between them, and a recent good answer is
+ * used before giving up.
+ */
 export async function yahooChart(symbol: string, interval: string, range: string): Promise<Bar5[]> {
+  const key = `${symbol}|${interval}|${range}`;
+  let last: unknown = null;
+  for (const waitMs of [0, 5_000, 15_000]) {
+    if (waitMs) await new Promise((r) => setTimeout(r, waitMs));
+    try {
+      const bars = await yahooChartOnce(symbol, interval, range);
+      lastGood.set(key, { at: Date.now(), bars });
+      return bars;
+    } catch (err) {
+      last = err;
+      // Only a rate limit is worth waiting out; anything else won't change in 15 seconds.
+      if (!/HTTP 429/.test(err instanceof Error ? err.message : String(err))) break;
+    }
+  }
+  const cached = lastGood.get(key);
+  if (cached && Date.now() - cached.at < STALE_OK_MS) return cached.bars;
+  throw last instanceof Error ? last : new Error(String(last));
+}
+
+async function yahooChartOnce(symbol: string, interval: string, range: string): Promise<Bar5[]> {
   let last: unknown = null;
   for (const host of YAHOO_HOSTS) {
     try {
