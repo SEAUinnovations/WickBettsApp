@@ -2,10 +2,11 @@
 // its P&L since its starting capital is its "wealth", and that picks the part
 // of town; today's P&L and its state pick how it behaves there.
 //
-//   THE BLOCK     brick walk-ups, fire escapes, graffiti   (down 5%+)   sits on the stoop
-//   DOWNTOWN      the corner store and the street          (down 0–5%)  rides a bike, hangs out
+//   THE BLOCK     brick walk-ups, fire escapes, graffiti   (down 5%+)   sits on the stoop rolling up and smoking
+//   DOWNTOWN      the corner store and the street          (down 0–5%)  rides a bike, hangs out smoking
 //   THE SUBURBS   houses, lawns, picket fences, a hoop     (up 0–5%)    mows the lawn, shoots hoops
-//   THE HILLS     mansions on terraces, pool, iron gate    (up 5%+)     toasts by the pool, strolls
+//   THE HILLS     mansions on terraces, pool, fancy cars   (up 5%+)     champagne and cigars by the pool, strolls with a cigar
+// Only the Hills get champagne, cigars and fancy cars.
 //
 // When a bot's wealth crosses a line it walks down the street to its new home.
 // Nothing floats over the street: each bot shows only its name under it, in
@@ -709,6 +710,32 @@ export function neighborhoodStatic(board: Board | null): Shape[] {
   return STATIC.shapes;
 }
 
+/** Hills only: a long luxury sedan (chrome grille, white-wall wheels). */
+function luxuryCar(c: V3, yaw: number, color: string): Shape[] {
+  const parts: Shape[] = [
+    ...box([0, 0.28, 0], 1.15, 0.5, 3.0, color), ...box([0, 0.78, 0.25], 1.0, 0.46, 1.5, color),
+    ...box([0, 0.3, -1.52], 0.9, 0.34, 0.06, '#E5E7EB'),
+    { kind: 'sphere', c: [0, 0.62, -1.5], r: 0.06, color: '#F8FAFC', glow: 0.4 },
+  ];
+  parts.push(quad([-0.48, 0.84, -0.52], [0.48, 0.84, -0.52], [0.44, 1.2, -0.48], [-0.44, 1.2, -0.48], '#1F2937', { bias: 0.3 }));
+  for (const [x, z] of [[-0.6, -1.0], [0.6, -1.0], [-0.6, 1.0], [0.6, 1.0]] as const) parts.push({ kind: 'sphere', c: [x, 0.28, z], r: 0.28, color: '#111111' }, { kind: 'sphere', c: [x * 1.04, 0.28, z], r: 0.15, color: '#F1F5F9' });
+  const placed = transform(parts, (p: V3): V3 => { const r = rotY(yaw)(p); return [r[0] + c[0], r[1] + c[1], r[2] + c[2]]; });
+  return placed;
+}
+
+/** Hills only: a low red sports car with a spoiler. */
+function sportsCar(c: V3, yaw: number, color: string): Shape[] {
+  const parts: Shape[] = [
+    ...box([0, 0.18, 0], 1.1, 0.34, 2.4, color), ...box([0, 0.52, 0.2], 0.9, 0.28, 1.0, mix(color, '#000000', 0.15)),
+    ...box([0, 0.62, 1.15], 1.0, 0.06, 0.25, '#111111'),
+    { kind: 'beam', a: [-0.35, 0.52, 1.1], b: [-0.35, 0.62, 1.15], color: '#111111', width: 0.8, opacity: 1 },
+    { kind: 'beam', a: [0.35, 0.52, 1.1], b: [0.35, 0.62, 1.15], color: '#111111', width: 0.8, opacity: 1 },
+  ];
+  parts.push(quad([-0.42, 0.55, -0.32], [0.42, 0.55, -0.32], [0.38, 0.78, -0.18], [-0.38, 0.78, -0.18], '#1E293B', { bias: 0.3 }));
+  for (const [x, z] of [[-0.58, -0.8], [0.58, -0.8], [-0.58, 0.85], [0.58, 0.85]] as const) parts.push({ kind: 'sphere', c: [x, 0.22, z], r: 0.22, color: '#111111' }, { kind: 'sphere', c: [x * 1.05, 0.22, z], r: 0.1, color: '#D1D5DB' });
+  return transform(parts, (p: V3): V3 => { const r = rotY(yaw)(p); return [r[0] + c[0], r[1] + c[1], r[2] + c[2]]; });
+}
+
 function buildTown(): Shape[] {
   const s: Shape[] = [];
   // Land: concrete city, lawns, and the hill's terraces (built separately).
@@ -803,6 +830,9 @@ function buildTown(): Shape[] {
   for (let x = 8.6; x < 17.6; x += 1.6) s.push(...cypress([x, 2.2, 17.4]));
   for (const x of [3.8, 17.4]) s.push(...cypress([x, 1.0, 8.0], 2.6));
   s.push(...car([10.2, 1.0, 8.3], -0.4, '#7F1D1D'));
+  // Fancy cars: a black-and-gold luxury sedan by the gate, a red sports car by the pool.
+  s.push(...luxuryCar([14.2, 1.0, 7.6], Math.PI / 2 + 0.15, '#111111'));
+  s.push(...sportsCar([9.4, 2.2, 11.6], -0.5, '#DC2626'));
   // Ramp up to the gate.
   s.push(...ground(strip([[6.6, 0, 5.4], [9.2, 1.0, 8.4]], 3.2, '#3E4247', 0.03), 0.4));
   return s;
@@ -862,6 +892,98 @@ function smoke(out: Shape[], at: V3, t: number, seed: number, scale = 1, n = 3):
   }
 }
 
+// ── Smoking ─────────────────────────────────────────────────────────────────
+
+/** Approximate world point of a hand, with the arm swung forward and turned in (spread < 0) or out. */
+function handAtSpread(pos: V3, yaw: number, side: -1 | 1, swing: number, spread: number): V3 {
+  const local: V3 = [side * (0.63 + 0.62 * Math.sin(spread)) * K, (1.32 - 0.78 * Math.cos(swing)) * K, -0.78 * Math.sin(swing) * K];
+  const r = rotY(yaw)(local);
+  return [r[0] + pos[0], r[1] + pos[1], r[2] + pos[2]];
+}
+
+/** The mouth, on the front of the head. */
+function mouthAt(pos: V3, yaw: number, nod = 0): V3 {
+  const r = rotY(yaw)([0, (1.72 - nod * 0.2) * K, -0.46 * K]);
+  return [r[0] + pos[0], r[1] + pos[1], r[2] + pos[2]];
+}
+
+type SmokeKind = 'blunt' | 'cigar';
+
+/**
+ * One smoker's loop (seconds): roll up (blunts only), light it, then hits:
+ * the hand comes up to the mouth, holds, comes down, and the smoke is blown
+ * out. Cigars skip the rolling and puff slower.
+ */
+function smokingCycle(t: number, ph: number, kind: SmokeKind): { stage: 'roll' | 'light' | 'smoke'; swing: number; spread: number; atMouth: boolean; exhale: number } {
+  const period = kind === 'blunt' ? 22 : 16;
+  const c = (t + ph * 3) % period;
+  const rollEnd = kind === 'blunt' ? 6 : 0;
+  if (c < rollEnd) return { stage: 'roll', swing: 1.2, spread: -0.42, atMouth: false, exhale: 0 };
+  if (c < rollEnd + 1.4) return { stage: 'light', swing: 2.05, spread: -0.4, atMouth: true, exhale: 0 };
+  const hitEvery = kind === 'blunt' ? 4 : 5.5;
+  const h = (c - rollEnd - 1.4) % hitEvery;
+  // 0–0.6 raise, 0.6–1.5 drag, 1.5–2.1 lower, then blow smoke out.
+  const up = h < 0.6 ? h / 0.6 : h < 1.5 ? 1 : h < 2.1 ? 1 - (h - 1.5) / 0.6 : 0;
+  const swing = 0.75 + (2.05 - 0.75) * up;
+  const spread = -0.05 - 0.35 * up;
+  const exhale = h >= 2.0 && h < 3.4 ? (h - 2.0) / 1.4 : 0;
+  return { stage: 'smoke', swing, spread, atMouth: up > 0.9, exhale };
+}
+
+/**
+ * The blunt or cigar in a hand: a short stick pointing out from the fingers,
+ * a burning tip (brighter on a drag), smoke curling off the tip, a lighter
+ * flame while lighting, and the exhale from the mouth.
+ */
+function smokeProps(out: Shape[], pos: V3, yaw: number, side: -1 | 1, cyc: ReturnType<typeof smokingCycle>, kind: SmokeKind, t: number, seed: number, nod = 0): void {
+  const hand = handAtSpread(pos, yaw, side, cyc.swing, cyc.spread);
+  if (cyc.stage === 'roll') {
+    // Both hands at the chest twisting the paper.
+    const other = handAtSpread(pos, yaw, side === 1 ? -1 : 1, cyc.swing, cyc.spread);
+    const mid: V3 = [(hand[0] + other[0]) / 2, (hand[1] + other[1]) / 2 + 0.04 * Math.sin(t * 9 + seed), (hand[2] + other[2]) / 2];
+    const twist = 0.08 * Math.sin(t * 7 + seed);
+    out.push({ kind: 'beam', a: [mid[0] - 0.16, mid[1] + twist, mid[2]], b: [mid[0] + 0.16, mid[1] - twist, mid[2]], color: '#F3EBDD', width: 2.2, opacity: 1 });
+    out.push({ kind: 'beam', a: [mid[0] - 0.12, mid[1] + twist + 0.01, mid[2] - 0.005], b: [mid[0] + 0.12, mid[1] - twist + 0.01, mid[2] - 0.005], color: '#7A5A35', width: 1.2, opacity: 1 });
+    return;
+  }
+  // Stick pointing forward and a little out from the fingers.
+  const dir = rotY(yaw)([side * 0.12, 0.02, -0.3]);
+  const len = kind === 'cigar' ? 1.25 : 1.0;
+  const tip: V3 = [hand[0] + dir[0] * len, hand[1] + dir[1] * len, hand[2] + dir[2] * len];
+  out.push({ kind: 'beam', a: hand, b: tip, color: kind === 'cigar' ? '#4A2C17' : '#7B5A36', width: kind === 'cigar' ? 2.6 : 1.7, opacity: 1 });
+  if (kind === 'cigar') {
+    const band: V3 = [hand[0] + dir[0] * 0.35, hand[1] + dir[1] * 0.35, hand[2] + dir[2] * 0.35];
+    out.push({ kind: 'sphere', c: band, r: 0.035, color: '#D4AF37' });
+  }
+  const lit = cyc.stage === 'smoke';
+  const drag = cyc.atMouth && lit;
+  out.push({ kind: 'sphere', c: tip, r: kind === 'cigar' ? 0.05 : 0.04, color: lit ? (drag ? '#FF6A1A' : '#E2572B') : '#9CA3AF', glow: lit ? (drag ? 1 : 0.45 + 0.15 * Math.sin(t * 3 + seed)) : 0 });
+  if (cyc.stage === 'light') {
+    // Lighter in the other hand, flame at the tip.
+    const flick = 0.03 * Math.sin(t * 30);
+    out.push({ kind: 'sphere', c: [tip[0], tip[1] - 0.06 + flick, tip[2]], r: 0.05, color: '#FDE047', glow: 1 });
+    out.push({ kind: 'sphere', c: [tip[0], tip[1] - 0.16, tip[2]], r: 0.05, color: '#DC2626' });
+  }
+  if (lit) {
+    // Thin smoke off the tip.
+    for (let k = 0; k < 3; k++) {
+      const f = (t * 0.45 + k / 3 + seed * 0.21) % 1;
+      out.push({ kind: 'sphere', c: [tip[0] + Math.sin(f * 6 + seed) * 0.08, tip[1] + f * 0.9, tip[2] + f * 0.15], r: 0.04 + f * 0.12, color: '#E5E7EB', opacity: 0.35 * (1 - f) });
+    }
+  }
+  if (cyc.exhale > 0) {
+    // The exhale: a cloud pushed out from the mouth that drifts up and spreads.
+    const m = mouthAt(pos, yaw, nod);
+    const fwd = rotY(yaw)([0, 0, -1]);
+    const e = cyc.exhale;
+    for (let k = 0; k < 4; k++) {
+      const f = Math.min(1, e + k * 0.08);
+      const d = 0.25 + f * (kind === 'cigar' ? 0.9 : 1.2);
+      out.push({ kind: 'sphere', c: [m[0] + fwd[0] * d + Math.sin(k * 2 + seed) * 0.12 * f, m[1] + f * 0.55 + k * 0.05, m[2] + fwd[2] * d], r: 0.1 + f * (kind === 'cigar' ? 0.32 : 0.42), color: '#F1F5F9', opacity: 0.5 * (1 - f) });
+    }
+  }
+}
+
 interface Placed {
   pos: V3;
   yaw: number;
@@ -879,12 +1001,19 @@ function animate(bot: Bot, home: Home, t: number): Placed {
   const yawTo = (from: V3, to: V3) => faceToward(from, to);
   switch (home.act) {
     case 'stoop': {
-      // Sitting on the steps: legs forward, forearms on knees. Halted: hands on head.
+      // Sitting on the steps rolling up, lighting it and smoking. Halted: hands on head.
       const pos: V3 = [home.at[0], home.at[1] - 0.55 * K, home.at[2]];
-      const pose: Pose = halted
-        ? { ...base, legL: 1.45, legR: 1.45, armL: 2.55, armR: 2.55, spreadL: -0.45, spreadR: -0.45, nod: 0.35 }
-        : { ...base, legL: 1.45, legR: 1.4, armL: 0.95, armR: 0.9 + 0.05 * s(t * 0.7 + ph), nod: down ? 0.45 : 0.12 + 0.05 * s(t * 0.4 + ph), turn: 0.35 * s(t * 0.25 + ph) };
-      return { pos, yaw: yawTo(home.at, home.look!), pose, props: [] };
+      const yaw = yawTo(home.at, home.look!);
+      if (halted) return { pos, yaw, pose: { ...base, legL: 1.45, legR: 1.45, armL: 2.55, armR: 2.55, spreadL: -0.45, spreadR: -0.45, nod: 0.35 }, props: [] };
+      const cyc = smokingCycle(t, ph, 'blunt');
+      const nod = cyc.stage === 'roll' ? 0.35 : cyc.atMouth ? -0.05 : down ? 0.4 : 0.12;
+      const pose: Pose =
+        cyc.stage === 'roll'
+          ? { ...base, legL: 1.45, legR: 1.4, armL: cyc.swing, armR: cyc.swing, spreadL: cyc.spread, spreadR: cyc.spread, nod }
+          : { ...base, legL: 1.45, legR: 1.4, armR: cyc.swing, spreadR: cyc.spread, armL: cyc.stage === 'light' ? 1.9 : 0.95, spreadL: cyc.stage === 'light' ? -0.4 : 0.1, nod, turn: cyc.atMouth ? 0 : 0.3 * s(t * 0.25 + ph) };
+      const props: Shape[] = [];
+      smokeProps(props, pos, yaw, 1, cyc, 'blunt', t, bot.seed, nod);
+      return { pos, yaw, pose, props };
     }
     case 'bike': {
       const [a, b] = home.path!;
@@ -898,11 +1027,18 @@ function animate(bot: Bot, home: Home, t: number): Placed {
       return { pos, yaw, pose: { ...base, legL: 0.9 + 0.55 * pedal, legR: 0.9 - 0.55 * pedal, armL: 1.25, armR: 1.25, spreadL: 0.2, spreadR: 0.2, lean: 0.2, nod: down ? 0.3 : -0.05 }, props: placeProp(bicycle(t), [pos[0], 0, pos[2]], yaw) };
     }
     case 'hangout': {
-      const pose: Pose = halted
-        ? { ...base, armL: 2.55, armR: 2.55, spreadL: -0.45, spreadR: -0.45, nod: 0.3 }
-        : down ? { ...base, nod: 0.45, lean: 0.12, turn: 0.15 * s(t * 0.5 + ph) }
-          : { ...base, armR: 1.9 + 0.2 * s(t * 0.8 + ph), spreadR: 0.1, turn: 0.4 * s(t * 0.35 + ph), nod: 0.05 };
-      return { pos: home.at, yaw: yawTo(home.at, home.look!), pose, props: [] };
+      // Leaning by the store, rolling up and smoking.
+      const yaw = yawTo(home.at, home.look!);
+      if (halted) return { pos: home.at, yaw, pose: { ...base, armL: 2.55, armR: 2.55, spreadL: -0.45, spreadR: -0.45, nod: 0.3 }, props: [] };
+      const cyc = smokingCycle(t, ph + 2, 'blunt');
+      const nod = cyc.stage === 'roll' ? 0.3 : cyc.atMouth ? -0.05 : down ? 0.4 : 0.05;
+      const pose: Pose =
+        cyc.stage === 'roll'
+          ? { ...base, armL: cyc.swing, armR: cyc.swing, spreadL: cyc.spread, spreadR: cyc.spread, nod, lean: 0.05 }
+          : { ...base, armR: cyc.swing, spreadR: cyc.spread, armL: cyc.stage === 'light' ? 1.9 : 0.1, spreadL: cyc.stage === 'light' ? -0.4 : 0.15, nod, lean: down ? 0.1 : 0, turn: cyc.atMouth ? 0 : 0.35 * s(t * 0.35 + ph) };
+      const props: Shape[] = [];
+      smokeProps(props, home.at, yaw, 1, cyc, 'blunt', t, bot.seed, nod);
+      return { pos: home.at, yaw, pose, props };
     }
     case 'mow': {
       const [a, b] = home.path!;
@@ -945,10 +1081,14 @@ function animate(bot: Bot, home: Home, t: number): Placed {
       const swing = clink ? 2.2 : 1.55 + 0.08 * s(t * 1.3 + ph);
       const hand = handAt(pos, yaw, 1, swing);
       const glass: Shape[] = [...frustum([hand[0], hand[1], hand[2]], 0.03, 0.12, 0.28, 8, '#F8FAFC'), { kind: 'sphere', c: [hand[0], hand[1] + 0.2, hand[2]], r: 0.08, color: '#FBBF24', glow: 0.3 }];
-      const pose: Pose = up
-        ? { ...base, armR: swing, armL: 2.4 + 0.3 * s(t * 5 + ph), spreadL: 0.3, hop: Math.abs(s(t * 4 + ph)) * 0.15, nod: -0.2 }
-        : { ...base, armR: swing, armL: 0.3, nod: down ? 0.25 : -0.05, turn: 0.2 * s(t * 0.4 + ph) };
-      return { pos, yaw, pose, props: glass };
+      // Champagne in the right hand, a cigar in the left.
+      const cyc = smokingCycle(t, ph + 1, 'cigar');
+      const pose: Pose = up && !cyc.atMouth
+        ? { ...base, armR: swing, armL: cyc.swing, spreadL: cyc.spread, hop: Math.abs(s(t * 4 + ph)) * 0.12, nod: -0.2 }
+        : { ...base, armR: swing, armL: cyc.swing, spreadL: cyc.spread, nod: cyc.atMouth ? -0.05 : down ? 0.25 : -0.05, turn: cyc.atMouth ? 0 : 0.2 * s(t * 0.4 + ph) };
+      const props: Shape[] = [...glass];
+      smokeProps(props, pos, yaw, -1, cyc, 'cigar', t, bot.seed, pose.nod);
+      return { pos, yaw, pose, props };
     }
     case 'stroll':
     default: {
@@ -958,7 +1098,13 @@ function animate(bot: Bot, home: Home, t: number): Placed {
       const next: V3 = [home.at[0] + Math.cos(a + 0.1) * r, home.at[1], home.at[2] + Math.sin(a + 0.1) * r];
       const st = s(t * 3 + ph);
       if (halted) return { pos: home.at, yaw: 0, pose: { ...base, armL: 2.55, armR: 2.55, spreadL: -0.45, spreadR: -0.45, nod: 0.3 }, props: [] };
-      return { pos, yaw: yawTo(pos, next), pose: { ...base, armL: -0.25, armR: -0.25, spreadL: 0.05, spreadR: 0.05, legL: -0.3 * st, legR: 0.3 * st, nod: up ? -0.15 : 0.05 }, props: [] };
+      // Strolling the grounds with a cigar, the other hand behind the back.
+      const yaw = yawTo(pos, next);
+      const cyc = smokingCycle(t, ph + 4, 'cigar');
+      const nod = cyc.atMouth ? -0.05 : up ? -0.15 : 0.05;
+      const props: Shape[] = [];
+      smokeProps(props, pos, yaw, 1, cyc, 'cigar', t, bot.seed, nod);
+      return { pos, yaw, pose: { ...base, armL: -0.25, armR: cyc.swing, spreadL: 0.05, spreadR: cyc.spread, legL: -0.3 * st, legR: 0.3 * st, nod }, props };
     }
   }
 }
