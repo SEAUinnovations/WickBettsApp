@@ -85,6 +85,7 @@ import {
 } from "./risk.js";
 
 const TICK_MS = 60_000;
+const propObservedAt = new Map<string, number>();
 
 /**
  * Server-wide kill switch. On by default: trading is controlled per account
@@ -360,6 +361,12 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
             return !d.configured ? "; futures data: DATABENTO_API_KEY not set" : d.connected ? `; futures data: Databento live (${Object.entries(d.contracts).map(([r, c]) => `${r}=${c}`).join(", ") || "mapping"})` : `; futures data: Databento down (${d.lastError ?? "connecting"})`;
           })(),
       );
+    }
+    // Prop accounts the bot isn't trading still get their Lucid rule tracking every 5 minutes.
+    for (const acct of all.filter((a: AutotradeAccount) => isProp(a) && !(a.enabled && accountTradesIn(a.environment, mode)))) {
+      if (Date.now() - (propObservedAt.get(acct.id) ?? 0) < 5 * 60_000) continue;
+      propObservedAt.set(acct.id, Date.now());
+      await tickPropAccount(acct, now, { observe: true }).catch((err) => logger.warn(`[prop] observe ${acct.label}: ${err instanceof Error ? err.message : String(err)}`));
     }
     for (const acct of enabled.filter((a: AutotradeAccount) => accountTradesIn(a.environment, mode))) {
       await (isProp(acct) ? tickPropAccount(acct, now) : isTradovate(acct) ? tickTradovateAccount(acct, now, session) : tickAccount(acct, now, session)).then(() => trackTickHealth(acct, true)).catch(async (err) => {

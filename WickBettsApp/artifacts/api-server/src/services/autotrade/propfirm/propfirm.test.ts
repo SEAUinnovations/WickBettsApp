@@ -190,3 +190,51 @@ test("payout: withdrawal isn't a trading loss; MLL locks; intraday gets a bigger
   const d = lucidRules("daily", "funded", 50_000);
   assert.equal(status(d, liveState(d), { balance: 50_000, equity: 50_000, nowMs: at10 }).lossBudget, 1_500); // 2,000 − 25%
 });
+
+test("break-even: stop to entry once 20% of the way to target (1:3 → +0.6R)", async () => {
+  const { breakEvenStop, orderPreview } = await import("./guard.js");
+  // Long 100, 1R = 2, target 106 (1:3): 20% = 1.2 points.
+  assert.equal(breakEvenStop("buy", 100, 6, 101.1, 98), null);
+  assert.equal(breakEvenStop("buy", 100, 6, 101.2, 98), 100);
+  assert.equal(breakEvenStop("buy", 100, 6, 101.5, 98, 0.25), 100.25);
+  assert.equal(breakEvenStop("buy", 100, 6, 103, 100.5), null); // already above
+  assert.equal(breakEvenStop("sell", 100, 6, 98.8, 102), 100);
+  const msg = orderPreview({ side: "buy", qty: 3, contract: "MNQZ6", entry: 100, stop: 98, strategyStop: 98, target: 106, rr: 3, holdSec: 120, riskUsd: 12 });
+  for (const part of ["entry ~100", "stop 98", "trail:", "break-even once price reaches 101.2", "target 106 (1:3)"]) assert.ok(msg.includes(part), part);
+});
+
+test("Tradovate fills → real entry, exit and hold time", async () => {
+  const { parseFills, roundTrip } = await import("../tradovate.js");
+  const rows = [
+    { contractId: 7, orderId: 1, action: "Buy", qty: 2, price: 100, timestamp: "2026-12-10T15:00:00.000Z" },
+    { contractId: 7, orderId: 1, action: "Buy", qty: 1, price: 103, timestamp: "2026-12-10T15:00:00.500Z" },
+    { contractId: 7, orderId: 2, action: "Sell", qty: 3, price: 106, timestamp: "2026-12-10T15:03:00.000Z" },
+    { contractId: 9, orderId: 3, action: "Sell", qty: 1, price: 50, timestamp: "2026-12-10T15:01:00.000Z" },
+    { contractId: 7, orderId: 99, action: "Sell", qty: 1, price: 1, timestamp: "2026-12-10T15:02:00.000Z" },
+  ];
+  const fills = parseFills(rows, 7, Date.parse("2026-12-10T14:00:00Z"), new Set([1, 2]));
+  assert.equal(fills.length, 3);
+  const rt = roundTrip(fills, "buy")!;
+  assert.equal(rt.entry, 101);
+  assert.equal(rt.exit, 106);
+  assert.equal((rt.closedAt - rt.openedAt) / 1000, 180);
+  assert.equal(roundTrip(fills.slice(0, 2), "buy"), null);
+});
+
+test("replay applies break-even: a 1:3 trade that reaches +0.6R can't then lose 1R", async () => {
+  const { simulateLane, playbookByKey } = await import("../pipeline.js");
+  const pb = playbookByKey("ema_15m")!;
+  const t0 = 1_700_000_000_000;
+  const bars = [
+    { t: t0, o: 100, h: 100.5, l: 99.5, c: 100 },
+    { t: t0 + 900_000, o: 100, h: 100.5, l: 99.5, c: 100 },
+    { t: t0 + 1_800_000, o: 100, h: 100.7, l: 99.8, c: 100.6 }, // +0.7R best (20% of 3R = 0.6R)
+    { t: t0 + 2_700_000, o: 100.6, h: 100.6, l: 98.5, c: 98.7 }, // would hit the −1R stop
+    { t: t0 + 3_600_000, o: 98.7, h: 99, l: 98.5, c: 98.8 },
+  ];
+  const evaluator = { warmup: 1, window: 2, evaluate: (b: typeof bars) => (b.at(-1)!.t === t0 + 900_000 ? { side: "buy" as const, barTime: t0 + 900_000, stopDistance: 1, targetDistance: null, referencePrice: 100, reason: "t" } : null) };
+  const withBe = await simulateLane(bars, pb, { spread: 0, evaluator: evaluator as any, fixedRR: 3, breakEvenAt: 0.2 });
+  const without = await simulateLane(bars, pb, { spread: 0, evaluator: evaluator as any, fixedRR: 3 });
+  assert.equal(withBe[0]!.r, 0);
+  assert.ok(without[0]!.r < 0);
+});

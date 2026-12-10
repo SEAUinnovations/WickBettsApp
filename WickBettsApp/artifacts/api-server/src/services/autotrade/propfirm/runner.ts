@@ -27,13 +27,14 @@ import { FUTURES_ROOT, contractFor, lastFuturesPrice, startDatabento } from "../
 import { smaGate, smaSettings } from "../sma.js";
 import type { CanonSymbol } from "../symbols.js";
 import { trailStop } from "../trailing.js";
-import { contractsFor, toTick, type TradovateClient, type TvPosition } from "../tradovate.js";
+import { contractsFor, roundTrip, toTick, type TradovateClient, type TvPosition } from "../tradovate.js";
 import { smaConfluenceFutures, tradovateClientFor } from "../tradovateRunner.js";
 import { volumeBlocks, volumeConfluence } from "../volume.js";
 import { logEvent } from "../runner.js";
 import { isLucidPlan, isSize, lucidRules, type PropOptions, type PropRuleSet } from "./lucid.js";
 import {
   SAFETY,
+  breakEvenStop,
   canAct,
   capRoom,
   cushionOf,
@@ -42,6 +43,7 @@ import {
   holdSecFor,
   initialState,
   noteAction,
+  orderPreview,
   parkedTarget,
   rollDay,
   status,
@@ -120,6 +122,8 @@ interface Tracked {
   openedAt: number;
   holdUntil: number;
   why: string;
+  /** Entry re-anchored to the broker's average fill price. */
+  filled?: boolean;
 }
 const tracked = new Map<string, Tracked>(); // `${acctId}:${contractId}`
 const lastSignal = new Map<string, number>(); // `${acctId}:${laneId}` → bar time
@@ -147,7 +151,13 @@ function stateOf(acct: AutotradeAccount, rules: PropRuleSet, balance: number): P
 
 // ── Tick ────────────────────────────────────────────────────────────────────
 
-export async function tickPropAccount(acct: AutotradeAccount, now: Date): Promise<void> {
+/**
+ * One pass over a prop account. `observe` (bot off): keeps the rule
+ * bookkeeping current (day closes, EOD/intraday peaks, status) and finishes
+ * the bot's own open trades (holds, trailing, break-even), but opens nothing
+ * and flattens nothing: hand trading on the account still updates the MLL.
+ */
+export async function tickPropAccount(acct: AutotradeAccount, now: Date, opts: { observe?: boolean } = {}): Promise<void> {
   const rules = propRulesOf(acct);
   if (!rules) throw new Error("Prop account has no valid Lucid plan/phase/size: set it on the account card");
   startDatabento();
@@ -173,7 +183,7 @@ export async function tickPropAccount(acct: AutotradeAccount, now: Date): Promis
   state.peakIntradayEquity = Math.max(state.peakIntradayEquity, equity);
   let st = status(rules, state, { balance, equity, nowMs });
   lastStatus.set(acct.id, { at: nowMs, status: st, rules: rules.label });
-  await db.update(autotradeAccountsTable).set({ lastEquity: equity, lastTickAt: now, lastError: null, dayStartDate: state.tradingDate, dayStartEquity: state.dayStartBalance }).where(eq(autotradeAccountsTable.id, acct.id));
+  await db.update(autotradeAccountsTable).set({ lastEquity: equity, lastTickAt: now, ...(opts.observe ? {} : { lastError: null }), dayStartDate: state.tradingDate, dayStartEquity: state.dayStartBalance }).where(eq(autotradeAccountsTable.id, acct.id));
 
   let positions = (await client.getPositions(accountId)).filter((p) => p.netPos !== 0);
   // After a restart: pick the bot's own open trades back up from the saved state.
@@ -185,6 +195,11 @@ export async function tickPropAccount(acct: AutotradeAccount, now: Date): Promis
   }
   await syncDesk(acct, client, positions);
   state = await manageOpen(acct, client, positions, set, state, nowMs);
+  if (opts.observe) {
+    lastStatus.set(acct.id, { at: nowMs, status: status(rules, state, { balance, equity, nowMs }), rules: rules.label });
+    await saveState(acct, state);
+    return;
+  }
 
   // Flat-by time, red-folder news (LucidDaily funded), and the day's loss budget.
   const news = usNewsNear(nowMs);
@@ -418,8 +433,9 @@ async function findEntries(acct: AutotradeAccount, client: TradovateClient, rule
         takeProfit: target,
         brokerOrderId: r.orderId !== null ? String(r.orderId) : null,
         message:
-          `[prop ${rules.label}] ${idea.side.toUpperCase()} ${qty} ${contract} @ ~${last}, stop ${firstStop}${firstStop !== strategyStop ? ` (safety; ${strategyStop} after the hold)` : ""}, target ${target} (1:${lane.rr}, set after the ${set.minHoldSec}s hold), ` +
-          `risking ~$${(qty * safetyPts * fut.pointValue).toFixed(0)}; loss budget left $${st.lossBudget.toFixed(0)}; ${vol.note}`,
+          `[prop ${rules.label}] ` +
+          orderPreview({ side: idea.side, qty, contract, entry: last, stop: firstStop, strategyStop, target, rr: lane.rr, holdSec: set.minHoldSec, riskUsd: qty * safetyPts * fut.pointValue }) +
+          ` · ${lane.playbook}, pass odds ${(odds.odds.pass * 100).toFixed(0)}% · loss budget left $${st.lossBudget.toFixed(0)}; ${vol.note}`,
         payload: { order: r.raw, odds: odds.odds } as any,
       });
       return state; // one entry per tick
@@ -441,10 +457,18 @@ async function manageOpen(acct: AutotradeAccount, client: TradovateClient, posit
     const px = lastFuturesPrice(t.symbol)?.price ?? null;
     if (!open.has(k)) {
       tracked.delete(k);
-      const exit = px ?? t.stop;
+      // Actual fills when Tradovate has them; otherwise estimate from the last price.
+      let rt: ReturnType<typeof roundTrip> = null;
+      try {
+        rt = roundTrip(await client.fillsSince(accountId, t.contractId, t.openedAt - 120_000), t.side);
+      } catch {
+        rt = null;
+      }
+      const entry = rt?.entry ?? t.entry;
+      const exit = rt?.exit ?? px ?? t.stop;
       const dir = t.side === "buy" ? 1 : -1;
-      const pnl = (exit - t.entry) * dir * t.qty * f.pointValue;
-      const sec = Math.round((nowMs - t.openedAt) / 1000);
+      const pnl = (exit - entry) * dir * t.qty * f.pointValue;
+      const sec = Math.round(((rt?.closedAt ?? nowMs) - (rt?.openedAt ?? t.openedAt)) / 1000);
       const reason = t.targetSet && Math.abs(exit - t.target) <= f.tick * 4 ? "target" : t.stop !== t.initialStop ? "trail" : "stop";
       state = { ...state, holds: [...state.holds, { sec, pnl, at: nowMs }].slice(-300), lastClosedAt: nowMs };
       try {
@@ -456,7 +480,7 @@ async function manageOpen(acct: AutotradeAccount, client: TradovateClient, posit
           symbol: t.symbol,
           side: t.side,
           lots: t.qty,
-          entryPrice: t.entry,
+          entryPrice: entry,
           stopLoss: t.strategyStop,
           takeProfit: t.target,
           exitPrice: exit,
@@ -464,24 +488,37 @@ async function manageOpen(acct: AutotradeAccount, client: TradovateClient, posit
           pnl,
           currency: "USD",
           exitReason: reason,
-          estimated: true,
+          estimated: !rt,
           why: `[prop ${t.contract}] ${t.why}`,
-          openedAt: new Date(t.openedAt),
-          closedAt: new Date(nowMs),
+          openedAt: new Date(rt?.openedAt ?? t.openedAt),
+          closedAt: new Date(rt?.closedAt ?? nowMs),
         } as any);
       } catch (err) {
         logger.warn(`[prop] journal: ${err instanceof Error ? err.message : String(err)}`);
       }
-      await logEvent({ accountId: acct.id, symbol: t.symbol, side: t.side, kind: "position_closed", message: `${t.contract} closed (${reason}) ~${exit.toFixed(2)} after ~${sec}s, ${pnl >= 0 ? "+" : "−"}$${Math.abs(pnl).toFixed(2)} (estimated)` });
+      await logEvent({ accountId: acct.id, symbol: t.symbol, side: t.side, kind: "position_closed", message: `${t.contract} closed (${reason}) ${rt ? "" : "~"}${exit.toFixed(2)} after ${rt ? "" : "~"}${sec}s, ${pnl >= 0 ? "+" : "−"}$${Math.abs(pnl).toFixed(2)}${rt ? " (broker fills)" : " (estimated from the last price)"}` });
       continue;
+    }
+    if (!t.filled) {
+      const pos = positions.find((p) => p.contractId === t.contractId);
+      if (pos?.netPrice) {
+        t.entry = pos.netPrice;
+        t.best = t.side === "buy" ? Math.max(t.best, t.entry) : Math.min(t.best, t.entry);
+        t.filled = true;
+      }
     }
     state = await endHold(acct, client, t, state, nowMs);
     if (px === null) continue;
     t.best = t.side === "buy" ? Math.max(t.best, px) : Math.min(t.best, px);
-    // Trail from the first profit, measured on the strategy stop (1R). During the hold, never into profit.
-    let next = trailStop(t.side, t.entry, t.riskPts, t.best, t.stop);
+    // Trail from the first profit, measured on the strategy stop (1R); break-even once 20% of the way to the
+    // target (owner's rule for every bot). During the hold, never into profit (break-even is allowed).
+    const inHold = nowMs < t.holdUntil;
+    const trail = trailStop(t.side, t.entry, t.riskPts, t.best, t.stop);
+    const be = breakEvenStop(t.side, t.entry, Math.abs(t.target - t.entry), t.best, t.stop, inHold ? 0 : f.tick);
+    const dirT = t.side === "buy" ? 1 : -1;
+    let next = trail === null ? be : be === null ? trail : dirT * (be - trail) > 0 ? be : trail;
     if (next === null) continue;
-    if (nowMs < t.holdUntil) next = holdSafeStop(t.side, t.entry, next);
+    if (inHold) next = holdSafeStop(t.side, t.entry, next);
     const ns = toTick(next, f.tick);
     if ((t.side === "buy" ? ns <= t.stop : ns >= t.stop) || !canAct(state, nowMs)) continue;
     try {
@@ -489,8 +526,9 @@ async function manageOpen(acct: AutotradeAccount, client: TradovateClient, posit
       if (!w) continue;
       await client.moveStop(w.id, w.qty, ns);
       state = noteAction(state, nowMs);
+      const toBe = be !== null && ns === toTick(be, f.tick);
       t.stop = ns;
-      await logEvent({ accountId: acct.id, symbol: t.symbol, side: t.side, kind: "trail", message: `${t.contract} stop trailed to ${ns}` });
+      await logEvent({ accountId: acct.id, symbol: t.symbol, side: t.side, kind: "trail", message: `${t.contract} stop ${toBe ? "to break-even" : "trailed to"} ${ns}${toBe ? " (20% of the way to target)" : ""}` });
     } catch (err) {
       logger.warn(`[prop] trail ${t.contract}: ${err instanceof Error ? err.message : String(err)}`);
     }

@@ -71,7 +71,7 @@ export function PropFirmCard({ api, run, busy, confirmTap }: { api: Api; run: Ru
   return (
     <View>
       <Text style={[ui.small, { color: colors.mutedForeground }]}>
-        Trades Lucid Trading accounts with the GenesisFX playbooks at 1:2, 1:3 and 1:4, inside each account's own rules: Max Loss Limit trail and lock, daily loss limit, consistency, contract limits and scaling, flat by {cat.bot.flattenEt} PM ET, no hedging across accounts. Every trade is held at least {cat.bot.minHoldSecDefault / 60} minutes before it can take profit, at most {cat.bot.maxEntriesPerDay} entries a day, {cat.bot.minEntryGapMin}+ min apart. Lucid rules checked {lucid.verifiedAt}.
+        Trades Lucid Trading accounts with the GenesisFX playbooks at 1:2, 1:3 and 1:4, inside each account's own rules: Max Loss Limit trail and lock, daily loss limit, consistency, contract limits and scaling, flat by {cat.bot.flattenEt} PM ET, no hedging across accounts. Every trade has a stop from the fill, goes to break-even once it's 20% of the way to its target, trails from the first profit, and is held at least {cat.bot.minHoldSecDefault / 60} minutes before it can take profit; at most {cat.bot.maxEntriesPerDay} entries a day, {cat.bot.minEntryGapMin}+ min apart. Lucid rules checked {lucid.verifiedAt}.
       </Text>
       <Text style={[ui.fieldLabel, { color: colors.mutedForeground, marginTop: 8 }]}>HOW LUCID CONNECTS</Text>
       {cat.connect.platforms.map((p) => (
@@ -86,11 +86,19 @@ export function PropFirmCard({ api, run, busy, confirmTap }: { api: Api; run: Ru
       ) : null}
 
       {accts.map((a) =>
-        edit === a.id || !a.prop ? (
-          <SetupForm key={a.id} acct={a} cat={cat} busy={busy} onCancel={a.prop ? () => setEdit(null) : undefined}
+        edit === a.id ? (
+          <SetupForm key={a.id} acct={a} cat={cat} busy={busy} onCancel={() => setEdit(null)}
             onSave={(body) => void run(`prop-${a.id}`, async () => { await api(`/prop/accounts/${a.id}`, 'PUT', body); setEdit(null); await load(); })} />
+        ) : !a.prop ? (
+          <View key={a.id} style={[ui.subCard, { borderColor: colors.border }]}>
+            <View style={ui.rowBetween}>
+              <Text style={[ui.small, { color: colors.foreground, flex: 1 }]}>{a.label} · Tradovate {a.environment} · regular futures bot</Text>
+              <Btn label="Set up as Lucid account" icon="shield-checkmark-outline" disabled={busy !== null} onPress={() => setEdit(a.id)} />
+            </View>
+          </View>
         ) : (
           <AccountStatus key={a.id} a={a} onEdit={() => setEdit(a.id)} busy={busy}
+            onToggle={() => void run(`prop-on-${a.id}`, async () => { await api(`/accounts/${a.id}`, 'PATCH', { enabled: !a.enabled }); await load(); })}
             onPayout={(amount) => confirmTap(`prop-pay-${a.id}`, async () => { await api(`/prop/accounts/${a.id}/payout`, 'POST', { amount }); await load(); })}
             onClear={() => confirmTap(`prop-clear-${a.id}`, async () => { await api(`/prop/accounts/${a.id}`, 'PUT', { firm: null }); await load(); })} />
         ),
@@ -127,20 +135,25 @@ export function PropFirmCard({ api, run, busy, confirmTap }: { api: Api; run: Ru
   );
 }
 
-function AccountStatus({ a, onEdit, onPayout, onClear, busy }: { a: PropAccount; onEdit: () => void; onPayout: (amount: number) => void; onClear: () => void; busy: string | null }) {
+function AccountStatus({ a, onEdit, onPayout, onClear, onToggle, busy }: { a: PropAccount; onEdit: () => void; onPayout: (amount: number) => void; onClear: () => void; onToggle: () => void; busy: string | null }) {
   const colors = useColors();
   const [payout, setPayout] = useState('');
+  const now = Date.now();
   const p = a.prop!;
   const st = p.status;
   const goalShare = st.goal > 0 ? Math.max(0, st.profit) / st.goal : 0;
   const capShare = st.dayCap ? Math.max(0, st.dayPnl) / st.dayCap : 0;
-  const now = Date.now();
   return (
     <View style={[ui.subCard, { borderColor: st.stopForDay ? colors.destructive : st.goalReached ? GREEN : colors.border }]}>
       <View style={ui.rowBetween}>
         <Text style={[ui.cardTitle, { color: colors.foreground }]}>{a.label}</Text>
-        <Text style={[ui.small, { color: a.enabled ? GREEN : colors.mutedForeground }]}>{a.enabled ? 'bot on' : 'bot off'}</Text>
+        <Btn label={a.enabled ? 'Bot on · turn off' : 'Turn bot on'} icon={a.enabled ? 'pause-outline' : 'play-outline'} tone={a.enabled ? 'default' : 'go'} disabled={busy !== null} onPress={onToggle} />
       </View>
+      <Text style={[ui.small, { color: colors.mutedForeground }]}>
+        {p.statusAt ? `Updated ${Math.max(0, Math.round((now - p.statusAt) / 60_000))} min ago` : 'Not read from Tradovate yet'}
+        {a.enabled ? '' : ' · bot off: still tracking the Lucid rules (every 5 min), not trading'}
+        {a.haltedReason ? ` · halted: ${a.haltedReason}` : ''}
+      </Text>
       <Text style={[ui.small, { color: colors.mutedForeground }]}>
         {p.rules.label} · {p.rules.mll.type === 'eod' ? 'EOD' : 'intraday'} drawdown · max {p.rules.maxMinis} minis ({st.maxMicros} micros now) · hold ≥ {p.settings.minHoldSec}s · lanes 1:{p.settings.rrs.join(', 1:')} · {p.lanes} tradable lanes
       </Text>
@@ -176,7 +189,7 @@ function AccountStatus({ a, onEdit, onPayout, onClear, busy }: { a: PropAccount;
       {p.open.length ? <Text style={[ui.fieldLabel, { color: colors.mutedForeground, marginTop: 8 }]}>OPEN</Text> : null}
       {p.open.map((t) => (
         <Text key={`${t.contract}${t.openedAt}`} style={[ui.small, { color: colors.foreground }]}>
-          {t.side.toUpperCase()} {t.qty} {t.contract} @ {t.entry} · stop {t.stop} · 1:{t.rr} target {t.target} {t.targetSet ? '(set)' : `(held back: hold ends in ${Math.max(0, Math.round((t.holdUntil - now) / 1000))}s)`}
+          {t.side.toUpperCase()} {t.qty} {t.contract} @ {t.entry} · stop {t.stop}{(t.side === 'buy' ? t.stop >= t.entry : t.stop <= t.entry) ? ' (break-even or better)' : ` · break-even at ${(t.entry + (t.target - t.entry) * 0.2).toFixed(2)}`} · 1:{t.rr} target {t.target} {t.targetSet ? '(set)' : `(held back: hold ends in ${Math.max(0, Math.round((t.holdUntil - now) / 1000))}s)`}
         </Text>
       ))}
       {p.days.length ? (

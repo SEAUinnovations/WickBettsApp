@@ -18,6 +18,7 @@ import { evaluateOrbRetest } from "../orb.js";
 import { FUTURES_ROOT, FUTURES_SYMBOLS, databentoKey, futuresBars } from "../databento.js";
 import type { CanonSymbol } from "../symbols.js";
 import { combineEvidence } from "./quant.js";
+import { SAFETY } from "./guard.js";
 
 export const PROP_RRS = [2, 3, 4] as const;
 export const PROP_HISTORY_DAYS = 60;
@@ -38,7 +39,7 @@ export function propGradingStatus() {
 
 /** Replays one playbook at one R:R on bars already fetched for its timeframe. */
 export async function replayPropLane(pb: Playbook, sym: string, rr: number, bars: Bar[], tick: number): Promise<SimTrade[]> {
-  const opts = { spread: 2 * tick, symbol: sym, fixedRR: rr, noTargetOnFillBar: true };
+  const opts = { spread: 2 * tick, symbol: sym, fixedRR: rr, noTargetOnFillBar: true, breakEvenAt: SAFETY.breakEvenAt };
   return pb.type === "mtf_pattern" ? simulateMtfLane(bars, pb, opts) : simulateLane(bars, pb, opts);
 }
 
@@ -120,6 +121,17 @@ export function tradableLanes(lanes: PropLane[], phase: "eval" | "funded", rrs: 
 
 // ── Live signal ─────────────────────────────────────────────────────────────
 
+/** Every lane asks for the same few symbol/timeframe series each minute: share them for 20 s. */
+const barCache = new Map<string, { at: number; from: number; bars: Bar[] }>();
+async function liveBars(sym: CanonSymbol, tfMs: number, fromMs: number, nowMs: number): Promise<Bar[]> {
+  const k = `${sym}|${tfMs}`;
+  const hit = barCache.get(k);
+  if (hit && nowMs - hit.at < 20_000 && hit.from <= fromMs) return hit.bars.filter((b) => b.t >= Math.floor(fromMs / tfMs) * tfMs);
+  const bars = await futuresBars(sym, tfMs, fromMs, nowMs);
+  barCache.set(k, { at: nowMs, from: fromMs, bars });
+  return bars;
+}
+
 /** The lane's idea on the bar that just closed (target forced to the lane's R:R). Null = nothing. */
 export async function propLaneIdea(lane: Pick<PropLane, "playbook" | "symbol" | "rr">, nowMs: number): Promise<{ idea: TradeIdea; closed: Bar[]; tfMs: number } | null> {
   const pb = playbookByKey(lane.playbook);
@@ -130,7 +142,7 @@ export async function propLaneIdea(lane: Pick<PropLane, "playbook" | "symbol" | 
   let window = 200;
   if (pb.type === "mtf_pattern") {
     const htfMs = TF_MS[pb.thesisTf ?? "1H"];
-    const htf = closedBars(await futuresBars(sym, htfMs, nowMs - 320 * htfMs, nowMs), htfMs, nowMs);
+    const htf = closedBars(await liveBars(sym, htfMs, nowMs - 320 * htfMs, nowMs), htfMs, nowMs);
     const thesis = detectThesis(htf.slice(-300), htfMs);
     evaluate = (ltf) => (thesis ? mtfEntry(thesis, ltf, pb.entry ?? "bos", sym, pb.orbMinutes) : null);
   } else if (pb.type === "orb_retest") {
@@ -141,7 +153,7 @@ export async function propLaneIdea(lane: Pick<PropLane, "playbook" | "symbol" | 
     window = ev.window;
     evaluate = ev.evaluate;
   }
-  const bars = await futuresBars(sym, tfMs, nowMs - (window + 20) * tfMs * 2, nowMs);
+  const bars = await liveBars(sym, tfMs, nowMs - (window + 20) * tfMs * 2, nowMs);
   const closed = closedBars(bars, tfMs, nowMs).slice(-window);
   const idea = evaluate(closed);
   if (!idea || !(idea.stopDistance > 0)) return null;

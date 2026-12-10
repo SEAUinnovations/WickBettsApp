@@ -50,10 +50,21 @@ Inside Lucid's rules the bot keeps tighter limits:
 | No consistency rule | daily target = goal ÷ 5; stops at 1.5× |
 | Close 4:45 PM ET | no entries after 4:00 PM, flat at 4:40 PM; early-close days in EARLY_CLOSE_ET |
 | Microscalping | every trade held ≥ 2 min (setting, min 10 s) before it can take profit or trail into profit |
+| Owner's rule (all bots) | stop from the fill; stop to at least break-even once 20% of the way to the target (1:2 → +0.4R, 1:3 → +0.6R, 1:4 → +0.8R); trail from the first profit |
 | HFT | ≤ 4 entries/day (max 6), ≥ 10 min apart, ≤ 6 order changes/min |
 | Hedging | never opposite any bot's position in the same correlated group (equities, metals, energy) |
 | Max size | Lucid's max (and Flex scaling) in micros |
 | Goal reached | no new entries; alert to upgrade phase or request payout |
+
+**Alerts** carry the full order preview: entry, stop, how it trails (incl. the
+break-even price), target.
+
+**Bot off.** Prop accounts keep their rule tracking every 5 minutes while the
+bot is off (day closes, EOD/intraday peaks, status), so hand trading still moves
+the MLL correctly; the bot finishes its own open trades but opens and flattens nothing.
+
+**Fills.** Closed trades use Tradovate's fills for entry, exit and hold time
+(microscalping share); they fall back to the last price, marked estimated.
 
 **Hold and stops.** The take-profit is placed with the entry but parked far
 away (it stays the stop's OCO partner), then moved to the real 1:R target when
@@ -65,8 +76,8 @@ tightens after it. The bot never trades without a stop.
 ## Lanes and the math (propfirm/lanes.ts, quant.ts)
 
 Each playbook × micro × R:R is replayed on 60 days of Databento futures bars
-with the prop rules (no profit on the fill bar, trail from the first profit, 2
-ticks of costs), graded and staged like the GenesisFX pipeline. Active lanes
+with the prop rules (no profit on the fill bar, trail from the first profit,
+break-even at 20% to target, 2 ticks of costs), graded and staged like the GenesisFX pipeline. Active lanes
 trade every Lucid account; probation lanes only evaluations at half risk. The
 same playbook's GenesisFX CFD stats are averaged in by sample size and shown.
 
