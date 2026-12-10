@@ -167,8 +167,6 @@ export async function simulateLane(
 export interface WalkOpts {
   fixedRR?: number;
   noTargetOnFillBar?: boolean;
-  /** Stop to at least entry once the best price is this share of the way to the target (e.g. 0.2). */
-  breakEvenAt?: number;
 }
 
 /** Fills at bar i+1's open and walks forward to stop / target / timeout. Null if still open at the end. */
@@ -199,10 +197,6 @@ function walkTrade(bars: Bar[], i: number, idea: TradeIdea, rr: number, spread: 
     const next = trailStop(idea.side, entry, idea.stopDistance, best, stop, Math.abs(target - entry));
     if (next !== null) {
       stop = next;
-      trailed = true;
-    }
-    if (w.breakEvenAt && dir * (best - entry) >= w.breakEvenAt * Math.abs(target - entry) && dir * (entry - stop) > 0) {
-      stop = entry;
       trailed = true;
     }
   }

@@ -34,7 +34,6 @@ import { logEvent } from "../runner.js";
 import { isLucidPlan, isSize, lucidRules, type PropOptions, type PropRuleSet } from "./lucid.js";
 import {
   SAFETY,
-  breakEvenStop,
   canAct,
   capRoom,
   cushionOf,
@@ -513,10 +512,7 @@ async function manageOpen(acct: AutotradeAccount, client: TradovateClient, posit
     // Trail from the first profit, measured on the strategy stop (1R); break-even once 20% of the way to the
     // target (owner's rule for every bot). During the hold, never into profit (break-even is allowed).
     const inHold = nowMs < t.holdUntil;
-    const trail = trailStop(t.side, t.entry, t.riskPts, t.best, t.stop);
-    const be = breakEvenStop(t.side, t.entry, Math.abs(t.target - t.entry), t.best, t.stop, inHold ? 0 : f.tick);
-    const dirT = t.side === "buy" ? 1 : -1;
-    let next = trail === null ? be : be === null ? trail : dirT * (be - trail) > 0 ? be : trail;
+    let next = trailStop(t.side, t.entry, t.riskPts, t.best, t.stop, Math.abs(t.target - t.entry));
     if (next === null) continue;
     if (inHold) next = holdSafeStop(t.side, t.entry, next);
     const ns = toTick(next, f.tick);
@@ -526,7 +522,7 @@ async function manageOpen(acct: AutotradeAccount, client: TradovateClient, posit
       if (!w) continue;
       await client.moveStop(w.id, w.qty, ns);
       state = noteAction(state, nowMs);
-      const toBe = be !== null && ns === toTick(be, f.tick);
+      const toBe = Math.abs(ns - t.entry) <= 0.1 * t.riskPts;
       t.stop = ns;
       await logEvent({ accountId: acct.id, symbol: t.symbol, side: t.side, kind: "trail", message: `${t.contract} stop ${toBe ? "to break-even" : "trailed to"} ${ns}${toBe ? " (20% of the way to target)" : ""}` });
     } catch (err) {

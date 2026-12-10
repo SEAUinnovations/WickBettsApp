@@ -50,7 +50,7 @@ Inside Lucid's rules the bot keeps tighter limits:
 | No consistency rule | daily target = goal ÷ 5; stops at 1.5× |
 | Close 4:45 PM ET | no entries after 4:00 PM, flat at 4:40 PM; early-close days in EARLY_CLOSE_ET |
 | Microscalping | every trade held ≥ 2 min (setting, min 10 s) before it can take profit or trail into profit |
-| Owner's rule (all bots) | stop from the fill; stop to at least break-even once 20% of the way to the target (1:2 → +0.4R, 1:3 → +0.6R, 1:4 → +0.8R); trail from the first profit |
+| Owner's rule (all bots) | stop from the fill; stop to at least break-even (+0.05R) once 20% of the way to the target (1:2 → +0.4R, 1:3 → +0.6R, 1:4 → +0.8R), using the shared trailing stop (trailing.ts) like every bot; trail from the first profit |
 | HFT | ≤ 4 entries/day (max 6), ≥ 10 min apart, ≤ 6 order changes/min |
 | Hedging | never opposite any bot's position in the same correlated group (equities, metals, energy) |
 | Max size | Lucid's max (and Flex scaling) in micros |

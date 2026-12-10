@@ -191,14 +191,14 @@ test("payout: withdrawal isn't a trading loss; MLL locks; intraday gets a bigger
   assert.equal(status(d, liveState(d), { balance: 50_000, equity: 50_000, nowMs: at10 }).lossBudget, 1_500); // 2,000 − 25%
 });
 
-test("break-even: stop to entry once 20% of the way to target (1:3 → +0.6R)", async () => {
-  const { breakEvenStop, orderPreview } = await import("./guard.js");
-  // Long 100, 1R = 2, target 106 (1:3): 20% = 1.2 points.
-  assert.equal(breakEvenStop("buy", 100, 6, 101.1, 98), null);
-  assert.equal(breakEvenStop("buy", 100, 6, 101.2, 98), 100);
-  assert.equal(breakEvenStop("buy", 100, 6, 101.5, 98, 0.25), 100.25);
-  assert.equal(breakEvenStop("buy", 100, 6, 103, 100.5), null); // already above
-  assert.equal(breakEvenStop("sell", 100, 6, 98.8, 102), 100);
+test("break-even (shared trailing stop): 1:3 trade arms at 20% to target; preview says so", async () => {
+  const { trailStop } = await import("../trailing.js");
+  const { orderPreview } = await import("./guard.js");
+  // Long 100, 1R = 2, target 106 (1:3): 20% = +1.2 points → stop ≥ entry + 0.05R.
+  assert.equal(trailStop("buy", 100, 2, 101.1, 98, 6), 99.1); // plain trail only
+  assert.equal(trailStop("buy", 100, 2, 101.2, 98, 6), 100.1);
+  assert.equal(trailStop("sell", 100, 2, 98.8, 102, 6), 99.9);
+  assert.equal(holdSafeStop("buy", 100, 100.1), 100); // during the hold: break-even, not profit
   const msg = orderPreview({ side: "buy", qty: 3, contract: "MNQZ6", entry: 100, stop: 98, strategyStop: 98, target: 106, rr: 3, holdSec: 120, riskUsd: 12 });
   for (const part of ["entry ~100", "stop 98", "trail:", "break-even once price reaches 101.2", "target 106 (1:3)"]) assert.ok(msg.includes(part), part);
 });
@@ -233,8 +233,6 @@ test("replay applies break-even: a 1:3 trade that reaches +0.6R can't then lose 
     { t: t0 + 3_600_000, o: 98.7, h: 99, l: 98.5, c: 98.8 },
   ];
   const evaluator = { warmup: 1, window: 2, evaluate: (b: typeof bars) => (b.at(-1)!.t === t0 + 900_000 ? { side: "buy" as const, barTime: t0 + 900_000, stopDistance: 1, targetDistance: null, referencePrice: 100, reason: "t" } : null) };
-  const withBe = await simulateLane(bars, pb, { spread: 0, evaluator: evaluator as any, fixedRR: 3, breakEvenAt: 0.2 });
-  const without = await simulateLane(bars, pb, { spread: 0, evaluator: evaluator as any, fixedRR: 3 });
-  assert.equal(withBe[0]!.r, 0);
-  assert.ok(without[0]!.r < 0);
+  const withBe = await simulateLane(bars, pb, { spread: 0, evaluator: evaluator as any, fixedRR: 3, noTargetOnFillBar: true });
+  assert.equal(withBe[0]!.r, 0.05); // stopped at entry + 0.05R, not −1R
 });

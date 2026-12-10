@@ -18,7 +18,6 @@ import { evaluateOrbRetest } from "../orb.js";
 import { FUTURES_ROOT, FUTURES_SYMBOLS, databentoKey, futuresBars } from "../databento.js";
 import type { CanonSymbol } from "../symbols.js";
 import { combineEvidence } from "./quant.js";
-import { SAFETY } from "./guard.js";
 
 export const PROP_RRS = [2, 3, 4] as const;
 export const PROP_HISTORY_DAYS = 60;
@@ -39,7 +38,8 @@ export function propGradingStatus() {
 
 /** Replays one playbook at one R:R on bars already fetched for its timeframe. */
 export async function replayPropLane(pb: Playbook, sym: string, rr: number, bars: Bar[], tick: number): Promise<SimTrade[]> {
-  const opts = { spread: 2 * tick, symbol: sym, fixedRR: rr, noTargetOnFillBar: true, breakEvenAt: SAFETY.breakEvenAt };
+  // Break-even at 20% to target comes with the shared trailing stop (trailing.ts).
+  const opts = { spread: 2 * tick, symbol: sym, fixedRR: rr, noTargetOnFillBar: true };
   return pb.type === "mtf_pattern" ? simulateMtfLane(bars, pb, opts) : simulateLane(bars, pb, opts);
 }
 

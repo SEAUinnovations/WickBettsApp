@@ -20,6 +20,7 @@
 //     can't break the consistency rule, and once the goal is reached.
 
 import type { PropRuleSet } from "./lucid.js";
+import { BREAKEVEN, breakevenTrigger } from "../trailing.js";
 import { CORR_GROUP, consistencyCap, consistencyPct, microscalpShare, minDaysFor, portfolioRisk, type ExposureLeg } from "./quant.js";
 
 export const SAFETY = {
@@ -51,8 +52,6 @@ export const SAFETY = {
   inactivityWarnDays: 21,
   /** Days a plan without a consistency rule spreads its goal over (sets its daily target). */
   targetDays: 5,
-  /** Owner's rule for every bot: once a trade is this share of the way to its target, the stop is at least break-even. */
-  breakEvenAt: 0.2,
 } as const;
 
 /**
@@ -459,29 +458,14 @@ export function holdSafeStop(side: "buy" | "sell", entry: number, proposed: numb
   return side === "buy" ? Math.min(proposed, entry) : Math.max(proposed, entry);
 }
 
-/**
- * The break-even rule: once the best price is SAFETY.breakEvenAt (20%) of the
- * way to the target, the stop goes to at least entry (+ `plus`, e.g. a tick
- * for costs, after the hold). Null when it doesn't apply or the stop is
- * already there.
- */
-export function breakEvenStop(side: "buy" | "sell", entry: number, targetDist: number, best: number, stop: number, plus = 0): number | null {
-  if (!(targetDist > 0)) return null;
-  const dir = side === "buy" ? 1 : -1;
-  if (dir * (best - entry) < SAFETY.breakEvenAt * targetDist) return null;
-  const be = entry + dir * plus;
-  return dir * (be - stop) > 0 ? be : null;
-}
-
 /** Plain-words trade plan for alerts: entry, stop, how it trails, target. */
 export function orderPreview(p: { side: "buy" | "sell"; qty: number; contract: string; entry: number; stop: number; strategyStop: number; target: number; rr: number; holdSec: number; riskUsd: number }): string {
-  const beDist = SAFETY.breakEvenAt * Math.abs(p.target - p.entry);
-  const be = p.side === "buy" ? p.entry + beDist : p.entry - beDist;
+  const be = breakevenTrigger(p.side, p.entry, Math.abs(p.entry - p.strategyStop), Math.abs(p.target - p.entry));
   return [
     `${p.side.toUpperCase()} ${p.qty} ${p.contract}`,
     `entry ~${p.entry}`,
     `stop ${p.stop}${p.stop !== p.strategyStop ? ` (safety; ${p.strategyStop} after the hold)` : ""}, risking ~$${p.riskUsd.toFixed(0)}`,
-    `trail: from the first profit, 1R behind the best price; break-even once price reaches ${Number(be.toFixed(4))} (20% to target); 0.75R behind from +2R; never into profit during the ${p.holdSec}s hold`,
+    `trail: from the first profit, 1R behind the best price; break-even once price reaches ${Number(be.toFixed(4))} (${BREAKEVEN.atTargetPct}% to target); 0.75R behind from +2R; never into profit during the ${p.holdSec}s hold`,
     `target ${p.target} (1:${p.rr}), set when the hold ends`,
   ].join(" · ");
 }
