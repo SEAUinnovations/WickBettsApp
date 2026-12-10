@@ -1,0 +1,3093 @@
+From 57ce2ed102a5d5c9c680811b1f34e04bd95d16a1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 18:26:22 -0600
+Subject: [PATCH 1/5] Crypto v4: why the memecoin bot made nothing (sticky
+ halt, study lockout, red break-even stops)
+
+---
+ .../src/services/crypto/cryptoRunner.ts       | 58 ++++++++++++++++---
+ .../src/services/crypto/playbooks.test.ts     |  3 +
+ .../src/services/crypto/playbooks.ts          | 15 ++++-
+ .../api-server/src/services/crypto/shadow.ts  |  5 +-
+ .../src/services/crypto/specialist.ts         |  5 +-
+ .../src/services/crypto/strategy.test.ts      |  7 ++-
+ .../src/services/crypto/strategy.ts           | 21 +++++--
+ 7 files changed, 94 insertions(+), 20 deletions(-)
+
+diff --git a/WickBettsApp/artifacts/api-server/src/services/crypto/cryptoRunner.ts b/WickBettsApp/artifacts/api-server/src/services/crypto/cryptoRunner.ts
+index c44475b..d261cf4 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/crypto/cryptoRunner.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/crypto/cryptoRunner.ts
+@@ -52,6 +52,18 @@ import {
+ } from "./strategy.js";
+ 
+ const TICK_MS = 15_000;
++const DAILY_HALT_PREFIX = "Daily loss limit:";
++
++/**
++ * UTC day (YYYY-MM-DD) a daily-loss halt was set, or null for other halts.
++ * New halts carry "on YYYY-MM-DD"; older ones fall back to the settings row's updatedAt.
++ */
++export function dailyHaltDay(reason: string | null | undefined, updatedAt: Date | null | undefined): string | null {
++  if (!reason?.startsWith(DAILY_HALT_PREFIX)) return null;
++  const m = / on (\d{4}-\d{2}-\d{2})$/.exec(reason);
++  if (m) return m[1]!;
++  return updatedAt ? updatedAt.toISOString().slice(0, 10) : null;
++}
+ const SETTINGS_ID = "default";
+ const HOUR = 3_600_000;
+ 
+@@ -112,8 +124,14 @@ export const scannerStats = {
+   lastCandidates: [] as Array<{ at: number; mint: string; symbol: string; strategy: CryptoStrategy; ok: boolean; note: string }>,
+   /** Which rule rejected coins, counted since the last status line (numbers stripped). */
+   rejects: new Map<string, number>(),
++  /** Where screened candidates stopped after the rules, since the last status line. */
++  funnel: { candidates: 0, timing: 0, rug: 0, stage: 0, gate: 0, factCheck: 0, specialist: 0, bought: 0, buyFailed: 0 },
+ };
+ 
++function resetFunnel() {
++  for (const k of Object.keys(scannerStats.funnel) as Array<keyof typeof scannerStats.funnel>) scannerStats.funnel[k] = 0;
++}
++
+ /** "only 7 buys in 5m" → "only N buys in 5m", so the same rule counts together. */
+ export function rejectKey(strategy: string, reject: string | null): string {
+   return `${strategy === "new_launch" ? "launch" : "trending"}: ${(reject ?? "?").replace(/\(.*?\)/g, "").replace(/[-+]?\$?[\d,.]+%?/g, "N").replace(/\s+/g, " ").trim()}`;
+@@ -403,9 +421,11 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
+           `${settings.haltedReason ? `; halted: ${settings.haltedReason}` : ""}` +
+           (scannerStats.rejects.size
+             ? `; top rejects: ${[...scannerStats.rejects.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, n]) => `${k} ×${n}`).join(" | ")}`
+-            : ""),
++            : "") +
++          `; funnel (10 min): ${Object.entries(scannerStats.funnel).map(([k, n]) => `${k} ${n}`).join(", ")}`,
+       );
+       scannerStats.rejects.clear();
++      resetFunnel();
+     }
+     prune(now);
+ 
+@@ -444,12 +464,20 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
+ 
+     if (!on) return;
+ 
+-    // 2. Daily loss halt.
++    // 2. Daily loss halt. v4: a daily-loss halt ends at the next UTC day (it
++    // used to stay on until someone pressed "clear halt", so one bad day
++    // silently stopped every day after it). Other halts still need a person.
++    const haltDay = dailyHaltDay(settings.haltedReason, settings.updatedAt);
++    if (haltDay && haltDay < utcDayStart(now).toISOString().slice(0, 10)) {
++      await db.update(cryptoBotSettingsTable).set({ haltedReason: null, updatedAt: new Date() }).where(eq(cryptoBotSettingsTable.id, SETTINGS_ID));
++      await logCryptoEvent("resume", `New day: daily-loss halt from ${haltDay} cleared`);
++      settings.haltedReason = null;
++    }
+     const stats = await dayStats(settings.mode, now);
+     if (!settings.haltedReason && stats.pnlTodaySol <= -settings.maxDailyLossSol) {
+-      const reason = `Daily loss limit: ${stats.pnlTodaySol.toFixed(3)} SOL (limit ${settings.maxDailyLossSol})`;
++      const reason = `${DAILY_HALT_PREFIX} ${stats.pnlTodaySol.toFixed(3)} SOL (limit ${settings.maxDailyLossSol}) on ${utcDayStart(now).toISOString().slice(0, 10)}`;
+       await db.update(cryptoBotSettingsTable).set({ haltedReason: reason, updatedAt: new Date() }).where(eq(cryptoBotSettingsTable.id, SETTINGS_ID));
+-      await logCryptoEvent("halt", `${reason}. No new entries until you clear the halt; open positions keep their exits.`);
++      await logCryptoEvent("halt", `${reason}. No new entries until the next UTC day (or until you clear the halt); open positions keep their exits.`);
+       notifyAdmins({ level: "critical", title: "Crypto bot halted: daily loss limit", body: reason, dedupeKey: `crypto-halt:${utcDayStart(now).toISOString()}` });
+       return;
+     }
+@@ -540,6 +568,7 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
+ 
+     if (!candidates.length) return;
+     scannerStats.passedRules += candidates.length;
++    scannerStats.funnel.candidates += candidates.length;
+     candidates.sort((a, b) => b.screen.score - a.screen.score);
+ 
+     // 4. Entries.
+@@ -558,15 +587,19 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
+       await recordShadow(c.strategy, c.pair, feat, now).catch(() => undefined);
+       const symv3 = c.pair.baseToken.symbol || c.pair.baseToken.address.slice(0, 6);
+       if (!feat.timingOk || !feat.rugOk) {
++        if (!feat.rugOk) scannerStats.funnel.rug++;
++        else scannerStats.funnel.timing++;
+         remember({ at: now, mint: c.pair.baseToken.address, symbol: symv3, strategy: c.strategy, ok: false, note: !feat.rugOk ? `rug check: ${feat.rug}` : `timing: ${feat.timing}` });
+         continue;
+       }
+       const stage = await playbookStage(c.strategy);
+-      if (stageSize(stage) === 0 || (settings.mode === "live" && stage !== "active")) {
++      const mode = settings.mode as "paper" | "live";
++      if (stageSize(stage, mode) === 0 || (mode === "live" && stage !== "active")) {
++        scannerStats.funnel.stage++;
+         remember({ at: now, mint: c.pair.baseToken.address, symbol: symv3, strategy: c.strategy, ok: false, note: stage === "study" ? "playbook in study: shadow trade only" : `playbook in ${stage}: live needs active` });
+         continue;
+       }
+-      const stageMult = stageSize(stage) * (feat.top10Share === null ? 0.5 : 1);
++      const stageMult = stageSize(stage, mode) * (feat.top10Share === null ? 0.5 : 1);
+       const sizeSol = Math.min(MAX_SOL_PER_TRADE, Number((settings.tradeSizeSol * ctx.size[c.strategy] * stageMult).toFixed(4)));
+       const gate = canEnter({
+         enabled: true,
+@@ -584,6 +617,7 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
+       });
+       const sym = c.pair.baseToken.symbol || c.pair.baseToken.address.slice(0, 6);
+       if (!gate.ok) {
++        scannerStats.funnel.gate++;
+         remember({ at: now, mint: c.pair.baseToken.address, symbol: sym, strategy: c.strategy, ok: false, note: gate.reason });
+         if (/positions open|trades today|daily loss|SOL free/.test(gate.reason)) break;
+         continue;
+@@ -592,6 +626,7 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
+       const rumor = await checkTokenRumors({ mint: c.pair.baseToken.address, name: c.pair.baseToken.name, symbol: sym }).catch(() => null);
+       const blocked = rumorBlocks(rumor);
+       if (blocked) {
++        scannerStats.funnel.factCheck++;
+         remember({ at: now, mint: c.pair.baseToken.address, symbol: sym, strategy: c.strategy, ok: false, note: `fact-check: ${blocked}` });
+         await logCryptoEvent("skip", `Fact-check blocked ${sym}: ${blocked}`, { mint: c.pair.baseToken.address, symbol: sym });
+         continue;
+@@ -601,6 +636,8 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
+         pair: c.pair,
+         screen: c.screen,
+         context: ctx,
++        // Paper mode: an AI outage falls back to the rules instead of skipping (live still fails closed).
++        failOpen: settings.mode === "paper",
+         extra: {
+           ...(c.launch ? { launchAgeMin: Math.round((now - c.launch.at) / 60_000), creatorBuySol: c.launch.initialBuySol } : {}),
+           ...(c.copy ? { smartMoney: { reason: c.copy.reason, wallets: c.copy.wallets.length, verified: c.copy.verified, minutesAgo: Math.round((now - c.copy.firstBuyAt) / 60_000) } } : {}),
+@@ -609,6 +646,7 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
+       });
+       if (!read.take) {
+         scannerStats.specialistVetoes++;
++        scannerStats.funnel.specialist++;
+         remember({ at: now, mint: c.pair.baseToken.address, symbol: sym, strategy: c.strategy, ok: false, note: `specialist: ${read.reason}` });
+         await logCryptoEvent("skip", `Specialist passed on ${sym} (${c.strategy.replace("_", " ")}): ${read.reason}`, { mint: c.pair.baseToken.address, symbol: sym });
+         continue;
+@@ -649,12 +687,13 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
+             ...(rumor ? { rumor: { verdict: rumor.verdict, summary: rumor.summary } } : {}),
+           } as any,
+         });
++        scannerStats.funnel.bought++;
+         openCount++;
+         tradesToday++;
+         freeSol -= fill.entrySol;
+         recentMints.add(c.pair.baseToken.address);
+         remember({ at: now, mint: c.pair.baseToken.address, symbol: sym, strategy: c.strategy, ok: true, note: `bought ${fill.entrySol.toFixed(3)} SOL` });
+-        const ex = c.strategy === "new_launch" ? "stop −20%, take half at +35%, break-even after +20%, rest at +120%, trail 25%" : "stop −12%, take half at +25%, break-even after +20%, rest at +70%, trail 18%";
++        const ex = c.strategy === "new_launch" ? "stop −20%, take half at +35%, lock +8% after +20%, rest at +120%, trail 25%" : "stop −12%, take half at +20%, lock +5% after +15%, rest at +70%, trail 18%";
+         const msg = `${settings.mode === "paper" ? "Paper-bought" : "Bought"} ${sym} for ${fill.entrySol.toFixed(4)} SOL (${c.strategy.replace("_", " ")}): ${c.screen.reasons.join("; ")}. Specialist: ${read.reason}`;
+         await logCryptoEvent("buy", msg, { mint: c.pair.baseToken.address, symbol: sym, payload: { signature: fill.signature, sizeSol } });
+         alert(settings, {
+@@ -671,10 +710,10 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
+                 ["Size", `${fill.entrySol.toFixed(4)} SOL${solUsd ? ` (~$${(fill.entrySol * solUsd).toFixed(2)})` : ""}`],
+                 ["Entry price", `${entryPrice.toExponential(4)} SOL`],
+                 ["Stop", `${(entryPrice * (1 - (c.strategy === "new_launch" ? 0.2 : 0.12))).toExponential(4)} SOL`],
+-                ["Target 1 (sell half)", `${(entryPrice * (c.strategy === "new_launch" ? 1.35 : 1.25)).toExponential(4)} SOL`],
++                ["Target 1 (sell half)", `${(entryPrice * (c.strategy === "new_launch" ? 1.35 : 1.2)).toExponential(4)} SOL`],
+                 ["Target 2 (sell rest)", `${(entryPrice * (c.strategy === "new_launch" ? 2.2 : 1.7)).toExponential(4)} SOL`],
+                 ["Entry checks", `${feat.timing}; ${feat.rug}`],
+-                ["Playbook stage", `${stage} (${stageSize(stage) === 1 ? "full" : "half"} size)`],
++                ["Playbook stage", `${stage} (${stageSize(stage, mode) === 1 ? "full" : stageSize(stage, mode) === 0.5 ? "half" : "quarter"} size)`],
+                 ["Market context", `${ctx.label}: ${ctx.notes.join(", ")}`],
+               ],
+               paragraphs: [...c.screen.reasons, `Specialist: ${read.reason}`],
+@@ -686,6 +725,7 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
+         });
+       } catch (err) {
+         const message = err instanceof Error ? err.message : String(err);
++        scannerStats.funnel.buyFailed++;
+         await logCryptoEvent("buy_failed", `Buy ${sym} failed: ${message}`, { mint: c.pair.baseToken.address, symbol: sym });
+         recentMints.add(c.pair.baseToken.address);
+       }
+diff --git a/WickBettsApp/artifacts/api-server/src/services/crypto/playbooks.test.ts b/WickBettsApp/artifacts/api-server/src/services/crypto/playbooks.test.ts
+index 6d92ddc..99524d0 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/crypto/playbooks.test.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/crypto/playbooks.test.ts
+@@ -61,5 +61,8 @@ test("stages: study → test → active, and back down", () => {
+   assert.equal(nextPlaybookStage("test", goodShadow, paper, paper).stage, "active");
+   const losing = playbookStats(rows(20, 8, 10));
+   assert.equal(nextPlaybookStage("test", goodShadow, losing, losing).stage, "study");
++  // Profitable quarter-size paper trades in study earn the move to test even without the shadow record.
++  assert.equal(nextPlaybookStage("study", none, paper, paper).stage, "test");
++  assert.equal(nextPlaybookStage("study", none, losing, losing).stage, "study");
+   assert.equal(nextPlaybookStage("active", goodShadow, paper, losing).stage, "test");
+ });
+diff --git a/WickBettsApp/artifacts/api-server/src/services/crypto/playbooks.ts b/WickBettsApp/artifacts/api-server/src/services/crypto/playbooks.ts
+index a3319ed..16a8960 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/crypto/playbooks.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/crypto/playbooks.ts
+@@ -11,6 +11,13 @@ import { exitDecision, type CryptoStrategy } from "./strategy.js";
+ 
+ export type PlaybookStage = "study" | "test" | "active";
+ export const STAGE_SIZE: Record<PlaybookStage, number> = { study: 0, test: 0.5, active: 1 };
++/**
++ * v4: in paper (demo) mode a playbook in study still paper-trades at a quarter
++ * size. With study at 0, a playbook that fell back to study (or new launches,
++ * which start there) never placed another trade, and paper fills are the only
++ * evidence that counts toward "active". Live money still needs "active".
++ */
++export const STUDY_PAPER_SIZE = 0.25;
+ 
+ /** Costs per round trip in the replay: slippage both ways plus pump.fun / PumpPortal fees. */
+ export const REPLAY_COST_PCT = 7;
+@@ -84,7 +91,10 @@ export function nextPlaybookStage(stage: PlaybookStage, shadow: PlaybookStats, p
+   const sh = `shadow ${shadow.n} trades, ${shadow.avgPct >= 0 ? "+" : ""}${shadow.avgPct.toFixed(1)}% avg, ${pct(shadow.winRate)} wins, PF ${pf(shadow)}`;
+   if (stage === "study") {
+     if (shadow.n >= R.shadowMinTrades && shadow.avgPct >= R.shadowMinAvgPct && good(shadow)) return { stage: "test", why: `${sh}: paper testing at half size` };
+-    return { stage, why: `${sh} (needs ${R.shadowMinTrades}+, +${R.shadowMinAvgPct}% avg, ${pct(R.minWinRate)} wins, PF ${R.minProfitFactor})` };
++    // v4: quarter-size paper trades made in study can also earn the move up.
++    const recentOk = recentPaper.n >= R.paperMinTrades && recentPaper.avgPct > 0 && good(recentPaper);
++    if (recentOk) return { stage: "test", why: `last ${recentPaper.n} quarter-size paper trades +${recentPaper.avgPct.toFixed(1)}% avg, ${pct(recentPaper.winRate)} wins: paper testing at half size` };
++    return { stage, why: `${sh} (needs ${R.shadowMinTrades}+, +${R.shadowMinAvgPct}% avg, ${pct(R.minWinRate)} wins, PF ${R.minProfitFactor}; or ${R.paperMinTrades} profitable quarter-size paper trades)` };
+   }
+   const pp = `paper ${paper.n} trades over ${paper.days} days, ${paper.avgPct >= 0 ? "+" : ""}${paper.avgPct.toFixed(1)}% avg, ${pct(paper.winRate)} wins, PF ${pf(paper)}`;
+   if (stage === "active") {
+@@ -92,7 +102,8 @@ export function nextPlaybookStage(stage: PlaybookStage, shadow: PlaybookStats, p
+     return { stage, why: pp };
+   }
+   // test
+-  if (paper.n >= R.paperMinTrades && paper.avgPct < 0) return { stage: "study", why: `${pp}: losing, back to study` };
++  // Judged on the latest trades, so a bad first week can't keep pulling a fixed playbook back down.
++  if (recentPaper.n >= R.paperMinTrades && recentPaper.avgPct < 0) return { stage: "study", why: `last ${recentPaper.n} paper trades ${recentPaper.avgPct.toFixed(1)}% avg: losing, back to study` };
+   if (paper.n >= R.paperMinTrades && paper.days >= R.paperMinDays && paper.avgPct > 0 && good(paper)) return { stage: "active", why: `${pp}: active, full size` };
+   return { stage, why: `${pp} (needs ${R.paperMinTrades}+ over ${R.paperMinDays} days, profitable, ${pct(R.minWinRate)} wins, PF ${R.minProfitFactor})` };
+ }
+diff --git a/WickBettsApp/artifacts/api-server/src/services/crypto/shadow.ts b/WickBettsApp/artifacts/api-server/src/services/crypto/shadow.ts
+index 66b322b..95ef3a2 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/crypto/shadow.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/crypto/shadow.ts
+@@ -13,7 +13,7 @@ import { logger } from "../../lib/logger.js";
+ import { notifyAdmins } from "../../utils/adminAlerts.js";
+ import { pairsForMints, type DexPair } from "./dexscreener.js";
+ import { streamPrice } from "./tape.js";
+-import { nextPlaybookStage, playbookStats, replayPath, STAGE_SIZE, type PlaybookStage, type PlaybookStats } from "./playbooks.js";
++import { nextPlaybookStage, playbookStats, replayPath, STAGE_SIZE, STUDY_PAPER_SIZE, type PlaybookStage, type PlaybookStats } from "./playbooks.js";
+ import type { CryptoStrategy } from "./strategy.js";
+ import type { EntryFeatures } from "./entryChecks.js";
+ 
+@@ -81,7 +81,8 @@ export async function playbookStage(strategy: CryptoStrategy): Promise<PlaybookS
+   return stage;
+ }
+ 
+-export const stageSize = (s: PlaybookStage) => STAGE_SIZE[s];
++/** Size multiplier for a stage; paper mode trades study at a quarter size (live never trades below "active"). */
++export const stageSize = (s: PlaybookStage, mode: "paper" | "live" = "live") => (mode === "paper" && s === "study" ? STUDY_PAPER_SIZE : STAGE_SIZE[s]);
+ 
+ /** Paper results of v3 positions for one playbook. */
+ async function paperRows(strategy: CryptoStrategy, since: Date): Promise<Array<{ pnlPct: number; at: number }>> {
+diff --git a/WickBettsApp/artifacts/api-server/src/services/crypto/specialist.ts b/WickBettsApp/artifacts/api-server/src/services/crypto/specialist.ts
+index 43e0e6a..901d713 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/crypto/specialist.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/crypto/specialist.ts
+@@ -36,6 +36,8 @@ export async function reviewCandidate(input: {
+   pair: DexPair;
+   screen: Screen;
+   context: CryptoContext;
++  /** When the AI is unreachable: trade on the rules (paper) instead of skipping (live). */
++  failOpen?: boolean;
+   extra?: Record<string, unknown>;
+ }): Promise<SpecialistRead> {
+   if (!hasAnthropicKey()) return { take: true, confidence: null, reason: "rules only (no ANTHROPIC_API_KEY)" };
+@@ -74,7 +76,8 @@ export async function reviewCandidate(input: {
+     return parseSpecialist(raw);
+   } catch (err) {
+     logger.warn({ err: err instanceof Error ? err.message : String(err) }, "[crypto] specialist call failed");
+-    // Fail closed: if the specialist is configured but errors, skip the trade.
++    // Live fails closed: if the specialist is configured but errors, skip the trade.
++    if (input.failOpen) return { take: true, confidence: null, reason: "rules only (specialist unavailable)" };
+     return { take: false, confidence: null, reason: "specialist unavailable, skipped" };
+   }
+ }
+diff --git a/WickBettsApp/artifacts/api-server/src/services/crypto/strategy.test.ts b/WickBettsApp/artifacts/api-server/src/services/crypto/strategy.test.ts
+index 1683c48..808599e 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/crypto/strategy.test.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/crypto/strategy.test.ts
+@@ -81,6 +81,11 @@ test("exits: stop, partial take-profit, trailing, time stop", () => {
+   // Trailing in profit before TP1: up 35% at the high, now back to +1% → out; still +20% → hold.
+   assert.match((exitDecision({ ...base, highPriceSol: 1.35 }, 1.01, NOW) as { reason: string }).reason, /break-even stop|trailing stop in profit/);
+   assert.deepEqual(exitDecision({ ...base, highPriceSol: 1.35 }, 1.2, NOW), { action: "hold" });
++  // The break-even stop sits above round-trip costs: up 22%, back to +7% → out (a profit), +10% → hold.
++  assert.match((exitDecision({ ...base, highPriceSol: 1.22 }, 1.07, NOW) as { reason: string }).reason, /break-even stop/);
++  assert.deepEqual(exitDecision({ ...base, highPriceSol: 1.22 }, 1.1, NOW), { action: "hold" });
++  // Trending arms its floor at +15% and keeps +5%.
++  assert.match((exitDecision({ ...base, strategy: "trending", highPriceSol: 1.16 }, 1.04, NOW) as { reason: string }).reason, /break-even stop/);
+   // Trending has more room.
+   assert.deepEqual(exitDecision({ ...base, strategy: "trending" }, 0.9, NOW), { action: "hold" });
+ });
+@@ -90,7 +95,7 @@ test("context: BTC/SOL dumping pauses launches; strong tape allows full size", (
+   assert.equal(off.label, "risk-off");
+   assert.equal(off.size.trending, 0);
+   const cautious = cryptoContext({ btcChange24hPct: -2.5, solChange24hPct: 0, btcTrend: 0, nasdaqBias: null, vixScore: null });
+-  assert.deepEqual(cautious.size, { new_launch: 0, trending: 0.5 });
++  assert.deepEqual(cautious.size, { new_launch: 0.35, trending: 0.5 });
+   const on = cryptoContext({ btcChange24hPct: 3, solChange24hPct: 4, btcTrend: 0.6, nasdaqBias: 0.3, vixScore: 0.2 });
+   assert.equal(on.label, "risk-on");
+   assert.equal(on.size.new_launch, 1);
+diff --git a/WickBettsApp/artifacts/api-server/src/services/crypto/strategy.ts b/WickBettsApp/artifacts/api-server/src/services/crypto/strategy.ts
+index 11cfab0..294a827 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/crypto/strategy.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/crypto/strategy.ts
+@@ -160,11 +160,20 @@ export const EXITS: Record<CryptoStrategy, {
+   maxHoldMin: number;
+   /** Once up this much, the stop moves to break-even (a winner can't turn into a loss). */
+   breakevenAfterPct: number;
++  /**
++   * Where the "break-even" stop actually sits, in % above entry. Round-trip
++   * costs (fees + exit slippage) are several percent, so a stop at +1% closes
++   * red after costs; this keeps a real profit instead.
++   */
++  breakevenFloorPct: number;
+ }> = {
+   // v3 (Dec 2026): paper results showed winners reaching +40–56% and closing red,
+   // so the first target is earlier and the stop goes to break-even at +20%.
+-  new_launch: { tp1Pct: 35, tp1SellPct: 50, tp2Pct: 120, stopPct: 20, trailPct: 25, timeStopMin: 20, timeStopMinGainPct: 10, maxHoldMin: 120, breakevenAfterPct: 20 },
+-  trending: { tp1Pct: 25, tp1SellPct: 50, tp2Pct: 70, stopPct: 12, trailPct: 18, timeStopMin: 240, timeStopMinGainPct: 5, maxHoldMin: 24 * 60, breakevenAfterPct: 20 },
++  // v4 (Dec 2026): the break-even stop sat at +1%, below round-trip costs, so
++  // every "break-even" exit lost 5–7%. It now locks in a profit above costs.
++  // Trending also takes its first half sooner (+20%) and arms the floor at +15%.
++  new_launch: { tp1Pct: 35, tp1SellPct: 50, tp2Pct: 120, stopPct: 20, trailPct: 25, timeStopMin: 20, timeStopMinGainPct: 10, maxHoldMin: 120, breakevenAfterPct: 20, breakevenFloorPct: 8 },
++  trending: { tp1Pct: 20, tp1SellPct: 50, tp2Pct: 70, stopPct: 12, trailPct: 18, timeStopMin: 240, timeStopMinGainPct: 5, maxHoldMin: 24 * 60, breakevenAfterPct: 15, breakevenFloorPct: 5 },
+ };
+ 
+ export type ExitDecision = { action: "hold" } | { action: "sell"; fraction: number; reason: string };
+@@ -184,11 +193,11 @@ export function exitDecision(
+   if (pos.tp1Done && fromHigh >= r.trailPct) return { action: "sell", fraction: 1, reason: `trailing stop: ${fromHigh.toFixed(0)}% off the high` };
+   // Break-even stop: it was up breakevenAfterPct; never let it close red.
+   const peak = (pos.highPriceSol / pos.entryPriceSol - 1) * 100;
+-  if (peak >= r.breakevenAfterPct && gain <= 1) return { action: "sell", fraction: 1, reason: `break-even stop: was up ${peak.toFixed(0)}%, back to ${gain >= 0 ? "+" : ""}${gain.toFixed(1)}%` };
++  if (peak >= r.breakevenAfterPct && gain <= r.breakevenFloorPct) return { action: "sell", fraction: 1, reason: `break-even stop: was up ${peak.toFixed(0)}%, back to ${gain >= 0 ? "+" : ""}${gain.toFixed(1)}%` };
+   // Trail whenever in profit: once the high is a full trail-distance above
+   // entry, give back at most trailPct from the high and never let it go red.
+   const highGain = (pos.highPriceSol / pos.entryPriceSol - 1) * 100;
+-  if (highGain >= r.trailPct && (fromHigh >= r.trailPct || gain <= 2))
++  if (highGain >= r.trailPct && (fromHigh >= r.trailPct || gain <= r.breakevenFloorPct))
+     return { action: "sell", fraction: 1, reason: `trailing stop in profit: ${fromHigh.toFixed(0)}% off the high (+${gain.toFixed(0)}% overall)` };
+   if (heldMin >= r.maxHoldMin) return { action: "sell", fraction: 1, reason: `max hold ${r.maxHoldMin} min` };
+   if (heldMin >= r.timeStopMin && gain < r.timeStopMinGainPct && !pos.tp1Done)
+@@ -245,7 +254,9 @@ export function cryptoContext(i: CryptoContextInput): CryptoContext {
+     if (i.nasdaqBias <= -0.4 && i.vixScore <= -0.4) pts -= 1;
+   }
+   if (pts <= -3) return { label: "risk-off", size: { new_launch: 0, trending: 0 }, notes };
+-  if (pts <= -1) return { label: "cautious", size: { new_launch: 0, trending: 0.5 }, notes };
++  // v4: a mildly soft BTC/SOL day no longer switches launches off entirely
++  // (memecoin flows often run on their own); it trades them at a third size.
++  if (pts <= -1) return { label: "cautious", size: { new_launch: 0.35, trending: 0.5 }, notes };
+   if (pts >= 2) return { label: "risk-on", size: { new_launch: 1, trending: 1 }, notes };
+   return { label: "neutral", size: { new_launch: 0.75, trending: 1 }, notes };
+ }
+-- 
+2.43.0
+
+
+From 249c5e6edc17bdbdb46e112ff8a541d7615dfa9b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 18:30:37 -0600
+Subject: [PATCH 2/5] Options: no entries before 9:55 ET (8:55 CT);
+ skipped/unfilled tries no longer end a lane's day. Bot World: every bot
+ walks.
+
+---
+ .../api-server/src/services/alpaca/lab.ts     | 26 ++++++++++---
+ .../src/services/alpaca/lanes.test.ts         |  8 +++-
+ .../api-server/src/services/alpaca/lanes.ts   |  7 ++--
+ .../src/services/robinhood/optionsAgents.ts   |  5 ++-
+ .../src/services/robinhood/zeroDte.test.ts    |  8 ++++
+ .../src/services/robinhood/zeroDte.ts         | 20 ++++++++--
+ .../src/services/robinhood/zeroDteDesk.ts     |  5 ++-
+ .../components/autotrade/world3d/ashhead.ts   |  8 ++++
+ .../components/autotrade/world3d/scene.ts     | 38 ++++++++++++++++++-
+ 9 files changed, 106 insertions(+), 19 deletions(-)
+
+diff --git a/WickBettsApp/artifacts/api-server/src/services/alpaca/lab.ts b/WickBettsApp/artifacts/api-server/src/services/alpaca/lab.ts
+index d433fa7..d99f926 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/alpaca/lab.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/alpaca/lab.ts
+@@ -24,7 +24,7 @@ import { db, optionLanesTable, optionPaperTradesTable, type OptionLane, type Opt
+ import { logger } from "../../lib/logger.js";
+ import { notifyAdmins } from "../../utils/adminAlerts.js";
+ import { nyClock } from "../autotrade/sessions.js";
+-import { nyDate, nyMinutes, orbSignal, sessionBars, type Bar5 } from "../robinhood/zeroDte.js";
++import { nyDate, nyMinutes, OPTIONS_FIRST_ENTRY_MIN, orbSignal, sessionBars, type Bar5 } from "../robinhood/zeroDte.js";
+ import * as alpaca from "./client.js";
+ import { calendarDaysBetween, dailyExpiry, isExpiryDay, nextExpiry, strikeStep, swingExpiry } from "../options/watchlist.js";
+ import { projectTakeProfit, type Projection } from "./projection.js";
+@@ -49,6 +49,8 @@ export const LAB = {
+   swingEntryMin: 15 * 60 + 45,
+   /** Swing backtest: most recent signals replayed per ticker. */
+   swingSignals: 60,
++  /** Failed or skipped entry tries a 0DTE / day lane may make in one day before it waits for tomorrow. */
++  maxRetriesPerDay: 3,
+ } as const;
+ 
+ const status = { lastBacktestAt: null as number | null, lastLearnAt: null as number | null, lastError: null as string | null, running: false, keyCheck: null as string | null };
+@@ -513,7 +515,8 @@ export async function paperEntries(now = Date.now()): Promise<void> {
+   if (entryBusy || !alpaca.alpacaConfigured()) return;
+   const { minutes, weekday } = nyClock(new Date(now));
+   const swingTime = minutes >= LAB.swingEntryMin && minutes < LAB.flattenMin;
+-  if (weekday < 1 || weekday > 5 || minutes < 9 * 60 + 45 || (minutes > 14 * 60 + 30 && !swingTime)) return;
++  // No entries before 9:55 ET (8:55 Central): the open gets time to find its direction.
++  if (weekday < 1 || weekday > 5 || minutes < OPTIONS_FIRST_ENTRY_MIN || (minutes > 14 * 60 + 30 && !swingTime)) return;
+   entryBusy = true;
+   try {
+     const day = nyDate(now);
+@@ -524,7 +527,17 @@ export async function paperEntries(now = Date.now()): Promise<void> {
+     const lanes = [...all].sort((a, b) => rank(a) - rank(b) || (b.score ?? 0) - (a.score ?? 0));
+     const cap = await optionsCapital().catch(() => null);
+     capRun = cap ? { equity: cap.equity, openCost: cap.openCost } : null;
+-    const tradedToday = new Set(((await db.select({ laneId: optionPaperTradesTable.laneId }).from(optionPaperTradesTable).where(eq(optionPaperTradesTable.day, day))) as Array<{ laneId: string }>).map((r) => r.laneId));
++    // A lane's day is used up only by a trade that actually went in. A skip (budget, no contract
++    // under the cap, low reach chance) or an unfilled order used to end the lane's day too, which
++    // is why the lab stopped after its first couple of trades. Now the lane waits for its next
++    // fresh breakout candle after the failed try.
++    const todays = (await db.select({ laneId: optionPaperTradesTable.laneId, status: optionPaperTradesTable.status, openedAt: optionPaperTradesTable.openedAt }).from(optionPaperTradesTable).where(eq(optionPaperTradesTable.day, day))) as Array<{ laneId: string; status: string; openedAt: Date }>;
++    const tradedToday = new Set(todays.filter((r) => r.status !== "failed").map((r) => r.laneId));
++    const lastFailMin = new Map<string, number>();
++    for (const r of todays) if (r.status === "failed") lastFailMin.set(r.laneId, Math.max(lastFailMin.get(r.laneId) ?? 0, nyMinutes(r.openedAt.getTime())));
++    // Failed tries per lane today are capped so a lane can't spam the account.
++    const failsToday = new Map<string, number>();
++    for (const r of todays) if (r.status === "failed") failsToday.set(r.laneId, (failsToday.get(r.laneId) ?? 0) + 1);
+     const openLanes = new Set(((await db.select({ laneId: optionPaperTradesTable.laneId }).from(optionPaperTradesTable).where(eq(optionPaperTradesTable.status, "open"))) as Array<{ laneId: string }>).map((r) => r.laneId));
+     const chains = new Map<string, alpaca.ChainQuote[]>();
+     const chainFor = async (u: string, expiry: string, side: "call" | "put") => {
+@@ -561,8 +574,11 @@ export async function paperEntries(now = Date.now()): Promise<void> {
+       // 0DTE and day trades: opening-range breakout.
+       if (p.horizon === "0dte" && !isExpiryDay(l.underlying, day)) continue;
+       if (minutes > p.cutoffMin) continue;
++      if ((failsToday.get(l.id) ?? 0) >= LAB.maxRetriesPerDay) continue;
+       const bars = (await liveBars(l.underlying, now)).filter((b) => b.t + 300_000 <= now);
+-      const sig = orbSignal(bars, p.cutoffMin, p.orbMinutes);
++      // After a failed try, only a breakout candle closing after it counts.
++      const failedAt = lastFailMin.get(l.id);
++      const sig = orbSignal(bars, p.cutoffMin, p.orbMinutes, Math.max(OPTIONS_FIRST_ENTRY_MIN, failedAt !== undefined ? failedAt + 1 : 0));
+       if (!sig) continue;
+       // Only act on a fresh signal (its candle closed in the last 10 minutes).
+       if (now - (bars[sig.index]!.t + 300_000) > 10 * 60_000) continue;
+@@ -701,7 +717,7 @@ export async function estimateLane(laneId: string, now = Date.now()): Promise<{
+   const u = l.underlying;
+   const day = nyDate(now);
+   const bars = (await liveBars(u, now).catch(() => [] as Bar5[])).filter((b) => b.t + 300_000 <= now);
+-  const sig = bars.length ? orbSignal(bars, p.cutoffMin, p.orbMinutes) : null;
++  const sig = bars.length ? orbSignal(bars, p.cutoffMin, p.orbMinutes, OPTIONS_FIRST_ENTRY_MIN) : null;
+   const daily = !bars.length ? await dailyBars(u, new Date(now).toISOString()).catch(() => [] as Bar5[]) : [];
+   const spot = bars[bars.length - 1]?.c ?? daily[daily.length - 1]?.c ?? 0;
+   if (!(spot > 0)) throw new Error(`No live ${u} price right now`);
+diff --git a/WickBettsApp/artifacts/api-server/src/services/alpaca/lanes.test.ts b/WickBettsApp/artifacts/api-server/src/services/alpaca/lanes.test.ts
+index 8c77da7..a0bce7f 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/alpaca/lanes.test.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/alpaca/lanes.test.ts
+@@ -59,13 +59,17 @@ test("replay on real-style option bars: breakout up, call under the cap hits its
+   assert.equal(t.reason, "target");
+   assert.ok(t.entry <= 2.0 + 0.1);
+   assert.ok(t.pnlUsd > 0 && t.r > 1.5);
++  // With the default 9:55 ET first entry, the trade goes in on a later candle, never before 9:55.
++  const late = replayDay(u, opts, P);
++  assert.ok(!late || late.entryMin === undefined || late.entryMin >= 9 * 60 + 55);
+ });
+ 
+ test("replay: the stop is taken before the target in the same bar", () => {
+   const u = underlying((i) => (i < 3 ? 600 : 600 + (i - 2) * 0.2));
+   const bars = optBars(() => 1);
+   bars[4] = { ...bars[4]!, h: 3, l: 0.3 };
+-  const t = replayDay(u, { SPY260310C00601000: { strike: 601, type: "call", bars } }, P)!;
++  // Exit mechanics on the 9:45 candle (0 = no first-entry wait).
++  const t = replayDay(u, { SPY260310C00601000: { strike: 601, type: "call", bars } }, P, 0)!;
+   assert.equal(t.reason, "stop");
+   assert.ok(t.pnlUsd < 0);
+ });
+@@ -93,7 +97,7 @@ test("replay trails profits like GenesisFX: a run-up that fades exits on the tra
+   const u = underlying((i) => (i < 3 ? 600 : 600 + (i - 2) * 0.2));
+   // Option runs from 1.00 to ~1.90 (below the +100% target) then falls back.
+   const bars = optBars((i) => (i < 3 ? 1 : i < 9 ? 1 + (i - 3) * 0.15 : Math.max(0.2, 1.9 - (i - 9) * 0.2)));
+-  const t = replayDay(u, { SPY260310C00601000: { strike: 601, type: "call", bars } }, P)!;
++  const t = replayDay(u, { SPY260310C00601000: { strike: 601, type: "call", bars } }, P, 0)!;
+   assert.equal(t.reason, "trail");
+   assert.ok(t.pnlUsd > 0, `trail locked a profit (${t.pnlUsd})`);
+ });
+diff --git a/WickBettsApp/artifacts/api-server/src/services/alpaca/lanes.ts b/WickBettsApp/artifacts/api-server/src/services/alpaca/lanes.ts
+index 9b45cab..36805bc 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/alpaca/lanes.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/alpaca/lanes.ts
+@@ -11,7 +11,7 @@
+ // consistency first (winning weeks, not one lucky day), the best ones breed
+ // variants, and losers retire.
+ 
+-import { nyDate, nyMinutes, orbSignal, sessionBars, ZERO_DTE, zeroDtePrice, type Bar5 } from "../robinhood/zeroDte.js";
++import { nyDate, nyMinutes, OPTIONS_FIRST_ENTRY_MIN, orbSignal, sessionBars, ZERO_DTE, zeroDtePrice, type Bar5 } from "../robinhood/zeroDte.js";
+ import { trailStop } from "../autotrade/trailing.js";
+ import { projectTakeProfit } from "./projection.js";
+ import { watchlist } from "../options/watchlist.js";
+@@ -188,10 +188,11 @@ export const COST = { slipPct: 3, minSlip: 0.01, feesUsd: 0.1 };
+  * closest to the money whose next-bar open is within the cap, then its own
+  * bars decide the exit (stop checked before target in the same bar).
+  */
+-export function replayDay(underlying: Bar5[], options: OptionBarsDay, p: LaneParams): ReplayTrade | null {
++export function replayDay(underlying: Bar5[], options: OptionBarsDay, p: LaneParams, firstEntryMin: number = OPTIONS_FIRST_ENTRY_MIN): ReplayTrade | null {
+   const day = sessionBars(underlying);
+   if (day.length < 20) return null;
+-  const sig = orbSignal(day, p.cutoffMin, p.orbMinutes);
++  // Same 9:55 ET first entry as live, so the backtest scores what the bot can actually trade.
++  const sig = orbSignal(day, p.cutoffMin, p.orbMinutes, firstEntryMin);
+   if (!sig) return null;
+   const entryT = day[sig.index]!.t + 5 * 60_000;
+   const cands = Object.entries(options)
+diff --git a/WickBettsApp/artifacts/api-server/src/services/robinhood/optionsAgents.ts b/WickBettsApp/artifacts/api-server/src/services/robinhood/optionsAgents.ts
+index dac4a32..3419d4f 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/robinhood/optionsAgents.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/robinhood/optionsAgents.ts
+@@ -42,6 +42,7 @@ import { latestSectorScan } from "../autotrade/sectorScan.js";
+ import { nyClock } from "../autotrade/sessions.js";
+ import { RH_MCP_URL, accessToken, discoverTools, loadConnection } from "./connection.js";
+ import { exitAdvice, project, ruleCheck, type Candidate, type Projection, type Thesis } from "./greeks.js";
++import { OPTIONS_FIRST_ENTRY_MIN } from "./zeroDte.js";
+ 
+ export interface OptionsSettings {
+   enabled: boolean;
+@@ -220,7 +221,7 @@ let running = false;
+ 
+ function inRegularHours(now: Date): boolean {
+   const { minutes, weekday } = nyClock(now);
+-  return weekday >= 1 && weekday <= 5 && minutes >= 9 * 60 + 45 && minutes < 15 * 60 + 45;
++  return weekday >= 1 && weekday <= 5 && minutes >= OPTIONS_FIRST_ENTRY_MIN && minutes < 15 * 60 + 45;
+ }
+ 
+ export interface RunSummary {
+@@ -479,7 +480,7 @@ export async function recentProposals(limit = 30): Promise<OptionProposal[]> {
+ 
+ // ── Schedule: 4 runs per US regular session ─────────────────────────────────
+ 
+-const SLOTS_MIN = [9 * 60 + 50, 11 * 60 + 30, 13 * 60 + 30, 15 * 60];
++const SLOTS_MIN = [OPTIONS_FIRST_ENTRY_MIN, 11 * 60 + 30, 13 * 60 + 30, 15 * 60];
+ let started = false;
+ const slotDone = new Set<string>();
+ 
+diff --git a/WickBettsApp/artifacts/api-server/src/services/robinhood/zeroDte.test.ts b/WickBettsApp/artifacts/api-server/src/services/robinhood/zeroDte.test.ts
+index 513e8a3..07bcc30 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/robinhood/zeroDte.test.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/robinhood/zeroDte.test.ts
+@@ -37,6 +37,14 @@ test("ORB signal: first close above the opening range", () => {
+   assert.equal(s.side, "call");
+   assert.ok(s.closeMin >= 9 * 60 + 45);
+   assert.equal(orbSignal(sessionBars(day(() => 6000))), null, "flat day: no breakout");
++  // No entry before 9:55: the first breakout candle counted closes at 9:55 or later.
++  const late = orbSignal(bars, 13 * 60, 15, 9 * 60 + 55)!;
++  assert.ok(late.closeMin >= 9 * 60 + 55);
++  assert.ok(late.closeMin > s.closeMin);
++  // A breakout that fades back into the range by 9:55 gives no signal then.
++  const fade = sessionBars(day((i) => (i === 4 ? 6050 : 6000)));
++  assert.ok(orbSignal(fade));
++  assert.equal(orbSignal(fade, 13 * 60, 15, 9 * 60 + 55), null);
+ });
+ 
+ test("trend day hits the target; reversal day hits the stop", () => {
+diff --git a/WickBettsApp/artifacts/api-server/src/services/robinhood/zeroDte.ts b/WickBettsApp/artifacts/api-server/src/services/robinhood/zeroDte.ts
+index f100be3..11d113f 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/robinhood/zeroDte.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/robinhood/zeroDte.ts
+@@ -100,8 +100,21 @@ export function sessionBars(bars: Bar5[]): Bar5[] {
+   });
+ }
+ 
+-/** First 5m close outside the 15-minute opening range, before the cutoff. Pure. */
+-export function orbSignal(day: Bar5[], entryCutoffMin: number = ZERO_DTE.entryCutoffMin, orbMinutes: number = ZERO_DTE.orbMinutes): { index: number; side: "call" | "put"; price: number; closeMin: number; rangeHigh: number; rangeLow: number } | null {
++/**
++ * No options entry before this New York minute (9:55 ET = 8:55 Central): the
++ * open gets 25 minutes to find its direction. OPTIONS_FIRST_ENTRY_ET overrides it ("HH:MM", New York time).
++ */
++export const OPTIONS_FIRST_ENTRY_MIN = (() => {
++  const m = /^(\d{1,2}):(\d{2})$/.exec(process.env.OPTIONS_FIRST_ENTRY_ET ?? "");
++  return m ? Number(m[1]) * 60 + Number(m[2]) : 9 * 60 + 55;
++})();
++
++/**
++ * First 5m close outside the opening range, before the cutoff. Pure.
++ * earliestCloseMin: only candles closing at or after this minute count, so a
++ * breakout at the open only triggers if price is still outside the range then.
++ */
++export function orbSignal(day: Bar5[], entryCutoffMin: number = ZERO_DTE.entryCutoffMin, orbMinutes: number = ZERO_DTE.orbMinutes, earliestCloseMin = 0): { index: number; side: "call" | "put"; price: number; closeMin: number; rangeHigh: number; rangeLow: number } | null {
+   const orEnd = 9 * 60 + 30 + orbMinutes;
+   const orBars = day.filter((b) => nyMinutes(b.t) < orEnd);
+   if (orBars.length < orbMinutes / 5) return null;
+@@ -111,6 +124,7 @@ export function orbSignal(day: Bar5[], entryCutoffMin: number = ZERO_DTE.entryCu
+     const b = day[i]!;
+     const closeMin = nyMinutes(b.t) + 5;
+     if (nyMinutes(b.t) < orEnd) continue;
++    if (closeMin < earliestCloseMin) continue;
+     if (closeMin > entryCutoffMin) return null;
+     const side = b.c > hi ? "call" : b.c < lo ? "put" : null;
+     if (side) return { index: i, side, price: b.c, closeMin, rangeHigh: hi, rangeLow: lo };
+@@ -123,7 +137,7 @@ export function simulateDay(bars: Bar5[], vix: number, cfg: { priceCap: number;
+   const day = sessionBars(bars);
+   if (day.length < 20) return null;
+   const iv = (vix / 100) * ZERO_DTE.ivFromVix;
+-  const sig = orbSignal(day, cfg.entryCutoffMin);
++  const sig = orbSignal(day, cfg.entryCutoffMin, ZERO_DTE.orbMinutes, OPTIONS_FIRST_ENTRY_MIN);
+   if (!sig) return null;
+   {
+     const i = sig.index;
+diff --git a/WickBettsApp/artifacts/api-server/src/services/robinhood/zeroDteDesk.ts b/WickBettsApp/artifacts/api-server/src/services/robinhood/zeroDteDesk.ts
+index 744beea..8fed6cc 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/robinhood/zeroDteDesk.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/robinhood/zeroDteDesk.ts
+@@ -29,7 +29,7 @@ import { nyClock } from "../autotrade/sessions.js";
+ import { impliedVol } from "./greeks.js";
+ import { loadConnection, discoverTools } from "./connection.js";
+ import { claudeWithRobinhood, saveProposal, settingsOf } from "./optionsAgents.js";
+-import { TRADING_MIN_PER_YEAR, ZERO_DTE, nyDate, nyMinutes, orbSignal, runStudy, sessionBars, zeroDtePrice, type Bar5, type Study } from "./zeroDte.js";
++import { OPTIONS_FIRST_ENTRY_MIN, TRADING_MIN_PER_YEAR, ZERO_DTE, nyDate, nyMinutes, orbSignal, runStudy, sessionBars, zeroDtePrice, type Bar5, type Study } from "./zeroDte.js";
+ 
+ /** Strike/price scale of each underlying vs SPX. */
+ const SCALE: Record<"SPX" | "XSP" | "SPY", number> = { SPX: 1, XSP: 0.1, SPY: 0.1 };
+@@ -80,6 +80,7 @@ let doneDay = "";
+ export async function zeroDteTick(now = new Date()): Promise<void> {
+   if (busy) return;
+   const { minutes, weekday } = nyClock(now);
++  // Watching starts at 9:45; entries wait for OPTIONS_FIRST_ENTRY_MIN (orbSignal below).
+   if (weekday < 1 || weekday > 5 || minutes < 9 * 60 + 45 || minutes > 16 * 60) return;
+   const conn = await loadConnection().catch(() => null);
+   if (!conn?.tokenCiphertext) return;
+@@ -101,7 +102,7 @@ export async function zeroDteTick(now = new Date()): Promise<void> {
+     }
+     // Only use completed 5m bars.
+     const done = bars.filter((b) => b.t + 300_000 <= now.getTime());
+-    const sig = orbSignal(done, rules.cutoffMin, rules.orbMinutes);
++    const sig = orbSignal(done, rules.cutoffMin, rules.orbMinutes, OPTIONS_FIRST_ENTRY_MIN);
+     if (!sig) return;
+     doneDay = today; // one signal a day, taken or not
+     // The SPX 0DTE lanes are studied in the options lab (backtest → test → active);
+diff --git a/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/world3d/ashhead.ts b/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/world3d/ashhead.ts
+index 1540206..4bd76f8 100644
+--- a/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/world3d/ashhead.ts
++++ b/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/world3d/ashhead.ts
+@@ -85,6 +85,14 @@ export interface Pose {
+ 
+ /** The animation for each mood at time t; seed staggers characters. */
+ export function moodPose(mood: Mood, t: number, seed: number, walking = false): Pose {
++  const p = moodPoseStill(mood, t, seed, walking);
++  if (!walking || mood === 'idle') return p;
++  // Working bots pacing their booth: the mood's arms and head, with walking legs.
++  const st = Math.sin(t * 5 + seed * 1.7);
++  return { ...p, legL: -0.45 * st, legR: 0.45 * st, hop: Math.max(p.hop * 0.4, Math.abs(st) * 0.05) };
++}
++
++function moodPoseStill(mood: Mood, t: number, seed: number, walking: boolean): Pose {
+   const s = Math.sin, ph = seed * 1.7;
+   const base: Pose = { armL: 0.08, armR: 0.08, spreadL: 0.12, spreadR: 0.12, legL: 0, legR: 0, nod: 0, turn: 0, hop: 0, lean: 0, screen: false };
+   switch (mood) {
+diff --git a/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/world3d/scene.ts b/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/world3d/scene.ts
+index f65de5d..02e68f9 100644
+--- a/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/world3d/scene.ts
++++ b/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/world3d/scene.ts
+@@ -350,7 +350,7 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
+     const mood: Mood = !o?.connected || !on ? 'idle' : 'trading';
+     const { pos, yaw, walking, reading } = placeBot(id, [stage[0], 0.28, stage[2]], mood, t, 11, 0.0);
+     // Waiting on your approval: arms up and waving to get your attention.
+-    const pose = reading ? readingPose(t, 11) : waiting ? moodPose('winning', t, 11) : moodPose(mood, t, 11, walking);
++    const pose = reading ? readingPose(t, 11) : waiting ? moodPose('winning', t, 11, walking) : moodPose(mood, t, 11, walking);
+     if (reading) shapes.push(...heldPaper(pos, yaw, 1.25, t));
+     shapes.push(...ashhead({ id, pos, yaw, scale: 1.25, traits: OPTIONS_TRAITS, pose, t, seed: 11, candles: [1, -1, 1, 1, -1, 1] }));
+     shapes.push({ kind: 'label', p: [stage[0], 0.02, stage[2] - 2.2], text: 'options desk', color: '#FECACA', size: 32, id, minScale: 12 });
+@@ -586,7 +586,7 @@ function stationOrWander(home: V3, mood: Mood, t: number, seed: number, y = 0, r
+ 
+ function routeAt(home: V3, mood: Mood, t: number, seed: number, y = 0, _radius = 0.9): { pos: V3; yaw: number; walking: boolean } {
+   const base: V3 = [home[0], y || home[1], home[2]];
+-  if (mood !== 'idle') return { pos: base, yaw: faceToward(base, VIEWER), walking: false };
++  if (mood !== 'idle') return paceAt(base, t, seed);
+   const speed = 1.1; // world units per second
+   const homeA = Math.atan2(base[2], base[0]);
+   const ring = (a: number): V3 => [Math.cos(a) * STROLL_R, base[1], Math.sin(a) * STROLL_R];
+@@ -634,6 +634,40 @@ function routeAt(home: V3, mood: Mood, t: number, seed: number, y = 0, _radius =
+   return { pos: base, yaw: faceToward(base, VIEWER), walking: false };
+ }
+ 
++/**
++ * Working bots walk too: they pace their booth (out to one side, across, back
++ * to the middle) and stop facing you between laps, so every bot on the island
++ * is moving, not only the idle ones. They stay within PACE_SPAN of home.
++ */
++export const PACE_SPAN = 1.0;
++function paceAt(base: V3, t: number, seed: number): { pos: V3; yaw: number; walking: boolean } {
++  const speed = 0.7;
++  const a: V3 = [base[0] - PACE_SPAN, base[1], base[2] + 0.35];
++  const b: V3 = [base[0] + PACE_SPAN, base[1], base[2] + 0.35];
++  const legs: Array<{ from: V3; to: V3; still?: number }> = [
++    { from: base, to: a },
++    { from: a, to: a, still: 1.5 },
++    { from: a, to: b },
++    { from: b, to: b, still: 1.5 },
++    { from: b, to: base },
++    { from: base, to: base, still: 3 + (seed % 3) },
++  ];
++  const dur = (l: (typeof legs)[number]) => l.still ?? Math.hypot(l.to[0] - l.from[0], l.to[2] - l.from[2]) / speed;
++  const period = legs.reduce((s, l) => s + dur(l), 0);
++  let k = ((t + seed * 5.1) % period + period) % period;
++  for (const l of legs) {
++    const d = dur(l);
++    if (k < d) {
++      if (l.still !== undefined) return { pos: l.from, yaw: faceToward(l.from, VIEWER), walking: false };
++      const f = k / d;
++      const pos: V3 = [l.from[0] + (l.to[0] - l.from[0]) * f, base[1], l.from[2] + (l.to[2] - l.from[2]) * f];
++      return { pos, yaw: faceToward(pos, l.to), walking: true };
++    }
++    k -= d;
++  }
++  return { pos: base, yaw: faceToward(base, VIEWER), walking: false };
++}
++
+ /** Platforms characters stand on: drawn with the ground so they never cover a character. */
+ function onGround(faces: Shape[], layer = 0.6): Shape[] {
+   return faces.map((f) => (f.kind === 'face' ? { ...f, layer } : f));
+-- 
+2.43.0
+
+
+From cb143adb200633c10a9db0e7782851cdebf1706b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 19:03:21 -0600
+Subject: [PATCH 3/5] Options lanes trade GenesisFX playbooks with their proven
+ confluences, plus a Greeks confluence (delta, spread, payoff after theta);
+ underlying stop/target exits
+
+---
+ .../services/alpaca/genesisOptions.test.ts    |  63 ++++++++
+ .../src/services/alpaca/genesisOptions.ts     | 152 ++++++++++++++++++
+ .../api-server/src/services/alpaca/lab.ts     | 121 ++++++++++++--
+ .../src/services/alpaca/lanes.test.ts         |  11 +-
+ .../api-server/src/services/alpaca/lanes.ts   |  93 ++++++++++-
+ .../src/services/robinhood/zeroDteDesk.ts     |   3 +-
+ 6 files changed, 420 insertions(+), 23 deletions(-)
+ create mode 100644 WickBettsApp/artifacts/api-server/src/services/alpaca/genesisOptions.test.ts
+ create mode 100644 WickBettsApp/artifacts/api-server/src/services/alpaca/genesisOptions.ts
+
+diff --git a/WickBettsApp/artifacts/api-server/src/services/alpaca/genesisOptions.test.ts b/WickBettsApp/artifacts/api-server/src/services/alpaca/genesisOptions.test.ts
+new file mode 100644
+index 0000000..761ac0c
+--- /dev/null
++++ b/WickBettsApp/artifacts/api-server/src/services/alpaca/genesisOptions.test.ts
+@@ -0,0 +1,63 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { closedOn, genesisIdea, greeksConfluence, isGenesisSignal, underlyingExit, underlyingLevels } from "./genesisOptions.js";
++import { clampParams, describeLane, laneKey, replayGenesisDay, type OptionBarsDay } from "./lanes.js";
++
++const OPEN = Date.UTC(2026, 2, 10, 13, 30); // 09:30 ET
++
++test("Greeks: delta band, spread and payoff after theta", () => {
++  const ok = greeksConfluence({ bid: 0.95, ask: 1.0, mid: 0.975, delta: 0.45, theta: -0.4 }, 1.5, 0.5);
++  assert.equal(ok.ok, true, ok.reason);
++  assert.equal(greeksConfluence({ bid: 0.95, ask: 1.0, mid: 0.975, delta: 0.1, theta: -0.4 }, 1.5, 0.5).reason.includes("delta"), true);
++  assert.equal(greeksConfluence({ bid: 0.6, ask: 1.0, mid: 0.8, delta: 0.45, theta: -0.4 }, 1.5, 0.5).reason.includes("spread"), true);
++  // Theta eats the move: 0.45 × 0.6 − 0.5 × 0.5 = 0.02 on a $1 premium.
++  const thin = greeksConfluence({ bid: 0.95, ask: 1.0, mid: 0.975, delta: 0.45, theta: -0.5 }, 0.6, 0.5);
++  assert.equal(thin.ok, false);
++  assert.match(thin.reason, /after theta/);
++  // Missing Greeks (modeled SPX chain) never block.
++  assert.equal(greeksConfluence({ bid: 0.95, ask: 1.0, mid: 0.975, delta: null, theta: null }, 1.5, 0.5).ok, true);
++});
++
++test("underlying stop and target from a GenesisFX idea", () => {
++  const lv = underlyingLevels({ side: "buy", referencePrice: 600, stopDistance: 1, targetDistance: 3, barTime: 0, reason: "" }, 2);
++  assert.deepEqual(lv, { stop: 599, target: 603 });
++  assert.equal(underlyingExit("call", 598.9, lv), "underlying stop");
++  assert.equal(underlyingExit("call", 603.2, lv), "underlying target");
++  assert.equal(underlyingExit("call", 601, lv), null);
++  const sh = underlyingLevels({ side: "sell", referencePrice: 600, stopDistance: 1, barTime: 0, reason: "" }, 2);
++  assert.deepEqual(sh, { stop: 601, target: 598 });
++  assert.equal(underlyingExit("put", 597.9, sh), "underlying target");
++});
++
++test("old lanes stay ORB lanes with the same key; GenesisFX lanes say so", () => {
++  const old = clampParams({ horizon: "0dte", orbMinutes: 15, priceCap: 2, cutoffMin: 13 * 60, tpPct: 100, slPct: 50, timeStopMin: 15 * 60 + 30 });
++  assert.equal(old.signal, "orb");
++  assert.equal(laneKey("SPY", old).split("|").length, 10);
++  const g = clampParams({ ...old, signal: "smc_15m" });
++  assert.equal(isGenesisSignal(g.signal), true);
++  assert.match(laneKey("SPY", g), /\|smc_15m$/);
++  assert.match(describeLane("SPY", g), /GenesisFX S\/R \+ FVG \+ RSI.*Greeks/);
++  // Swing lanes keep their daily-chart signal.
++  assert.equal(clampParams({ horizon: "swing", signal: "smc_15m" }).signal, "orb");
++});
++
++test("15m playbooks only decide on their own candle close; closed bars only", () => {
++  const bars = Array.from({ length: 30 }, (_, i) => ({ t: OPEN + i * 300_000, o: 600, h: 601, l: 599, c: 600, v: 1000 }));
++  const closeT = OPEN + 10 * 300_000; // 10:20, not a 15m boundary
++  assert.equal(genesisIdea("smc_15m", bars, "SPY", closeT), null);
++  const q = closedOn(bars, 900_000, OPEN + 9 * 300_000);
++  assert.equal(q.length, 3);
++  assert.equal((q[0] as unknown as { v: number }).v, 3000);
++});
++
++test("GenesisFX replay runs over a session without trading on flat tape", () => {
++  const hist = Array.from({ length: 78 * 10 }, (_, i) => {
++    const day = Math.floor(i / 78);
++    const t = OPEN - (9 - day) * 86_400_000 + (i % 78) * 300_000;
++    return { t, o: 600, h: 600.2, l: 599.8, c: 600 };
++  });
++  const options: OptionBarsDay = {};
++  const p = clampParams({ horizon: "0dte", signal: "ema_15m", priceCap: 2 });
++  assert.equal(replayGenesisDay(hist, "2026-03-10", options, p, "SPY"), null);
++  assert.equal(replayGenesisDay(hist, "2026-03-10", options, clampParams({ horizon: "0dte" }), "SPY"), null);
++});
+diff --git a/WickBettsApp/artifacts/api-server/src/services/alpaca/genesisOptions.ts b/WickBettsApp/artifacts/api-server/src/services/alpaca/genesisOptions.ts
+new file mode 100644
+index 0000000..3e3d8b1
+--- /dev/null
++++ b/WickBettsApp/artifacts/api-server/src/services/alpaca/genesisOptions.ts
+@@ -0,0 +1,152 @@
++// GenesisFX playbooks for the options lanes. Pure: no I/O (tested in genesisOptions.test.ts).
++//
++// An options lane can now take its signal from the same playbooks the
++// GenesisFX bot trades (pipeline.ts): S/R + FVG + RSI, EMA 9/21 trend cross,
++// chart pattern → 5m entry, opening-range break & retest, and candles at key
++// levels. The playbook reads the UNDERLYING's chart: a long idea buys a call,
++// a short idea buys a put, and the idea's own stop and target on the
++// underlying become exits for the option (alongside the option's target,
++// stop, trail and time stop).
++//
++// Confluence works the same way as GenesisFX (confluence.ts): every backtest
++// trade is tagged with what the SMA stack, volume, order flow, profile,
++// relative volume, session and candles said at entry; a confluence that
++// proved an edge on the lane's backtest blocks live when it disagrees.
++// Greeks are the options-only addition: delta in a tradable band, a tight
++// spread, and enough payoff at the underlying's target after theta. Option
++// history carries no Greeks, so they can't be proven on the backtest; they
++// are checked on every paper/live entry instead.
++
++import { evaluatorForPlaybook, mtfEntry, playbookByKey, TF_MS, type Playbook } from "../autotrade/pipeline.js";
++import { aggregate, detectThesis, MTF_DEFAULTS } from "../autotrade/patterns.js";
++import type { Bar, TradeIdea } from "../autotrade/strategy.js";
++import { sessionTag, smaSeriesFrom, smaTag, volumeTags, type Tags } from "../autotrade/confluence.js";
++import { candleTag } from "../autotrade/candles.js";
++import type { VBar } from "../autotrade/volume.js";
++
++/** "orb" = the original opening-range breakout; the rest are GenesisFX playbook keys. */
++export const OPTION_SIGNALS = ["orb", "smc_15m", "ema_15m", "pattern_15m", "pattern_30m", "pattern_1h", "pattern_1h_orb", "orb_15m", "orb_1h", "candles_5m", "candles_15m"] as const;
++export type OptionSignal = (typeof OPTION_SIGNALS)[number];
++export const GENESIS_SIGNALS = OPTION_SIGNALS.filter((s) => s !== "orb") as Exclude<OptionSignal, "orb">[];
++
++export const isGenesisSignal = (s: string | undefined): s is Exclude<OptionSignal, "orb"> => !!s && s !== "orb" && (OPTION_SIGNALS as readonly string[]).includes(s);
++
++export function signalLabel(s: OptionSignal): string {
++  if (s === "orb") return "ORB";
++  const pb = playbookByKey(s);
++  return pb ? `GenesisFX ${pb.name} (${pb.type === "mtf_pattern" ? `${pb.thesisTf} → ${pb.timeframe}` : pb.timeframe})` : s;
++}
++
++const FIVE = 300_000;
++
++/** Bars of a timeframe that have fully closed by `closeT` (5m input, oldest first). */
++export function closedOn(bars5: Bar[], tfMs: number, closeT: number): Bar[] {
++  if (tfMs <= FIVE) return bars5.filter((b) => b.t + FIVE <= closeT);
++  const agg = aggregate(bars5.filter((b) => b.t + FIVE <= closeT), tfMs);
++  // Keep the volume (aggregate() drops it) so the volume confluences can read the bars.
++  const vol = new Map<number, number>();
++  for (const b of bars5 as VBar[]) if (b.t + FIVE <= closeT) vol.set(Math.floor(b.t / tfMs) * tfMs, (vol.get(Math.floor(b.t / tfMs) * tfMs) ?? 0) + (b.v ?? 0));
++  return agg.filter((b) => b.t + tfMs <= closeT).map((b) => ({ ...b, v: vol.get(b.t) ?? 0 }) as VBar);
++}
++
++/**
++ * The playbook's idea at the 5m candle that just closed (closeT), or null.
++ * Only an idea from the bar that closed at closeT counts (a fresh signal).
++ */
++export function genesisIdea(signal: Exclude<OptionSignal, "orb">, bars5: Bar[], symbol: string, closeT: number): TradeIdea | null {
++  const pb = playbookByKey(signal);
++  if (!pb) return null;
++  const tfMs = TF_MS[pb.timeframe];
++  // A 15m / 1H playbook only decides when one of its own candles closes.
++  if (closeT % tfMs !== 0) return null;
++  if (pb.type === "mtf_pattern") return mtfIdea(pb, bars5, symbol, closeT);
++  const ev = evaluatorForPlaybook(pb, symbol);
++  const bars = closedOn(bars5, tfMs, closeT);
++  if (bars.length < ev.warmup) return null;
++  const idea = ev.evaluate(bars.slice(-ev.window));
++  return idea && idea.barTime + tfMs === closeT ? idea : null;
++}
++
++function mtfIdea(pb: Playbook, bars5: Bar[], symbol: string, closeT: number): TradeIdea | null {
++  const htfMs = TF_MS[pb.thesisTf ?? "1H"];
++  const htf = closedOn(bars5, htfMs, closeT);
++  if (htf.length < 30) return null;
++  const thesis = detectThesis(htf.slice(-300), htfMs, MTF_DEFAULTS);
++  if (!thesis || closeT - FIVE >= thesis.expiresAt) return null;
++  const ltf = closedOn(bars5, FIVE, closeT).slice(-200);
++  const idea = mtfEntry(thesis, ltf, pb.entry ?? "bos", symbol, pb.orbMinutes);
++  return idea && idea.barTime + FIVE === closeT ? idea : null;
++}
++
++/** GenesisFX confluence tags at entry, from the underlying's bars closed by then. */
++export function entryTags(bars5: Bar[], signal: Exclude<OptionSignal, "orb">, idea: TradeIdea, closeT: number): Tags {
++  const pb = playbookByKey(signal)!;
++  const tfMs = TF_MS[pb.timeframe];
++  const window = closedOn(bars5, tfMs, closeT).slice(-240) as VBar[];
++  const series = smaSeriesFrom(closedOn(bars5, tfMs, closeT), tfMs);
++  return { ...volumeTags(window, idea.side), sma: smaTag(series, closeT, idea.side), session: sessionTag(closeT - FIVE), candles: candleTag(window, idea.side) };
++}
++
++/** Underlying stop and target levels from an idea. */
++export function underlyingLevels(idea: TradeIdea, fallbackRR: number): { stop: number; target: number } {
++  const dir = idea.side === "buy" ? 1 : -1;
++  const tgt = idea.targetDistance ?? idea.stopDistance * fallbackRR;
++  return { stop: idea.referencePrice - dir * idea.stopDistance, target: idea.referencePrice + dir * tgt };
++}
++
++/** Has the underlying hit the idea's stop or target? (calls: long the underlying, puts: short). */
++export function underlyingExit(side: "call" | "put", spot: number, lv: { stop: number; target: number }): "underlying stop" | "underlying target" | null {
++  if (!(spot > 0)) return null;
++  if (side === "call") return spot <= lv.stop ? "underlying stop" : spot >= lv.target ? "underlying target" : null;
++  return spot >= lv.stop ? "underlying stop" : spot <= lv.target ? "underlying target" : null;
++}
++
++// ── Greeks: the options-only confluence ───────────────────────────────────
++
++export const GREEKS = {
++  /** |delta| band: far OTM lottery tickets and deep ITM stock substitutes are both out. */
++  minDelta: 0.25,
++  maxDelta: 0.7,
++  /** Bid/ask spread at most this % of mid. */
++  maxSpreadPct: 15,
++  /** Delta × move to the underlying target, less theta to the time stop, must be at least this share of the premium. */
++  minPayoffPct: 25,
++} as const;
++
++export interface GreeksRead {
++  ok: boolean;
++  reason: string;
++  tags: { delta: boolean | null; spread: boolean | null; payoff: boolean | null };
++  /** Estimated option gain at the underlying target, $ per share. */
++  payoff: number | null;
++}
++
++/**
++ * Greeks confluence for one contract. Missing data never blocks (that check is
++ * just skipped and noted); a present Greek that's out of band does.
++ * daysToTimeStop: trading days of theta paid if held to the time stop (intraday: minutes left / 390).
++ */
++export function greeksConfluence(q: { bid: number; ask: number; mid: number; delta: number | null; theta: number | null }, moveToTarget: number, daysToTimeStop: number): GreeksRead {
++  const notes: string[] = [];
++  const d = q.delta === null || !Number.isFinite(q.delta) ? null : Math.abs(q.delta);
++  const delta = d === null ? null : d >= GREEKS.minDelta && d <= GREEKS.maxDelta;
++  notes.push(d === null ? "delta n/a" : `delta ${d.toFixed(2)}`);
++  const mid = q.mid > 0 ? q.mid : (q.bid + q.ask) / 2;
++  const spreadPct = mid > 0 && q.ask > 0 && q.bid > 0 ? ((q.ask - q.bid) / mid) * 100 : null;
++  const spread = spreadPct === null ? null : spreadPct <= GREEKS.maxSpreadPct;
++  notes.push(spreadPct === null ? "spread n/a" : `spread ${spreadPct.toFixed(0)}%`);
++  let payoff: number | null = null;
++  let payoffOk: boolean | null = null;
++  if (d !== null && q.ask > 0) {
++    payoff = d * Math.abs(moveToTarget) - Math.abs(q.theta ?? 0) * Math.max(0, daysToTimeStop);
++    payoffOk = payoff >= (q.ask * GREEKS.minPayoffPct) / 100;
++    notes.push(`≈${payoff >= 0 ? "+" : ""}${((payoff / q.ask) * 100).toFixed(0)}% at the target after theta`);
++  }
++  const tags = { delta, spread, payoff: payoffOk };
++  const fail =
++    delta === false ? `delta ${d!.toFixed(2)} outside ${GREEKS.minDelta}–${GREEKS.maxDelta}`
++    : spread === false ? `spread ${spreadPct!.toFixed(0)}% of mid (max ${GREEKS.maxSpreadPct}%)`
++    : payoffOk === false ? `the move to the underlying's target pays only ${((payoff! / q.ask) * 100).toFixed(0)}% after theta (needs ${GREEKS.minPayoffPct}%)`
++    : null;
++  return { ok: !fail, reason: fail ? `Greeks: ${fail}` : `Greeks ok: ${notes.join(", ")}`, tags, payoff };
++}
+diff --git a/WickBettsApp/artifacts/api-server/src/services/alpaca/lab.ts b/WickBettsApp/artifacts/api-server/src/services/alpaca/lab.ts
+index d99f926..00ec2cc 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/alpaca/lab.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/alpaca/lab.ts
+@@ -33,6 +33,9 @@ import { optionsCapital, optionsEntryBudget } from "../capital.js";
+ import { trailStop } from "../autotrade/trailing.js";
+ import { modelOptionsDay, spxModelPrice, spxwSymbol, SPX_STRIKE_STEP } from "./lanes.js";
+ import { yahooChart, vixFor } from "../robinhood/spxData.js";
++import { confluenceGate, confluenceStats, type Tags } from "../autotrade/confluence.js";
++import { entryTags, genesisIdea, greeksConfluence, isGenesisSignal, signalLabel, underlyingExit, underlyingLevels } from "./genesisOptions.js";
++import { GENESIS_HISTORY_BARS, replayGenesisDay } from "./lanes.js";
+ import { blendedScore, clampParams, describeLane, HORIZON_LABEL, STAGE_LABEL, laneKey, laneStats, MAX_ENTRY_PRICE, MIN_ENTRY_PRICE, mutate, nextStage, replayDay, replaySwing, seedLanes, strikeWindow, SWING, swingSignal, swingSignals, type Horizon, type LaneParams, type LaneStats, type OptionBarsDay, type ReplayTrade, type Stage } from "./lanes.js";
+ 
+ export const LAB = {
+@@ -72,26 +75,30 @@ function isoDayBounds(date: string): { start: string; end: string } {
+  * expiring that day (expiry days only), day lanes the next expiry after it.
+  */
+ /** SPX lanes: Yahoo's ^GSPC 5-minute bars (60 days) with modeled SPXW option bars. */
+-async function spxSessions(count: number): Promise<Array<{ date: string; bars: Bar5[]; options: OptionBarsDay }>> {
++async function spxSessions(count: number): Promise<Session[]> {
+   const all = await yahooChart("^GSPC", "5m", "60d");
+   const byDay = new Map<string, Bar5[]>();
+   for (const b of all) (byDay.get(nyDate(b.t)) ?? byDay.set(nyDate(b.t), []).get(nyDate(b.t))!).push(b);
+   const today = nyDate(Date.now());
+-  const out: Array<{ date: string; bars: Bar5[]; options: OptionBarsDay }> = [];
++  const out: Session[] = [];
++  const reg = sessionBars(all);
+   for (const date of [...byDay.keys()].filter((d) => d < today).sort().slice(-count)) {
+     const vix = await vixFor(date);
+     if (!vix) continue;
+     const bars = byDay.get(date)!;
+-    out.push({ date, bars, options: modelOptionsDay(bars, vix) });
++    out.push({ date, bars, options: modelOptionsDay(bars, vix), history: reg.filter((b) => nyDate(b.t) <= date) });
+   }
+   return out;
+ }
+ 
++/** One backtest session; history = regular-session 5m bars up to the end of that day (GenesisFX lanes). */
++type Session = { date: string; bars: Bar5[]; options: OptionBarsDay; history: Bar5[] };
++
+ /** Is this lane's underlying the SPX index (modeled prices, simulated fills)? */
+ export const isSpx = (u: string) => u === "SPX";
+ export const isModelContract = (c: string) => c.startsWith("SPXW");
+ 
+-async function sessionsFor(underlying: string, count: number, horizon: "0dte" | "day" = "0dte"): Promise<Array<{ date: string; bars: Bar5[]; options: OptionBarsDay }>> {
++async function sessionsFor(underlying: string, count: number, horizon: "0dte" | "day" = "0dte"): Promise<Session[]> {
+   if (isSpx(underlying)) return horizon === "0dte" ? spxSessions(count) : [];
+   // Weekly-expiry tickers only have a 0DTE day once a week: look back further.
+   if (horizon === "0dte" && !dailyExpiry(underlying)) count = count * 3;
+@@ -102,7 +109,8 @@ async function sessionsFor(underlying: string, count: number, horizon: "0dte" |
+   for (const b of all) (byDay.get(nyDate(b.t)) ?? byDay.set(nyDate(b.t), []).get(nyDate(b.t))!).push(b);
+   const today = nyDate(Date.now());
+   const dates = [...byDay.keys()].filter((d) => d < today).sort().slice(-count).filter((d) => horizon === "day" || isExpiryDay(underlying, d));
+-  const out: Array<{ date: string; bars: Bar5[]; options: OptionBarsDay }> = [];
++  const out: Session[] = [];
++  const reg = sessionBars(all);
+   for (const date of dates) {
+     const key = `${underlying}:${date}:${horizon}`;
+     const expiry = horizon === "0dte" ? date : nextExpiry(underlying, date);
+@@ -121,7 +129,7 @@ async function sessionsFor(underlying: string, count: number, horizon: "0dte" |
+       if (Object.keys(options).length) dayCache.set(key, hit);
+       if (dayCache.size > 400) dayCache.delete(dayCache.keys().next().value!);
+     }
+-    if (Object.keys(hit.options).length) out.push({ date, ...hit });
++    if (Object.keys(hit.options).length) out.push({ date, ...hit, history: reg.filter((b) => nyDate(b.t) <= date) });
+   }
+   return out;
+ }
+@@ -224,13 +232,20 @@ export async function backtestLanes(only?: string[]): Promise<number> {
+     const setups = horizon === "swing" ? await swingSetupsFor(u).catch(() => [] as SwingSetup[]) : [];
+     for (const l of ls) {
+       const p = paramsOf(l);
+-      const trades = horizon === "swing" ? replaySwingLane(setups, p) : sessions.map((s) => replayDay(s.bars, s.options, p)).filter((t): t is ReplayTrade => t !== null);
++      // GenesisFX lanes replay their playbook on the underlying's history (heavier): let the server breathe between lanes.
++      if (isGenesisSignal(p.signal)) await new Promise((r) => setImmediate(r));
++      const trades =
++        horizon === "swing" ? replaySwingLane(setups, p)
++        : sessions.map((s) => (isGenesisSignal(p.signal) ? replayGenesisDay(s.history, s.date, s.options, p, u) : replayDay(s.bars, s.options, p))).filter((t): t is ReplayTrade => t !== null);
+       const stats = laneStats(trades);
++      // Which GenesisFX confluences earned the right to block this lane's entries (same proof rules as GenesisFX).
++      const tagged = trades.filter((t) => t.tags).map((t) => ({ r: t.r, tags: t.tags as Tags }));
++      const confluence = tagged.length ? confluenceStats(tagged) : undefined;
+       const paper = (l.paper as LaneStats | null) ?? null;
+       await db
+         .update(optionLanesTable)
+         // Evidence: every replayed trade (real Alpaca option prices) is kept, up to the last 80.
+-        .set({ backtest: { at: Date.now(), sessions: horizon === "swing" ? setups.length : sessions.length, stats, recent: trades.slice(-80) } as any, score: blendedScore(stats, paper), updatedAt: new Date() })
++        .set({ backtest: { at: Date.now(), sessions: horizon === "swing" ? setups.length : sessions.length, stats, recent: trades.slice(-80), ...(confluence ? { confluence } : {}) } as any, score: blendedScore(stats, paper), updatedAt: new Date() })
+         .where(eq(optionLanesTable.id, l.id));
+       // Studies move on as soon as their backtest is in: to Test (paper) if it passes, retired if not.
+       if (l.stage === "study") {
+@@ -308,9 +323,9 @@ async function breed(): Promise<string[]> {
+ }
+ 
+ /** The lane a live desk should follow: the highest-scoring proven lane on a horizon (0DTE by default). */
+-export async function bestProvenLane(horizon: Horizon = "0dte", underlying?: string): Promise<{ id: string; underlying: string; params: LaneParams; score: number } | null> {
++export async function bestProvenLane(horizon: Horizon = "0dte", underlying?: string, signal?: "orb"): Promise<{ id: string; underlying: string; params: LaneParams; score: number } | null> {
+   const proven = (await db.select().from(optionLanesTable).where(eq(optionLanesTable.stage, "proven")).orderBy(desc(optionLanesTable.score))) as OptionLane[];
+-  const l = proven.find((x) => paramsOf(x).horizon === horizon && (!underlying || x.underlying === underlying));
++  const l = proven.find((x) => paramsOf(x).horizon === horizon && (!underlying || x.underlying === underlying) && (!signal || paramsOf(x).signal === signal));
+   return l ? { id: l.id, underlying: l.underlying, params: paramsOf(l), score: l.score ?? 0 } : null;
+ }
+ 
+@@ -450,6 +465,20 @@ async function liveBars(underlying: string, now: number): Promise<Bar5[]> {
+   return bars;
+ }
+ 
++const histBars = new Map<string, { at: number; bars: Bar5[] }>();
++/** Regular-session 5m history (about 7 weeks) for GenesisFX lanes, refreshed every minute. */
++async function historyBars(underlying: string, now: number): Promise<Bar5[]> {
++  const hit = histBars.get(underlying);
++  if (hit && now - hit.at < 55_000) return hit.bars;
++  const raw = isSpx(underlying)
++    ? await yahooChart("^GSPC", "5m", "60d")
++    : await alpaca.stockBars(underlying, new Date(now - 50 * 86_400_000).toISOString(), new Date(now).toISOString());
++  const bars = sessionBars(raw).slice(-GENESIS_HISTORY_BARS);
++  histBars.set(underlying, { at: now, bars });
++  if (histBars.size > 80) histBars.delete(histBars.keys().next().value!);
++  return bars;
++}
++
+ let entryBusy = false;
+ let exitBusy = false;
+ 
+@@ -575,9 +604,13 @@ export async function paperEntries(now = Date.now()): Promise<void> {
+       if (p.horizon === "0dte" && !isExpiryDay(l.underlying, day)) continue;
+       if (minutes > p.cutoffMin) continue;
+       if ((failsToday.get(l.id) ?? 0) >= LAB.maxRetriesPerDay) continue;
++      const failedAt = lastFailMin.get(l.id);
++      if (isGenesisSignal(p.signal)) {
++        await genesisEntry(l, p, day, now, minutes, Math.max(OPTIONS_FIRST_ENTRY_MIN, failedAt !== undefined ? failedAt + 1 : 0), chainFor);
++        continue;
++      }
+       const bars = (await liveBars(l.underlying, now)).filter((b) => b.t + 300_000 <= now);
+       // After a failed try, only a breakout candle closing after it counts.
+-      const failedAt = lastFailMin.get(l.id);
+       const sig = orbSignal(bars, p.cutoffMin, p.orbMinutes, Math.max(OPTIONS_FIRST_ENTRY_MIN, failedAt !== undefined ? failedAt + 1 : 0));
+       if (!sig) continue;
+       // Only act on a fresh signal (its candle closed in the last 10 minutes).
+@@ -611,6 +644,65 @@ export async function paperEntries(now = Date.now()): Promise<void> {
+   }
+ }
+ 
++/**
++ * A GenesisFX lane's entry on the 5m candle that just closed: the playbook's
++ * idea on the underlying, then the lane's proven confluences (same gate as
++ * GenesisFX), then the Greeks, then the contract. Skips are recorded with why.
++ */
++async function genesisEntry(
++  l: OptionLane,
++  p: LaneParams,
++  day: string,
++  now: number,
++  minutes: number,
++  earliestCloseMin: number,
++  chainFor: (u: string, expiry: string, side: "call" | "put") => Promise<alpaca.ChainQuote[]>,
++): Promise<void> {
++  if (!isGenesisSignal(p.signal)) return;
++  const hist = (await historyBars(l.underlying, now).catch(() => [] as Bar5[])).filter((b) => b.t + 300_000 <= now);
++  const last = hist[hist.length - 1];
++  if (!last || nyDate(last.t) !== day) return;
++  const closeT = last.t + 300_000;
++  // Fresh only: the candle closed in the last 2 minutes (entries run every minute).
++  if (now - closeT > 2 * 60_000 || nyMinutes(last.t) + 5 < earliestCloseMin) return;
++  const idea = genesisIdea(p.signal, hist, l.underlying, closeT);
++  if (!idea) return;
++  const side: "call" | "put" = idea.side === "buy" ? "call" : "put";
++  const lv = underlyingLevels(idea, 2);
++  const tags = entryTags(hist, p.signal, idea, closeT);
++  const laneConf = (l.backtest as { confluence?: Parameters<typeof confluenceGate>[0] } | null)?.confluence;
++  const cg = confluenceGate(laneConf, tags);
++  const expiry = p.horizon === "0dte" ? day : nextExpiry(l.underlying, day);
++  const cap = p.horizon === "0dte" ? Math.min(p.priceCap, MAX_ENTRY_PRICE) : p.priceCap;
++  const pick = nearest(await chainFor(l.underlying, expiry, side), side, idea.referencePrice, cap, 0.5);
++  // Theta paid to the time stop, in days (intraday share of a 390-minute session).
++  const thetaDays = Math.max(0, p.timeStopMin - minutes) / 390;
++  const greeks = pick ? greeksConfluence(pick, Math.abs(lv.target - idea.referencePrice), thetaDays) : null;
++  const proj = pick ? projectTakeProfit({ type: side, strike: pick.strike, spot: idea.referencePrice, price: pick.mid || pick.ask, entry: pick.ask, nowMin: minutes, timeStopMin: p.timeStopMin, tpPct: p.tpPct, slPct: p.slPct, minutesAfterClose: minutesAfterClose(day, expiry) }) : null;
++  const skip =
++    !cg.ok ? `skipped: ${cg.reason}`
++    : greeks && !greeks.ok ? `skipped: ${greeks.reason}`
++    : pick && proj && p.minReachPct && proj.reachProb * 100 < p.minReachPct ? `skipped: ${Math.round(proj.reachProb * 100)}% chance to reach the target by the time stop (lane needs ${p.minReachPct}%)`
++    : undefined;
++  const features = {
++    horizon: p.horizon,
++    expiry,
++    signal: p.signal,
++    signalMin: nyMinutes(last.t) + 5,
++    spot: idea.referencePrice,
++    why: idea.reason,
++    uStop: lv.stop,
++    uTarget: lv.target,
++    tags,
++    confluence: cg.ok ? cg.note : cg.reason,
++    ...(greeks ? { greeks: greeks.tags, greeksNote: greeks.reason, payoff: greeks.payoff } : {}),
++    ...(pick ? { strike: pick.strike, distancePct: ((pick.strike - idea.referencePrice) / idea.referencePrice) * 100, bid: pick.bid, ask: pick.ask, spreadPct: pick.mid > 0 ? ((pick.ask - pick.bid) / pick.mid) * 100 : null, iv: pick.iv, delta: pick.delta, theta: pick.theta } : {}),
++    minutesLeft: 16 * 60 - minutes,
++    ...(proj ? { reachProb: Math.round(proj.reachProb * 100) / 100 } : {}),
++  };
++  await recordEntry(l, p, day, side, pick, features, `${signalLabel(p.signal)} on ${l.underlying}: ${idea.reason}. Underlying stop ${lv.stop.toFixed(2)}, target ${lv.target.toFixed(2)}. ${greeks?.reason ?? ""} ${cg.ok ? `(${cg.note})` : ""}`.trim(), skip);
++}
++
+ /** Every 10 seconds in market hours: fills, targets, stops, time stops, end-of-day flatten (0DTE and day trades). */
+ export async function paperExits(now = Date.now()): Promise<void> {
+   if (exitBusy || !alpaca.alpacaConfigured()) return;
+@@ -677,9 +769,16 @@ export async function paperExits(now = Date.now()): Promise<void> {
+         : calendarDaysBetween(today, expiry) <= SWING.exitDte && minutes >= p.timeStopMin ? `${SWING.exitDte} days to expiry`
+         : tradingDaysBetween(t.day, today) >= p.holdDays && minutes >= p.timeStopMin ? `held ${p.holdDays} trading days`
+         : null;
++      // GenesisFX lanes: the playbook's own stop and target on the underlying close the option too.
++      const f = (t.features ?? {}) as { uStop?: number; uTarget?: number };
++      const uOut =
++        typeof f.uStop === "number" && typeof f.uTarget === "number"
++          ? underlyingExit(t.side as "call" | "put", (await liveBars(t.underlying, now).catch(() => [] as Bar5[])).at(-1)?.c ?? 0, { stop: f.uStop, target: f.uTarget })
++          : null;
+       const why =
+         p.horizon !== "swing" && minutes >= LAB.flattenMin ? `end-of-day flatten (${HORIZON_LABEL[p.horizon]})`
+         : p.horizon !== "swing" && minutes >= p.timeStopMin ? "time stop"
++        : uOut ? uOut
+         : swingOut ? swingOut
+         : bid > 0 && bid >= entry * (1 + p.tpPct / 100) ? `target +${p.tpPct}%`
+         : bid > 0 && bid <= stop ? (trailed ? `trailing stop (locked ${stop >= entry ? "+" : ""}${(((stop - entry) / entry) * 100).toFixed(0)}%)` : `stop −${p.slPct}%`)
+diff --git a/WickBettsApp/artifacts/api-server/src/services/alpaca/lanes.test.ts b/WickBettsApp/artifacts/api-server/src/services/alpaca/lanes.test.ts
+index a0bce7f..02ad12b 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/alpaca/lanes.test.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/alpaca/lanes.test.ts
+@@ -6,7 +6,7 @@ import { occSymbol, parseOcc } from "./client.js";
+ 
+ // 2026-03-10 09:30 ET = 13:30 UTC.
+ const OPEN = Date.UTC(2026, 2, 10, 13, 30);
+-const P: LaneParams = { horizon: "0dte", holdDays: 0, orbMinutes: 15, priceCap: 2, cutoffMin: 13 * 60, tpPct: 100, slPct: 50, timeStopMin: 15 * 60 + 30, minReachPct: 0 };
++const P: LaneParams = { horizon: "0dte", signal: "orb", holdDays: 0, orbMinutes: 15, priceCap: 2, cutoffMin: 13 * 60, tpPct: 100, slPct: 50, timeStopMin: 15 * 60 + 30, minReachPct: 0 };
+ 
+ function underlying(path: (i: number) => number) {
+   return Array.from({ length: 78 }, (_, i) => {
+@@ -38,9 +38,12 @@ test("params stay on the grid and never above $2.00", () => {
+     for (const k of Object.keys(GRIDS["0dte"]) as Array<Exclude<keyof LaneParams, "horizon">>) assert.ok((GRIDS["0dte"][k] as number[]).includes(p[k] as number), k);
+   }
+   const seeds = seedLanes();
+-  // 0DTE is the priority (six SPY variants), plus a day-trade and a swing lane.
+-  assert.equal(seeds.filter((x) => x.underlying === "SPY").length, 8);
+-  assert.equal(seeds.filter((x) => x.underlying === "SPY" && x.params.horizon === "0dte").length, 6);
++  // 0DTE is the priority (six SPY ORB variants), plus a day-trade and a swing lane…
++  assert.equal(seeds.filter((x) => x.underlying === "SPY" && x.params.signal === "orb").length, 8);
++  assert.equal(seeds.filter((x) => x.underlying === "SPY" && x.params.horizon === "0dte" && x.params.signal === "orb").length, 6);
++  // …and seven GenesisFX playbooks on SPY 0DTE and day trades.
++  assert.equal(seeds.filter((x) => x.underlying === "SPY" && x.params.signal !== "orb").length, 14);
++  assert.equal(seeds.filter((x) => x.underlying === "SPX" && x.params.signal !== "orb").length, 7);
+   for (const h of ["day", "swing"] as const) assert.ok(seeds.some((x) => x.underlying === "NVDA" && x.params.horizon === h), h);
+   assert.equal(new Set(seeds.map((x) => laneKey(x.underlying, x.params))).size, seeds.length);
+   assert.ok(seeds.some((x) => x.underlying === "NVDA") && seeds.some((x) => x.underlying === "JPM") && seeds.some((x) => x.underlying === "CAT"));
+diff --git a/WickBettsApp/artifacts/api-server/src/services/alpaca/lanes.ts b/WickBettsApp/artifacts/api-server/src/services/alpaca/lanes.ts
+index 36805bc..1d4d542 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/alpaca/lanes.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/alpaca/lanes.ts
+@@ -15,6 +15,8 @@ import { nyDate, nyMinutes, OPTIONS_FIRST_ENTRY_MIN, orbSignal, sessionBars, ZER
+ import { trailStop } from "../autotrade/trailing.js";
+ import { projectTakeProfit } from "./projection.js";
+ import { watchlist } from "../options/watchlist.js";
++import { entryTags, genesisIdea, isGenesisSignal, OPTION_SIGNALS, signalLabel, underlyingLevels, type OptionSignal } from "./genesisOptions.js";
++import type { Tags } from "../autotrade/confluence.js";
+ 
+ export type Horizon = "0dte" | "day" | "swing";
+ export const HORIZONS: Horizon[] = ["0dte", "day", "swing"];
+@@ -22,6 +24,11 @@ export const HORIZON_LABEL: Record<Horizon, string> = { "0dte": "0DTE", day: "Da
+ 
+ export interface LaneParams {
+   horizon: Horizon;
++  /**
++   * Entry signal on the underlying: "orb" (opening-range breakout) or a
++   * GenesisFX playbook (genesisOptions.ts), with its stop/target and proven confluences.
++   */
++  signal: OptionSignal;
+   /** Opening range length, minutes (0dte / day). */
+   orbMinutes: 15 | 30;
+   /** Max entry premium per share (0DTE: hard ceiling $2.00). */
+@@ -47,6 +54,7 @@ export const MIN_ENTRY_PRICE = 0.1;
+ type Grid = { [K in Exclude<keyof LaneParams, "horizon">]: Array<LaneParams[K]> };
+ export const GRIDS: Record<Horizon, Grid> = {
+   "0dte": {
++    signal: [...OPTION_SIGNALS],
+     orbMinutes: [15, 30],
+     priceCap: [0.5, 0.75, 1, 1.5, 2],
+     cutoffMin: [10 * 60 + 30, 11 * 60 + 30, 13 * 60],
+@@ -57,6 +65,7 @@ export const GRIDS: Record<Horizon, Grid> = {
+     holdDays: [0],
+   },
+   day: {
++    signal: [...OPTION_SIGNALS],
+     orbMinutes: [15, 30],
+     priceCap: [1, 2, 3, 4],
+     cutoffMin: [10 * 60 + 30, 11 * 60 + 30, 13 * 60, 14 * 60 + 30],
+@@ -67,6 +76,7 @@ export const GRIDS: Record<Horizon, Grid> = {
+     holdDays: [0],
+   },
+   swing: {
++    signal: ["orb"],
+     orbMinutes: [15],
+     priceCap: [2, 3, 5, 8],
+     cutoffMin: [16 * 60],
+@@ -86,6 +96,8 @@ export function clampParams(p: Partial<LaneParams>): LaneParams {
+   const pick = <K extends keyof Grid>(k: K, v: unknown): LaneParams[K] => ((g[k] as unknown[]).includes(v) ? (v as LaneParams[K]) : (g[k][Math.floor(g[k].length / 2)] as LaneParams[K]));
+   return {
+     horizon,
++    // Lanes saved before signals existed are ORB lanes.
++    signal: (g.signal as string[]).includes(p.signal as string) ? (p.signal as OptionSignal) : "orb",
+     orbMinutes: pick("orbMinutes", p.orbMinutes),
+     priceCap: horizon === "0dte" ? Math.min(MAX_ENTRY_PRICE, pick("priceCap", p.priceCap)) : pick("priceCap", p.priceCap),
+     cutoffMin: pick("cutoffMin", p.cutoffMin),
+@@ -98,7 +110,8 @@ export function clampParams(p: Partial<LaneParams>): LaneParams {
+ }
+ 
+ export function laneKey(underlying: string, p: LaneParams): string {
+-  return `${underlying}|${p.horizon}|${p.orbMinutes}|${p.priceCap}|${p.cutoffMin}|${p.tpPct}|${p.slPct}|${p.timeStopMin}|${p.minReachPct}|${p.holdDays}`;
++  // ORB lanes keep their old keys; GenesisFX lanes add the playbook.
++  return `${underlying}|${p.horizon}|${p.orbMinutes}|${p.priceCap}|${p.cutoffMin}|${p.tpPct}|${p.slPct}|${p.timeStopMin}|${p.minReachPct}|${p.holdDays}${p.signal !== "orb" ? `|${p.signal}` : ""}`;
+ }
+ 
+ const hhmm = (m: number) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
+@@ -107,7 +120,8 @@ export function describeLane(underlying: string, p: LaneParams): string {
+     return `${underlying} swing: daily breakout with the trend, monthly contract 3–6 weeks out ≤$${p.priceCap.toFixed(2)}, +${p.tpPct}% / −${p.slPct}% (trailing), out after ${p.holdDays} days`;
+   }
+   const what = p.horizon === "0dte" ? "0DTE" : "day trade (next expiry)";
+-  return `${underlying} ${what}: ${p.orbMinutes}m ORB, ≤$${p.priceCap.toFixed(2)}, entries to ${hhmm(p.cutoffMin)}, +${p.tpPct}% / −${p.slPct}% (trailing), out by ${hhmm(p.timeStopMin)}${p.minReachPct ? `, needs ≥${p.minReachPct}% reach chance` : ""}`;
++  const sig = isGenesisSignal(p.signal) ? `${signalLabel(p.signal)} + Greeks` : `${p.orbMinutes}m ORB`;
++  return `${underlying} ${what}: ${sig}, ≤$${p.priceCap.toFixed(2)}, entries to ${hhmm(p.cutoffMin)}, +${p.tpPct}% / −${p.slPct}% (trailing), out by ${hhmm(p.timeStopMin)}${p.minReachPct ? `, needs ≥${p.minReachPct}% reach chance` : ""}`;
+ }
+ 
+ /**
+@@ -128,7 +142,15 @@ export function seedLanes(): Array<{ underlying: string; params: LaneParams }> {
+   const day = clampParams({ horizon: "day", orbMinutes: 15, priceCap: 3, cutoffMin: 13 * 60, tpPct: 50, slPct: 40, timeStopMin: 15 * 60 + 30 });
+   const swing = clampParams({ horizon: "swing", priceCap: 5, tpPct: 60, slPct: 40, holdDays: 10 });
+   const others = watchlist().filter((t) => t !== "SPY" && t !== "QQQ");
++  // GenesisFX playbooks on SPX, SPY and QQQ (0DTE) and SPY / QQQ (day trades): the same
++  // principles as the futures bot, with Greeks added to the confluence. Breeding spreads
++  // the winners' signals to other tickers (a child can change its signal).
++  const g0 = (signal: OptionSignal) => z({ signal, priceCap: 1.5, cutoffMin: 13 * 60, tpPct: 100, slPct: 50, timeStopMin: 15 * 60 + 30, minReachPct: 0 });
++  const gDay = (signal: OptionSignal) => clampParams({ horizon: "day", signal, priceCap: 3, cutoffMin: 13 * 60, tpPct: 50, slPct: 40, timeStopMin: 15 * 60 + 30 });
++  const genesis: OptionSignal[] = ["smc_15m", "ema_15m", "pattern_30m", "pattern_1h", "pattern_1h_orb", "orb_15m", "candles_5m"];
+   return [
++    ...["SPX", "SPY", "QQQ"].flatMap((u) => genesis.map((sg) => ({ underlying: u, params: g0(sg) }))),
++    ...["SPY", "QQQ"].flatMap((u) => genesis.map((sg) => ({ underlying: u, params: gDay(sg) }))),
+     // SPX 0DTE (priority): modeled SPXW prices, entries ≤ $2.00, its own tab in the app.
+     ...base0.map((params) => ({ underlying: "SPX", params })),
+     ...["SPY", "QQQ"].flatMap((u) => [...base0.map((params) => ({ underlying: u, params })), { underlying: u, params: day }, { underlying: u, params: swing }]),
+@@ -173,6 +195,10 @@ export interface ReplayTrade {
+   r: number;
+   /** Projected chance at entry of reaching the target by the time stop (0DTE). */
+   reachProb: number | null;
++  /** GenesisFX lanes: what each confluence said at entry (proves which ones may block). */
++  tags?: Tags;
++  /** GenesisFX lanes: why the playbook took it. */
++  why?: string;
+ }
+ 
+ export interface OptionBarsDay {
+@@ -194,20 +220,61 @@ export function replayDay(underlying: Bar5[], options: OptionBarsDay, p: LanePar
+   // Same 9:55 ET first entry as live, so the backtest scores what the bot can actually trade.
+   const sig = orbSignal(day, p.cutoffMin, p.orbMinutes, firstEntryMin);
+   if (!sig) return null;
+-  const entryT = day[sig.index]!.t + 5 * 60_000;
++  return walkOption(day, sig.index, sig.side, sig.price, options, p, null);
++}
++
++/**
++ * GenesisFX lane, one session: walk the day's 5m candles from the first entry
++ * minute; the first candle on which the playbook gives an idea (on the
++ * underlying's own history up to that candle) is the trade. Long → call,
++ * short → put; the idea's stop/target on the underlying also close the option.
++ * history: regular-session 5m bars up to and including the day (oldest first).
++ */
++export function replayGenesisDay(history: Bar5[], date: string, options: OptionBarsDay, p: LaneParams, symbol: string, firstEntryMin: number = OPTIONS_FIRST_ENTRY_MIN): ReplayTrade | null {
++  if (!isGenesisSignal(p.signal)) return null;
++  const start = history.findIndex((b) => nyDate(b.t) === date);
++  if (start < 0) return null;
++  const day = history.slice(start).filter((b) => nyDate(b.t) === date);
++  if (day.length < 20) return null;
++  for (let j = 0; j < day.length - 1; j++) {
++    const closeT = day[j]!.t + 300_000;
++    const closeMin = nyMinutes(day[j]!.t) + 5;
++    if (closeMin < firstEntryMin) continue;
++    if (closeMin > p.cutoffMin) return null;
++    const upto = history.slice(Math.max(0, start + j + 1 - GENESIS_HISTORY_BARS), start + j + 1);
++    const idea = genesisIdea(p.signal, upto, symbol, closeT);
++    if (!idea) continue;
++    const side = idea.side === "buy" ? "call" : "put";
++    const t = walkOption(day, j, side, idea.referencePrice, options, p, underlyingLevels(idea, 2));
++    return t ? { ...t, tags: entryTags(upto, p.signal, idea, closeT), why: idea.reason } : null;
++  }
++  return null;
++}
++
++/** 5m bars of underlying history a GenesisFX playbook sees (about 32 sessions). */
++export const GENESIS_HISTORY_BARS = 2500;
++
++/**
++ * Buys the contract nearest the money under the cap at the next candle's open
++ * after signal bar `si`, then walks its bars: option stop / target / trail /
++ * time stop, and (GenesisFX lanes) the underlying's own stop and target.
++ */
++function walkOption(day: Bar5[], si: number, side: "call" | "put", spot: number, options: OptionBarsDay, p: LaneParams, lv: { stop: number; target: number } | null): ReplayTrade | null {
++  const entryT = day[si]!.t + 5 * 60_000;
+   const cands = Object.entries(options)
+-    .filter(([, o]) => o.type === sig.side && (sig.side === "call" ? o.strike >= sig.price - 0.5 : o.strike <= sig.price + 0.5))
++    .filter(([, o]) => o.type === side && (side === "call" ? o.strike >= spot - 0.5 : o.strike <= spot + 0.5))
+     .map(([sym, o]) => ({ sym, ...o, at: o.bars.findIndex((b) => b.t === entryT) }))
+     .filter((c) => c.at >= 0 && c.bars[c.at]!.o <= p.priceCap && c.bars[c.at]!.o >= MIN_ENTRY_PRICE)
+-    .sort((a, b) => Math.abs(a.strike - sig.price) - Math.abs(b.strike - sig.price));
++    .sort((a, b) => Math.abs(a.strike - spot) - Math.abs(b.strike - spot));
+   const pick = cands[0];
+   if (!pick) return null;
+   const slip = (px: number) => Math.max(COST.minSlip, (px * COST.slipPct) / 100);
+   const entry = pick.bars[pick.at]!.o + slip(pick.bars[pick.at]!.o);
+   const entryMin = nyMinutes(entryT);
+   // Reach chance only applies to same-day expiries (the projection prices to today's close).
+-  const proj = p.horizon === "0dte" ? projectTakeProfit({ type: sig.side, strike: pick.strike, spot: sig.price, price: pick.bars[pick.at]!.o, entry, nowMin: entryMin, timeStopMin: p.timeStopMin, tpPct: p.tpPct, slPct: p.slPct }) : null;
++  const proj = p.horizon === "0dte" ? projectTakeProfit({ type: side, strike: pick.strike, spot, price: pick.bars[pick.at]!.o, entry, nowMin: entryMin, timeStopMin: p.timeStopMin, tpPct: p.tpPct, slPct: p.slPct }) : null;
+   if (proj && p.minReachPct && proj.reachProb * 100 < p.minReachPct) return null;
++  const uAt = new Map(day.map((b) => [b.t, b]));
+   const risk1 = entry * (p.slPct / 100);
+   let stopPx = entry - risk1;
+   let best = entry;
+@@ -236,6 +303,18 @@ export function replayDay(underlying: Bar5[], options: OptionBarsDay, p: LanePar
+       reason = "target";
+       break;
+     }
++    // GenesisFX levels on the underlying: out at this candle's close when its stop or target trades.
++    const u = lv ? uAt.get(b.t) : undefined;
++    if (lv && u) {
++      const hitStop = side === "call" ? u.l <= lv.stop : u.h >= lv.stop;
++      const hitTarget = side === "call" ? u.h >= lv.target : u.l <= lv.target;
++      if (hitStop || hitTarget) {
++        exit = b.c;
++        exitMin = m + 5;
++        reason = hitStop ? (exit > entry ? "trail" : "stop") : "target";
++        break;
++      }
++    }
+     // Trail exactly like GenesisFX (trailing.ts), from the bar's best price.
+     best = Math.max(best, b.h);
+     const next = trailStop("buy", entry, risk1, best, stopPx);
+@@ -244,7 +323,7 @@ export function replayDay(underlying: Bar5[], options: OptionBarsDay, p: LanePar
+   exit = Math.max(0, exit - slip(exit));
+   const pnlUsd = (exit - entry) * 100 - COST.feesUsd;
+   const risk = entry * 100 * (p.slPct / 100);
+-  return { date: nyDate(entryT), side: sig.side, contract: pick.sym, strike: pick.strike, entryMin, entry: round2(entry), exit: round2(exit), exitMin, reason, pnlUsd: round2(pnlUsd), r: risk > 0 ? pnlUsd / risk : 0, reachProb: proj ? Math.round(proj.reachProb * 100) / 100 : null };
++  return { date: nyDate(entryT), side, contract: pick.sym, strike: pick.strike, entryMin, entry: round2(entry), exit: round2(exit), exitMin, reason, pnlUsd: round2(pnlUsd), r: risk > 0 ? pnlUsd / risk : 0, reachProb: proj ? Math.round(proj.reachProb * 100) / 100 : null };
+ }
+ 
+ const round2 = (n: number) => Math.round(n * 100) / 100;
+diff --git a/WickBettsApp/artifacts/api-server/src/services/robinhood/zeroDteDesk.ts b/WickBettsApp/artifacts/api-server/src/services/robinhood/zeroDteDesk.ts
+index 8fed6cc..05b3954 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/robinhood/zeroDteDesk.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/robinhood/zeroDteDesk.ts
+@@ -136,7 +136,8 @@ export interface LiveRules {
+ /** The live desk follows the lab's best proven lane when there is one. */
+ export async function liveRules(): Promise<LiveRules> {
+   // The live desk trades SPX: it follows the best Active SPX 0DTE lane (any 0DTE lane as a fallback).
+-  const lane = (await bestProvenLane("0dte", "SPX").catch(() => null)) ?? (await bestProvenLane("0dte").catch(() => null));
++  // The live desk's signal engine is the ORB, so it follows the best proven ORB lane (GenesisFX lanes trade in the lab).
++  const lane = (await bestProvenLane("0dte", "SPX", "orb").catch(() => null)) ?? (await bestProvenLane("0dte", undefined, "orb").catch(() => null));
+   if (lane) {
+     const p = lane.params;
+     return { orbMinutes: p.orbMinutes, cutoffMin: p.cutoffMin, tpPct: p.tpPct, slPct: p.slPct, timeStopMin: p.timeStopMin, priceCap: p.priceCap, source: `options lab: ${describeLane(lane.underlying, p)}` };
+-- 
+2.43.0
+
+
+From c1ebd69734cc5bef914d2bcbaa8f70e2cc34c5ca Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 10 Dec 2026 00:28:53 -0600
+Subject: [PATCH 4/5] Bot watchlist: pick the options bots' tickers with logo
+ tiles (saved per bot, seeds/backtests new tickers); Bot World shows them as a
+ logo carousel with a scanner
+
+---
+ .../artifacts/api-server/src/lib/db.ts        |   2 +
+ .../api-server/src/routes/optionsLab.ts       |  29 +-
+ .../api-server/src/services/alpaca/lab.ts     |  42 ++-
+ .../src/services/options/watchlist.ts         |  26 +-
+ .../wick-betts-mobile/app/admin/autotrade.tsx |   5 +
+ .../autotrade/BotWatchlistPicker.tsx          | 258 ++++++++++++++++++
+ .../components/autotrade/TickerLogo.tsx       |  58 ++++
+ .../components/autotrade/chart/Chart3D.tsx    |   1 +
+ .../components/autotrade/world3d/BotWorld.tsx |  68 ++++-
+ .../components/autotrade/world3d/engine.ts    |  22 +-
+ .../components/autotrade/world3d/scene.ts     |  51 ++++
+ .../lib/db/drizzle/0038_bot_watchlists.sql    |   6 +
+ .../lib/db/drizzle/meta/_journal.json         |   9 +-
+ WickBettsApp/lib/db/src/schema/autotrade.ts   |  11 +
+ 14 files changed, 577 insertions(+), 11 deletions(-)
+ create mode 100644 WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/BotWatchlistPicker.tsx
+ create mode 100644 WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/TickerLogo.tsx
+ create mode 100644 WickBettsApp/lib/db/drizzle/0038_bot_watchlists.sql
+
+diff --git a/WickBettsApp/artifacts/api-server/src/lib/db.ts b/WickBettsApp/artifacts/api-server/src/lib/db.ts
+index 5d4f142..103f55c 100644
+--- a/WickBettsApp/artifacts/api-server/src/lib/db.ts
++++ b/WickBettsApp/artifacts/api-server/src/lib/db.ts
+@@ -110,6 +110,8 @@ export {
+   optionPaperTradesTable,
+   paperCapitalTable,
+   type PaperCapital,
++  botWatchlistsTable,
++  type BotWatchlist,
+   type OptionPaperTrade,
+   // Admin-only crypto bot (docs/adr/0013-crypto-bot.md)
+   cryptoBotSettingsTable,
+diff --git a/WickBettsApp/artifacts/api-server/src/routes/optionsLab.ts b/WickBettsApp/artifacts/api-server/src/routes/optionsLab.ts
+index d9835ff..d525dae 100644
+--- a/WickBettsApp/artifacts/api-server/src/routes/optionsLab.ts
++++ b/WickBettsApp/artifacts/api-server/src/routes/optionsLab.ts
+@@ -8,7 +8,8 @@ import * as alpaca from "../services/alpaca/client.js";
+ import { backtestEvidence, estimateLane, backtestLanes, bestProvenLane, ensureSeeded, LAB, labStatus, liveReadiness, projectionFor, runLearn, startOptionsLab } from "../services/alpaca/lab.js";
+ import { STANDARDS } from "../services/options/liveReadiness.js";
+ import { clampParams, describeLane, HORIZON_LABEL, PROMOTION, STAGE_LABEL, type LaneParams } from "../services/alpaca/lanes.js";
+-import { groupOf, WATCH_GROUP_LABEL } from "../services/options/watchlist.js";
++import { defaultWatchlist, groupOf, OPTIONS_WATCHLIST, WATCH_GROUP_LABEL, watchlist, watchlistIsCustom } from "../services/options/watchlist.js";
++import { loadBotWatchlist, saveBotWatchlist } from "../services/alpaca/lab.js";
+ 
+ const router = Router();
+ startOptionsLab();
+@@ -17,6 +18,32 @@ router.use(requireAuth, requireAdmin);
+ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+ const STAGE_ORDER: Record<string, number> = { proven: 0, paper: 1, study: 2, retired: 3 };
+ 
++// GET /api/admin/options-lab/watchlist — the bot watchlist (picked or built-in), the built-in groups to pick from,
++// and which tickers have a trade open or a lane trading (for Bot World).
++router.get("/watchlist", async (_req: Request, res: Response) => {
++  await loadBotWatchlist().catch(() => undefined);
++  const lanes = ((await db.select().from(optionLanesTable)) as OptionLane[]).filter((l) => l.stage === "paper" || l.stage === "proven");
++  const open = ((await db.select().from(optionPaperTradesTable).where(eq(optionPaperTradesTable.status, "open"))) as OptionPaperTrade[]).map((t) => t.underlying);
++  res.json({
++    tickers: watchlist(),
++    custom: watchlistIsCustom(),
++    defaults: defaultWatchlist(),
++    groups: Object.fromEntries(Object.entries(OPTIONS_WATCHLIST).map(([g, list]) => [g, { label: WATCH_GROUP_LABEL[g as keyof typeof WATCH_GROUP_LABEL], tickers: list }])),
++    trading: [...new Set(lanes.map((l) => l.underlying))],
++    open: [...new Set(open)],
++    alwaysOn: ["SPX"],
++  });
++});
++
++// PUT /api/admin/options-lab/watchlist { tickers: string[] } — save the pick (empty = back to the built-in list).
++router.put("/watchlist", async (req: Request, res: Response) => {
++  try {
++    res.json(await saveBotWatchlist((req.body as { tickers?: unknown } | undefined)?.tickers));
++  } catch (err) {
++    res.status(500).json({ error: errMsg(err) });
++  }
++});
++
+ // GET /api/admin/options-lab — status, lanes, recent paper trades.
+ router.get("/", async (_req: Request, res: Response) => {
+   const st = labStatus();
+diff --git a/WickBettsApp/artifacts/api-server/src/services/alpaca/lab.ts b/WickBettsApp/artifacts/api-server/src/services/alpaca/lab.ts
+index 00ec2cc..7bdc47d 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/alpaca/lab.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/alpaca/lab.ts
+@@ -20,13 +20,13 @@
+ 
+ import { randomUUID } from "node:crypto";
+ import { and, desc, eq, inArray, ne } from "drizzle-orm";
+-import { db, optionLanesTable, optionPaperTradesTable, type OptionLane, type OptionPaperTrade } from "../../lib/db.js";
++import { botWatchlistsTable, db, optionLanesTable, optionPaperTradesTable, type BotWatchlist, type OptionLane, type OptionPaperTrade } from "../../lib/db.js";
+ import { logger } from "../../lib/logger.js";
+ import { notifyAdmins } from "../../utils/adminAlerts.js";
+ import { nyClock } from "../autotrade/sessions.js";
+ import { nyDate, nyMinutes, OPTIONS_FIRST_ENTRY_MIN, orbSignal, sessionBars, type Bar5 } from "../robinhood/zeroDte.js";
+ import * as alpaca from "./client.js";
+-import { calendarDaysBetween, dailyExpiry, isExpiryDay, nextExpiry, strikeStep, swingExpiry } from "../options/watchlist.js";
++import { calendarDaysBetween, cleanTickers, dailyExpiry, isExpiryDay, nextExpiry, setChosenWatchlist, strikeStep, swingExpiry, watchlist, watchlistIsCustom } from "../options/watchlist.js";
+ import { projectTakeProfit, type Projection } from "./projection.js";
+ import { assessReadiness, RECORD_DAYS_MAX, type Readiness } from "../options/liveReadiness.js";
+ import { optionsCapital, optionsEntryBudget } from "../capital.js";
+@@ -188,6 +188,38 @@ function replaySwingLane(setups: SwingSetup[], p: LaneParams): ReplayTrade[] {
+   return trades;
+ }
+ 
++// ── Bot watchlist (picked in the app) ───────────────────────────────────────
++
++/** SPX lanes are the live 0DTE desk's priority and always run. */
++const onWatchlist = (u: string) => u === "SPX" || watchlist().includes(u);
++
++/** Loads the admin's picked watchlist (bot_watchlists row "options") into memory. */
++export async function loadBotWatchlist(): Promise<void> {
++  const [row] = (await db.select().from(botWatchlistsTable).where(eq(botWatchlistsTable.id, "options"))) as BotWatchlist[];
++  setChosenWatchlist(row ? cleanTickers(row.tickers) : null);
++}
++
++/**
++ * Saves the picked list. New tickers get their seed lanes and a backtest right
++ * away (in the background); tickers taken off stop taking new paper trades
++ * (their open trades keep their exits, and their lanes and records are kept).
++ * An empty list goes back to the built-in watchlist.
++ */
++export async function saveBotWatchlist(raw: unknown): Promise<{ tickers: string[]; custom: boolean }> {
++  const tickers = cleanTickers(raw);
++  if (tickers.length) {
++    await db
++      .insert(botWatchlistsTable)
++      .values({ id: "options", tickers: tickers as any, updatedAt: new Date() })
++      .onConflictDoUpdate({ target: botWatchlistsTable.id, set: { tickers: tickers as any, updatedAt: new Date() } });
++  } else {
++    await db.delete(botWatchlistsTable).where(eq(botWatchlistsTable.id, "options"));
++  }
++  setChosenWatchlist(tickers.length ? tickers : null);
++  if (alpaca.alpacaConfigured() && !status.running) void ensureSeeded().then(() => backtestLanes()).catch(() => undefined);
++  return { tickers: watchlist(), custom: watchlistIsCustom() };
++}
++
+ // ── Lanes ───────────────────────────────────────────────────────────────────
+ 
+ /** Adds any seed lane that isn't there yet (new watchlist tickers get theirs). */
+@@ -216,6 +248,8 @@ const paramsOf = (l: OptionLane): LaneParams => clampParams(l.params as Partial<
+ export async function backtestLanes(only?: string[]): Promise<number> {
+   const lanes = (await db.select().from(optionLanesTable).where(ne(optionLanesTable.stage, "retired"))).filter((l: OptionLane) => {
+     if (only) return only.includes(l.id);
++    // Tickers off the watchlist aren't re-studied (their lanes are kept for when they come back).
++    if (!onWatchlist(l.underlying)) return false;
+     const at = (l.backtest as { at?: number } | null)?.at ?? 0;
+     return l.stage === "study" || Date.now() - at > 7 * 86_400_000;
+   });
+@@ -549,7 +583,8 @@ export async function paperEntries(now = Date.now()): Promise<void> {
+   entryBusy = true;
+   try {
+     const day = nyDate(now);
+-    const all = (await db.select().from(optionLanesTable).where(inArray(optionLanesTable.stage, ["paper", "proven"]))) as OptionLane[];
++    // Only tickers on the bot watchlist take new trades.
++    const all = ((await db.select().from(optionLanesTable).where(inArray(optionLanesTable.stage, ["paper", "proven"]))) as OptionLane[]).filter((l) => onWatchlist(l.underlying));
+     if (!all.length) return;
+     // With starting capital, lanes share one account: proven lanes first, then 0DTE (the priority), then by score.
+     const rank = (l: OptionLane) => (l.stage === "proven" ? 0 : 2) + (paramsOf(l).horizon === "0dte" ? 0 : 1);
+@@ -871,6 +906,7 @@ export function startOptionsLab(): void {
+     // First run: seed the lanes and backtest them now, so passing lanes can
+     // paper trade from the next session instead of waiting for tonight.
+     setTimeout(async () => {
++      await loadBotWatchlist().catch((e) => logger.warn(`[options-lab] watchlist: ${e instanceof Error ? e.message : String(e)}`));
+       // Key check: trading host and data host, so a bad key says which side refuses it.
+       const trade = await alpaca.account().then(() => "accepted").catch((e) => (e instanceof alpaca.AlpacaError ? `refused (${e.status})` : "unreachable"));
+       const data = await alpaca.stockBars("SPY", new Date(Date.now() - 5 * 86_400_000).toISOString(), new Date().toISOString(), "1Day").then(() => "accepted").catch((e) => (e instanceof alpaca.AlpacaError ? `refused (${e.status})` : "unreachable"));
+diff --git a/WickBettsApp/artifacts/api-server/src/services/options/watchlist.ts b/WickBettsApp/artifacts/api-server/src/services/options/watchlist.ts
+index 4593ed8..f932401 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/options/watchlist.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/options/watchlist.ts
+@@ -21,10 +21,34 @@ function extra(): string[] {
+   return (process.env.OPTIONS_WATCHLIST_EXTRA ?? "").split(",").map((t) => t.trim().toUpperCase()).filter((t) => /^[A-Z]{1,6}$/.test(t));
+ }
+ 
+-export function watchlist(): string[] {
++/** The built-in list (groups above plus OPTIONS_WATCHLIST_EXTRA). */
++export function defaultWatchlist(): string[] {
+   return [...new Set([...Object.values(OPTIONS_WATCHLIST).flat(), ...extra()])];
+ }
+ 
++/** The admin's pick from the app's "Bot watchlist" step (bot_watchlists row "options"); null = built-in list. */
++let chosen: string[] | null = null;
++
++export const TICKER_RE = /^[A-Z]{1,6}$/;
++
++/** Cleans a pasted / picked list: upper case, valid tickers, no repeats, at most 80. */
++export function cleanTickers(raw: unknown): string[] {
++  const arr = Array.isArray(raw) ? raw : [];
++  return [...new Set(arr.map((t) => String(t).trim().toUpperCase()).filter((t) => TICKER_RE.test(t)))].slice(0, 80);
++}
++
++export function setChosenWatchlist(tickers: string[] | null): void {
++  chosen = tickers && tickers.length ? cleanTickers(tickers) : null;
++}
++
++/** Whether the list in use is the admin's own pick. */
++export const watchlistIsCustom = () => chosen !== null;
++
++/** Tickers the options bots trade: the admin's pick if there is one, else the built-in list. */
++export function watchlist(): string[] {
++  return chosen ?? defaultWatchlist();
++}
++
+ export function groupOf(ticker: string): WatchGroup {
+   for (const [g, list] of Object.entries(OPTIONS_WATCHLIST) as Array<[WatchGroup, readonly string[]]>) if (list.includes(ticker)) return g;
+   return "bigtech";
+diff --git a/WickBettsApp/artifacts/wick-betts-mobile/app/admin/autotrade.tsx b/WickBettsApp/artifacts/wick-betts-mobile/app/admin/autotrade.tsx
+index 205f773..2c0a895 100644
+--- a/WickBettsApp/artifacts/wick-betts-mobile/app/admin/autotrade.tsx
++++ b/WickBettsApp/artifacts/wick-betts-mobile/app/admin/autotrade.tsx
+@@ -36,6 +36,7 @@ import { PipelineCard } from '@/components/autotrade/PipelineCard';
+ import { Collapsible } from '@/components/autotrade/Collapsible';
+ import { OptionsDeskCard } from '@/components/autotrade/OptionsDeskCard';
+ import { OptionsLabCard } from '@/components/autotrade/OptionsLabCard';
++import { BotWatchlistPicker } from '@/components/autotrade/BotWatchlistPicker';
+ import { DeskCard } from '@/components/autotrade/DeskCard';
+ import { LivePricesStrip } from '@/components/autotrade/LivePricesStrip';
+ 
+@@ -304,6 +305,10 @@ export default function AdminAutotradeScreen() {
+               summaryColor={crypto ? (crypto.today.pnlSol >= 0 ? GREEN : colors.destructive) : undefined}>
+               <CryptoBotCard data={crypto} api={adminApi} run={run} busy={busy} armed={armed} confirmTap={confirmTap} />
+             </Collapsible>
++            {/* Step one of starting the options bots: which tickers they search (shown in Bot World as logos). */}
++            <Collapsible id="watchlist" title="Bot watchlist · tickers the bots search">
++              <BotWatchlistPicker adminApi={adminApi} run={run} busy={busy} />
++            </Collapsible>
+             {/* One options bot: the lab learns on Alpaca paper; the desk trades Robinhood once the lab's record unlocks live. */}
+             <Collapsible id="options" title="Options bot · lab (paper) & desk (Robinhood)" defaultOpen={false}>
+               <OptionsLabCard adminApi={adminApi} run={run} busy={busy} />
+diff --git a/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/BotWatchlistPicker.tsx b/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/BotWatchlistPicker.tsx
+new file mode 100644
+index 0000000..d0ac8a8
+--- /dev/null
++++ b/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/BotWatchlistPicker.tsx
+@@ -0,0 +1,258 @@
++// "Bot watchlist": the tickers the options bots search, picked visually.
++// Step 1 pick a starting set, step 2 tap logos on/off by sector (or search to
++// add any ticker), step 3 save. Saving seeds and backtests lanes for new
++// tickers; tickers taken off stop taking new trades. Bot World shows the
++// chosen logos circling the options desk.
++import React, { useCallback, useEffect, useMemo, useState } from 'react';
++import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
++import { Ionicons } from '@expo/vector-icons';
++import { useColors } from '@/hooks/useColors';
++import { GREEN, type Api, type Run } from './shared';
++import { TickerLogo, watchlistBus } from './TickerLogo';
++
++interface WatchlistResp {
++  tickers: string[];
++  custom: boolean;
++  defaults: string[];
++  groups: Record<string, { label: string; tickers: string[] }>;
++  trading: string[];
++  open: string[];
++  alwaysOn: string[];
++}
++
++const TICKER_RE = /^[A-Z]{1,6}$/;
++
++export function BotWatchlistPicker({ adminApi, run, busy }: { adminApi: Api; run: Run; busy: string | null }) {
++  const colors = useColors();
++  const [d, setD] = useState<WatchlistResp | null>(null);
++  const [picked, setPicked] = useState<Set<string>>(new Set());
++  const [query, setQuery] = useState('');
++  const [err, setErr] = useState<string | null>(null);
++
++  const load = useCallback(async () => {
++    try {
++      const r = await adminApi<WatchlistResp>('/options-lab/watchlist');
++      setD(r);
++      setPicked(new Set(r.tickers));
++      setErr(null);
++    } catch (e) {
++      setErr(e instanceof Error ? e.message : String(e));
++    }
++  }, [adminApi]);
++  useEffect(() => {
++    void load();
++  }, [load]);
++
++  const known = useMemo(() => new Set(Object.values(d?.groups ?? {}).flatMap((g) => g.tickers)), [d]);
++  // Tickers added by search (not in a built-in sector).
++  const extras = useMemo(() => [...picked].filter((t) => !known.has(t)).sort(), [picked, known]);
++  const dirty = useMemo(() => {
++    if (!d) return false;
++    const a = [...picked].sort().join(',');
++    return a !== [...d.tickers].sort().join(',');
++  }, [d, picked]);
++
++  const toggle = (t: string) =>
++    setPicked((s) => {
++      const n = new Set(s);
++      if (n.has(t)) n.delete(t);
++      else n.add(t);
++      return n;
++    });
++  const setGroup = (list: string[], on: boolean) =>
++    setPicked((s) => {
++      const n = new Set(s);
++      for (const t of list) on ? n.add(t) : n.delete(t);
++      return n;
++    });
++
++  const q = query.trim().toUpperCase();
++  const canAdd = TICKER_RE.test(q) && !picked.has(q);
++  const matches = q ? [...known].filter((t) => t.startsWith(q) && !picked.has(t)).slice(0, 6) : [];
++  const add = (t: string) => {
++    setPicked((s) => new Set(s).add(t));
++    setQuery('');
++  };
++
++  const save = () =>
++    run('watchlist', async () => {
++      await adminApi('/options-lab/watchlist', 'PUT', { tickers: [...picked] });
++      await load();
++      watchlistBus.emit();
++    });
++
++  if (!d) {
++    return err ? <Text style={{ color: colors.destructive, fontSize: 12 }}>{err}</Text> : <ActivityIndicator color={colors.primary} />;
++  }
++
++  const trading = new Set(d.trading);
++  const open = new Set(d.open);
++  const presets: Array<{ key: string; label: string; icon: keyof typeof Ionicons.glyphMap; list: () => string[] }> = [
++    { key: 'all', label: 'Everything', icon: 'apps-outline', list: () => d.defaults },
++    { key: 'index', label: 'SPY + QQQ', icon: 'stats-chart-outline', list: () => d.groups.index?.tickers ?? ['SPY', 'QQQ'] },
++    { key: 'tech', label: 'Index + tech + semis', icon: 'hardware-chip-outline', list: () => [...(d.groups.index?.tickers ?? []), ...(d.groups.semis?.tickers ?? []), ...(d.groups.bigtech?.tickers ?? [])] },
++    { key: 'none', label: 'Start empty', icon: 'remove-circle-outline', list: () => [] },
++  ];
++
++  const Tile = ({ t }: { t: string }) => {
++    const on = picked.has(t);
++    return (
++      <Pressable
++        onPress={() => toggle(t)}
++        accessibilityRole="button"
++        accessibilityState={{ selected: on }}
++        accessibilityLabel={`${t} ${on ? 'on' : 'off'} the watchlist`}
++        style={({ pressed }) => ({
++          width: 72,
++          paddingVertical: 10,
++          alignItems: 'center',
++          gap: 6,
++          borderRadius: 14,
++          borderWidth: on ? 1.5 : 1,
++          borderColor: on ? colors.primary : colors.border,
++          backgroundColor: on ? `${colors.primary}1A` : 'transparent',
++          transform: [{ scale: pressed ? 0.95 : 1 }],
++        })}
++      >
++        <TickerLogo ticker={t} size={38} dim={!on} />
++        <Text style={{ color: on ? colors.foreground : colors.mutedForeground, fontFamily: 'Inter_700Bold', fontSize: 12 }}>{t}</Text>
++        {on ? (
++          <View style={{ position: 'absolute', top: 5, right: 5, width: 16, height: 16, borderRadius: 8, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' }}>
++            <Ionicons name="checkmark" size={11} color="#fff" />
++          </View>
++        ) : null}
++        {open.has(t) ? <View style={{ position: 'absolute', top: 6, left: 6, width: 8, height: 8, borderRadius: 4, backgroundColor: GREEN }} /> : trading.has(t) && on ? <View style={{ position: 'absolute', top: 6, left: 6, width: 8, height: 8, borderRadius: 4, backgroundColor: '#60A5FA' }} /> : null}
++      </Pressable>
++    );
++  };
++
++  const StepHead = ({ n, title, sub }: { n: number; title: string; sub?: string }) => (
++    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: n > 1 ? 18 : 0, marginBottom: 10 }}>
++      <View style={{ width: 24, height: 24, borderRadius: 12, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' }}>
++        <Text style={{ color: '#fff', fontFamily: 'Inter_700Bold', fontSize: 12 }}>{n}</Text>
++      </View>
++      <View style={{ flex: 1 }}>
++        <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 14 }}>{title}</Text>
++        {sub ? <Text style={{ color: colors.mutedForeground, fontSize: 11 }}>{sub}</Text> : null}
++      </View>
++    </View>
++  );
++
++  return (
++    <View>
++      {/* Summary: what the bots search right now. */}
++      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 14 }}>
++        <View style={{ flexDirection: 'row' }}>
++          {[...picked].slice(0, 6).map((t, i) => (
++            <View key={t} style={{ marginLeft: i ? -10 : 0, borderRadius: 16, borderWidth: 2, borderColor: colors.card }}>
++              <TickerLogo ticker={t} size={28} />
++            </View>
++          ))}
++        </View>
++        <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 13 }}>
++          {picked.size} ticker{picked.size === 1 ? '' : 's'}
++        </Text>
++        <Text style={{ color: colors.mutedForeground, fontSize: 11, flex: 1 }}>
++          {' '}+ SPX 0DTE (always on){d.custom ? '' : ' · built-in list'}
++        </Text>
++      </View>
++
++      <StepHead n={1} title="Start from a set" sub="Then fine-tune it below." />
++      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
++        {presets.map((p) => (
++          <Pressable
++            key={p.key}
++            onPress={() => setPicked(new Set(p.list()))}
++            style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, borderWidth: 1, borderColor: colors.border, opacity: pressed ? 0.6 : 1 })}
++            accessibilityRole="button"
++          >
++            <Ionicons name={p.icon} size={14} color={colors.primary} />
++            <Text style={{ color: colors.foreground, fontSize: 12, fontFamily: 'Inter_600SemiBold' }}>{p.label}</Text>
++          </Pressable>
++        ))}
++      </View>
++
++      <StepHead n={2} title="Tap the tickers the bots should search" sub="Lit = on. Green dot = a trade is open; blue dot = a lane is trading it." />
++      {/* Search to add anything. */}
++      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderColor: colors.border, borderRadius: 12, paddingHorizontal: 10, marginBottom: 10, backgroundColor: colors.background }}>
++        <Ionicons name="search" size={16} color={colors.mutedForeground} />
++        <TextInput
++          value={query}
++          onChangeText={(v) => setQuery(v.toUpperCase())}
++          onSubmitEditing={() => canAdd && add(q)}
++          placeholder="Add a ticker, e.g. AMZN"
++          placeholderTextColor={colors.mutedForeground}
++          autoCapitalize="characters"
++          autoCorrect={false}
++          style={{ flex: 1, color: colors.foreground, paddingVertical: 10, fontSize: 14 }}
++        />
++      </View>
++      {q ? (
++        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
++          {canAdd && !known.has(q) ? (
++            <Pressable onPress={() => add(q)} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, padding: 8, paddingRight: 12, borderRadius: 12, borderWidth: 1, borderColor: colors.primary }} accessibilityRole="button">
++              <TickerLogo ticker={q} size={30} />
++              <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold' }}>Add {q}</Text>
++            </Pressable>
++          ) : null}
++          {matches.map((t) => (
++            <Pressable key={t} onPress={() => add(t)} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, padding: 8, paddingRight: 12, borderRadius: 12, borderWidth: 1, borderColor: colors.border }} accessibilityRole="button">
++              <TickerLogo ticker={t} size={30} />
++              <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold' }}>{t}</Text>
++            </Pressable>
++          ))}
++          {!canAdd && !matches.length ? <Text style={{ color: colors.mutedForeground, fontSize: 12 }}>{picked.has(q) ? `${q} is already on.` : 'Tickers are 1–6 letters.'}</Text> : null}
++        </View>
++      ) : null}
++
++      {extras.length ? (
++        <Section title="Your adds" count={extras.length} on={extras.length} onAll={() => setGroup(extras, true)} onNone={() => setGroup(extras, false)}>
++          {extras.map((t) => <Tile key={t} t={t} />)}
++        </Section>
++      ) : null}
++      {Object.entries(d.groups).map(([g, grp]) => {
++        const on = grp.tickers.filter((t) => picked.has(t)).length;
++        return (
++          <Section key={g} title={grp.label} count={grp.tickers.length} on={on} onAll={() => setGroup(grp.tickers, true)} onNone={() => setGroup(grp.tickers, false)}>
++            {grp.tickers.map((t) => <Tile key={t} t={t} />)}
++          </Section>
++        );
++      })}
++
++      <StepHead n={3} title="Save" sub="New tickers get their lanes seeded and backtested right away. Tickers you turn off stop taking new trades; open trades keep their exits." />
++      <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center' }}>
++        <Pressable
++          onPress={save}
++          disabled={!dirty || busy === 'watchlist'}
++          style={({ pressed }) => ({ flex: 1, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 8, paddingVertical: 12, borderRadius: 12, backgroundColor: dirty ? colors.primary : colors.secondary, opacity: pressed ? 0.8 : 1 })}
++          accessibilityRole="button"
++        >
++          {busy === 'watchlist' ? <ActivityIndicator color="#fff" size="small" /> : <Ionicons name="save-outline" size={16} color={dirty ? '#fff' : colors.mutedForeground} />}
++          <Text style={{ color: dirty ? '#fff' : colors.mutedForeground, fontFamily: 'Inter_700Bold' }}>{dirty ? `Save ${picked.size} tickers` : 'Saved'}</Text>
++        </Pressable>
++        {dirty ? (
++          <Pressable onPress={() => setPicked(new Set(d.tickers))} style={{ paddingHorizontal: 14, paddingVertical: 12, borderRadius: 12, borderWidth: 1, borderColor: colors.border }} accessibilityRole="button">
++            <Text style={{ color: colors.mutedForeground, fontFamily: 'Inter_600SemiBold' }}>Undo</Text>
++          </Pressable>
++        ) : null}
++      </View>
++    </View>
++  );
++}
++
++function Section({ title, count, on, onAll, onNone, children }: { title: string; count: number; on: number; onAll: () => void; onNone: () => void; children: React.ReactNode }) {
++  const colors = useColors();
++  return (
++    <View style={{ marginBottom: 14 }}>
++      <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8 }}>
++        <Text style={{ color: colors.foreground, fontFamily: 'Inter_600SemiBold', fontSize: 13, flex: 1 }}>
++          {title} <Text style={{ color: colors.mutedForeground, fontSize: 11 }}>{on}/{count}</Text>
++        </Text>
++        <Pressable onPress={on === count ? onNone : onAll} hitSlop={8} accessibilityRole="button">
++          <Text style={{ color: colors.primary, fontSize: 12, fontFamily: 'Inter_600SemiBold' }}>{on === count ? 'None' : 'All'}</Text>
++        </Pressable>
++      </View>
++      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{children}</View>
++    </View>
++  );
++}
+diff --git a/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/TickerLogo.tsx b/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/TickerLogo.tsx
+new file mode 100644
+index 0000000..71e65d5
+--- /dev/null
++++ b/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/TickerLogo.tsx
+@@ -0,0 +1,58 @@
++// Ticker logos for the bot watchlist (picker, Bot World). Company logos come
++// from a public logo CDN by ticker; when one is missing the tile shows the
++// ticker's letters on a color picked from the ticker, so every tile still reads.
++import React, { useState } from 'react';
++import { Image, Text, View } from 'react-native';
++
++/** Logo image for a ticker (index symbols use the ETF that tracks them). */
++export function tickerLogoUrl(ticker: string): string {
++  const t = ticker === 'SPX' ? 'SPY' : ticker === 'NDX' ? 'QQQ' : ticker;
++  return `https://financialmodelingprep.com/image-stock/${encodeURIComponent(t)}.png`;
++}
++
++const PALETTE = ['#2563EB', '#7C3AED', '#DB2777', '#EA580C', '#16A34A', '#0891B2', '#CA8A04', '#DC2626', '#4F46E5', '#0D9488'];
++/** Stable color for a ticker's fallback badge. */
++export function tickerColor(ticker: string): string {
++  let h = 0;
++  for (const ch of ticker) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
++  return PALETTE[h % PALETTE.length]!;
++}
++
++export function TickerLogo({ ticker, size = 36, dim = false }: { ticker: string; size?: number; dim?: boolean }) {
++  const [failed, setFailed] = useState(false);
++  return (
++    <View
++      style={{
++        width: size,
++        height: size,
++        borderRadius: size / 2,
++        overflow: 'hidden',
++        backgroundColor: failed ? tickerColor(ticker) : '#FFFFFF',
++        alignItems: 'center',
++        justifyContent: 'center',
++        opacity: dim ? 0.45 : 1,
++      }}
++    >
++      {failed ? (
++        <Text style={{ color: '#fff', fontFamily: 'Inter_700Bold', fontSize: Math.max(9, size * (ticker.length > 3 ? 0.26 : 0.34)) }} numberOfLines={1}>
++          {ticker.slice(0, 4)}
++        </Text>
++      ) : (
++        <Image source={{ uri: tickerLogoUrl(ticker) }} onError={() => setFailed(true)} style={{ width: size * 0.78, height: size * 0.78 }} resizeMode="contain" />
++      )}
++    </View>
++  );
++}
++
++// Tiny bus: the picker tells Bot World when the list changed, so it redraws at once.
++type Listener = () => void;
++const listeners = new Set<Listener>();
++export const watchlistBus = {
++  emit: () => listeners.forEach((l) => l()),
++  on: (l: Listener) => {
++    listeners.add(l);
++    return () => {
++      listeners.delete(l);
++    };
++  },
++};
+diff --git a/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/chart/Chart3D.tsx b/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/chart/Chart3D.tsx
+index 2bc99b5..d4f4e58 100644
+--- a/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/chart/Chart3D.tsx
++++ b/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/chart/Chart3D.tsx
+@@ -101,6 +101,7 @@ export function Chart3D({ data, width, height, mood, crypto }: { data: ChartData
+               </React.Fragment>
+             );
+           if (it.kind === 'line') return <Line key={i} x1={it.x1} y1={it.y1} x2={it.x2} y2={it.y2} stroke={it.stroke} strokeWidth={Math.max(0.8, it.width)} opacity={it.opacity} />;
++          if (it.kind === 'icon') return null;
+           return (
+             <SvgText key={i} x={it.x} y={it.y} fill={it.fill} fontSize={it.size} fontWeight="700" textAnchor="middle">
+               {it.text}
+diff --git a/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/world3d/BotWorld.tsx b/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/world3d/BotWorld.tsx
+index a551993..c3b3203 100644
+--- a/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/world3d/BotWorld.tsx
++++ b/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/world3d/BotWorld.tsx
+@@ -10,13 +10,14 @@ import { MarketBoard } from './MarketBoard';
+ import { BalancesPanel, useCapital } from '../BalancesPanel';
+ import { Image, PanResponder, Platform, Pressable, ScrollView, Text, View, type LayoutChangeEvent } from 'react-native';
+ import { useRouter } from 'expo-router';
+-import Svg, { Circle, Defs, Line, LinearGradient, Polygon, Rect, Stop, Text as SvgText } from 'react-native-svg';
++import Svg, { Circle, ClipPath, Defs, G, Image as SvgImage, Line, LinearGradient, Polygon, Rect, Stop, Text as SvgText } from 'react-native-svg';
++import { tickerColor, tickerLogoUrl, watchlistBus } from '../TickerLogo';
+ import { Ionicons } from '@expo/vector-icons';
+ import { Card, Tag } from '@/components/WickUI';
+ import { useColors } from '@/hooks/useColors';
+ import { GREEN, s, type Api } from '../shared';
+ import { buildDrawList, type Camera } from './engine';
+-import { MODE_COLOR, buildScene, idleBots, type Info, type WorldData, type WorldOptions, type WorldTrade } from './scene';
++import { MODE_COLOR, buildScene, idleBots, type Info, type WorldData, type WorldOptions, type WorldTrade, type WorldWatchlist } from './scene';
+ 
+ /** Scene height: taller on wide screens. */
+ const HEIGHT_FOR = (w: number) => (w >= 700 ? 620 : w >= 480 ? 540 : 480);
+@@ -59,6 +60,8 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper,
+   const [today, setToday] = useState<DashToday | null>(null);
+   const [selected, setSelected] = useState<string | null>(null);
+   const [showBoard, setShowBoard] = useState(false);
++  /** Tickers whose logo failed to load (their badge shows letters instead). */
++  const [logoOk, setLogoOk] = useState<Record<string, boolean>>({});
+   const [showBalances, setShowBalances] = useState(false);
+   const [showControls, setShowControls] = useState(false);
+   // The newspaper: rolled up until you open this edition; then it lies open.
+@@ -124,6 +127,35 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper,
+     return () => clearInterval(h);
+   }, [open, paused, loadOptions]);
+ 
++  // The options bots' watchlist: logos around the options desk (refreshes when the picker saves).
++  const [watch, setWatch] = useState<WorldWatchlist | null>(null);
++  const loadWatch = useCallback(async () => {
++    try {
++      const r = await api<WorldWatchlist>('/options-lab/watchlist');
++      setWatch({ tickers: r.tickers, trading: r.trading, open: r.open });
++    } catch {
++      // keep the last good list
++    }
++  }, [api]);
++  // Check each logo once; a ticker without one shows its letters on a colored badge.
++  useEffect(() => {
++    for (const tk of ['SPX', ...(watch?.tickers ?? [])]) {
++      if (logoOk[tk] !== undefined) continue;
++      setLogoOk((m) => ({ ...m, [tk]: true }));
++      Image.prefetch(tickerLogoUrl(tk)).then((ok) => { if (!ok) setLogoOk((m) => ({ ...m, [tk]: false })); }).catch(() => setLogoOk((m) => ({ ...m, [tk]: false })));
++    }
++  }, [watch, logoOk]);
++  useEffect(() => {
++    if (!open || paused) return;
++    void loadWatch();
++    const h = setInterval(() => void loadWatch(), 60_000);
++    const off = watchlistBus.on(() => void loadWatch());
++    return () => {
++      clearInterval(h);
++      off();
++    };
++  }, [open, paused, loadWatch]);
++
+   // Live trades for the orbs and coins.
+   const loadTrades = useCallback(async () => {
+     try {
+@@ -197,7 +229,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper,
+ 
+   tNow.current = t;
+   const news = { unread: !!edition && edition.id !== readEdition, headline: edition?.headline ?? '', reader };
+-  const world = data ? { ...data, trades, recent, options, news } : null;
++  const world = data ? { ...data, trades, recent, options, news, watchlist: watch } : null;
+   const scene = world ? buildScene(world, t, cam.current.yaw) : null;
+   const HEIGHT = HEIGHT_FOR(width);
+   const camera: Camera = { ...cam.current, cx: width / 2, cy: HEIGHT * 0.5, f: Math.min(width, 620) * 1.25, target: [0, 0.6, 0] };
+@@ -275,6 +307,36 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper,
+                   </React.Fragment>
+                 );
+               }
++              if (it.kind === 'icon') {
++                // Ticker logo badge: white disc, logo clipped to it, letters underneath in case the logo is missing.
++                const cid = `wl${i}`;
++                return (
++                  <G key={i} onPress={it.id ? () => select(it.id) : undefined}>
++                    {it.glow > 0 ? <Circle cx={it.x} cy={it.y} r={it.r * 1.9} fill={it.ring} opacity={0.18 + 0.1 * Math.sin(t * 4)} /> : null}
++                    <Circle cx={it.x} cy={it.y} r={it.r + 2} fill={it.ring} />
++                    <Circle cx={it.x} cy={it.y} r={it.r} fill={tickerColor(it.ticker)} />
++                    <SvgText x={it.x} y={it.y + it.r * 0.3} fill="#ffffff" fontSize={Math.max(6, it.r * (it.ticker.length > 3 ? 0.55 : 0.75))} fontWeight="700" textAnchor="middle">{it.ticker.slice(0, 4)}</SvgText>
++                    <Defs>
++                      <ClipPath id={cid}>
++                        <Circle cx={it.x} cy={it.y} r={it.r} />
++                      </ClipPath>
++                    </Defs>
++                    <Circle cx={it.x} cy={it.y} r={it.r} fill="#ffffff" opacity={logoOk[it.ticker] === false ? 0 : 1} />
++                    {logoOk[it.ticker] === false ? null : (
++                      <SvgImage
++                        href={{ uri: tickerLogoUrl(it.ticker) }}
++                        x={it.x - it.r * 0.8}
++                        y={it.y - it.r * 0.8}
++                        width={it.r * 1.6}
++                        height={it.r * 1.6}
++                        preserveAspectRatio="xMidYMid meet"
++                        clipPath={`url(#${cid})`}
++                      />
++                    )}
++                    {hot ? <Circle cx={it.x} cy={it.y} r={it.r + 3.5} fill="none" stroke="#ffffff" strokeWidth={1.5} /> : null}
++                  </G>
++                );
++              }
+               if (it.kind === 'line') {
+                 return <Line key={i} x1={it.x1} y1={it.y1} x2={it.x2} y2={it.y2} stroke={it.stroke} strokeWidth={Math.max(0.6, it.width)} opacity={it.opacity} />;
+               }
+diff --git a/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/world3d/engine.ts b/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/world3d/engine.ts
+index 3041add..2efbbc8 100644
+--- a/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/world3d/engine.ts
++++ b/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/world3d/engine.ts
+@@ -214,7 +214,20 @@ export interface Label {
+   /** Hide when farther than this many pixels-per-unit threshold. */
+   minScale?: number;
+ }
+-export type Shape = Face | Sphere | Beam | Label;
++/** A ticker's logo badge (Bot World watchlist): a disc that always faces the camera. */
++export interface Icon {
++  kind: "icon";
++  p: V3;
++  /** Radius in world units. */
++  r: number;
++  ticker: string;
++  /** Ring around the badge (state: searching, trading, open trade). */
++  ring: string;
++  glow?: number;
++  id?: string;
++  minScale?: number;
++}
++export type Shape = Face | Sphere | Beam | Label | Icon;
+ 
+ const LIGHT: V3 = normalize([-0.45, 0.85, -0.35]);
+ 
+@@ -315,7 +328,8 @@ export type DrawItem =
+   | { kind: "poly"; z: number; layer: number; points: string; fill: string; opacity: number; id?: string }
+   | { kind: "circle"; z: number; layer: number; x: number; y: number; r: number; fill: string; glow: number; opacity: number; id?: string }
+   | { kind: "line"; z: number; layer: number; x1: number; y1: number; x2: number; y2: number; stroke: string; width: number; opacity: number }
+-  | { kind: "text"; z: number; layer: number; x: number; y: number; text: string; fill: string; size: number; id?: string };
++  | { kind: "text"; z: number; layer: number; x: number; y: number; text: string; fill: string; size: number; id?: string }
++  | { kind: "icon"; z: number; layer: number; x: number; y: number; r: number; ticker: string; ring: string; glow: number; id?: string };
+ 
+ /**
+  * Projects, lights and depth-sorts shapes (by layer, then farthest first).
+@@ -342,6 +356,10 @@ export function buildDrawList(shapes: Shape[], cam: Camera, fog?: { color: strin
+       const b = project(sh.b, cam);
+       if (a.z < 0.5 || b.z < 0.5) continue;
+       out.push({ kind: "line", layer: 1, z: Math.max(a.z, b.z), x1: a.x, y1: a.y, x2: b.x, y2: b.y, stroke: sh.color, width: sh.width * ((a.s + b.s) / 2) * 0.05, opacity: sh.opacity ?? 0.7 });
++    } else if (sh.kind === "icon") {
++      const p = project(sh.p, cam);
++      if (p.z < 0.5 || (sh.minScale !== undefined && p.s < sh.minScale)) continue;
++      out.push({ kind: "icon", layer: 1, z: p.z, x: p.x, y: p.y, r: Math.max(5, Math.min(26, sh.r * p.s)), ticker: sh.ticker, ring: sh.ring, glow: sh.glow ?? 0, id: sh.id });
+     } else {
+       const p = project(sh.p, cam);
+       if (p.z < 0.5 || (sh.minScale !== undefined && p.s < sh.minScale)) continue;
+diff --git a/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/world3d/scene.ts b/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/world3d/scene.ts
+index 02e68f9..a89b808 100644
+--- a/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/world3d/scene.ts
++++ b/WickBettsApp/artifacts/wick-betts-mobile/components/autotrade/world3d/scene.ts
+@@ -63,6 +63,8 @@ export interface WorldData {
+   } | null;
+   /** Robinhood options desk (null until loaded). */
+   options?: WorldOptions | null;
++  /** The options bots' watchlist: logos circling the options desk. */
++  watchlist?: WorldWatchlist | null;
+   /** The newspaper (market context + AI analyst) on the platform. */
+   news?: WorldNews | null;
+ }
+@@ -81,6 +83,17 @@ const READ_SECONDS = 9;
+ const WALK_SPEED = 1.3;
+ 
+ /** Bots that are free to go and read (not trading, not halted). */
++export interface WorldWatchlist {
++  tickers: string[];
++  /** Tickers with a lane paper/live trading them. */
++  trading: string[];
++  /** Tickers with a trade open right now. */
++  open: string[];
++}
++
++/** Most logos drawn around the desk; the rest are counted on a "+N" tag. */
++export const WATCH_RING_MAX = 18;
++
+ export function idleBots(d: Pick<WorldData, 'mode' | 'accounts' | 'crypto' | 'options'>): string[] {
+   const live = d.mode === 'live';
+   const out: string[] = [];
+@@ -381,6 +394,44 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
+     };
+   }
+ 
++  // ── The options watchlist: every ticker the bots search, as its logo ──────
++  // A slow carousel above the options stage. A scanner beam sweeps from the
++  // options bot to one logo after another (the ticker being searched now);
++  // a green ring = trade open, blue = a lane trading it, grey = watching.
++  {
++    const wl = d.watchlist;
++    if (wl && wl.tickers.length) {
++      const stage: V3 = [0.8, 0, -5.4];
++      const all = ['SPX', ...wl.tickers.filter((x) => x !== 'SPX')];
++      const shown = all.slice(0, WATCH_RING_MAX);
++      const open = new Set(wl.open);
++      const trading = new Set(wl.trading);
++      const n = shown.length;
++      const radius = 3.1 + Math.min(1.4, n * 0.06);
++      const scanning = Math.floor(t / 1.6) % n;
++      shown.forEach((tk, k) => {
++        const ang = t * 0.12 + (k / n) * Math.PI * 2;
++        const isScan = k === scanning;
++        const p: V3 = [stage[0] + Math.cos(ang) * radius, 2.6 + 0.12 * Math.sin(t * 1.4 + k) + (isScan ? 0.35 : 0), stage[2] + Math.sin(ang) * radius];
++        const id = `watch:${tk}`;
++        const ring = open.has(tk) ? '#4ADE80' : isScan ? '#FACC15' : trading.has(tk) ? '#60A5FA' : '#64748B';
++        if (isScan) shapes.push({ kind: 'beam', a: [stage[0], 2.1, stage[2]], b: p, color: '#FACC15', width: 0.5, opacity: 0.35 });
++        shapes.push({ kind: 'icon', p, r: isScan ? 0.52 : 0.4, ticker: tk, ring, glow: isScan || open.has(tk) ? 1 : 0, id, minScale: 10 });
++        shapes.push({ kind: 'label', p: [p[0], p[1] - 0.75, p[2]], text: tk, color: ring === '#64748B' ? '#CBD5E1' : ring, size: 22, id, minScale: 16 });
++        info[id] = {
++          title: `${tk} · options watchlist`,
++          lines: [
++            tk === 'SPX' ? 'SPX 0DTE: always on (the live desk\'s priority)' : 'On the bots\' watchlist',
++            open.has(tk) ? 'A trade is open on it now' : trading.has(tk) ? 'A lane is paper/live trading it' : 'Being watched; no lane trading it yet',
++            isScan ? 'Being searched right now' : 'Edit the list in "Bot watchlist" below',
++          ],
++          tone: open.has(tk) ? 'good' : 'neutral',
++        };
++      });
++      if (all.length > n) shapes.push({ kind: 'label', p: [stage[0], 3.9, stage[2]], text: `+${all.length - n} more`, color: '#CBD5E1', size: 24, id: 'watch:more', minScale: 12 });
++    }
++  }
++
+   // ── The newspaper: market context + the AI analyst's brief ───────────────
+   {
+     const id = 'news';
+diff --git a/WickBettsApp/lib/db/drizzle/0038_bot_watchlists.sql b/WickBettsApp/lib/db/drizzle/0038_bot_watchlists.sql
+new file mode 100644
+index 0000000..65d743d
+--- /dev/null
++++ b/WickBettsApp/lib/db/drizzle/0038_bot_watchlists.sql
+@@ -0,0 +1,6 @@
++-- 0038: bot watchlists chosen in the app (options lab / desks first).
++CREATE TABLE IF NOT EXISTS "bot_watchlists" (
++	"id" text PRIMARY KEY NOT NULL,
++	"tickers" jsonb NOT NULL,
++	"updated_at" timestamp DEFAULT now() NOT NULL
++);
+diff --git a/WickBettsApp/lib/db/drizzle/meta/_journal.json b/WickBettsApp/lib/db/drizzle/meta/_journal.json
+index 71457df..c2a828f 100644
+--- a/WickBettsApp/lib/db/drizzle/meta/_journal.json
++++ b/WickBettsApp/lib/db/drizzle/meta/_journal.json
+@@ -267,6 +267,13 @@
+       "when": 1797010000000,
+       "tag": "0037_crypto_playbooks",
+       "breakpoints": true
++    },
++    {
++      "idx": 38,
++      "version": "7",
++      "when": 1797020000000,
++      "tag": "0038_bot_watchlists",
++      "breakpoints": true
+     }
+   ]
+-}
++}
+\ No newline at end of file
+diff --git a/WickBettsApp/lib/db/src/schema/autotrade.ts b/WickBettsApp/lib/db/src/schema/autotrade.ts
+index 8bd503a..b555fdb 100644
+--- a/WickBettsApp/lib/db/src/schema/autotrade.ts
++++ b/WickBettsApp/lib/db/src/schema/autotrade.ts
+@@ -370,3 +370,14 @@ export const paperCapitalTable = pgTable("paper_capital", {
+   updatedAt: timestamp("updated_at").notNull().defaultNow(),
+ });
+ export type PaperCapital = typeof paperCapitalTable.$inferSelect;
++
++/**
++ * The tickers each bot trades, chosen in the app's "Bot watchlist" step. Key
++ * "options" = the options lab and desks. Empty / missing = the built-in list.
++ */
++export const botWatchlistsTable = pgTable("bot_watchlists", {
++  id: text("id").primaryKey(),
++  tickers: jsonb("tickers").notNull(),
++  updatedAt: timestamp("updated_at").notNull().defaultNow(),
++});
++export type BotWatchlist = typeof botWatchlistsTable.$inferSelect;
+-- 
+2.43.0
+
+
+From 155027b27fe30d8f211f3b9bd0874b7f625401aa Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 10 Dec 2026 00:34:17 -0600
+Subject: [PATCH 5/5] GenesisFX: every position protected every 5s (broker stop
+ verified/set, bot-side stop enforcement, emergency stop for unmatched
+ positions) even when off/halted/other mode; break-even at 20% of target on
+ every bot; order preview (entry/stop/BE/trail/target) in trade alerts
+
+---
+ .../api-server/src/services/alpaca/lab.ts     |   2 +-
+ .../api-server/src/services/alpaca/lanes.ts   |   4 +-
+ .../src/services/autotrade/alerts.ts          |  38 ++-
+ .../src/services/autotrade/pipeline.test.ts   |   2 +-
+ .../src/services/autotrade/pipeline.ts        |   2 +-
+ .../src/services/autotrade/runner.ts          | 260 ++++++++++++++----
+ .../src/services/autotrade/tradePlan.test.ts  |  33 ++-
+ .../src/services/autotrade/tradePlan.ts       |  30 +-
+ .../src/services/autotrade/tradelocker.ts     |  13 +
+ .../src/services/autotrade/tradovateRunner.ts |   2 +-
+ .../src/services/autotrade/trailing.test.ts   |  33 ++-
+ .../src/services/autotrade/trailing.ts        |  45 ++-
+ .../src/services/robinhood/zeroDteDesk.ts     |   2 +-
+ 13 files changed, 400 insertions(+), 66 deletions(-)
+
+diff --git a/WickBettsApp/artifacts/api-server/src/services/alpaca/lab.ts b/WickBettsApp/artifacts/api-server/src/services/alpaca/lab.ts
+index 7bdc47d..7bc9b93 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/alpaca/lab.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/alpaca/lab.ts
+@@ -791,7 +791,7 @@ export async function paperExits(now = Date.now()): Promise<void> {
+       const risk = entry * (p.slPct / 100);
+       const best = Math.max(t.bestPrice ?? entry, bid);
+       let stop = t.trailStop ?? entry - risk;
+-      const next = bid > 0 ? trailStop("buy", entry, risk, best, stop) : null;
++      const next = bid > 0 ? trailStop("buy", entry, risk, best, stop, entry * (p.tpPct / 100)) : null;
+       if (next !== null) stop = next;
+       if (best !== t.bestPrice || stop !== t.trailStop) {
+         await db.update(optionPaperTradesTable).set({ bestPrice: best, trailStop: stop }).where(eq(optionPaperTradesTable.id, t.id));
+diff --git a/WickBettsApp/artifacts/api-server/src/services/alpaca/lanes.ts b/WickBettsApp/artifacts/api-server/src/services/alpaca/lanes.ts
+index 1d4d542..34c9be1 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/alpaca/lanes.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/alpaca/lanes.ts
+@@ -317,7 +317,7 @@ function walkOption(day: Bar5[], si: number, side: "call" | "put", spot: number,
+     }
+     // Trail exactly like GenesisFX (trailing.ts), from the bar's best price.
+     best = Math.max(best, b.h);
+-    const next = trailStop("buy", entry, risk1, best, stopPx);
++    const next = trailStop("buy", entry, risk1, best, stopPx, entry * (p.tpPct / 100));
+     if (next !== null) stopPx = next;
+   }
+   exit = Math.max(0, exit - slip(exit));
+@@ -418,7 +418,7 @@ export function replaySwing(
+       break;
+     }
+     best = Math.max(best, b.h);
+-    const next = trailStop("buy", entry, risk1, best, stopPx);
++    const next = trailStop("buy", entry, risk1, best, stopPx, entry * (p.tpPct / 100));
+     if (next !== null) stopPx = next;
+   }
+   exit = Math.max(0, exit - slip(exit));
+diff --git a/WickBettsApp/artifacts/api-server/src/services/autotrade/alerts.ts b/WickBettsApp/artifacts/api-server/src/services/autotrade/alerts.ts
+index 60994b0..cc5ba4c 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/autotrade/alerts.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/autotrade/alerts.ts
+@@ -2,7 +2,8 @@
+ // Pure mapping; delivery is utils/adminAlerts.ts (push + email, de-duplicated),
+ // called from runner.ts's logEvent.
+ //
+-//   critical  daily loss limit hit, close-all failed, bot unable to trade for 15+ min
++//   critical  daily loss limit hit, close-all failed, bot unable to trade for 15+ min,
++//             a stop enforced by the bot / a missing broker stop fixed / protection failed
+ //   warning   order rejected/failed, new error, live trading armed, market data down
+ //   info      order placed, positions flattened, bot on/off, restart, daily brief
+ // Orders carry the full trade plan (entry, stop, targets, R:R, risk, biases,
+@@ -60,6 +61,41 @@ export function alertFor(e: AlertableEvent, acct: Pick<AutotradeAccount, "id" |
+         dedupeKey: `closed:${acct.id}:${e.symbol}:${e.message.slice(0, 80)}`,
+       };
+     }
++    // Position protection (runner.ts trailOpenPositions): loud, because each one means a stop wasn't where it should be.
++    case "stop_enforced":
++      return {
++        level: "critical",
++        title: `${live ? "LIVE " : ""}Stop enforced: ${sym}closed at market`.replace(/\s+/g, " ").trim(),
++        body: `${where}: ${e.message}`,
++        email: true,
++        ...(live ? { live: true } : {}),
++        dedupeKey: `stop_enforced:${acct.id}:${e.symbol}:${e.stopLoss}`,
++      };
++    case "stop_set":
++      return {
++        level: "critical",
++        title: `${live ? "LIVE " : ""}Missing stop fixed: ${sym}`.trim(),
++        body: `${where}: ${e.message}`,
++        email: true,
++        dedupeKey: `stop_set:${acct.id}:${e.symbol}:${e.stopLoss}`,
++      };
++    case "stop_adopted":
++      return {
++        level: "warning",
++        title: `Unmanaged position protected: ${sym}`.trim(),
++        body: `${where}: ${e.message}`,
++        email: true,
++        dedupeKey: `stop_adopted:${acct.id}:${e.symbol}:${e.stopLoss}`,
++      };
++    case "protect_failed":
++      return {
++        level: "critical",
++        title: `${live ? "LIVE " : ""}Position protection FAILED: ${sym}check the broker now`.replace(/\s+/g, " ").trim(),
++        body: `${where}: ${e.message}`,
++        email: true,
++        ...(live ? { live: true } : {}),
++        dedupeKey: `protect_failed:${acct.id}:${e.symbol}:${e.message.slice(0, 60)}`,
++      };
+     case "goal_request":
+       return {
+         level: "warning",
+diff --git a/WickBettsApp/artifacts/api-server/src/services/autotrade/pipeline.test.ts b/WickBettsApp/artifacts/api-server/src/services/autotrade/pipeline.test.ts
+index f75ef61..135bf93 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/autotrade/pipeline.test.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/autotrade/pipeline.test.ts
+@@ -9,7 +9,7 @@ const mk = (rs: number[], daysAgoStart = 60): SimTrade[] =>
+ 
+ test("simulateLane: next-bar fill, stop checked before target, spread charged", async () => {
+   const bars = Array.from({ length: 12 }, (_, i) => ({ t: i * 60_000, o: 100, h: 101, l: 99, c: 100 }));
+-  bars[3] = { t: 3 * 60_000, o: 100, h: 100.5, l: 99.5, c: 100 };
++  bars[3] = { t: 3 * 60_000, o: 100, h: 100.3, l: 99.5, c: 100 }; // stays under the break-even trigger (+0.4)
+   bars[4] = { t: 4 * 60_000, o: 100, h: 102.5, l: 99.9, c: 102 }; // target hit
+   bars[6] = { t: 6 * 60_000, o: 100, h: 102.5, l: 98.5, c: 100 }; // both: stop first
+   let calls = 0;
+diff --git a/WickBettsApp/artifacts/api-server/src/services/autotrade/pipeline.ts b/WickBettsApp/artifacts/api-server/src/services/autotrade/pipeline.ts
+index 7abcbc2..2b6ba83 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/autotrade/pipeline.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/autotrade/pipeline.ts
+@@ -184,7 +184,7 @@ function walkTrade(bars: Bar[], i: number, idea: TradeIdea, rr: number, spread:
+     }
+     // Trail after the bar closes, like the live bot (it checks once a minute).
+     best = dir === 1 ? Math.max(best, b.h) : Math.min(best, b.l);
+-    const next = trailStop(idea.side, entry, idea.stopDistance, best, stop);
++    const next = trailStop(idea.side, entry, idea.stopDistance, best, stop, Math.abs(target - entry));
+     if (next !== null) {
+       stop = next;
+       trailed = true;
+diff --git a/WickBettsApp/artifacts/api-server/src/services/autotrade/runner.ts b/WickBettsApp/artifacts/api-server/src/services/autotrade/runner.ts
+index 1defb23..6a04a80 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/autotrade/runner.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/autotrade/runner.ts
+@@ -55,7 +55,7 @@ import { TradeLockerClient, type TlEnvironment, type TlInstrument, type TlPositi
+ import { atr, closedBars, srZones, swingPivots, timeframeMs, type Bar, type Side } from "./strategy.js";
+ import { detectThesis } from "./patterns.js";
+ import { evaluateOrbRetest } from "./orb.js";
+-import { trailStop } from "./trailing.js";
++import { emergencyStop, stopBreached, trailStop } from "./trailing.js";
+ import { mtfEntry, orbParams } from "./pipeline.js";
+ import { SMA_TFS, SMA_TF_MS, maConfluence, maSeries, maStateAt, smaGate, smaSettings } from "./sma.js";
+ 
+@@ -412,11 +412,11 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
+     await haltAndFlatten(acct, `Daily loss limit hit: down ${dd}% (limit ${rules.maxDailyLossPct}%)`);
+     return;
+   }
++  // Protect every open position (stop at the broker, stop enforced, trail) even while halted:
++  // a halt stops new entries, never the protection of trades already open.
++  await trailOpenPositions(acct, client).catch((err) => logger.warn(`[autotrade] protecting positions for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`));
+   if (acct.haltedReason) return;
+ 
+-  // Trail the stop on every open trade that's in profit.
+-  await trailOpenPositions(acct, client).catch((err) => logger.warn(`[autotrade] trailing stops for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`));
+-
+   // Weekly goal: pace check, and a permission request when behind.
+   await updateGoal(acct, equity, rules.maxDailyLossPct, now, (e) => logEvent(e)).catch((err) =>
+     logger.warn(`[autotrade] weekly goal for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`),
+@@ -523,8 +523,15 @@ interface TrackedTrade {
+   lastPrice: number | null;
+   lastPl: number | null;
+   trailed: boolean;
++  /** Not matched to one of the bot's orders: protected with an emergency stop. */
++  adopted?: boolean;
++  /** Set once the bot closed it at market because price went through the stop. */
++  enforcing?: boolean;
+ }
+ const trailState = new Map<string, TrackedTrade>();
++/** Last time each account's broker stops were read over REST (the stream doesn't carry them). */
++const stopAudit = new Map<string, number>();
++const STOP_AUDIT_MS = 30_000;
+ 
+ function roundPrice(p: number): number {
+   const a = Math.abs(p);
+@@ -532,12 +539,21 @@ function roundPrice(p: number): number {
+ }
+ 
+ /**
+- * For each open position the bot opened: track the best price since entry
+- * and move the broker stop with trailStop() (trailing.ts). The initial risk
+- * comes from the bot's own order_placed event for that entry.
++ * Protects every open position on the account, every pass (5 seconds), whether
++ * the bot is on, off or halted (Dec 2026: a gold long ran far through its
++ * trailing stop while nothing was watching it). Per position:
++ *   1. Know its stop: the bot's own order (stop/target from order_placed), or,
++ *      for a position the bot can't match, an emergency stop 1% away.
++ *   2. The broker must hold a stop: read every 30s over REST; when it has
++ *      none, set it; if that's refused, close the position.
++ *   3. The bot enforces the stop itself: price at or through it and the
++ *      position still open → close at market now.
++ *   4. Trail (trailing.ts): follow profits, break-even once 20% of the way to
++ *      the target. A stop move the broker refuses still counts for step 3.
++ * Each step is guarded on its own, so one failure never skips the others.
+  */
+ async function trailOpenPositions(acct: AutotradeAccount, client: TradeLockerClient): Promise<void> {
+-  const positions = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum);
++  let positions = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum);
+   const liveKeys = new Set(positions.map((p) => `${acct.id}:${p.id}`));
+   for (const [k, st] of trailState) {
+     if (!k.startsWith(`${acct.id}:`) || liveKeys.has(k)) continue;
+@@ -548,30 +564,66 @@ async function trailOpenPositions(acct: AutotradeAccount, client: TradeLockerCli
+   }
+   if (!positions.length) return;
+ 
++  // Broker stops: REST every 30s (or now, when there's a position we haven't seen).
++  const unseen = positions.some((p) => !trailState.has(`${acct.id}:${p.id}`));
++  if (unseen || Date.now() - (stopAudit.get(acct.id) ?? 0) >= STOP_AUDIT_MS) {
++    const fresh = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum, { fresh: true }).catch(() => null);
++    if (fresh) {
++      stopAudit.set(acct.id, Date.now());
++      const byId = new Map(fresh.map((p) => [p.id, p.hasStop ?? null]));
++      positions = positions.map((p) => ({ ...p, hasStop: byId.has(p.id) ? byId.get(p.id)! : p.hasStop ?? null }));
++    }
++  }
++
+   const orders = await db
+     .select()
+     .from(autotradeEventsTable)
+     .where(and(eq(autotradeEventsTable.accountId, acct.id), eq(autotradeEventsTable.kind, "order_placed")))
+     .orderBy(desc(autotradeEventsTable.createdAt))
+-    .limit(100);
++    .limit(200);
+   const instruments = await client.getInstruments(acct.brokerAccountId, acct.brokerAccNum);
+ 
+   for (const p of positions) {
+-    const key = `${acct.id}:${p.id}`;
+-    const side: Side = /sell|short/i.test(p.side) ? "sell" : "buy";
+-    let st = trailState.get(key);
+-    if (!st) {
+-      // Match the bot's order by side and fill price (within 0.5%).
+-      const ev = orders.find(
+-        (e: { side: string | null; entryPrice: number | null; stopLoss: number | null }) =>
+-          e.entryPrice !== null &&
+-          e.stopLoss !== null &&
+-          (/sell|short/i.test(e.side ?? "") ? "sell" : "buy") === side &&
+-          Math.abs(e.entryPrice - p.avgPrice) <= Math.abs(p.avgPrice) * 0.005,
+-      );
+-      if (!ev || ev.stopLoss === null) continue; // not one of the bot's trades
+-      const risk = Math.abs(p.avgPrice - ev.stopLoss);
+-      if (!(risk > 0)) continue;
++    try {
++      await protectPosition(acct, client, p, orders, instruments);
++    } catch (err) {
++      await logEvent({
++        accountId: acct.id,
++        kind: "protect_failed",
++        message: `Could not check position ${p.id}: ${err instanceof Error ? err.message : String(err)}. Check it at the broker.`,
++      });
++    }
++  }
++  // Keep the desk bus's view of this account's open positions current.
++  syncAccount(
++    "genesisfx",
++    acct.id,
++    acct.environment === "live",
++    [...trailState.entries()].filter(([k, st]) => liveKeys.has(k) && st.symbol).map(([, st]) => ({ symbol: st.symbol!, dir: st.side === "buy" ? "long" : "short" })),
++  );
++}
++
++async function protectPosition(
++  acct: AutotradeAccount,
++  client: TradeLockerClient,
++  p: TlPosition,
++  orders: any[],
++  instruments: TlInstrument[],
++): Promise<void> {
++  const key = `${acct.id}:${p.id}`;
++  const side: Side = /sell|short/i.test(p.side) ? "sell" : "buy";
++  const ins = instruments.find((i) => i.tradableInstrumentId === p.tradableInstrumentId);
++  let st = trailState.get(key);
++  if (!st) {
++    // Match the bot's order by side and fill price (within 0.5%).
++    const ev = orders.find(
++      (e: { side: string | null; entryPrice: number | null; stopLoss: number | null }) =>
++        e.entryPrice !== null &&
++        e.stopLoss !== null &&
++        (/sell|short/i.test(e.side ?? "") ? "sell" : "buy") === side &&
++        Math.abs(e.entryPrice - p.avgPrice) <= Math.abs(p.avgPrice) * 0.005,
++    );
++    if (ev && ev.stopLoss !== null && Math.abs(p.avgPrice - ev.stopLoss) > 0) {
+       // The signal that led to the order, for the journal's "why".
+       const [sig] = ev.strategyId
+         ? await db
+@@ -583,7 +635,7 @@ async function trailOpenPositions(acct: AutotradeAccount, client: TradeLockerCli
+         : [];
+       st = {
+         entry: p.avgPrice,
+-        risk,
++        risk: Math.abs(p.avgPrice - ev.stopLoss),
+         initialStop: ev.stopLoss,
+         stop: ev.stopLoss,
+         target: ev.takeProfit ?? null,
+@@ -598,23 +650,122 @@ async function trailOpenPositions(acct: AutotradeAccount, client: TradeLockerCli
+         lastPl: null,
+         trailed: false,
+       };
+-      trailState.set(key, st);
++    } else {
++      // Not one of the bot's orders (opened by hand, or its record is missing).
++      // One with its own broker stop is left alone. Otherwise it gets an emergency stop,
++      // set at the broker when the broker shows none, and always enforced by the bot.
++      if (p.hasStop === true) return;
++      const stop = roundPrice(emergencyStop(side, p.avgPrice));
++      st = {
++        entry: p.avgPrice,
++        risk: Math.abs(p.avgPrice - stop),
++        initialStop: stop,
++        stop,
++        target: null,
++        best: p.avgPrice,
++        side,
++        symbol: ins?.name ?? null,
++        strategyId: null,
++        lots: p.qty,
++        openedAt: new Date(),
++        why: "Position the bot didn't open (or couldn't match): emergency stop",
++        lastPrice: null,
++        lastPl: null,
++        trailed: false,
++        adopted: true,
++      };
++      await logEvent({
++        accountId: acct.id,
++        kind: "stop_adopted",
++        symbol: st.symbol,
++        side,
++        stopLoss: stop,
++        message: `${side === "buy" ? "Long" : "Short"} ${p.qty} ${st.symbol ?? p.tradableInstrumentId} @ ${p.avgPrice} isn't one of the bot's orders and ${p.hasStop === false ? "had NO stop at the broker" : "its broker stop couldn't be confirmed"}: emergency stop ${stop} (${process.env.AUTOTRADE_EMERGENCY_STOP_PCT || 1}% away) ${p.hasStop === false ? "set and " : ""}enforced by the bot`,
++      });
+     }
+-    const ins = instruments.find((i) => i.tradableInstrumentId === p.tradableInstrumentId);
+-    if (!ins) continue;
++    trailState.set(key, st);
++  }
++  if (st.enforcing) return; // a market close is already on its way
++
++  // Current price (the side the position would close at).
++  let price = 0;
++  if (ins) {
+     const q = await client.getQuote(acct.brokerAccNum, ins);
+     if (st.symbol) setLive(st.symbol, (q.bid + q.ask) / 2, "tradelocker");
+-    const price = side === "buy" ? q.bid : q.ask;
++    price = side === "buy" ? q.bid : q.ask;
+     st.lastPrice = price;
+-    st.lastPl = p.unrealizedPl;
+-    st.best = side === "buy" ? Math.max(st.best, price) : Math.min(st.best, price);
+-    const next = trailStop(side, st.entry, st.risk, st.best, st.stop);
+-    if (next === null) continue;
+-    const stopLoss = roundPrice(next);
++  }
++  st.lastPl = p.unrealizedPl;
++
++  // 3. The bot's own stop: through it and still open → close at market now.
++  if (stopBreached(side, price, st.stop)) {
++    st.enforcing = true;
++    try {
++      await client.closePosition(acct.brokerAccNum, p.id);
++      await logEvent({
++        accountId: acct.id,
++        strategyId: st.strategyId,
++        kind: "stop_enforced",
++        symbol: st.symbol,
++        side,
++        stopLoss: st.stop,
++        message: `Price ${roundPrice(price)} is through the stop ${st.stop} and the position was still open (no broker stop fired): closed at market`,
++      });
++    } catch (err) {
++      st.enforcing = false;
++      await logEvent({
++        accountId: acct.id,
++        kind: "protect_failed",
++        symbol: st.symbol,
++        side,
++        message: `Price ${roundPrice(price)} is through the stop ${st.stop} but closing at market FAILED: ${err instanceof Error ? err.message : String(err)}. Close it at the broker now.`,
++      });
++    }
++    return;
++  }
++
++  // 2. The broker must hold a stop.
++  if (p.hasStop === false) {
++    try {
++      await client.modifyPosition(acct.brokerAccNum, p.id, { stopLoss: st.stop, ...(st.target !== null ? { takeProfit: st.target } : {}) });
++      await logEvent({
++        accountId: acct.id,
++        strategyId: st.strategyId,
++        kind: "stop_set",
++        symbol: st.symbol,
++        side,
++        stopLoss: st.stop,
++        takeProfit: st.target,
++        message: `The broker had NO stop on this ${side === "buy" ? "long" : "short"} @ ${p.avgPrice}: stop set at ${st.stop}${st.target !== null ? `, target ${st.target}` : ""}`,
++      });
++      stopAudit.delete(acct.id); // confirm on the next pass
++    } catch (err) {
++      // A position the broker won't put a stop on doesn't stay open.
++      st.enforcing = true;
++      await client.closePosition(acct.brokerAccNum, p.id).catch(() => (st!.enforcing = false));
++      await logEvent({
++        accountId: acct.id,
++        kind: st.enforcing ? "stop_enforced" : "protect_failed",
++        symbol: st.symbol,
++        side,
++        message: `The broker has no stop on this position and refused one (${err instanceof Error ? err.message : String(err)}): ${st.enforcing ? "closed at market" : "closing it FAILED, close it at the broker now"}`,
++      });
++      return;
++    }
++  }
++
++  // 4. Trail profits; break-even once 20% of the way to the target. Hand-opened positions keep their emergency stop.
++  st.best = side === "buy" ? Math.max(st.best, price || st.best) : Math.min(st.best, price || st.best);
++  if (st.adopted || !price) return;
++  const next = trailStop(side, st.entry, st.risk, st.best, st.stop, st.target !== null ? Math.abs(st.target - st.entry) : null);
++  if (next === null) return;
++  const stopLoss = roundPrice(next);
++  const lockedR = ((side === "buy" ? 1 : -1) * (stopLoss - st.entry)) / st.risk;
++  // The bot enforces the new stop even if the broker refuses the move.
++  st.stop = stopLoss;
++  st.trailed = true;
++  try {
+     await client.modifyPosition(acct.brokerAccNum, p.id, { stopLoss });
+-    const lockedR = ((side === "buy" ? 1 : -1) * (stopLoss - st.entry)) / st.risk;
+-    st.stop = stopLoss;
+-    st.trailed = true;
+     await logEvent({
+       accountId: acct.id,
+       kind: "trail",
+@@ -623,14 +774,16 @@ async function trailOpenPositions(acct: AutotradeAccount, client: TradeLockerCli
+       stopLoss,
+       message: `Trailing stop moved to ${stopLoss} (${lockedR >= 0 ? `locks +${lockedR.toFixed(2)}R` : `risk cut to ${(-lockedR).toFixed(2)}R`}; best ${roundPrice(st.best)})`,
+     });
++  } catch (err) {
++    await logEvent({
++      accountId: acct.id,
++      kind: "protect_failed",
++      symbol: st.symbol,
++      side,
++      stopLoss,
++      message: `The broker refused the stop move to ${stopLoss} (${err instanceof Error ? err.message : String(err)}); the bot is enforcing ${stopLoss} itself and will close at market if price reaches it`,
++    });
+   }
+-  // Keep the desk bus's view of this account's open positions current.
+-  syncAccount(
+-    "genesisfx",
+-    acct.id,
+-    acct.environment === "live",
+-    [...trailState.entries()].filter(([k, st]) => liveKeys.has(k) && st.symbol).map(([, st]) => ({ symbol: st.symbol!, dir: st.side === "buy" ? "long" : "short" })),
+-  );
+ }
+ 
+ /**
+@@ -1091,15 +1244,26 @@ let fastRunning = false;
+ /** Latest breakouts seen on the live stream, newest first. */
+ export const breakouts: Breakout[] = [];
+ 
+-/** Every few seconds: re-quote and trail open bot positions (skipped while the main tick runs). */
++/** Last protection pass per account (accounts the main tick doesn't visit). */
++const lastProtect = new Map<string, number>();
++const IDLE_PROTECT_MS = 30_000;
++
++/**
++ * Every few seconds: protect open positions on every GenesisFX account (skipped
++ * while the main tick runs). Accounts with tracked positions go every pass;
++ * the rest (bot off, halted, or the other demo/live mode, which the main tick
++ * skips) are checked every 30 seconds so nothing opened there goes unwatched.
++ */
+ async function fastPositionPass(): Promise<void> {
+   if (fastRunning || running) return;
+   fastRunning = true;
+   try {
+-    const accts = (await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.enabled, true))) as AutotradeAccount[];
++    const accts = (await db.select().from(autotradeAccountsTable)) as AutotradeAccount[];
+     for (const a of accts) {
+-      if (isTradovate(a) || a.haltedReason) continue;
+-      if (![...trailState.keys()].some((k) => k.startsWith(`${a.id}:`))) continue;
++      if (isTradovate(a) || !a.brokerAccountId || !a.brokerAccNum) continue;
++      const tracked = [...trailState.keys()].some((k) => k.startsWith(`${a.id}:`));
++      if (!tracked && Date.now() - (lastProtect.get(a.id) ?? 0) < IDLE_PROTECT_MS) continue;
++      lastProtect.set(a.id, Date.now());
+       await trailOpenPositions(a, clientFor(a)).catch((err) => logger.debug(`[autotrade] fast pass ${a.label}: ${err instanceof Error ? err.message : String(err)}`));
+     }
+   } finally {
+diff --git a/WickBettsApp/artifacts/api-server/src/services/autotrade/tradePlan.test.ts b/WickBettsApp/artifacts/api-server/src/services/autotrade/tradePlan.test.ts
+index 0bd33c5..1e112a6 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/autotrade/tradePlan.test.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/autotrade/tradePlan.test.ts
+@@ -1,6 +1,7 @@
+ import { test } from "node:test";
+ import assert from "node:assert/strict";
+-import { biasLabel, briefSections, fmtPrice, ideaSections, planNumbers } from "./tradePlan.js";
++import { biasLabel, briefSections, fmtPrice, ideaSections, orderPlanSections, orderPreview, orderPushBody, planNumbers } from "./tradePlan.js";
++import { alertFor } from "./alerts.js";
+ import { parseAnalystReport, parsePlan } from "./analyst.js";
+ 
+ test("plan numbers: distances, R:R, 1R and money for a short", () => {
+@@ -85,3 +86,33 @@ test("daily brief email lists every bias, plan targets, levels, events and optio
+   }
+   assert.equal(ideaSections([], null).length, 0);
+ });
++
++test("order preview: entry, stop, break-even trigger, trail and target, in chart order", () => {
++  // The XAUUSD long: 0.02 @ 3833.18, stop 18 below, target 2R above.
++  const plan = {
++    account: "GenesisFX demo", live: false, symbol: "XAUUSD", side: "buy" as const, lots: 0.02, currency: "USD",
++    entry: 3833.18, stopLoss: 3815.18, takeProfit: 3869.18, equity: 500, riskAmount: 36,
++    strategy: { label: "Pattern → 5m entry", timeframe: "1H → 5m", reason: "x" },
++  };
++  const pv = orderPreview(plan);
++  assert.deepEqual(pv.rows.slice(0, 4).map((r) => r[0]), ["Target (take profit)", "Break-even trigger", "Entry", "Stop loss (at the broker)"]);
++  assert.equal(pv.beAt.toFixed(2), "3840.38"); // 20% of the 36-point move to the target
++  assert.match(pv.rows[1]![1], /stop moves to 3,834.08/);
++  assert.match(pv.rows[3]![1], /3,815.18.*−1R/);
++  assert.ok(pv.rows.some((r) => r[0] === "Trailing stop"));
++  assert.equal(orderPlanSections(plan)[0]!.heading, "Order preview");
++  assert.match(orderPushBody(plan), /stop 3,815.18, break-even at 3,840.38, trail 18.000 behind, target 3,869.18/);
++  // A short lists the stop on top.
++  const short = orderPreview({ ...plan, side: "sell", stopLoss: 3851.18, takeProfit: 3797.18 });
++  assert.equal(short.rows[0]![0], "Stop loss (at the broker)");
++});
++
++test("protection events alert loudly", () => {
++  const acct = { id: "a", label: "GenesisFX demo", environment: "demo" };
++  const enforced = alertFor({ kind: "stop_enforced", symbol: "XAUUSD", side: "buy", stopLoss: 3815.49, message: "Price 3762 is through the stop 3815.49" }, acct)!;
++  assert.equal(enforced.level, "critical");
++  assert.match(enforced.title, /Stop enforced: XAUUSD closed at market/);
++  assert.equal(alertFor({ kind: "stop_set", symbol: "XAUUSD", message: "no stop" }, acct)!.level, "critical");
++  assert.equal(alertFor({ kind: "protect_failed", symbol: "XAUUSD", message: "x" }, acct)!.level, "critical");
++  assert.equal(alertFor({ kind: "stop_adopted", symbol: "XAUUSD", message: "x" }, acct)!.level, "warning");
++});
+diff --git a/WickBettsApp/artifacts/api-server/src/services/autotrade/tradePlan.ts b/WickBettsApp/artifacts/api-server/src/services/autotrade/tradePlan.ts
+index b0b315d..b3fce28 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/autotrade/tradePlan.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/autotrade/tradePlan.ts
+@@ -6,6 +6,7 @@
+ import type { EmailSection } from "../../utils/emailNotifications.js";
+ import type { AnalystPlan, AnalystReport } from "./analyst.js";
+ import type { OptionIdea } from "./sectorScan.js";
++import { BREAKEVEN, breakevenTrigger, TRAIL } from "./trailing.js";
+ 
+ export interface PlanContext {
+   /** Coordinator bias −1 … +1 for this symbol and its confidence 0–1. */
+@@ -147,11 +148,37 @@ function intermarketRows(im: PlanContext["intermarket"]): Array<[string, string]
+   return rows;
+ }
+ 
++/**
++ * The order preview: every level the trade will be managed by, in price
++ * order, so you can see before it matters where it gets out. Shown first in
++ * every order alert (email and push).
++ */
++export function orderPreview(p: TradePlan): { rows: Array<[string, string]>; beAt: number; trailNote: string } {
++  const n = planNumbers(p);
++  const beAt = breakevenTrigger(p.side, p.entry, n.stopDistance, n.targetDistance);
++  const bePrice = p.entry + (p.side === "buy" ? 1 : -1) * BREAKEVEN.bufferR * n.stopDistance;
++  const trailNote = `follows the best price ${fmtPrice(TRAIL.distR * n.stopDistance)} behind once in profit, ${fmtPrice(TRAIL.tightDistR * n.stopDistance)} behind from +${TRAIL.tightenAtR}R`;
++  const lv: Array<[number, string, string]> = [
++    [p.takeProfit, "Target (take profit)", `${fmtPrice(p.takeProfit)} · +${n.rewardRisk.toFixed(1)}R · ${money(n.rewardAmount, p.currency)}`],
++    [beAt, "Break-even trigger", `at ${fmtPrice(beAt)} (${BREAKEVEN.atTargetPct}% of the way to the target) the stop moves to ${fmtPrice(bePrice)}`],
++    [p.entry, "Entry", `${fmtPrice(p.entry)} · ${p.side === "buy" ? "BUY" : "SELL"} ${p.lots} lots`],
++    [p.stopLoss, "Stop loss (at the broker)", `${fmtPrice(p.stopLoss)} · −1R · −${money(p.riskAmount, p.currency)}`],
++  ];
++  // Highest price first, as the levels sit on the chart (a short's stop is on top).
++  lv.sort((a, b) => b[0] - a[0]);
++  return {
++    rows: [...lv.map(([, k, v]) => [k, v] as [string, string]), ["Trailing stop", trailNote], ["Bot-side check", "the bot also closes at market if price reaches the stop and the broker's stop hasn't fired"]],
++    beAt,
++    trailNote,
++  };
++}
++
+ /** Email sections for a placed (or failed) order. */
+ export function orderPlanSections(p: TradePlan): EmailSection[] {
+   const n = planNumbers(p);
+   const sideWord = p.side === "buy" ? "Long (buy)" : "Short (sell)";
+   const sections: EmailSection[] = [
++    { heading: "Order preview", rows: orderPreview(p).rows },
+     {
+       heading: "Trade plan",
+       rows: [
+@@ -229,7 +256,8 @@ export function orderPlanSections(p: TradePlan): EmailSection[] {
+ /** One-line push body for an order. */
+ export function orderPushBody(p: TradePlan): string {
+   const n = planNumbers(p);
+-  return `Entry ${fmtPrice(p.entry)}, stop ${fmtPrice(p.stopLoss)}, target ${fmtPrice(p.takeProfit)} (${n.rewardRisk.toFixed(1)}R), risk ${money(p.riskAmount, p.currency)}`;
++  const pv = orderPreview(p);
++  return `Entry ${fmtPrice(p.entry)}, stop ${fmtPrice(p.stopLoss)}, break-even at ${fmtPrice(pv.beAt)}, trail ${fmtPrice(TRAIL.distR * n.stopDistance)} behind, target ${fmtPrice(p.takeProfit)} (${n.rewardRisk.toFixed(1)}R), risk ${money(p.riskAmount, p.currency)}`;
+ }
+ 
+ // ── Daily brief ──────────────────────────────────────────────────────────────
+diff --git a/WickBettsApp/artifacts/api-server/src/services/autotrade/tradelocker.ts b/WickBettsApp/artifacts/api-server/src/services/autotrade/tradelocker.ts
+index d533f7d..b7dcadb 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/autotrade/tradelocker.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/autotrade/tradelocker.ts
+@@ -70,9 +70,21 @@ export interface TlPosition {
+   qty: number;
+   avgPrice: number;
+   unrealizedPl: number | null;
++  /**
++   * Whether the broker holds a stop-loss order on this position: true / false
++   * from REST (stopLossId column), null when unknown (stream rows don't say).
++   */
++  hasStop?: boolean | null;
+   raw: Record<string, unknown>;
+ }
+ 
++/** true / false from a positions row's stopLossId; null when the column isn't there. */
++export function stopFromRow(r: Record<string, unknown>): boolean | null {
++  if (!("stopLossId" in r)) return null;
++  const v = r.stopLossId;
++  return !(v === null || v === undefined || v === "" || v === 0 || v === "0");
++}
++
+ export class TradeLockerError extends Error {
+   constructor(message: string, readonly status?: number) {
+     super(message);
+@@ -410,6 +422,7 @@ export class TradeLockerClient {
+         qty: toNum(pick(r, ["qty"])) ?? 0,
+         avgPrice: toNum(pick(r, ["avgPrice"])) ?? 0,
+         unrealizedPl: toNum(pick(r, ["unrealizedPl"])),
++        hasStop: stopFromRow(r),
+         raw: r,
+       };
+     });
+diff --git a/WickBettsApp/artifacts/api-server/src/services/autotrade/tradovateRunner.ts b/WickBettsApp/artifacts/api-server/src/services/autotrade/tradovateRunner.ts
+index 3bd8fd7..ec8e847 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/autotrade/tradovateRunner.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/autotrade/tradovateRunner.ts
+@@ -395,7 +395,7 @@ async function manageOpen(acct: AutotradeAccount, client: TradovateClient, posit
+     }
+     if (px === null) continue;
+     t.best = t.side === "buy" ? Math.max(t.best, px) : Math.min(t.best, px);
+-    const next = trailStop(t.side, t.entry, t.risk, t.best, t.stop);
++    const next = trailStop(t.side, t.entry, t.risk, t.best, t.stop, Math.abs(t.target - t.entry));
+     if (next === null) continue;
+     const ns = toTick(next, f.tick);
+     if (ns === t.stop) continue;
+diff --git a/WickBettsApp/artifacts/api-server/src/services/autotrade/trailing.test.ts b/WickBettsApp/artifacts/api-server/src/services/autotrade/trailing.test.ts
+index 0ac8c85..aef0ef7 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/autotrade/trailing.test.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/autotrade/trailing.test.ts
+@@ -1,6 +1,6 @@
+ import { test } from "node:test";
+ import assert from "node:assert/strict";
+-import { trailStop } from "./trailing.js";
++import { breakevenTrigger, emergencyStop, stopBreached, trailStop } from "./trailing.js";
+ 
+ test("no change until the trade is in profit", () => {
+   assert.equal(trailStop("buy", 100, 2, 100, 98), null);
+@@ -8,14 +8,37 @@ test("no change until the trade is in profit", () => {
+ });
+ 
+ test("follows the best price at 1R, locks break-even at +1R, tightens at +2R", () => {
+-  assert.equal(trailStop("buy", 100, 2, 101, 98), 99); // +0.5R → stop at best − 1R
++  // Before 20% of the way to the target (default 2R target: +0.8): best − 1R.
++  assert.equal(trailStop("buy", 100, 2, 100.5, 98), 98.5);
++  // +0.5R is past 20% of the target: the stop goes to break-even (entry + 0.05R) at least.
++  assert.equal(trailStop("buy", 100, 2, 101, 98), 100.1);
+   assert.equal(trailStop("buy", 100, 2, 102, 99), 100.2); // +1R → at least entry + 0.1R
+   assert.equal(trailStop("buy", 100, 2, 105, 100.2), 103.5); // +2.5R → best − 0.75R
+ });
+ 
+ test("never loosens and ignores tiny moves; shorts mirror", () => {
+-  assert.equal(trailStop("buy", 100, 2, 101, 99.5), null); // would be 99 < 99.5
+-  assert.equal(trailStop("buy", 100, 2, 101.1, 99), null); // only 0.05R better
+-  assert.equal(trailStop("sell", 100, 2, 99, 102), 101);
++  assert.equal(trailStop("buy", 100, 2, 100.6, 99), null); // trail would be 98.6 < 99, not yet at break-even
++  assert.equal(trailStop("buy", 100, 2, 101.1, 100.1), null); // only 0.05R better
++  assert.equal(trailStop("sell", 100, 2, 99.5, 102), 101.5);
++  assert.equal(trailStop("sell", 100, 2, 99, 102), 99.9); // past 20% of the target: break-even
+   assert.equal(trailStop("sell", 100, 2, 95, 101), 96.5);
+ });
++
++test("break-even at 20% of the way to the target", () => {
++  // Target 10 away: arms at +2 (20%), even though that's only +1R.
++  assert.equal(breakevenTrigger("buy", 100, 2, 10), 102);
++  assert.equal(trailStop("buy", 100, 2, 101.9, 98, 10), 99.9); // not armed: best − 1R
++  assert.equal(trailStop("buy", 100, 2, 102, 99.9, 10), 100.2); // armed at +2: entry + 0.1R from the +1R lock
++  // A 20%-armed trade with a small gain: the floor is entry + 0.05R.
++  assert.equal(trailStop("buy", 100, 4, 101, 96, 5), 100.2);
++  assert.equal(trailStop("sell", 100, 4, 99, 104, 5), 99.8);
++});
++
++test("the bot's own stop check and the emergency stop", () => {
++  assert.equal(stopBreached("buy", 3762, 3815.49), true); // the XAUUSD long that ran through its stop
++  assert.equal(stopBreached("buy", 3820, 3815.49), false);
++  assert.equal(stopBreached("sell", 101, 100), true);
++  assert.equal(stopBreached("sell", 0, 100), false); // no quote: no action
++  assert.equal(emergencyStop("buy", 3833.18).toFixed(2), "3794.85");
++  assert.equal(emergencyStop("sell", 100).toFixed(2), "101.00");
++});
+diff --git a/WickBettsApp/artifacts/api-server/src/services/autotrade/trailing.ts b/WickBettsApp/artifacts/api-server/src/services/autotrade/trailing.ts
+index 8895d9c..3a08fac 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/autotrade/trailing.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/autotrade/trailing.ts
+@@ -1,4 +1,4 @@
+-// Trailing stop, always on once a trade is in profit. Measured in R (the
++// Trailing stop, always on once a trade is in profit (plus the break-even rule below). Measured in R (the
+ // trade's initial risk = entry to original stop):
+ //   - from the first move into profit, the stop follows the best price at 1R
+ //   - at +1R it is never below entry + 0.1R (locked break-even plus costs)
+@@ -11,8 +11,26 @@ import type { Side } from "./strategy.js";
+ 
+ export const TRAIL = { distR: 1, lockAtR: 1, lockR: 0.1, tightenAtR: 2, tightDistR: 0.75, minStepR: 0.1 } as const;
+ 
+-/** New stop price, or null when the stop should stay where it is. */
+-export function trailStop(side: Side, entry: number, risk: number, best: number, currentStop: number): number | null {
++/**
++ * Break-even rule (Dec 2026, every bot): once a trade has covered this share
++ * of the way to its target, the stop goes to at least entry + a small buffer,
++ * so a trade that was in profit can't turn into a loss. The trail above can
++ * still move it higher. Without a target, 20% of 2R (0.4R) is used.
++ */
++export const BREAKEVEN = { atTargetPct: 20, bufferR: 0.05, defaultTargetR: 2 } as const;
++
++/** Price at which the break-even rule arms (for previews). */
++export function breakevenTrigger(side: Side, entry: number, risk: number, targetDistance?: number | null): number {
++  const dir = side === "buy" ? 1 : -1;
++  const tgt = targetDistance && targetDistance > 0 ? targetDistance : BREAKEVEN.defaultTargetR * risk;
++  return entry + dir * tgt * (BREAKEVEN.atTargetPct / 100);
++}
++
++/**
++ * New stop price, or null when the stop should stay where it is.
++ * targetDistance: entry → target distance; arms the break-even rule at 20% of it.
++ */
++export function trailStop(side: Side, entry: number, risk: number, best: number, currentStop: number, targetDistance?: number | null): number | null {
+   if (!(risk > 0)) return null;
+   const dir = side === "buy" ? 1 : -1;
+   const gainR = (dir * (best - entry)) / risk;
+@@ -20,5 +38,26 @@ export function trailStop(side: Side, entry: number, risk: number, best: number,
+   const dist = gainR >= TRAIL.tightenAtR ? TRAIL.tightDistR : TRAIL.distR;
+   let stop = best - dir * dist * risk;
+   if (gainR >= TRAIL.lockAtR) stop = dir === 1 ? Math.max(stop, entry + TRAIL.lockR * risk) : Math.min(stop, entry - TRAIL.lockR * risk);
++  // Break-even floor once 20% of the way to the target.
++  if (dir * (best - breakevenTrigger(side, entry, risk, targetDistance)) >= 0) {
++    const be = entry + dir * BREAKEVEN.bufferR * risk;
++    stop = dir === 1 ? Math.max(stop, be) : Math.min(stop, be);
++  }
+   return dir * (stop - currentStop) >= TRAIL.minStepR * risk ? stop : null;
+ }
++
++/** Is the price at or through the stop? (the bot's own check, independent of the broker). */
++export function stopBreached(side: Side, price: number, stop: number): boolean {
++  if (!(price > 0) || !Number.isFinite(stop)) return false;
++  return side === "buy" ? price <= stop : price >= stop;
++}
++
++/**
++ * Stop for a position the bot can't match to one of its own orders (opened by
++ * hand, or its order record is missing): this % from the entry, so no position
++ * is ever left without one. AUTOTRADE_EMERGENCY_STOP_PCT overrides it.
++ */
++export function emergencyStop(side: Side, entry: number): number {
++  const pct = Number(process.env.AUTOTRADE_EMERGENCY_STOP_PCT) > 0 ? Number(process.env.AUTOTRADE_EMERGENCY_STOP_PCT) : 1;
++  return side === "buy" ? entry * (1 - pct / 100) : entry * (1 + pct / 100);
++}
+diff --git a/WickBettsApp/artifacts/api-server/src/services/robinhood/zeroDteDesk.ts b/WickBettsApp/artifacts/api-server/src/services/robinhood/zeroDteDesk.ts
+index 05b3954..cc9deaf 100644
+--- a/WickBettsApp/artifacts/api-server/src/services/robinhood/zeroDteDesk.ts
++++ b/WickBettsApp/artifacts/api-server/src/services/robinhood/zeroDteDesk.ts
+@@ -209,7 +209,7 @@ async function watchOpen(bars: Bar5[], today: string, settings: ReturnType<typeo
+     const risk = entry * (sl / 100);
+     const best = Math.max(Number(z.best) || entry, value);
+     let stop = Number(z.stop) || entry - risk;
+-    const next = trailStop("buy", entry, risk, best, stop);
++    const next = trailStop("buy", entry, risk, best, stop, entry * (tp / 100));
+     if (next !== null) stop = next;
+     if (best !== z.best || stop !== z.stop) {
+       d.zeroDte = { ...z, best, stop };
+-- 
+2.43.0
+
