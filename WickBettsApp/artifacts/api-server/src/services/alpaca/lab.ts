@@ -791,7 +791,7 @@ export async function paperExits(now = Date.now()): Promise<void> {
       const risk = entry * (p.slPct / 100);
       const best = Math.max(t.bestPrice ?? entry, bid);
       let stop = t.trailStop ?? entry - risk;
-      const next = bid > 0 ? trailStop("buy", entry, risk, best, stop) : null;
+      const next = bid > 0 ? trailStop("buy", entry, risk, best, stop, entry * (p.tpPct / 100)) : null;
       if (next !== null) stop = next;
       if (best !== t.bestPrice || stop !== t.trailStop) {
         await db.update(optionPaperTradesTable).set({ bestPrice: best, trailStop: stop }).where(eq(optionPaperTradesTable.id, t.id));

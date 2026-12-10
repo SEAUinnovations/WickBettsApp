@@ -55,7 +55,7 @@ import { TradeLockerClient, type TlEnvironment, type TlInstrument, type TlPositi
 import { atr, closedBars, srZones, swingPivots, timeframeMs, type Bar, type Side } from "./strategy.js";
 import { detectThesis } from "./patterns.js";
 import { evaluateOrbRetest } from "./orb.js";
-import { trailStop } from "./trailing.js";
+import { emergencyStop, stopBreached, trailStop } from "./trailing.js";
 import { mtfEntry, orbParams } from "./pipeline.js";
 import { SMA_TFS, SMA_TF_MS, maConfluence, maSeries, maStateAt, smaGate, smaSettings } from "./sma.js";
 
@@ -412,10 +412,10 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
     await haltAndFlatten(acct, `Daily loss limit hit: down ${dd}% (limit ${rules.maxDailyLossPct}%)`);
     return;
   }
+  // Protect every open position (stop at the broker, stop enforced, trail) even while halted:
+  // a halt stops new entries, never the protection of trades already open.
+  await trailOpenPositions(acct, client).catch((err) => logger.warn(`[autotrade] protecting positions for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`));
   if (acct.haltedReason) return;
-
-  // Trail the stop on every open trade that's in profit.
-  await trailOpenPositions(acct, client).catch((err) => logger.warn(`[autotrade] trailing stops for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`));
 
   // Weekly goal: pace check, and a permission request when behind.
   await updateGoal(acct, equity, rules.maxDailyLossPct, now, (e) => logEvent(e)).catch((err) =>
@@ -523,8 +523,15 @@ interface TrackedTrade {
   lastPrice: number | null;
   lastPl: number | null;
   trailed: boolean;
+  /** Not matched to one of the bot's orders: protected with an emergency stop. */
+  adopted?: boolean;
+  /** Set once the bot closed it at market because price went through the stop. */
+  enforcing?: boolean;
 }
 const trailState = new Map<string, TrackedTrade>();
+/** Last time each account's broker stops were read over REST (the stream doesn't carry them). */
+const stopAudit = new Map<string, number>();
+const STOP_AUDIT_MS = 30_000;
 
 function roundPrice(p: number): number {
   const a = Math.abs(p);
@@ -532,12 +539,21 @@ function roundPrice(p: number): number {
 }
 
 /**
- * For each open position the bot opened: track the best price since entry
- * and move the broker stop with trailStop() (trailing.ts). The initial risk
- * comes from the bot's own order_placed event for that entry.
+ * Protects every open position on the account, every pass (5 seconds), whether
+ * the bot is on, off or halted (Dec 2026: a gold long ran far through its
+ * trailing stop while nothing was watching it). Per position:
+ *   1. Know its stop: the bot's own order (stop/target from order_placed), or,
+ *      for a position the bot can't match, an emergency stop 1% away.
+ *   2. The broker must hold a stop: read every 30s over REST; when it has
+ *      none, set it; if that's refused, close the position.
+ *   3. The bot enforces the stop itself: price at or through it and the
+ *      position still open → close at market now.
+ *   4. Trail (trailing.ts): follow profits, break-even once 20% of the way to
+ *      the target. A stop move the broker refuses still counts for step 3.
+ * Each step is guarded on its own, so one failure never skips the others.
  */
 async function trailOpenPositions(acct: AutotradeAccount, client: TradeLockerClient): Promise<void> {
-  const positions = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum);
+  let positions = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum);
   const liveKeys = new Set(positions.map((p) => `${acct.id}:${p.id}`));
   for (const [k, st] of trailState) {
     if (!k.startsWith(`${acct.id}:`) || liveKeys.has(k)) continue;
@@ -548,30 +564,66 @@ async function trailOpenPositions(acct: AutotradeAccount, client: TradeLockerCli
   }
   if (!positions.length) return;
 
+  // Broker stops: REST every 30s (or now, when there's a position we haven't seen).
+  const unseen = positions.some((p) => !trailState.has(`${acct.id}:${p.id}`));
+  if (unseen || Date.now() - (stopAudit.get(acct.id) ?? 0) >= STOP_AUDIT_MS) {
+    const fresh = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum, { fresh: true }).catch(() => null);
+    if (fresh) {
+      stopAudit.set(acct.id, Date.now());
+      const byId = new Map(fresh.map((p) => [p.id, p.hasStop ?? null]));
+      positions = positions.map((p) => ({ ...p, hasStop: byId.has(p.id) ? byId.get(p.id)! : p.hasStop ?? null }));
+    }
+  }
+
   const orders = await db
     .select()
     .from(autotradeEventsTable)
     .where(and(eq(autotradeEventsTable.accountId, acct.id), eq(autotradeEventsTable.kind, "order_placed")))
     .orderBy(desc(autotradeEventsTable.createdAt))
-    .limit(100);
+    .limit(200);
   const instruments = await client.getInstruments(acct.brokerAccountId, acct.brokerAccNum);
 
   for (const p of positions) {
-    const key = `${acct.id}:${p.id}`;
-    const side: Side = /sell|short/i.test(p.side) ? "sell" : "buy";
-    let st = trailState.get(key);
-    if (!st) {
-      // Match the bot's order by side and fill price (within 0.5%).
-      const ev = orders.find(
-        (e: { side: string | null; entryPrice: number | null; stopLoss: number | null }) =>
-          e.entryPrice !== null &&
-          e.stopLoss !== null &&
-          (/sell|short/i.test(e.side ?? "") ? "sell" : "buy") === side &&
-          Math.abs(e.entryPrice - p.avgPrice) <= Math.abs(p.avgPrice) * 0.005,
-      );
-      if (!ev || ev.stopLoss === null) continue; // not one of the bot's trades
-      const risk = Math.abs(p.avgPrice - ev.stopLoss);
-      if (!(risk > 0)) continue;
+    try {
+      await protectPosition(acct, client, p, orders, instruments);
+    } catch (err) {
+      await logEvent({
+        accountId: acct.id,
+        kind: "protect_failed",
+        message: `Could not check position ${p.id}: ${err instanceof Error ? err.message : String(err)}. Check it at the broker.`,
+      });
+    }
+  }
+  // Keep the desk bus's view of this account's open positions current.
+  syncAccount(
+    "genesisfx",
+    acct.id,
+    acct.environment === "live",
+    [...trailState.entries()].filter(([k, st]) => liveKeys.has(k) && st.symbol).map(([, st]) => ({ symbol: st.symbol!, dir: st.side === "buy" ? "long" : "short" })),
+  );
+}
+
+async function protectPosition(
+  acct: AutotradeAccount,
+  client: TradeLockerClient,
+  p: TlPosition,
+  orders: any[],
+  instruments: TlInstrument[],
+): Promise<void> {
+  const key = `${acct.id}:${p.id}`;
+  const side: Side = /sell|short/i.test(p.side) ? "sell" : "buy";
+  const ins = instruments.find((i) => i.tradableInstrumentId === p.tradableInstrumentId);
+  let st = trailState.get(key);
+  if (!st) {
+    // Match the bot's order by side and fill price (within 0.5%).
+    const ev = orders.find(
+      (e: { side: string | null; entryPrice: number | null; stopLoss: number | null }) =>
+        e.entryPrice !== null &&
+        e.stopLoss !== null &&
+        (/sell|short/i.test(e.side ?? "") ? "sell" : "buy") === side &&
+        Math.abs(e.entryPrice - p.avgPrice) <= Math.abs(p.avgPrice) * 0.005,
+    );
+    if (ev && ev.stopLoss !== null && Math.abs(p.avgPrice - ev.stopLoss) > 0) {
       // The signal that led to the order, for the journal's "why".
       const [sig] = ev.strategyId
         ? await db
@@ -583,7 +635,7 @@ async function trailOpenPositions(acct: AutotradeAccount, client: TradeLockerCli
         : [];
       st = {
         entry: p.avgPrice,
-        risk,
+        risk: Math.abs(p.avgPrice - ev.stopLoss),
         initialStop: ev.stopLoss,
         stop: ev.stopLoss,
         target: ev.takeProfit ?? null,
@@ -598,23 +650,122 @@ async function trailOpenPositions(acct: AutotradeAccount, client: TradeLockerCli
         lastPl: null,
         trailed: false,
       };
-      trailState.set(key, st);
+    } else {
+      // Not one of the bot's orders (opened by hand, or its record is missing).
+      // One with its own broker stop is left alone. Otherwise it gets an emergency stop,
+      // set at the broker when the broker shows none, and always enforced by the bot.
+      if (p.hasStop === true) return;
+      const stop = roundPrice(emergencyStop(side, p.avgPrice));
+      st = {
+        entry: p.avgPrice,
+        risk: Math.abs(p.avgPrice - stop),
+        initialStop: stop,
+        stop,
+        target: null,
+        best: p.avgPrice,
+        side,
+        symbol: ins?.name ?? null,
+        strategyId: null,
+        lots: p.qty,
+        openedAt: new Date(),
+        why: "Position the bot didn't open (or couldn't match): emergency stop",
+        lastPrice: null,
+        lastPl: null,
+        trailed: false,
+        adopted: true,
+      };
+      await logEvent({
+        accountId: acct.id,
+        kind: "stop_adopted",
+        symbol: st.symbol,
+        side,
+        stopLoss: stop,
+        message: `${side === "buy" ? "Long" : "Short"} ${p.qty} ${st.symbol ?? p.tradableInstrumentId} @ ${p.avgPrice} isn't one of the bot's orders and ${p.hasStop === false ? "had NO stop at the broker" : "its broker stop couldn't be confirmed"}: emergency stop ${stop} (${process.env.AUTOTRADE_EMERGENCY_STOP_PCT || 1}% away) ${p.hasStop === false ? "set and " : ""}enforced by the bot`,
+      });
     }
-    const ins = instruments.find((i) => i.tradableInstrumentId === p.tradableInstrumentId);
-    if (!ins) continue;
+    trailState.set(key, st);
+  }
+  if (st.enforcing) return; // a market close is already on its way
+
+  // Current price (the side the position would close at).
+  let price = 0;
+  if (ins) {
     const q = await client.getQuote(acct.brokerAccNum, ins);
     if (st.symbol) setLive(st.symbol, (q.bid + q.ask) / 2, "tradelocker");
-    const price = side === "buy" ? q.bid : q.ask;
+    price = side === "buy" ? q.bid : q.ask;
     st.lastPrice = price;
-    st.lastPl = p.unrealizedPl;
-    st.best = side === "buy" ? Math.max(st.best, price) : Math.min(st.best, price);
-    const next = trailStop(side, st.entry, st.risk, st.best, st.stop);
-    if (next === null) continue;
-    const stopLoss = roundPrice(next);
+  }
+  st.lastPl = p.unrealizedPl;
+
+  // 3. The bot's own stop: through it and still open → close at market now.
+  if (stopBreached(side, price, st.stop)) {
+    st.enforcing = true;
+    try {
+      await client.closePosition(acct.brokerAccNum, p.id);
+      await logEvent({
+        accountId: acct.id,
+        strategyId: st.strategyId,
+        kind: "stop_enforced",
+        symbol: st.symbol,
+        side,
+        stopLoss: st.stop,
+        message: `Price ${roundPrice(price)} is through the stop ${st.stop} and the position was still open (no broker stop fired): closed at market`,
+      });
+    } catch (err) {
+      st.enforcing = false;
+      await logEvent({
+        accountId: acct.id,
+        kind: "protect_failed",
+        symbol: st.symbol,
+        side,
+        message: `Price ${roundPrice(price)} is through the stop ${st.stop} but closing at market FAILED: ${err instanceof Error ? err.message : String(err)}. Close it at the broker now.`,
+      });
+    }
+    return;
+  }
+
+  // 2. The broker must hold a stop.
+  if (p.hasStop === false) {
+    try {
+      await client.modifyPosition(acct.brokerAccNum, p.id, { stopLoss: st.stop, ...(st.target !== null ? { takeProfit: st.target } : {}) });
+      await logEvent({
+        accountId: acct.id,
+        strategyId: st.strategyId,
+        kind: "stop_set",
+        symbol: st.symbol,
+        side,
+        stopLoss: st.stop,
+        takeProfit: st.target,
+        message: `The broker had NO stop on this ${side === "buy" ? "long" : "short"} @ ${p.avgPrice}: stop set at ${st.stop}${st.target !== null ? `, target ${st.target}` : ""}`,
+      });
+      stopAudit.delete(acct.id); // confirm on the next pass
+    } catch (err) {
+      // A position the broker won't put a stop on doesn't stay open.
+      st.enforcing = true;
+      await client.closePosition(acct.brokerAccNum, p.id).catch(() => (st!.enforcing = false));
+      await logEvent({
+        accountId: acct.id,
+        kind: st.enforcing ? "stop_enforced" : "protect_failed",
+        symbol: st.symbol,
+        side,
+        message: `The broker has no stop on this position and refused one (${err instanceof Error ? err.message : String(err)}): ${st.enforcing ? "closed at market" : "closing it FAILED, close it at the broker now"}`,
+      });
+      return;
+    }
+  }
+
+  // 4. Trail profits; break-even once 20% of the way to the target. Hand-opened positions keep their emergency stop.
+  st.best = side === "buy" ? Math.max(st.best, price || st.best) : Math.min(st.best, price || st.best);
+  if (st.adopted || !price) return;
+  const next = trailStop(side, st.entry, st.risk, st.best, st.stop, st.target !== null ? Math.abs(st.target - st.entry) : null);
+  if (next === null) return;
+  const stopLoss = roundPrice(next);
+  const lockedR = ((side === "buy" ? 1 : -1) * (stopLoss - st.entry)) / st.risk;
+  // The bot enforces the new stop even if the broker refuses the move.
+  st.stop = stopLoss;
+  st.trailed = true;
+  try {
     await client.modifyPosition(acct.brokerAccNum, p.id, { stopLoss });
-    const lockedR = ((side === "buy" ? 1 : -1) * (stopLoss - st.entry)) / st.risk;
-    st.stop = stopLoss;
-    st.trailed = true;
     await logEvent({
       accountId: acct.id,
       kind: "trail",
@@ -623,14 +774,16 @@ async function trailOpenPositions(acct: AutotradeAccount, client: TradeLockerCli
       stopLoss,
       message: `Trailing stop moved to ${stopLoss} (${lockedR >= 0 ? `locks +${lockedR.toFixed(2)}R` : `risk cut to ${(-lockedR).toFixed(2)}R`}; best ${roundPrice(st.best)})`,
     });
+  } catch (err) {
+    await logEvent({
+      accountId: acct.id,
+      kind: "protect_failed",
+      symbol: st.symbol,
+      side,
+      stopLoss,
+      message: `The broker refused the stop move to ${stopLoss} (${err instanceof Error ? err.message : String(err)}); the bot is enforcing ${stopLoss} itself and will close at market if price reaches it`,
+    });
   }
-  // Keep the desk bus's view of this account's open positions current.
-  syncAccount(
-    "genesisfx",
-    acct.id,
-    acct.environment === "live",
-    [...trailState.entries()].filter(([k, st]) => liveKeys.has(k) && st.symbol).map(([, st]) => ({ symbol: st.symbol!, dir: st.side === "buy" ? "long" : "short" })),
-  );
 }
 
 /**
@@ -1091,15 +1244,26 @@ let fastRunning = false;
 /** Latest breakouts seen on the live stream, newest first. */
 export const breakouts: Breakout[] = [];
 
-/** Every few seconds: re-quote and trail open bot positions (skipped while the main tick runs). */
+/** Last protection pass per account (accounts the main tick doesn't visit). */
+const lastProtect = new Map<string, number>();
+const IDLE_PROTECT_MS = 30_000;
+
+/**
+ * Every few seconds: protect open positions on every GenesisFX account (skipped
+ * while the main tick runs). Accounts with tracked positions go every pass;
+ * the rest (bot off, halted, or the other demo/live mode, which the main tick
+ * skips) are checked every 30 seconds so nothing opened there goes unwatched.
+ */
 async function fastPositionPass(): Promise<void> {
   if (fastRunning || running) return;
   fastRunning = true;
   try {
-    const accts = (await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.enabled, true))) as AutotradeAccount[];
+    const accts = (await db.select().from(autotradeAccountsTable)) as AutotradeAccount[];
     for (const a of accts) {
-      if (isTradovate(a) || a.haltedReason) continue;
-      if (![...trailState.keys()].some((k) => k.startsWith(`${a.id}:`))) continue;
+      if (isTradovate(a) || !a.brokerAccountId || !a.brokerAccNum) continue;
+      const tracked = [...trailState.keys()].some((k) => k.startsWith(`${a.id}:`));
+      if (!tracked && Date.now() - (lastProtect.get(a.id) ?? 0) < IDLE_PROTECT_MS) continue;
+      lastProtect.set(a.id, Date.now());
       await trailOpenPositions(a, clientFor(a)).catch((err) => logger.debug(`[autotrade] fast pass ${a.label}: ${err instanceof Error ? err.message : String(err)}`));
     }
   } finally {

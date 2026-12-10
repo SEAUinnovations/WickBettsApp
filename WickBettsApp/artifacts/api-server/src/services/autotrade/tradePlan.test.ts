@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { biasLabel, briefSections, fmtPrice, ideaSections, planNumbers } from "./tradePlan.js";
+import { biasLabel, briefSections, fmtPrice, ideaSections, orderPlanSections, orderPreview, orderPushBody, planNumbers } from "./tradePlan.js";
+import { alertFor } from "./alerts.js";
 import { parseAnalystReport, parsePlan } from "./analyst.js";
 
 test("plan numbers: distances, R:R, 1R and money for a short", () => {
@@ -84,4 +85,34 @@ test("daily brief email lists every bias, plan targets, levels, events and optio
     assert.ok(text.includes(want), `missing ${want}`);
   }
   assert.equal(ideaSections([], null).length, 0);
+});
+
+test("order preview: entry, stop, break-even trigger, trail and target, in chart order", () => {
+  // The XAUUSD long: 0.02 @ 3833.18, stop 18 below, target 2R above.
+  const plan = {
+    account: "GenesisFX demo", live: false, symbol: "XAUUSD", side: "buy" as const, lots: 0.02, currency: "USD",
+    entry: 3833.18, stopLoss: 3815.18, takeProfit: 3869.18, equity: 500, riskAmount: 36,
+    strategy: { label: "Pattern → 5m entry", timeframe: "1H → 5m", reason: "x" },
+  };
+  const pv = orderPreview(plan);
+  assert.deepEqual(pv.rows.slice(0, 4).map((r) => r[0]), ["Target (take profit)", "Break-even trigger", "Entry", "Stop loss (at the broker)"]);
+  assert.equal(pv.beAt.toFixed(2), "3840.38"); // 20% of the 36-point move to the target
+  assert.match(pv.rows[1]![1], /stop moves to 3,834.08/);
+  assert.match(pv.rows[3]![1], /3,815.18.*−1R/);
+  assert.ok(pv.rows.some((r) => r[0] === "Trailing stop"));
+  assert.equal(orderPlanSections(plan)[0]!.heading, "Order preview");
+  assert.match(orderPushBody(plan), /stop 3,815.18, break-even at 3,840.38, trail 18.000 behind, target 3,869.18/);
+  // A short lists the stop on top.
+  const short = orderPreview({ ...plan, side: "sell", stopLoss: 3851.18, takeProfit: 3797.18 });
+  assert.equal(short.rows[0]![0], "Stop loss (at the broker)");
+});
+
+test("protection events alert loudly", () => {
+  const acct = { id: "a", label: "GenesisFX demo", environment: "demo" };
+  const enforced = alertFor({ kind: "stop_enforced", symbol: "XAUUSD", side: "buy", stopLoss: 3815.49, message: "Price 3762 is through the stop 3815.49" }, acct)!;
+  assert.equal(enforced.level, "critical");
+  assert.match(enforced.title, /Stop enforced: XAUUSD closed at market/);
+  assert.equal(alertFor({ kind: "stop_set", symbol: "XAUUSD", message: "no stop" }, acct)!.level, "critical");
+  assert.equal(alertFor({ kind: "protect_failed", symbol: "XAUUSD", message: "x" }, acct)!.level, "critical");
+  assert.equal(alertFor({ kind: "stop_adopted", symbol: "XAUUSD", message: "x" }, acct)!.level, "warning");
 });

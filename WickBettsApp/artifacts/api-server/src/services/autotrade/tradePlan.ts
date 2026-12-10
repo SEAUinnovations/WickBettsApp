@@ -6,6 +6,7 @@
 import type { EmailSection } from "../../utils/emailNotifications.js";
 import type { AnalystPlan, AnalystReport } from "./analyst.js";
 import type { OptionIdea } from "./sectorScan.js";
+import { BREAKEVEN, breakevenTrigger, TRAIL } from "./trailing.js";
 
 export interface PlanContext {
   /** Coordinator bias −1 … +1 for this symbol and its confidence 0–1. */
@@ -147,11 +148,37 @@ function intermarketRows(im: PlanContext["intermarket"]): Array<[string, string]
   return rows;
 }
 
+/**
+ * The order preview: every level the trade will be managed by, in price
+ * order, so you can see before it matters where it gets out. Shown first in
+ * every order alert (email and push).
+ */
+export function orderPreview(p: TradePlan): { rows: Array<[string, string]>; beAt: number; trailNote: string } {
+  const n = planNumbers(p);
+  const beAt = breakevenTrigger(p.side, p.entry, n.stopDistance, n.targetDistance);
+  const bePrice = p.entry + (p.side === "buy" ? 1 : -1) * BREAKEVEN.bufferR * n.stopDistance;
+  const trailNote = `follows the best price ${fmtPrice(TRAIL.distR * n.stopDistance)} behind once in profit, ${fmtPrice(TRAIL.tightDistR * n.stopDistance)} behind from +${TRAIL.tightenAtR}R`;
+  const lv: Array<[number, string, string]> = [
+    [p.takeProfit, "Target (take profit)", `${fmtPrice(p.takeProfit)} · +${n.rewardRisk.toFixed(1)}R · ${money(n.rewardAmount, p.currency)}`],
+    [beAt, "Break-even trigger", `at ${fmtPrice(beAt)} (${BREAKEVEN.atTargetPct}% of the way to the target) the stop moves to ${fmtPrice(bePrice)}`],
+    [p.entry, "Entry", `${fmtPrice(p.entry)} · ${p.side === "buy" ? "BUY" : "SELL"} ${p.lots} lots`],
+    [p.stopLoss, "Stop loss (at the broker)", `${fmtPrice(p.stopLoss)} · −1R · −${money(p.riskAmount, p.currency)}`],
+  ];
+  // Highest price first, as the levels sit on the chart (a short's stop is on top).
+  lv.sort((a, b) => b[0] - a[0]);
+  return {
+    rows: [...lv.map(([, k, v]) => [k, v] as [string, string]), ["Trailing stop", trailNote], ["Bot-side check", "the bot also closes at market if price reaches the stop and the broker's stop hasn't fired"]],
+    beAt,
+    trailNote,
+  };
+}
+
 /** Email sections for a placed (or failed) order. */
 export function orderPlanSections(p: TradePlan): EmailSection[] {
   const n = planNumbers(p);
   const sideWord = p.side === "buy" ? "Long (buy)" : "Short (sell)";
   const sections: EmailSection[] = [
+    { heading: "Order preview", rows: orderPreview(p).rows },
     {
       heading: "Trade plan",
       rows: [
@@ -229,7 +256,8 @@ export function orderPlanSections(p: TradePlan): EmailSection[] {
 /** One-line push body for an order. */
 export function orderPushBody(p: TradePlan): string {
   const n = planNumbers(p);
-  return `Entry ${fmtPrice(p.entry)}, stop ${fmtPrice(p.stopLoss)}, target ${fmtPrice(p.takeProfit)} (${n.rewardRisk.toFixed(1)}R), risk ${money(p.riskAmount, p.currency)}`;
+  const pv = orderPreview(p);
+  return `Entry ${fmtPrice(p.entry)}, stop ${fmtPrice(p.stopLoss)}, break-even at ${fmtPrice(pv.beAt)}, trail ${fmtPrice(TRAIL.distR * n.stopDistance)} behind, target ${fmtPrice(p.takeProfit)} (${n.rewardRisk.toFixed(1)}R), risk ${money(p.riskAmount, p.currency)}`;
 }
 
 // ── Daily brief ──────────────────────────────────────────────────────────────

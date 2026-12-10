@@ -209,7 +209,7 @@ async function watchOpen(bars: Bar5[], today: string, settings: ReturnType<typeo
     const risk = entry * (sl / 100);
     const best = Math.max(Number(z.best) || entry, value);
     let stop = Number(z.stop) || entry - risk;
-    const next = trailStop("buy", entry, risk, best, stop);
+    const next = trailStop("buy", entry, risk, best, stop, entry * (tp / 100));
     if (next !== null) stop = next;
     if (best !== z.best || stop !== z.stop) {
       d.zeroDte = { ...z, best, stop };

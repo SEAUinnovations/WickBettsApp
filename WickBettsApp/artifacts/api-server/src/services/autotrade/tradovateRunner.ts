@@ -395,7 +395,7 @@ async function manageOpen(acct: AutotradeAccount, client: TradovateClient, posit
     }
     if (px === null) continue;
     t.best = t.side === "buy" ? Math.max(t.best, px) : Math.min(t.best, px);
-    const next = trailStop(t.side, t.entry, t.risk, t.best, t.stop);
+    const next = trailStop(t.side, t.entry, t.risk, t.best, t.stop, Math.abs(t.target - t.entry));
     if (next === null) continue;
     const ns = toTick(next, f.tick);
     if (ns === t.stop) continue;

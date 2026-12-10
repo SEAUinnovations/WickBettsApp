@@ -2,7 +2,8 @@
 // Pure mapping; delivery is utils/adminAlerts.ts (push + email, de-duplicated),
 // called from runner.ts's logEvent.
 //
-//   critical  daily loss limit hit, close-all failed, bot unable to trade for 15+ min
+//   critical  daily loss limit hit, close-all failed, bot unable to trade for 15+ min,
+//             a stop enforced by the bot / a missing broker stop fixed / protection failed
 //   warning   order rejected/failed, new error, live trading armed, market data down
 //   info      order placed, positions flattened, bot on/off, restart, daily brief
 // Orders carry the full trade plan (entry, stop, targets, R:R, risk, biases,
@@ -60,6 +61,41 @@ export function alertFor(e: AlertableEvent, acct: Pick<AutotradeAccount, "id" | 
         dedupeKey: `closed:${acct.id}:${e.symbol}:${e.message.slice(0, 80)}`,
       };
     }
+    // Position protection (runner.ts trailOpenPositions): loud, because each one means a stop wasn't where it should be.
+    case "stop_enforced":
+      return {
+        level: "critical",
+        title: `${live ? "LIVE " : ""}Stop enforced: ${sym}closed at market`.replace(/\s+/g, " ").trim(),
+        body: `${where}: ${e.message}`,
+        email: true,
+        ...(live ? { live: true } : {}),
+        dedupeKey: `stop_enforced:${acct.id}:${e.symbol}:${e.stopLoss}`,
+      };
+    case "stop_set":
+      return {
+        level: "critical",
+        title: `${live ? "LIVE " : ""}Missing stop fixed: ${sym}`.trim(),
+        body: `${where}: ${e.message}`,
+        email: true,
+        dedupeKey: `stop_set:${acct.id}:${e.symbol}:${e.stopLoss}`,
+      };
+    case "stop_adopted":
+      return {
+        level: "warning",
+        title: `Unmanaged position protected: ${sym}`.trim(),
+        body: `${where}: ${e.message}`,
+        email: true,
+        dedupeKey: `stop_adopted:${acct.id}:${e.symbol}:${e.stopLoss}`,
+      };
+    case "protect_failed":
+      return {
+        level: "critical",
+        title: `${live ? "LIVE " : ""}Position protection FAILED: ${sym}check the broker now`.replace(/\s+/g, " ").trim(),
+        body: `${where}: ${e.message}`,
+        email: true,
+        ...(live ? { live: true } : {}),
+        dedupeKey: `protect_failed:${acct.id}:${e.symbol}:${e.message.slice(0, 60)}`,
+      };
     case "goal_request":
       return {
         level: "warning",

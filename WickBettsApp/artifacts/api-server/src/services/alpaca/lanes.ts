@@ -317,7 +317,7 @@ function walkOption(day: Bar5[], si: number, side: "call" | "put", spot: number,
     }
     // Trail exactly like GenesisFX (trailing.ts), from the bar's best price.
     best = Math.max(best, b.h);
-    const next = trailStop("buy", entry, risk1, best, stopPx);
+    const next = trailStop("buy", entry, risk1, best, stopPx, entry * (p.tpPct / 100));
     if (next !== null) stopPx = next;
   }
   exit = Math.max(0, exit - slip(exit));
@@ -418,7 +418,7 @@ export function replaySwing(
       break;
     }
     best = Math.max(best, b.h);
-    const next = trailStop("buy", entry, risk1, best, stopPx);
+    const next = trailStop("buy", entry, risk1, best, stopPx, entry * (p.tpPct / 100));
     if (next !== null) stopPx = next;
   }
   exit = Math.max(0, exit - slip(exit));

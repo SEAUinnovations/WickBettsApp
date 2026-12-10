@@ -70,7 +70,19 @@ export interface TlPosition {
   qty: number;
   avgPrice: number;
   unrealizedPl: number | null;
+  /**
+   * Whether the broker holds a stop-loss order on this position: true / false
+   * from REST (stopLossId column), null when unknown (stream rows don't say).
+   */
+  hasStop?: boolean | null;
   raw: Record<string, unknown>;
+}
+
+/** true / false from a positions row's stopLossId; null when the column isn't there. */
+export function stopFromRow(r: Record<string, unknown>): boolean | null {
+  if (!("stopLossId" in r)) return null;
+  const v = r.stopLossId;
+  return !(v === null || v === undefined || v === "" || v === 0 || v === "0");
 }
 
 export class TradeLockerError extends Error {
@@ -410,6 +422,7 @@ export class TradeLockerClient {
         qty: toNum(pick(r, ["qty"])) ?? 0,
         avgPrice: toNum(pick(r, ["avgPrice"])) ?? 0,
         unrealizedPl: toNum(pick(r, ["unrealizedPl"])),
+        hasStop: stopFromRow(r),
         raw: r,
       };
     });

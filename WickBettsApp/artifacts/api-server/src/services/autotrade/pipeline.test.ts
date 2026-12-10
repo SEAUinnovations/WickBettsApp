@@ -9,7 +9,7 @@ const mk = (rs: number[], daysAgoStart = 60): SimTrade[] =>
 
 test("simulateLane: next-bar fill, stop checked before target, spread charged", async () => {
   const bars = Array.from({ length: 12 }, (_, i) => ({ t: i * 60_000, o: 100, h: 101, l: 99, c: 100 }));
-  bars[3] = { t: 3 * 60_000, o: 100, h: 100.5, l: 99.5, c: 100 };
+  bars[3] = { t: 3 * 60_000, o: 100, h: 100.3, l: 99.5, c: 100 }; // stays under the break-even trigger (+0.4)
   bars[4] = { t: 4 * 60_000, o: 100, h: 102.5, l: 99.9, c: 102 }; // target hit
   bars[6] = { t: 6 * 60_000, o: 100, h: 102.5, l: 98.5, c: 100 }; // both: stop first
   let calls = 0;
