@@ -18,7 +18,7 @@ import { useColors } from '@/hooks/useColors';
 import { GREEN, s, type Api } from '../shared';
 import { buildDrawList, type Camera, type DrawItem } from './engine';
 import type { Board } from './heatmap';
-import { NEIGHBORHOOD_CAMERA, buildNeighborhood, neighborhoodStatic, skyAt } from './neighborhood';
+import { NEIGHBORHOOD_CAMERA, NEIGHBORHOOD_TARGET, buildNeighborhood, neighborhoodStatic, skyAt } from './neighborhood';
 import { MODE_COLOR, buildScene, idleBots, type Info, type WorldData, type WorldOptions, type WorldProp, type WorldTrade, type WorldWatchlist } from './scene';
 
 /** Scene height: taller on wide screens. */
@@ -286,7 +286,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
   const night = town ? Math.round(sky.night * 20) / 20 : 0;
   const scene = world ? (town ? buildNeighborhood(world, t, selected, night) : buildScene(world, t, cam.current.yaw)) : null;
   const HEIGHT = HEIGHT_FOR(width);
-  const camera: Camera = { ...cam.current, cx: width / 2, cy: HEIGHT * 0.5, f: Math.min(width, 620) * 1.25, target: [0, 0.6, 0] };
+  const camera: Camera = { ...cam.current, cx: width / 2, cy: HEIGHT * 0.5, f: Math.min(width, 620) * 1.25, target: style === 'town' ? NEIGHBORHOOD_TARGET : [0, 0.6, 0] };
   const items = scene ? buildDrawList(scene.shapes, camera, { color: town ? sky.fog : '#070B14', near: cam.current.dist - 8, far: cam.current.dist + (town ? 34 : 24) }, night) : [];
   const info: Info | null = selected && scene ? scene.info[selected] ?? null : null;
 
