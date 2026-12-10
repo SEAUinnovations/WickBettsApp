@@ -136,7 +136,8 @@ export interface LiveRules {
 /** The live desk follows the lab's best proven lane when there is one. */
 export async function liveRules(): Promise<LiveRules> {
   // The live desk trades SPX: it follows the best Active SPX 0DTE lane (any 0DTE lane as a fallback).
-  const lane = (await bestProvenLane("0dte", "SPX").catch(() => null)) ?? (await bestProvenLane("0dte").catch(() => null));
+  // The live desk's signal engine is the ORB, so it follows the best proven ORB lane (GenesisFX lanes trade in the lab).
+  const lane = (await bestProvenLane("0dte", "SPX", "orb").catch(() => null)) ?? (await bestProvenLane("0dte", undefined, "orb").catch(() => null));
   if (lane) {
     const p = lane.params;
     return { orbMinutes: p.orbMinutes, cutoffMin: p.cutoffMin, tpPct: p.tpPct, slPct: p.slPct, timeStopMin: p.timeStopMin, priceCap: p.priceCap, source: `options lab: ${describeLane(lane.underlying, p)}` };

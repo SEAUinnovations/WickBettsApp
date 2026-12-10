@@ -6,7 +6,7 @@ import { occSymbol, parseOcc } from "./client.js";
 
 // 2026-03-10 09:30 ET = 13:30 UTC.
 const OPEN = Date.UTC(2026, 2, 10, 13, 30);
-const P: LaneParams = { horizon: "0dte", holdDays: 0, orbMinutes: 15, priceCap: 2, cutoffMin: 13 * 60, tpPct: 100, slPct: 50, timeStopMin: 15 * 60 + 30, minReachPct: 0 };
+const P: LaneParams = { horizon: "0dte", signal: "orb", holdDays: 0, orbMinutes: 15, priceCap: 2, cutoffMin: 13 * 60, tpPct: 100, slPct: 50, timeStopMin: 15 * 60 + 30, minReachPct: 0 };
 
 function underlying(path: (i: number) => number) {
   return Array.from({ length: 78 }, (_, i) => {
@@ -38,9 +38,12 @@ test("params stay on the grid and never above $2.00", () => {
     for (const k of Object.keys(GRIDS["0dte"]) as Array<Exclude<keyof LaneParams, "horizon">>) assert.ok((GRIDS["0dte"][k] as number[]).includes(p[k] as number), k);
   }
   const seeds = seedLanes();
-  // 0DTE is the priority (six SPY variants), plus a day-trade and a swing lane.
-  assert.equal(seeds.filter((x) => x.underlying === "SPY").length, 8);
-  assert.equal(seeds.filter((x) => x.underlying === "SPY" && x.params.horizon === "0dte").length, 6);
+  // 0DTE is the priority (six SPY ORB variants), plus a day-trade and a swing lane…
+  assert.equal(seeds.filter((x) => x.underlying === "SPY" && x.params.signal === "orb").length, 8);
+  assert.equal(seeds.filter((x) => x.underlying === "SPY" && x.params.horizon === "0dte" && x.params.signal === "orb").length, 6);
+  // …and seven GenesisFX playbooks on SPY 0DTE and day trades.
+  assert.equal(seeds.filter((x) => x.underlying === "SPY" && x.params.signal !== "orb").length, 14);
+  assert.equal(seeds.filter((x) => x.underlying === "SPX" && x.params.signal !== "orb").length, 7);
   for (const h of ["day", "swing"] as const) assert.ok(seeds.some((x) => x.underlying === "NVDA" && x.params.horizon === h), h);
   assert.equal(new Set(seeds.map((x) => laneKey(x.underlying, x.params))).size, seeds.length);
   assert.ok(seeds.some((x) => x.underlying === "NVDA") && seeds.some((x) => x.underlying === "JPM") && seeds.some((x) => x.underlying === "CAT"));

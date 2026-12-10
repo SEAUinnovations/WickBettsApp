@@ -15,6 +15,8 @@ import { nyDate, nyMinutes, OPTIONS_FIRST_ENTRY_MIN, orbSignal, sessionBars, ZER
 import { trailStop } from "../autotrade/trailing.js";
 import { projectTakeProfit } from "./projection.js";
 import { watchlist } from "../options/watchlist.js";
+import { entryTags, genesisIdea, isGenesisSignal, OPTION_SIGNALS, signalLabel, underlyingLevels, type OptionSignal } from "./genesisOptions.js";
+import type { Tags } from "../autotrade/confluence.js";
 
 export type Horizon = "0dte" | "day" | "swing";
 export const HORIZONS: Horizon[] = ["0dte", "day", "swing"];
@@ -22,6 +24,11 @@ export const HORIZON_LABEL: Record<Horizon, string> = { "0dte": "0DTE", day: "Da
 
 export interface LaneParams {
   horizon: Horizon;
+  /**
+   * Entry signal on the underlying: "orb" (opening-range breakout) or a
+   * GenesisFX playbook (genesisOptions.ts), with its stop/target and proven confluences.
+   */
+  signal: OptionSignal;
   /** Opening range length, minutes (0dte / day). */
   orbMinutes: 15 | 30;
   /** Max entry premium per share (0DTE: hard ceiling $2.00). */
@@ -47,6 +54,7 @@ export const MIN_ENTRY_PRICE = 0.1;
 type Grid = { [K in Exclude<keyof LaneParams, "horizon">]: Array<LaneParams[K]> };
 export const GRIDS: Record<Horizon, Grid> = {
   "0dte": {
+    signal: [...OPTION_SIGNALS],
     orbMinutes: [15, 30],
     priceCap: [0.5, 0.75, 1, 1.5, 2],
     cutoffMin: [10 * 60 + 30, 11 * 60 + 30, 13 * 60],
@@ -57,6 +65,7 @@ export const GRIDS: Record<Horizon, Grid> = {
     holdDays: [0],
   },
   day: {
+    signal: [...OPTION_SIGNALS],
     orbMinutes: [15, 30],
     priceCap: [1, 2, 3, 4],
     cutoffMin: [10 * 60 + 30, 11 * 60 + 30, 13 * 60, 14 * 60 + 30],
@@ -67,6 +76,7 @@ export const GRIDS: Record<Horizon, Grid> = {
     holdDays: [0],
   },
   swing: {
+    signal: ["orb"],
     orbMinutes: [15],
     priceCap: [2, 3, 5, 8],
     cutoffMin: [16 * 60],
@@ -86,6 +96,8 @@ export function clampParams(p: Partial<LaneParams>): LaneParams {
   const pick = <K extends keyof Grid>(k: K, v: unknown): LaneParams[K] => ((g[k] as unknown[]).includes(v) ? (v as LaneParams[K]) : (g[k][Math.floor(g[k].length / 2)] as LaneParams[K]));
   return {
     horizon,
+    // Lanes saved before signals existed are ORB lanes.
+    signal: (g.signal as string[]).includes(p.signal as string) ? (p.signal as OptionSignal) : "orb",
     orbMinutes: pick("orbMinutes", p.orbMinutes),
     priceCap: horizon === "0dte" ? Math.min(MAX_ENTRY_PRICE, pick("priceCap", p.priceCap)) : pick("priceCap", p.priceCap),
     cutoffMin: pick("cutoffMin", p.cutoffMin),
@@ -98,7 +110,8 @@ export function clampParams(p: Partial<LaneParams>): LaneParams {
 }
 
 export function laneKey(underlying: string, p: LaneParams): string {
-  return `${underlying}|${p.horizon}|${p.orbMinutes}|${p.priceCap}|${p.cutoffMin}|${p.tpPct}|${p.slPct}|${p.timeStopMin}|${p.minReachPct}|${p.holdDays}`;
+  // ORB lanes keep their old keys; GenesisFX lanes add the playbook.
+  return `${underlying}|${p.horizon}|${p.orbMinutes}|${p.priceCap}|${p.cutoffMin}|${p.tpPct}|${p.slPct}|${p.timeStopMin}|${p.minReachPct}|${p.holdDays}${p.signal !== "orb" ? `|${p.signal}` : ""}`;
 }
 
 const hhmm = (m: number) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
@@ -107,7 +120,8 @@ export function describeLane(underlying: string, p: LaneParams): string {
     return `${underlying} swing: daily breakout with the trend, monthly contract 3–6 weeks out ≤$${p.priceCap.toFixed(2)}, +${p.tpPct}% / −${p.slPct}% (trailing), out after ${p.holdDays} days`;
   }
   const what = p.horizon === "0dte" ? "0DTE" : "day trade (next expiry)";
-  return `${underlying} ${what}: ${p.orbMinutes}m ORB, ≤$${p.priceCap.toFixed(2)}, entries to ${hhmm(p.cutoffMin)}, +${p.tpPct}% / −${p.slPct}% (trailing), out by ${hhmm(p.timeStopMin)}${p.minReachPct ? `, needs ≥${p.minReachPct}% reach chance` : ""}`;
+  const sig = isGenesisSignal(p.signal) ? `${signalLabel(p.signal)} + Greeks` : `${p.orbMinutes}m ORB`;
+  return `${underlying} ${what}: ${sig}, ≤$${p.priceCap.toFixed(2)}, entries to ${hhmm(p.cutoffMin)}, +${p.tpPct}% / −${p.slPct}% (trailing), out by ${hhmm(p.timeStopMin)}${p.minReachPct ? `, needs ≥${p.minReachPct}% reach chance` : ""}`;
 }
 
 /**
@@ -128,7 +142,15 @@ export function seedLanes(): Array<{ underlying: string; params: LaneParams }> {
   const day = clampParams({ horizon: "day", orbMinutes: 15, priceCap: 3, cutoffMin: 13 * 60, tpPct: 50, slPct: 40, timeStopMin: 15 * 60 + 30 });
   const swing = clampParams({ horizon: "swing", priceCap: 5, tpPct: 60, slPct: 40, holdDays: 10 });
   const others = watchlist().filter((t) => t !== "SPY" && t !== "QQQ");
+  // GenesisFX playbooks on SPX, SPY and QQQ (0DTE) and SPY / QQQ (day trades): the same
+  // principles as the futures bot, with Greeks added to the confluence. Breeding spreads
+  // the winners' signals to other tickers (a child can change its signal).
+  const g0 = (signal: OptionSignal) => z({ signal, priceCap: 1.5, cutoffMin: 13 * 60, tpPct: 100, slPct: 50, timeStopMin: 15 * 60 + 30, minReachPct: 0 });
+  const gDay = (signal: OptionSignal) => clampParams({ horizon: "day", signal, priceCap: 3, cutoffMin: 13 * 60, tpPct: 50, slPct: 40, timeStopMin: 15 * 60 + 30 });
+  const genesis: OptionSignal[] = ["smc_15m", "ema_15m", "pattern_30m", "pattern_1h", "pattern_1h_orb", "orb_15m", "candles_5m"];
   return [
+    ...["SPX", "SPY", "QQQ"].flatMap((u) => genesis.map((sg) => ({ underlying: u, params: g0(sg) }))),
+    ...["SPY", "QQQ"].flatMap((u) => genesis.map((sg) => ({ underlying: u, params: gDay(sg) }))),
     // SPX 0DTE (priority): modeled SPXW prices, entries ≤ $2.00, its own tab in the app.
     ...base0.map((params) => ({ underlying: "SPX", params })),
     ...["SPY", "QQQ"].flatMap((u) => [...base0.map((params) => ({ underlying: u, params })), { underlying: u, params: day }, { underlying: u, params: swing }]),
@@ -173,6 +195,10 @@ export interface ReplayTrade {
   r: number;
   /** Projected chance at entry of reaching the target by the time stop (0DTE). */
   reachProb: number | null;
+  /** GenesisFX lanes: what each confluence said at entry (proves which ones may block). */
+  tags?: Tags;
+  /** GenesisFX lanes: why the playbook took it. */
+  why?: string;
 }
 
 export interface OptionBarsDay {
@@ -194,20 +220,61 @@ export function replayDay(underlying: Bar5[], options: OptionBarsDay, p: LanePar
   // Same 9:55 ET first entry as live, so the backtest scores what the bot can actually trade.
   const sig = orbSignal(day, p.cutoffMin, p.orbMinutes, firstEntryMin);
   if (!sig) return null;
-  const entryT = day[sig.index]!.t + 5 * 60_000;
+  return walkOption(day, sig.index, sig.side, sig.price, options, p, null);
+}
+
+/**
+ * GenesisFX lane, one session: walk the day's 5m candles from the first entry
+ * minute; the first candle on which the playbook gives an idea (on the
+ * underlying's own history up to that candle) is the trade. Long → call,
+ * short → put; the idea's stop/target on the underlying also close the option.
+ * history: regular-session 5m bars up to and including the day (oldest first).
+ */
+export function replayGenesisDay(history: Bar5[], date: string, options: OptionBarsDay, p: LaneParams, symbol: string, firstEntryMin: number = OPTIONS_FIRST_ENTRY_MIN): ReplayTrade | null {
+  if (!isGenesisSignal(p.signal)) return null;
+  const start = history.findIndex((b) => nyDate(b.t) === date);
+  if (start < 0) return null;
+  const day = history.slice(start).filter((b) => nyDate(b.t) === date);
+  if (day.length < 20) return null;
+  for (let j = 0; j < day.length - 1; j++) {
+    const closeT = day[j]!.t + 300_000;
+    const closeMin = nyMinutes(day[j]!.t) + 5;
+    if (closeMin < firstEntryMin) continue;
+    if (closeMin > p.cutoffMin) return null;
+    const upto = history.slice(Math.max(0, start + j + 1 - GENESIS_HISTORY_BARS), start + j + 1);
+    const idea = genesisIdea(p.signal, upto, symbol, closeT);
+    if (!idea) continue;
+    const side = idea.side === "buy" ? "call" : "put";
+    const t = walkOption(day, j, side, idea.referencePrice, options, p, underlyingLevels(idea, 2));
+    return t ? { ...t, tags: entryTags(upto, p.signal, idea, closeT), why: idea.reason } : null;
+  }
+  return null;
+}
+
+/** 5m bars of underlying history a GenesisFX playbook sees (about 32 sessions). */
+export const GENESIS_HISTORY_BARS = 2500;
+
+/**
+ * Buys the contract nearest the money under the cap at the next candle's open
+ * after signal bar `si`, then walks its bars: option stop / target / trail /
+ * time stop, and (GenesisFX lanes) the underlying's own stop and target.
+ */
+function walkOption(day: Bar5[], si: number, side: "call" | "put", spot: number, options: OptionBarsDay, p: LaneParams, lv: { stop: number; target: number } | null): ReplayTrade | null {
+  const entryT = day[si]!.t + 5 * 60_000;
   const cands = Object.entries(options)
-    .filter(([, o]) => o.type === sig.side && (sig.side === "call" ? o.strike >= sig.price - 0.5 : o.strike <= sig.price + 0.5))
+    .filter(([, o]) => o.type === side && (side === "call" ? o.strike >= spot - 0.5 : o.strike <= spot + 0.5))
     .map(([sym, o]) => ({ sym, ...o, at: o.bars.findIndex((b) => b.t === entryT) }))
     .filter((c) => c.at >= 0 && c.bars[c.at]!.o <= p.priceCap && c.bars[c.at]!.o >= MIN_ENTRY_PRICE)
-    .sort((a, b) => Math.abs(a.strike - sig.price) - Math.abs(b.strike - sig.price));
+    .sort((a, b) => Math.abs(a.strike - spot) - Math.abs(b.strike - spot));
   const pick = cands[0];
   if (!pick) return null;
   const slip = (px: number) => Math.max(COST.minSlip, (px * COST.slipPct) / 100);
   const entry = pick.bars[pick.at]!.o + slip(pick.bars[pick.at]!.o);
   const entryMin = nyMinutes(entryT);
   // Reach chance only applies to same-day expiries (the projection prices to today's close).
-  const proj = p.horizon === "0dte" ? projectTakeProfit({ type: sig.side, strike: pick.strike, spot: sig.price, price: pick.bars[pick.at]!.o, entry, nowMin: entryMin, timeStopMin: p.timeStopMin, tpPct: p.tpPct, slPct: p.slPct }) : null;
+  const proj = p.horizon === "0dte" ? projectTakeProfit({ type: side, strike: pick.strike, spot, price: pick.bars[pick.at]!.o, entry, nowMin: entryMin, timeStopMin: p.timeStopMin, tpPct: p.tpPct, slPct: p.slPct }) : null;
   if (proj && p.minReachPct && proj.reachProb * 100 < p.minReachPct) return null;
+  const uAt = new Map(day.map((b) => [b.t, b]));
   const risk1 = entry * (p.slPct / 100);
   let stopPx = entry - risk1;
   let best = entry;
@@ -236,6 +303,18 @@ export function replayDay(underlying: Bar5[], options: OptionBarsDay, p: LanePar
       reason = "target";
       break;
     }
+    // GenesisFX levels on the underlying: out at this candle's close when its stop or target trades.
+    const u = lv ? uAt.get(b.t) : undefined;
+    if (lv && u) {
+      const hitStop = side === "call" ? u.l <= lv.stop : u.h >= lv.stop;
+      const hitTarget = side === "call" ? u.h >= lv.target : u.l <= lv.target;
+      if (hitStop || hitTarget) {
+        exit = b.c;
+        exitMin = m + 5;
+        reason = hitStop ? (exit > entry ? "trail" : "stop") : "target";
+        break;
+      }
+    }
     // Trail exactly like GenesisFX (trailing.ts), from the bar's best price.
     best = Math.max(best, b.h);
     const next = trailStop("buy", entry, risk1, best, stopPx);
@@ -244,7 +323,7 @@ export function replayDay(underlying: Bar5[], options: OptionBarsDay, p: LanePar
   exit = Math.max(0, exit - slip(exit));
   const pnlUsd = (exit - entry) * 100 - COST.feesUsd;
   const risk = entry * 100 * (p.slPct / 100);
-  return { date: nyDate(entryT), side: sig.side, contract: pick.sym, strike: pick.strike, entryMin, entry: round2(entry), exit: round2(exit), exitMin, reason, pnlUsd: round2(pnlUsd), r: risk > 0 ? pnlUsd / risk : 0, reachProb: proj ? Math.round(proj.reachProb * 100) / 100 : null };
+  return { date: nyDate(entryT), side, contract: pick.sym, strike: pick.strike, entryMin, entry: round2(entry), exit: round2(exit), exitMin, reason, pnlUsd: round2(pnlUsd), r: risk > 0 ? pnlUsd / risk : 0, reachProb: proj ? Math.round(proj.reachProb * 100) / 100 : null };
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;

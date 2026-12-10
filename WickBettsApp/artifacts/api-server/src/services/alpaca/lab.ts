@@ -33,6 +33,9 @@ import { optionsCapital, optionsEntryBudget } from "../capital.js";
 import { trailStop } from "../autotrade/trailing.js";
 import { modelOptionsDay, spxModelPrice, spxwSymbol, SPX_STRIKE_STEP } from "./lanes.js";
 import { yahooChart, vixFor } from "../robinhood/spxData.js";
+import { confluenceGate, confluenceStats, type Tags } from "../autotrade/confluence.js";
+import { entryTags, genesisIdea, greeksConfluence, isGenesisSignal, signalLabel, underlyingExit, underlyingLevels } from "./genesisOptions.js";
+import { GENESIS_HISTORY_BARS, replayGenesisDay } from "./lanes.js";
 import { blendedScore, clampParams, describeLane, HORIZON_LABEL, STAGE_LABEL, laneKey, laneStats, MAX_ENTRY_PRICE, MIN_ENTRY_PRICE, mutate, nextStage, replayDay, replaySwing, seedLanes, strikeWindow, SWING, swingSignal, swingSignals, type Horizon, type LaneParams, type LaneStats, type OptionBarsDay, type ReplayTrade, type Stage } from "./lanes.js";
 
 export const LAB = {
@@ -72,26 +75,30 @@ function isoDayBounds(date: string): { start: string; end: string } {
  * expiring that day (expiry days only), day lanes the next expiry after it.
  */
 /** SPX lanes: Yahoo's ^GSPC 5-minute bars (60 days) with modeled SPXW option bars. */
-async function spxSessions(count: number): Promise<Array<{ date: string; bars: Bar5[]; options: OptionBarsDay }>> {
+async function spxSessions(count: number): Promise<Session[]> {
   const all = await yahooChart("^GSPC", "5m", "60d");
   const byDay = new Map<string, Bar5[]>();
   for (const b of all) (byDay.get(nyDate(b.t)) ?? byDay.set(nyDate(b.t), []).get(nyDate(b.t))!).push(b);
   const today = nyDate(Date.now());
-  const out: Array<{ date: string; bars: Bar5[]; options: OptionBarsDay }> = [];
+  const out: Session[] = [];
+  const reg = sessionBars(all);
   for (const date of [...byDay.keys()].filter((d) => d < today).sort().slice(-count)) {
     const vix = await vixFor(date);
     if (!vix) continue;
     const bars = byDay.get(date)!;
-    out.push({ date, bars, options: modelOptionsDay(bars, vix) });
+    out.push({ date, bars, options: modelOptionsDay(bars, vix), history: reg.filter((b) => nyDate(b.t) <= date) });
   }
   return out;
 }
+
+/** One backtest session; history = regular-session 5m bars up to the end of that day (GenesisFX lanes). */
+type Session = { date: string; bars: Bar5[]; options: OptionBarsDay; history: Bar5[] };
 
 /** Is this lane's underlying the SPX index (modeled prices, simulated fills)? */
 export const isSpx = (u: string) => u === "SPX";
 export const isModelContract = (c: string) => c.startsWith("SPXW");
 
-async function sessionsFor(underlying: string, count: number, horizon: "0dte" | "day" = "0dte"): Promise<Array<{ date: string; bars: Bar5[]; options: OptionBarsDay }>> {
+async function sessionsFor(underlying: string, count: number, horizon: "0dte" | "day" = "0dte"): Promise<Session[]> {
   if (isSpx(underlying)) return horizon === "0dte" ? spxSessions(count) : [];
   // Weekly-expiry tickers only have a 0DTE day once a week: look back further.
   if (horizon === "0dte" && !dailyExpiry(underlying)) count = count * 3;
@@ -102,7 +109,8 @@ async function sessionsFor(underlying: string, count: number, horizon: "0dte" | 
   for (const b of all) (byDay.get(nyDate(b.t)) ?? byDay.set(nyDate(b.t), []).get(nyDate(b.t))!).push(b);
   const today = nyDate(Date.now());
   const dates = [...byDay.keys()].filter((d) => d < today).sort().slice(-count).filter((d) => horizon === "day" || isExpiryDay(underlying, d));
-  const out: Array<{ date: string; bars: Bar5[]; options: OptionBarsDay }> = [];
+  const out: Session[] = [];
+  const reg = sessionBars(all);
   for (const date of dates) {
     const key = `${underlying}:${date}:${horizon}`;
     const expiry = horizon === "0dte" ? date : nextExpiry(underlying, date);
@@ -121,7 +129,7 @@ async function sessionsFor(underlying: string, count: number, horizon: "0dte" | 
       if (Object.keys(options).length) dayCache.set(key, hit);
       if (dayCache.size > 400) dayCache.delete(dayCache.keys().next().value!);
     }
-    if (Object.keys(hit.options).length) out.push({ date, ...hit });
+    if (Object.keys(hit.options).length) out.push({ date, ...hit, history: reg.filter((b) => nyDate(b.t) <= date) });
   }
   return out;
 }
@@ -224,13 +232,20 @@ export async function backtestLanes(only?: string[]): Promise<number> {
     const setups = horizon === "swing" ? await swingSetupsFor(u).catch(() => [] as SwingSetup[]) : [];
     for (const l of ls) {
       const p = paramsOf(l);
-      const trades = horizon === "swing" ? replaySwingLane(setups, p) : sessions.map((s) => replayDay(s.bars, s.options, p)).filter((t): t is ReplayTrade => t !== null);
+      // GenesisFX lanes replay their playbook on the underlying's history (heavier): let the server breathe between lanes.
+      if (isGenesisSignal(p.signal)) await new Promise((r) => setImmediate(r));
+      const trades =
+        horizon === "swing" ? replaySwingLane(setups, p)
+        : sessions.map((s) => (isGenesisSignal(p.signal) ? replayGenesisDay(s.history, s.date, s.options, p, u) : replayDay(s.bars, s.options, p))).filter((t): t is ReplayTrade => t !== null);
       const stats = laneStats(trades);
+      // Which GenesisFX confluences earned the right to block this lane's entries (same proof rules as GenesisFX).
+      const tagged = trades.filter((t) => t.tags).map((t) => ({ r: t.r, tags: t.tags as Tags }));
+      const confluence = tagged.length ? confluenceStats(tagged) : undefined;
       const paper = (l.paper as LaneStats | null) ?? null;
       await db
         .update(optionLanesTable)
         // Evidence: every replayed trade (real Alpaca option prices) is kept, up to the last 80.
-        .set({ backtest: { at: Date.now(), sessions: horizon === "swing" ? setups.length : sessions.length, stats, recent: trades.slice(-80) } as any, score: blendedScore(stats, paper), updatedAt: new Date() })
+        .set({ backtest: { at: Date.now(), sessions: horizon === "swing" ? setups.length : sessions.length, stats, recent: trades.slice(-80), ...(confluence ? { confluence } : {}) } as any, score: blendedScore(stats, paper), updatedAt: new Date() })
         .where(eq(optionLanesTable.id, l.id));
       // Studies move on as soon as their backtest is in: to Test (paper) if it passes, retired if not.
       if (l.stage === "study") {
@@ -308,9 +323,9 @@ async function breed(): Promise<string[]> {
 }
 
 /** The lane a live desk should follow: the highest-scoring proven lane on a horizon (0DTE by default). */
-export async function bestProvenLane(horizon: Horizon = "0dte", underlying?: string): Promise<{ id: string; underlying: string; params: LaneParams; score: number } | null> {
+export async function bestProvenLane(horizon: Horizon = "0dte", underlying?: string, signal?: "orb"): Promise<{ id: string; underlying: string; params: LaneParams; score: number } | null> {
   const proven = (await db.select().from(optionLanesTable).where(eq(optionLanesTable.stage, "proven")).orderBy(desc(optionLanesTable.score))) as OptionLane[];
-  const l = proven.find((x) => paramsOf(x).horizon === horizon && (!underlying || x.underlying === underlying));
+  const l = proven.find((x) => paramsOf(x).horizon === horizon && (!underlying || x.underlying === underlying) && (!signal || paramsOf(x).signal === signal));
   return l ? { id: l.id, underlying: l.underlying, params: paramsOf(l), score: l.score ?? 0 } : null;
 }
 
@@ -450,6 +465,20 @@ async function liveBars(underlying: string, now: number): Promise<Bar5[]> {
   return bars;
 }
 
+const histBars = new Map<string, { at: number; bars: Bar5[] }>();
+/** Regular-session 5m history (about 7 weeks) for GenesisFX lanes, refreshed every minute. */
+async function historyBars(underlying: string, now: number): Promise<Bar5[]> {
+  const hit = histBars.get(underlying);
+  if (hit && now - hit.at < 55_000) return hit.bars;
+  const raw = isSpx(underlying)
+    ? await yahooChart("^GSPC", "5m", "60d")
+    : await alpaca.stockBars(underlying, new Date(now - 50 * 86_400_000).toISOString(), new Date(now).toISOString());
+  const bars = sessionBars(raw).slice(-GENESIS_HISTORY_BARS);
+  histBars.set(underlying, { at: now, bars });
+  if (histBars.size > 80) histBars.delete(histBars.keys().next().value!);
+  return bars;
+}
+
 let entryBusy = false;
 let exitBusy = false;
 
@@ -575,9 +604,13 @@ export async function paperEntries(now = Date.now()): Promise<void> {
       if (p.horizon === "0dte" && !isExpiryDay(l.underlying, day)) continue;
       if (minutes > p.cutoffMin) continue;
       if ((failsToday.get(l.id) ?? 0) >= LAB.maxRetriesPerDay) continue;
+      const failedAt = lastFailMin.get(l.id);
+      if (isGenesisSignal(p.signal)) {
+        await genesisEntry(l, p, day, now, minutes, Math.max(OPTIONS_FIRST_ENTRY_MIN, failedAt !== undefined ? failedAt + 1 : 0), chainFor);
+        continue;
+      }
       const bars = (await liveBars(l.underlying, now)).filter((b) => b.t + 300_000 <= now);
       // After a failed try, only a breakout candle closing after it counts.
-      const failedAt = lastFailMin.get(l.id);
       const sig = orbSignal(bars, p.cutoffMin, p.orbMinutes, Math.max(OPTIONS_FIRST_ENTRY_MIN, failedAt !== undefined ? failedAt + 1 : 0));
       if (!sig) continue;
       // Only act on a fresh signal (its candle closed in the last 10 minutes).
@@ -609,6 +642,65 @@ export async function paperEntries(now = Date.now()): Promise<void> {
   } finally {
     entryBusy = false;
   }
+}
+
+/**
+ * A GenesisFX lane's entry on the 5m candle that just closed: the playbook's
+ * idea on the underlying, then the lane's proven confluences (same gate as
+ * GenesisFX), then the Greeks, then the contract. Skips are recorded with why.
+ */
+async function genesisEntry(
+  l: OptionLane,
+  p: LaneParams,
+  day: string,
+  now: number,
+  minutes: number,
+  earliestCloseMin: number,
+  chainFor: (u: string, expiry: string, side: "call" | "put") => Promise<alpaca.ChainQuote[]>,
+): Promise<void> {
+  if (!isGenesisSignal(p.signal)) return;
+  const hist = (await historyBars(l.underlying, now).catch(() => [] as Bar5[])).filter((b) => b.t + 300_000 <= now);
+  const last = hist[hist.length - 1];
+  if (!last || nyDate(last.t) !== day) return;
+  const closeT = last.t + 300_000;
+  // Fresh only: the candle closed in the last 2 minutes (entries run every minute).
+  if (now - closeT > 2 * 60_000 || nyMinutes(last.t) + 5 < earliestCloseMin) return;
+  const idea = genesisIdea(p.signal, hist, l.underlying, closeT);
+  if (!idea) return;
+  const side: "call" | "put" = idea.side === "buy" ? "call" : "put";
+  const lv = underlyingLevels(idea, 2);
+  const tags = entryTags(hist, p.signal, idea, closeT);
+  const laneConf = (l.backtest as { confluence?: Parameters<typeof confluenceGate>[0] } | null)?.confluence;
+  const cg = confluenceGate(laneConf, tags);
+  const expiry = p.horizon === "0dte" ? day : nextExpiry(l.underlying, day);
+  const cap = p.horizon === "0dte" ? Math.min(p.priceCap, MAX_ENTRY_PRICE) : p.priceCap;
+  const pick = nearest(await chainFor(l.underlying, expiry, side), side, idea.referencePrice, cap, 0.5);
+  // Theta paid to the time stop, in days (intraday share of a 390-minute session).
+  const thetaDays = Math.max(0, p.timeStopMin - minutes) / 390;
+  const greeks = pick ? greeksConfluence(pick, Math.abs(lv.target - idea.referencePrice), thetaDays) : null;
+  const proj = pick ? projectTakeProfit({ type: side, strike: pick.strike, spot: idea.referencePrice, price: pick.mid || pick.ask, entry: pick.ask, nowMin: minutes, timeStopMin: p.timeStopMin, tpPct: p.tpPct, slPct: p.slPct, minutesAfterClose: minutesAfterClose(day, expiry) }) : null;
+  const skip =
+    !cg.ok ? `skipped: ${cg.reason}`
+    : greeks && !greeks.ok ? `skipped: ${greeks.reason}`
+    : pick && proj && p.minReachPct && proj.reachProb * 100 < p.minReachPct ? `skipped: ${Math.round(proj.reachProb * 100)}% chance to reach the target by the time stop (lane needs ${p.minReachPct}%)`
+    : undefined;
+  const features = {
+    horizon: p.horizon,
+    expiry,
+    signal: p.signal,
+    signalMin: nyMinutes(last.t) + 5,
+    spot: idea.referencePrice,
+    why: idea.reason,
+    uStop: lv.stop,
+    uTarget: lv.target,
+    tags,
+    confluence: cg.ok ? cg.note : cg.reason,
+    ...(greeks ? { greeks: greeks.tags, greeksNote: greeks.reason, payoff: greeks.payoff } : {}),
+    ...(pick ? { strike: pick.strike, distancePct: ((pick.strike - idea.referencePrice) / idea.referencePrice) * 100, bid: pick.bid, ask: pick.ask, spreadPct: pick.mid > 0 ? ((pick.ask - pick.bid) / pick.mid) * 100 : null, iv: pick.iv, delta: pick.delta, theta: pick.theta } : {}),
+    minutesLeft: 16 * 60 - minutes,
+    ...(proj ? { reachProb: Math.round(proj.reachProb * 100) / 100 } : {}),
+  };
+  await recordEntry(l, p, day, side, pick, features, `${signalLabel(p.signal)} on ${l.underlying}: ${idea.reason}. Underlying stop ${lv.stop.toFixed(2)}, target ${lv.target.toFixed(2)}. ${greeks?.reason ?? ""} ${cg.ok ? `(${cg.note})` : ""}`.trim(), skip);
 }
 
 /** Every 10 seconds in market hours: fills, targets, stops, time stops, end-of-day flatten (0DTE and day trades). */
@@ -677,9 +769,16 @@ export async function paperExits(now = Date.now()): Promise<void> {
         : calendarDaysBetween(today, expiry) <= SWING.exitDte && minutes >= p.timeStopMin ? `${SWING.exitDte} days to expiry`
         : tradingDaysBetween(t.day, today) >= p.holdDays && minutes >= p.timeStopMin ? `held ${p.holdDays} trading days`
         : null;
+      // GenesisFX lanes: the playbook's own stop and target on the underlying close the option too.
+      const f = (t.features ?? {}) as { uStop?: number; uTarget?: number };
+      const uOut =
+        typeof f.uStop === "number" && typeof f.uTarget === "number"
+          ? underlyingExit(t.side as "call" | "put", (await liveBars(t.underlying, now).catch(() => [] as Bar5[])).at(-1)?.c ?? 0, { stop: f.uStop, target: f.uTarget })
+          : null;
       const why =
         p.horizon !== "swing" && minutes >= LAB.flattenMin ? `end-of-day flatten (${HORIZON_LABEL[p.horizon]})`
         : p.horizon !== "swing" && minutes >= p.timeStopMin ? "time stop"
+        : uOut ? uOut
         : swingOut ? swingOut
         : bid > 0 && bid >= entry * (1 + p.tpPct / 100) ? `target +${p.tpPct}%`
         : bid > 0 && bid <= stop ? (trailed ? `trailing stop (locked ${stop >= entry ? "+" : ""}${(((stop - entry) / entry) * 100).toFixed(0)}%)` : `stop −${p.slPct}%`)
