@@ -9,7 +9,7 @@ import { notifyAdmins } from "../utils/adminAlerts.js";
 import { READINESS, cryptoChecks, futuresChecks, getBotMode, liveReadiness, withTrackRecord, writeBotMode } from "../services/botMode.js";
 import { liveTradingAllowed, logEvent } from "../services/autotrade/runner.js";
 import { cryptoLiveAllowed, loadCryptoSettings, logCryptoEvent } from "../services/crypto/cryptoRunner.js";
-import { liveReadiness as optionsReadiness } from "../services/alpaca/lab.js";
+import { labStatus, liveReadiness as optionsReadiness } from "../services/alpaca/lab.js";
 import { loadConnection } from "../services/robinhood/connection.js";
 
 const router = Router();
@@ -62,7 +62,11 @@ async function status() {
         reason: lead.ready ? (rh?.tokenCiphertext ? null : "Sign in with Robinhood under Connect brokers.") : `Paper record not proven yet (${lead.summary.replace(/^[^:]+: live locked\. Still needed: /, "")})`,
         recordReady: lead.ready,
         horizon: lead.horizon,
-        horizons: (["0dte", "day", "swing"] as const).map((h) => ({ horizon: h, ready: optReady![h].ready, met: optReady![h].checks.filter((c) => c.ok).length, of: optReady![h].checks.length })),
+        horizons: (["0dte", "day", "swing"] as const).map((h) => ({ horizon: h, ready: optReady![h].ready, met: optReady![h].checks.filter((c) => c.ok).length, of: optReady![h].checks.length, lanes: optReady![h].lanes ?? null })),
+        lab: (() => {
+          const st = labStatus();
+          return { configured: st.configured, keyCheck: st.keyCheck, scansToday: st.scanDay ? st.scansToday : 0, lastScanAt: st.lastEntryScanAt, lastError: st.lastError };
+        })(),
         checks: lead.checks.map((c) => ({ key: c.key, label: c.label, value: `${c.have} / ${c.need}`, done: c.ok, progress: c.progress })),
       }
     : { ready: false, reason: "Options lab has no paper record yet (Alpaca keys).", recordReady: false, horizon: "0dte", horizons: [], checks: [] };

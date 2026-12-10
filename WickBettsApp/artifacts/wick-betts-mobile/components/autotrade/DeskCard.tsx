@@ -9,7 +9,7 @@ import { GREEN, fmtTime, s as ui, type Api } from './shared';
 interface Pos { bot: string; symbol: string; market: string; dir: 'long' | 'short'; live: boolean; at: number }
 interface Note { bot: string; kind: 'signal' | 'order' | 'close'; symbol: string; market: string; dir: 'long' | 'short' | null; reason: string; live: boolean; at: number }
 
-const BOT: Record<string, string> = { genesisfx: 'GenesisFX', tradovate: 'Tradovate', prop: 'Prop bot', options: 'Options desk', zerodte: '0DTE desk' };
+const BOT: Record<string, string> = { genesisfx: 'Futures', tradovate: 'Futures · Tradovate', prop: 'Prop bot', options: 'Options', zerodte: 'Options · 0DTE' };
 
 export function DeskCard({ api }: { api: Api }) {
   const colors = useColors();

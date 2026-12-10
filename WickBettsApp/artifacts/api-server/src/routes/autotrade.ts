@@ -65,7 +65,12 @@ import { latestSectorScan, publishIdea, runSectorScan } from "../services/autotr
 import { tradeLockerStreamStatus } from "../services/autotrade/streams.js";
 import { TradovateClient, tvAuthorizeUrl, tvExchangeCode, tvOauthConfig, type TvEnvironment } from "../services/autotrade/tradovate.js";
 import { forgetTradovateClient } from "../services/autotrade/tradovateRunner.js";
-import propFirmRouter from "./propfirm.js";
+import propFirmRouter, { setLucid } from "./propfirm.js";
+import copyTradeRouter from "./copytrade.js";
+import setupRouter from "./autotradeSetup.js";
+import { invalidateCopy } from "../services/autotrade/copy/groups.js";
+import { TERMS_REQUIRED, termsAccepted } from "../services/autotrade/terms.js";
+import { PENDING_MS, pendingConnects, prunePending } from "../services/autotrade/connectPending.js";
 import { databentoStatus } from "../services/autotrade/databento.js";
 import { oandaStatus } from "../services/autotrade/oanda.js";
 import { OFF_SESSION_MIN_WINRATE, activeSession } from "../services/autotrade/sessions.js";
@@ -98,7 +103,22 @@ const router = Router();
 // started it) → accounts connected, token stored encrypted. Needs an OAuth app
 // registered in Tradovate (Application Settings → API Access → OAuth
 // Registration) and TRADOVATE_OAUTH_CLIENT_ID / _SECRET in Railway.
-const oauthStates = new Map<string, { env: TvEnvironment; reconnect: string | null; label: string | null; at: number }>();
+const oauthStates = new Map<string, { env: TvEnvironment; reconnect: string | null; label: string | null; userId: string; at: number }>();
+
+/** Connect attempts per admin: at most 8 in 10 minutes (each tries the broker's login). */
+const connectHits = new Map<string, number[]>();
+function connectLimited(userId: string): boolean {
+  const now = Date.now();
+  const hits = (connectHits.get(userId) ?? []).filter((t) => now - t < 10 * 60_000);
+  if (hits.length >= 8) {
+    connectHits.set(userId, hits);
+    return true;
+  }
+  hits.push(now);
+  connectHits.set(userId, hits);
+  return false;
+}
+const userIdOf = (req: Request) => String((req as { dbUser?: { id?: unknown } }).dbUser?.id ?? "");
 
 function oauthPage(title: string, body: string, ok: boolean): string {
   const app = process.env.APP_ORIGIN || "https://wickbetts.app";
@@ -127,7 +147,11 @@ router.get("/tradovate/oauth/callback", async (req: Request, res: Response) => {
     const token = await tvExchangeCode(st.env, code);
     const session = encryptSecret(JSON.stringify(token));
     if (st.reconnect) {
-      await db.update(autotradeAccountsTable).set({ sessionCiphertext: session, lastError: null, updatedAt: new Date() }).where(eq(autotradeAccountsTable.id, st.reconnect));
+      const [r0]: any[] = await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.id, st.reconnect));
+      await db
+        .update(autotradeAccountsTable)
+        .set({ sessionCiphertext: session, lastError: null, updatedAt: new Date() })
+        .where(r0?.loginGroup ? eq((autotradeAccountsTable as any).loginGroup, r0.loginGroup) : eq(autotradeAccountsTable.id, st.reconnect));
       forgetTradovateClient(st.reconnect);
       await logEvent({ accountId: st.reconnect, kind: "connect", message: "Signed in to Tradovate again" });
       res.type("html").send(oauthPage("Signed in to Tradovate", "Your account is connected again. The bot keeps its settings.", true));
@@ -136,34 +160,41 @@ router.get("/tradovate/oauth/callback", async (req: Request, res: Response) => {
     const tv = new TradovateClient({ environment: st.env, username: "", password: "", cid: 0, sec: "", token });
     const accounts = (await tv.listAccounts()).filter((a) => a.active !== false);
     const existing = (await db.select().from(autotradeAccountsTable)).filter((a: any) => a.provider === "tradovate" && a.environment === st.env);
-    const added: string[] = [];
+    // Accounts already connected get the fresh sign-in now (and their sign-in group).
+    const groups = new Set<string>();
     for (const a of accounts) {
-      const prev = existing.find((r: any) => r.brokerAccountId === String(a.id));
-      if (prev) {
-        await db.update(autotradeAccountsTable).set({ sessionCiphertext: session, lastError: null, updatedAt: new Date() }).where(eq(autotradeAccountsTable.id, prev.id));
-        forgetTradovateClient(prev.id);
-        continue;
-      }
-      const id = randomUUID();
-      await db.insert(autotradeAccountsTable).values({
-        id,
-        provider: "tradovate",
-        label: st.label || `Tradovate ${st.env} ${a.name}`,
-        environment: st.env,
-        server: "tradovate",
-        email: "oauth",
-        passwordCiphertext: encryptSecret(""),
-        sessionCiphertext: session,
-        brokerAccountId: String(a.id),
-        brokerAccNum: a.name,
-        currency: "USD",
-        enabled: false,
-        maxLotsPerOrder: 20,
-      } as any);
-      await logEvent({ accountId: id, kind: "connect", message: `Signed in with Tradovate: ${st.env} account ${a.name} connected (bot off)` });
-      added.push(a.name);
+      const prev: any = existing.find((r: any) => r.brokerAccountId === String(a.id));
+      if (!prev) continue;
+      if (prev.loginGroup) groups.add(prev.loginGroup);
+      await db.update(autotradeAccountsTable).set({ sessionCiphertext: session, lastError: null, updatedAt: new Date() }).where(eq(autotradeAccountsTable.id, prev.id));
+      forgetTradovateClient(prev.id);
     }
-    res.type("html").send(oauthPage("Connected to Tradovate", added.length ? `Connected ${added.join(", ")}. Turn the bot on in its card when you're ready.` : "Your Tradovate accounts were already connected; the sign-in is refreshed.", true));
+    prunePending();
+    const id = randomUUID();
+    pendingConnects.set(id, {
+      id,
+      userId: st.userId,
+      env: st.env,
+      label: st.label,
+      tokenCiphertext: session,
+      accounts: accounts.map((a) => {
+        const prev: any = existing.find((r: any) => r.brokerAccountId === String(a.id));
+        return { id: String(a.id), name: a.name, existingId: prev?.id ?? null, existingLabel: prev?.label ?? null };
+      }),
+      at: Date.now(),
+    });
+    const fresh = accounts.filter((a) => !existing.some((r: any) => r.brokerAccountId === String(a.id)));
+    res
+      .type("html")
+      .send(
+        oauthPage(
+          "Signed in to Tradovate",
+          fresh.length
+            ? `Found ${accounts.length} account${accounts.length === 1 ? "" : "s"} (${fresh.length} new). Go back to the app: it asks which ones to add, which are Lucid accounts, and which the bot may trade. Nothing is added until you choose.`
+            : "Your Tradovate accounts were already connected; the sign-in is refreshed. You can go back to the app.",
+          true,
+        ),
+      );
   } catch (err) {
     res.status(400).type("html").send(oauthPage("Tradovate sign-in failed", errMsg(err), false));
   }
@@ -172,6 +203,94 @@ router.get("/tradovate/oauth/callback", async (req: Request, res: Response) => {
 router.use(requireAuth, requireAdmin);
 // Prop firm bot (Lucid on Tradovate): setup, rule status, lanes.
 router.use("/prop", propFirmRouter);
+// Copy trading: leader account → follower accounts.
+router.use("/copy", copyTradeRouter);
+// First-time setup guides and the automated trading terms.
+router.use("/setup", setupRouter);
+
+// GET /api/admin/autotrade/connect/pending — finished Tradovate sign-ins waiting for account picks (this admin's only).
+router.get("/connect/pending", (req: Request, res: Response) => {
+  prunePending();
+  const me = userIdOf(req);
+  res.json({
+    pending: [...pendingConnects.values()]
+      .filter((p) => p.userId === me)
+      .map((p) => ({ id: p.id, environment: p.env, label: p.label, at: p.at, expiresAt: p.at + PENDING_MS, accounts: p.accounts })),
+  });
+});
+
+// POST /api/admin/autotrade/connect/pending/:id — { picks: [{ brokerAccountId, label?, trade?, prop?: { firm: "lucid", plan, phase, size, options? } }] }
+// Adds the picked accounts (bot off unless trade is true and the terms are accepted), marks Lucid ones, drops the rest.
+router.post("/connect/pending/:id", async (req: Request, res: Response) => {
+  prunePending();
+  const p = pendingConnects.get(String(req.params.id));
+  if (!p || p.userId !== userIdOf(req)) {
+    res.status(404).json({ error: "That sign-in expired (15 minutes). Tap Sign in with Tradovate again." });
+    return;
+  }
+  const picks: any[] = Array.isArray(req.body?.picks) ? req.body.picks : [];
+  const chosen = picks.filter((k) => p.accounts.some((a) => a.id === String(k?.brokerAccountId)));
+  if (!chosen.length) {
+    res.status(400).json({ error: "Pick at least one account to add" });
+    return;
+  }
+  const accepted = await termsAccepted(userIdOf(req));
+  const loginGroup = randomUUID();
+  const added: string[] = [];
+  const problems: string[] = [];
+  for (const k of chosen) {
+    const a = p.accounts.find((x) => x.id === String(k.brokerAccountId))!;
+    let rowId = a.existingId;
+    if (!rowId) {
+      rowId = randomUUID();
+      await db.insert(autotradeAccountsTable).values({
+        id: rowId,
+        provider: "tradovate",
+        label: (typeof k.label === "string" && k.label.trim()) || (p.label ? `${p.label} ${a.name}` : `Tradovate ${p.env} ${a.name}`),
+        environment: p.env,
+        server: "tradovate",
+        email: "oauth",
+        passwordCiphertext: encryptSecret(""),
+        sessionCiphertext: p.tokenCiphertext,
+        brokerAccountId: a.id,
+        brokerAccNum: a.name,
+        currency: "USD",
+        enabled: false,
+        maxLotsPerOrder: 20,
+        loginGroup,
+      } as any);
+      await logEvent({ accountId: rowId, kind: "connect", message: `Signed in with Tradovate: ${p.env} account ${a.name} connected (bot off)` });
+    } else {
+      await db.update(autotradeAccountsTable).set({ loginGroup, sessionCiphertext: p.tokenCiphertext, updatedAt: new Date() } as any).where(eq(autotradeAccountsTable.id, rowId));
+      forgetTradovateClient(rowId);
+    }
+    const row = await loadAccount(rowId);
+    if (!row) continue;
+    if (k.prop && k.prop.firm === "lucid") {
+      const r = await setLucid(row, k.prop);
+      if (!r.ok) problems.push(`${a.name}: ${r.error}`);
+    }
+    if (k.trade === true) {
+      if (!accepted) problems.push(`${a.name}: added with the bot off. ${TERMS_REQUIRED}`);
+      else if (p.env === "live" && !liveTradingAllowed()) problems.push(`${a.name}: added with the bot off (live trading is off on the server: AUTOTRADE_ALLOW_LIVE)`);
+      else {
+        await db.update(autotradeAccountsTable).set({ enabled: true, updatedAt: new Date() }).where(eq(autotradeAccountsTable.id, rowId));
+        await logEvent({ accountId: rowId, kind: "resume", message: "Bot turned on when connecting" });
+      }
+    }
+    added.push(a.name);
+  }
+  pendingConnects.delete(p.id);
+  invalidateCopy();
+  res.json({ ok: true, added, problems });
+});
+
+// DELETE /api/admin/autotrade/connect/pending/:id — cancel: nothing is added and the sign-in is forgotten.
+router.delete("/connect/pending/:id", (req: Request, res: Response) => {
+  const p = pendingConnects.get(String(req.params.id));
+  if (p && p.userId === userIdOf(req)) pendingConnects.delete(p.id);
+  res.json({ ok: true });
+});
 
 // GET /api/admin/autotrade/tradovate/oauth/config — is "Sign in with Tradovate" set up?
 router.get("/tradovate/oauth/config", (_req: Request, res: Response) => {
@@ -190,10 +309,15 @@ router.post("/tradovate/oauth/start", (req: Request, res: Response) => {
     res.status(503).json({ error: "The server has no encryption key: set AUTOTRADE_ENCRYPTION_KEY (or CLERK_SECRET_KEY) in Railway." });
     return;
   }
+  if (connectLimited(userIdOf(req))) {
+    res.status(429).json({ error: "Too many connect attempts. Wait a few minutes and try again." });
+    return;
+  }
+  // Prop accounts (Lucid and other firms) live in Tradovate's demo environment.
   const env: TvEnvironment = req.body?.environment === "live" ? "live" : "demo";
   const state = randomUUID();
   for (const [k, v] of oauthStates) if (Date.now() - v.at > 15 * 60_000) oauthStates.delete(k);
-  oauthStates.set(state, { env, reconnect: typeof req.body?.accountId === "string" ? req.body.accountId : null, label: typeof req.body?.label === "string" && req.body.label.trim() ? req.body.label.trim() : null, at: Date.now() });
+  oauthStates.set(state, { env, reconnect: typeof req.body?.accountId === "string" ? req.body.accountId : null, label: typeof req.body?.label === "string" && req.body.label.trim() ? req.body.label.trim() : null, userId: userIdOf(req), at: Date.now() });
   res.json({ url: tvAuthorizeUrl(c.clientId!, c.redirectUri!, state) });
 });
 
@@ -205,9 +329,14 @@ router.post("/accounts/:id/tradovate/signout", async (req: Request, res: Respons
     res.status(404).json({ error: "Tradovate account not found" });
     return;
   }
-  await db.update(autotradeAccountsTable).set({ enabled: false, sessionCiphertext: null, lastError: "Signed out of Tradovate", updatedAt: new Date() }).where(eq(autotradeAccountsTable.id, id));
+  // One sign-in covers every account it connected: signing out ends it for all of them.
+  const group = (acct as { loginGroup?: string | null }).loginGroup ?? null;
+  const rows = group ? ((await db.select().from(autotradeAccountsTable)) as any[]).filter((r) => r.loginGroup === group) : [acct];
+  for (const r of rows) {
+    await db.update(autotradeAccountsTable).set({ enabled: false, sessionCiphertext: null, lastError: "Signed out of Tradovate", updatedAt: new Date() }).where(eq(autotradeAccountsTable.id, r.id));
+    await logEvent({ accountId: r.id, kind: "halt", message: "Signed out of Tradovate: bot off. Open positions keep their broker-side stop and target." });
+  }
   forgetTradovateClient(id);
-  await logEvent({ accountId: id, kind: "halt", message: "Signed out of Tradovate: bot off. Open positions keep their broker-side stop and target." });
   res.json({ ok: true });
 });
 
@@ -424,6 +553,10 @@ router.post("/accounts", async (req: Request, res: Response) => {
     res.status(400).json({ error: "server, email and password are required" });
     return;
   }
+  if (connectLimited(userIdOf(req))) {
+    res.status(429).json({ error: "Too many connect attempts. Wait a few minutes and try again (TradeLocker also limits logins)." });
+    return;
+  }
 
   // Try the details as typed, then a few safe variations (server case,
   // pasted spaces, the other environment) so one small slip doesn't block
@@ -462,38 +595,60 @@ router.post("/accounts", async (req: Request, res: Response) => {
     return;
   }
 
-  const chosen =
-    accounts.length === 1 && !brokerAccountId
-      ? accounts[0]
-      : accounts.find((a) => a.id === String(brokerAccountId ?? ""));
-  if (!chosen) {
-    res.status(409).json({ error: "Pick which trading account to use", choices: accounts });
+  // Which of this login's accounts to add (several at once), and which the bot may trade.
+  const existing = ((await db.select().from(autotradeAccountsTable)) as AutotradeAccount[]).filter(
+    (r) => r.provider === "tradelocker" && r.environment === environment && r.server.toLowerCase() === used!.server.toLowerCase() && r.email.toLowerCase() === email.trim().toLowerCase(),
+  );
+  const ids: string[] = Array.isArray(req.body?.brokerAccountIds) ? req.body.brokerAccountIds.map(String) : brokerAccountId ? [String(brokerAccountId)] : accounts.length === 1 ? [accounts[0]!.id] : [];
+  const picked = accounts.filter((a) => ids.includes(a.id));
+  if (!picked.length) {
+    res.status(409).json({ error: "Pick which trading accounts to add", choices: accounts.map((a) => ({ ...a, connected: existing.some((r) => r.brokerAccountId === a.id) })) });
     return;
   }
-
-  const id = randomUUID();
-  await db.insert(autotradeAccountsTable).values({
-    id,
-    provider: "tradelocker",
-    label: (typeof label === "string" && label.trim()) || `GenesisFX ${environment} ${chosen.name}`,
-    environment,
-    server: used.server,
-    email: email.trim(),
-    passwordCiphertext: encryptSecret(used.password),
-    brokerAccountId: chosen.id,
-    brokerAccNum: chosen.accNum,
-    currency: chosen.currency,
-    enabled: false,
-    // Demo: risk % sizes each trade; the lot cap only stops a runaway order.
-    // Live keeps the conservative 0.1 default until you raise it.
-    ...(environment === "demo" ? { maxLotsPerOrder: 100 } : {}),
-  });
-  await logEvent({ accountId: id, kind: "connect", message: `Connected ${environment} account ${chosen.name}${environment === "live" ? " (bot off)" : ""}${used.note ? `; ${used.note}` : ""}` });
-  // Demo accounts start right away; every account gets its strategy lanes graded now.
+  // Without a list, a single picked demo account trades right away (as before); live never starts on its own.
+  const tradeIds: string[] = Array.isArray(req.body?.tradeIds) ? req.body.tradeIds.map(String) : environment === "demo" ? picked.map((a) => a.id) : [];
+  const accepted = await termsAccepted(userIdOf(req));
+  const loginGroup = (existing.find((r) => (r as { loginGroup?: string | null }).loginGroup) as { loginGroup?: string | null } | undefined)?.loginGroup ?? randomUUID();
+  const added: AutotradeAccount[] = [];
+  const notes: string[] = used.note ? [used.note] : [];
+  for (const chosen of picked) {
+    if (existing.some((r) => r.brokerAccountId === chosen.id)) {
+      notes.push(`${chosen.name} was already connected`);
+      continue;
+    }
+    const id = randomUUID();
+    const trade = tradeIds.includes(chosen.id) && environment === "demo";
+    await db.insert(autotradeAccountsTable).values({
+      id,
+      provider: "tradelocker",
+      label: picked.length === 1 && typeof label === "string" && label.trim() ? label.trim() : `${(typeof label === "string" && label.trim()) || "GenesisFX"} ${environment === "live" ? "live " : ""}${chosen.name}`,
+      environment,
+      server: used.server,
+      email: email.trim(),
+      passwordCiphertext: encryptSecret(used.password),
+      brokerAccountId: chosen.id,
+      brokerAccNum: chosen.accNum,
+      currency: chosen.currency,
+      enabled: false,
+      loginGroup,
+      // Demo: risk % sizes each trade; the lot cap only stops a runaway order.
+      // Live keeps the conservative 0.1 default until you raise it.
+      ...(environment === "demo" ? { maxLotsPerOrder: 100 } : {}),
+    } as any);
+    await logEvent({ accountId: id, kind: "connect", message: `Connected ${environment} account ${chosen.name} (bot off)${used.note ? `; ${used.note}` : ""}` });
+    if (!trade || !accepted) {
+      // Marks the demo starter as done so this account stays off until you turn it on.
+      await logEvent({ accountId: id, kind: "starter", message: trade && !accepted ? `Bot left off: ${TERMS_REQUIRED}` : "Connected with the bot off, as chosen. Turn it on in its card when you're ready." });
+      if (trade && !accepted) notes.push(`${chosen.name}: bot left off. ${TERMS_REQUIRED}`);
+    }
+    const row = await loadAccount(id);
+    if (row) added.push(row);
+  }
+  forgetClient("", { environment, server: used.server, email: email.trim() });
+  // Demo accounts chosen to trade start now; every account gets its strategy lanes graded.
   if (environment === "demo") await ensureDemoStarters().catch((err) => logger.warn(`[autotrade] demo starter failed: ${errMsg(err)}`));
-  const row = await loadAccount(id);
-  if (environment === "live" && row) regradeSoon(row);
-  res.status(201).json({ account: row && publicAccount(row), note: used.note });
+  for (const row of added) if (row.environment === "live") regradeSoon(row);
+  res.status(201).json({ account: added[0] ? publicAccount(added[0]) : null, accounts: added.map(publicAccount), note: notes.join("; ") || null });
 });
 
 // PATCH /api/admin/autotrade/accounts/:id — risk rules, label, on/off.
@@ -539,6 +694,10 @@ router.patch("/accounts/:id", async (req: Request, res: Response) => {
   }
   const enabled = typeof b.enabled === "boolean" ? b.enabled : acct.enabled;
   const turningOn = enabled && !acct.enabled;
+  if (turningOn && !(await termsAccepted(userIdOf(req)))) {
+    res.status(400).json({ error: TERMS_REQUIRED, reason: "terms" });
+    return;
+  }
   if (turningOn && acct.environment === "live") {
     if (!liveTradingAllowed()) {
       res.status(400).json({ error: "Live trading is switched off on the server. Set AUTOTRADE_ALLOW_LIVE=true in Railway, then try again." });
@@ -668,7 +827,10 @@ router.post("/accounts/:id/resume", async (req: Request, res: Response) => {
 // DELETE /api/admin/autotrade/accounts/:id — removes the saved login,
 // strategies and log. Does not close positions; flatten first if needed.
 router.delete("/accounts/:id", async (req: Request, res: Response) => {
-  forgetClient(String(req.params.id));
+  const gone = await loadAccount(String(req.params.id));
+  if (gone && gone.provider !== "tradovate") forgetClient(gone.id, gone);
+  if (gone && gone.provider === "tradovate") forgetTradovateClient(gone.id);
+  invalidateCopy();
   await db.delete(autotradeAccountsTable).where(eq(autotradeAccountsTable.id, String(req.params.id)));
   res.json({ ok: true });
 });
@@ -1420,10 +1582,10 @@ const NOTIFY_FX: Record<string, { title: string; level: "info" | "warning" | "cr
   resume: { title: "Bot resumed", level: "info" },
 };
 const NOTIFY_CRYPTO: Record<string, { title: string; level: "info" | "warning" | "critical" | "good" }> = {
-  buy: { title: "pump.fun buy", level: "info" },
-  sell: { title: "pump.fun sell", level: "info" },
-  buy_failed: { title: "pump.fun buy failed", level: "warning" },
-  sell_failed: { title: "pump.fun sell failed", level: "warning" },
+  buy: { title: "Crypto buy", level: "info" },
+  sell: { title: "Crypto sell", level: "info" },
+  buy_failed: { title: "Crypto buy failed", level: "warning" },
+  sell_failed: { title: "Crypto sell failed", level: "warning" },
   halt: { title: "Crypto bot halted", level: "critical" },
   error: { title: "Crypto bot error", level: "warning" },
   wallet: { title: "Wallet", level: "info" },

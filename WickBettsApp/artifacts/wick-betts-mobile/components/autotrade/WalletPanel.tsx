@@ -156,7 +156,7 @@ export function WalletPanel({ wallet, info = {}, balanceSol, rpc, api, run, busy
         ) : mode === 'create' ? (
           <>
             <Step n={1} of={3} title="Name it" />
-            <Field label="Wallet name" hint="optional" value={name} onChange={setName} placeholder="pump.fun bot" />
+            <Field label="Wallet name" hint="optional" value={name} onChange={setName} placeholder="Crypto bot" />
             {mfaField}
             <View style={s.btnRow}>
               <Btn label={busy === 'wallet-create' ? 'Creating…' : 'Create key'} icon="sparkles-outline" tone="go" disabled={busy !== null}
@@ -172,7 +172,7 @@ export function WalletPanel({ wallet, info = {}, balanceSol, rpc, api, run, busy
             <Text style={[s.small, { color: colors.mutedForeground }]}>
               Paste the private key of a wallet used only for the bot (Phantom: Settings → Manage accounts → Show private key). It's checked, encrypted and never shown again unless you back it up.
             </Text>
-            <Field label="Wallet name" hint="optional" value={name} onChange={setName} placeholder="pump.fun bot" />
+            <Field label="Wallet name" hint="optional" value={name} onChange={setName} placeholder="Crypto bot" />
             <Field label="Private key" hint="base58 or [..] array" kind="password" value={secret} onChange={setSecret} />
             {mfaField}
             <View style={s.btnRow}>
@@ -214,7 +214,7 @@ export function WalletPanel({ wallet, info = {}, balanceSol, rpc, api, run, busy
       </View>
       {!compact ? (
         <>
-          <Field label="Wallet name" value={name} onChange={setName} placeholder="pump.fun bot" />
+          <Field label="Wallet name" value={name} onChange={setName} placeholder="Crypto bot" />
           {name !== (info.walletLabel ?? '') ? (
             <View style={s.btnRow}>
               <Btn label="Save name" icon="save-outline" onPress={() => void act('wallet-name', () => api('/cryptobot/wallet/labels', 'PATCH', { walletLabel: name }))} />

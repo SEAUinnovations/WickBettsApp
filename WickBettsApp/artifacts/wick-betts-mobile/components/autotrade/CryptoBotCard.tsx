@@ -109,7 +109,7 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap }: {
   if (!data) {
     return (
       <Card style={{ marginBottom: 14 }}>
-        <Text style={[s.cardTitle, { color: colors.foreground }]}>Crypto bot · pump.fun</Text>
+        <Text style={[s.cardTitle, { color: colors.foreground }]}>Crypto bot</Text>
         <Text style={[s.small, { color: colors.mutedForeground }]}>Loading…</Text>
       </Card>
     );
@@ -123,7 +123,7 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap }: {
   return (
     <Card style={[{ marginBottom: 14 }, live ? { borderColor: ORANGE, borderWidth: 1 } : null]}>
       <View style={s.rowBetween}>
-        <Text style={[s.cardTitle, { color: colors.foreground }]}>Crypto bot · pump.fun</Text>
+        <Text style={[s.cardTitle, { color: colors.foreground }]}>Crypto bot</Text>
         <View style={{ flexDirection: 'row', gap: 6 }}>
           <Tag tone={live ? 'orange' : 'green'}>{live ? 'LIVE · REAL SOL' : 'PAPER'}</Tag>
           <Tag tone={st.haltedReason ? 'orange' : st.enabled ? 'green' : 'muted'}>{st.haltedReason ? 'HALTED' : st.enabled ? 'ON' : 'OFF'}</Tag>

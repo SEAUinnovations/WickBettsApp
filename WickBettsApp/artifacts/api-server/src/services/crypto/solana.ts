@@ -187,6 +187,6 @@ export function solanaPayUrl(to: string, amountSol?: number, label = "Wick Betts
   const q = new URLSearchParams();
   if (amountSol && amountSol > 0) q.set("amount", String(amountSol));
   q.set("label", label);
-  q.set("message", "Fund the pump.fun bot");
+  q.set("message", "Fund the Crypto bot");
   return `solana:${to}?${q.toString()}`;
 }

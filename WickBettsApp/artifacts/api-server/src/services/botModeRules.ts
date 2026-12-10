@@ -45,7 +45,7 @@ export interface ReadinessCheck {
 }
 
 export const READINESS = {
-  futures: { minTrades: 30, minDays: 14, minWinRate: 0.4, minProfitFactor: 1.3, maxDrawdownPct: 10, minActiveLanes: 1 },
+  futures: { minTrades: 30, minDays: 5, minWinRate: 0.4, minProfitFactor: 1.3, maxDrawdownPct: 10, minActiveLanes: 1 },
   crypto: { minTrades: 50, minDays: 7, minProfitFactor: 1.2, maxDrawdownPct: 25 },
 } as const;
 

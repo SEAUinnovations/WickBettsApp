@@ -1,4 +1,4 @@
-// Active trades and P&L across the GenesisFX bot and the pump.fun bot, with
+// Active trades and P&L across the Futures bot (GenesisFX) and the Crypto bot (pump.fun), with
 // an All / Futures / Crypto filter. Futures = index, metal and FX CFDs;
 // Crypto = BTC/ETH/SOL CFDs plus pump.fun positions.
 import React, { useCallback, useEffect, useState } from 'react';
@@ -129,14 +129,14 @@ export function TradesDashboardCard({ api }: { api: Api }) {
             <View style={{ flex: 1 }}>
               <Text style={[s.small, { color: colors.mutedForeground }]}>Today</Text>
               {filter === 'all' || filter === 'futures' ? (
-                <Text style={[s.small, { color: tone(fxToday), fontFamily: 'Inter_700Bold' }]}>GenesisFX {money(fxToday)}</Text>
+                <Text style={[s.small, { color: tone(fxToday), fontFamily: 'Inter_700Bold' }]}>Futures {money(fxToday)}</Text>
               ) : null}
               {(filter === 'all' || filter === 'options') && ox ? (
                 <Text style={[s.small, { color: tone(ox.realizedUsd), fontFamily: 'Inter_700Bold' }]}>Options (paper) {money(ox.realizedUsd)} · {ox.closedTrades} closed</Text>
               ) : null}
               {(filter === 'all' || filter === 'crypto') && pf ? (
                 <Text style={[s.small, { color: tone(pf.realizedSol), fontFamily: 'Inter_700Bold' }]}>
-                  pump.fun{pf.mode === 'paper' ? ' (paper)' : ''} {pf.realizedSol >= 0 ? '+' : '−'}{Math.abs(pf.realizedSol).toFixed(3)} SOL
+                  Crypto{pf.mode === 'paper' ? ' (paper)' : ''} {pf.realizedSol >= 0 ? '+' : '−'}{Math.abs(pf.realizedSol).toFixed(3)} SOL
                   {pf.realizedUsd !== null ? ` (${money(pf.realizedUsd)})` : ''} · {pf.closedTrades} closed
                 </Text>
               ) : null}
@@ -158,7 +158,7 @@ export function TradesDashboardCard({ api }: { api: Api }) {
           ) : null}
           {(filter === 'all' || filter === 'options') && ox && ox.balanceUsd !== null ? (
             <View style={{ marginTop: 6, borderWidth: 1, borderColor: colors.border, borderRadius: 10, padding: 8 }}>
-              <Text style={[s.small, { color: colors.mutedForeground }]}>Options bot balance (paper)</Text>
+              <Text style={[s.small, { color: colors.mutedForeground }]}>Options balance (paper)</Text>
               <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 16 }}>
                 ${ox.balanceUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 {ox.startUsd ? <Text style={{ color: tone(ox.balanceUsd - ox.startUsd), fontSize: 12 }}> {money(ox.balanceUsd - ox.startUsd)} since the ${ox.startUsd.toFixed(0)} start</Text> : null}

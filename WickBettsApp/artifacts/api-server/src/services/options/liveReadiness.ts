@@ -40,7 +40,7 @@ export const STANDARDS: Record<Horizon, Standards> = {
 };
 
 export interface Check {
-  key: keyof Standards;
+  key: keyof Standards | "provenLanes";
   label: string;
   need: string;
   have: string;
@@ -57,6 +57,8 @@ export interface Readiness {
   summary: string;
   /** 0–1: share of checks passed. */
   progress: number;
+  /** Lanes counted in this record: trading on paper, and proven (only proven lanes trade live). */
+  lanes?: { paper: number; proven: number };
 }
 
 
@@ -67,7 +69,13 @@ const r = (x: number) => `${x >= 0 ? "+" : ""}${x.toFixed(2)}R`;
  * trades: closed paper trades in date order (pnl after costs, r = pnl / risk).
  * entries: paper entries sent (attempted) and how many filled.
  */
-export function assessReadiness(horizon: Horizon, trades: Array<{ date: string; pnlUsd: number; r: number }>, entries: { attempted: number; filled: number }, standards: Standards = STANDARDS[horizon]): Readiness {
+export function assessReadiness(
+  horizon: Horizon,
+  trades: Array<{ date: string; pnlUsd: number; r: number }>,
+  entries: { attempted: number; filled: number },
+  standards: Standards = STANDARDS[horizon],
+  lanes?: { paper: number; proven: number },
+): Readiness {
   const s = standards;
   const t = [...trades].sort((a, b) => a.date.localeCompare(b.date));
   const n = t.length;
@@ -104,8 +112,10 @@ export function assessReadiness(horizon: Horizon, trades: Array<{ date: string; 
     { key: "recentTrades", label: `Last ${s.recentTrades} trades`, need: "not losing", have: recent.length ? r(recentR) : "–", ok: recent.length >= Math.min(s.recentTrades, s.minTrades) && recentR >= 0 },
     { key: "maxBestDayShare", label: "Best day's share of profit", need: `≤ ${pct(s.maxBestDayShare)}`, have: total > 0 ? pct(bestShare) : "–", ok: total > 0 && bestShare <= s.maxBestDayShare },
     { key: "minFillRate", label: "Entries filled", need: `≥ ${pct(s.minFillRate)}`, have: entries.attempted ? `${pct(fill)} of ${entries.attempted}` : "–", ok: entries.attempted > 0 && fill >= s.minFillRate },
+    // The record counts every lane trading on paper; live trades only lanes that have proven themselves.
+    ...(lanes ? [{ key: "provenLanes" as const, label: "Proven lanes", need: "≥ 1", have: String(lanes.proven), ok: lanes.proven >= 1, progress: lanes.proven >= 1 ? 1 : lanes.paper > 0 ? 0.5 : 0 }] : []),
   ];
-  const prog: Partial<Record<keyof Standards, number>> = {
+  const prog: Partial<Record<keyof Standards | "provenLanes", number>> = {
     minTrades: n / s.minTrades,
     minDays: daily.length / s.minDays,
     minExpectancyR: expR / s.minExpectancyR,
@@ -116,7 +126,7 @@ export function assessReadiness(horizon: Horizon, trades: Array<{ date: string; 
     maxBestDayShare: total > 0 ? (bestShare <= s.maxBestDayShare ? 1 : s.maxBestDayShare / bestShare) : 0,
     minFillRate: entries.attempted ? fill / s.minFillRate : 0,
   };
-  const full: Check[] = checks.map((c) => ({ ...c, progress: c.ok ? 1 : Math.min(0.99, c01(prog[c.key] ?? 0)) }));
+  const full: Check[] = checks.map((c) => ({ ...c, progress: c.ok ? 1 : Math.min(0.99, c01(c.progress ?? prog[c.key] ?? 0)) }));
   const failed = full.filter((c) => !c.ok);
   const ready = failed.length === 0;
   const name = horizon === "0dte" ? "0DTE" : horizon === "day" ? "Day trades" : "Swings";
@@ -128,6 +138,7 @@ export function assessReadiness(horizon: Horizon, trades: Array<{ date: string; 
     summary: ready
       ? `${name}: live unlocked (${n} paper trades, ${r(expR)} per trade, ${pct(winningDays)} winning days).`
       : `${name}: live locked. Still needed: ${failed.map((c) => `${c.label.toLowerCase()} ${c.need} (now ${c.have})`).join("; ")}.`,
+    ...(lanes ? { lanes } : {}),
   };
 }
 

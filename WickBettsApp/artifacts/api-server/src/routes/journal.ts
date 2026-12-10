@@ -145,7 +145,7 @@ router.get("/", async (req: Request, res: Response) => {
     entries.push({
       id: p.id,
       source: "pumpfun",
-      account: p.mode === "live" ? "pump.fun · real SOL" : "pump.fun · paper",
+      account: p.mode === "live" ? "Crypto · real SOL" : "Crypto · paper",
       live: p.mode === "live",
       symbol: p.symbol,
       name: p.name,

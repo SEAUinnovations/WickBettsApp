@@ -40,8 +40,10 @@ const clients = new Map<string, { key: string; client: TradovateClient }>();
 
 export function tradovateClientFor(acct: AutotradeAccount): TradovateClient {
   const oauth = !acct.apiKeyId;
+  // Accounts from one Sign in with Tradovate share one client, so one token is renewed (once) for all of them.
+  const group = oauth && (acct as { loginGroup?: string | null }).loginGroup ? `group:${(acct as { loginGroup?: string | null }).loginGroup}` : acct.id;
   const key = `${acct.environment}|${acct.email}|${acct.passwordCiphertext}|${acct.apiKeyId}|${acct.apiSecretCiphertext}|${oauth ? acct.sessionCiphertext : ""}`;
-  const hit = clients.get(acct.id);
+  const hit = clients.get(group);
   if (hit && hit.key === key) return hit.client;
   let token: { accessToken: string; expiresAt: number } | null = null;
   if (oauth) {
@@ -52,27 +54,37 @@ export function tradovateClientFor(acct: AutotradeAccount): TradovateClient {
       throw new Error("Tradovate sign-in is unreadable: sign in again");
     }
   }
+  const loginGroup = (acct as { loginGroup?: string | null }).loginGroup ?? null;
   const client = new TradovateClient({
     environment: acct.environment as TvEnvironment,
     username: acct.email,
     password: oauth ? "" : decryptSecret(acct.passwordCiphertext),
     cid: Number(acct.apiKeyId ?? 0),
     sec: acct.apiSecretCiphertext ? decryptSecret(acct.apiSecretCiphertext) : "",
-    deviceId: `wickbetts-${acct.id}`,
+    deviceId: `wickbetts-${loginGroup ?? acct.id}`,
     token,
-    // Keep renewed OAuth tokens across restarts (without changing the cache key mid-session).
+    // Keep renewed OAuth tokens across restarts, on every account of this sign-in.
     onToken: oauth
       ? (t) => {
-          void db.update(autotradeAccountsTable).set({ sessionCiphertext: encryptSecret(JSON.stringify(t)), updatedAt: new Date() }).where(eq(autotradeAccountsTable.id, acct.id));
+          const cipher = encryptSecret(JSON.stringify(t));
+          void db
+            .update(autotradeAccountsTable)
+            .set({ sessionCiphertext: cipher, updatedAt: new Date() })
+            .where(loginGroup ? eq((autotradeAccountsTable as any).loginGroup, loginGroup) : eq(autotradeAccountsTable.id, acct.id));
+          // The rows now hold the new token; keep this client for them.
+          const cur = clients.get(group);
+          if (cur && cur.client === client) cur.key = `${acct.environment}|${acct.email}|${acct.passwordCiphertext}|${acct.apiKeyId}|${acct.apiSecretCiphertext}|${cipher}`;
         }
       : undefined,
   });
-  clients.set(acct.id, { key, client });
+  clients.set(group, { key, client });
   return client;
 }
 
 export function forgetTradovateClient(id: string): void {
   clients.delete(id);
+  // Shared sign-ins rebuild from the saved token on the next use.
+  for (const k of [...clients.keys()]) if (k.startsWith("group:")) clients.delete(k);
 }
 
 // ── Open-trade tracking (trailing + journal) ───────────────────────────────
