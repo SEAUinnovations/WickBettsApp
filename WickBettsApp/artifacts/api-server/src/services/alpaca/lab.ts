@@ -56,7 +56,17 @@ export const LAB = {
   maxRetriesPerDay: 3,
 } as const;
 
-const status = { lastBacktestAt: null as number | null, lastLearnAt: null as number | null, lastError: null as string | null, running: false, keyCheck: null as string | null };
+const status = {
+  lastBacktestAt: null as number | null,
+  lastLearnAt: null as number | null,
+  lastError: null as string | null,
+  running: false,
+  keyCheck: null as string | null,
+  /** Entry scans: proof the lab is watching for trades every minute of the session. */
+  lastEntryScanAt: null as number | null,
+  scansToday: 0,
+  scanDay: null as string | null,
+};
 export function labStatus() {
   return { configured: alpaca.alpacaConfigured(), ...status };
 }
@@ -390,11 +400,14 @@ let readinessCache: { at: number; value: Record<Horizon, Readiness> } | null = n
  */
 export async function liveReadiness(fresh = false): Promise<Record<Horizon, Readiness>> {
   if (!fresh && readinessCache && Date.now() - readinessCache.at < 5 * 60_000) return readinessCache.value;
-  const lanes = ((await db.select().from(optionLanesTable).where(eq(optionLanesTable.stage, "proven"))) as OptionLane[]).sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+  // The record is every lane the lab is trading on paper now (paper and proven), so it builds day by day
+  // from the first paper trade. Live still needs at least one proven lane, and the live desks trade only those.
+  const lanes = ((await db.select().from(optionLanesTable).where(inArray(optionLanesTable.stage, ["paper", "proven"]))) as OptionLane[]).sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
   const out = {} as Record<Horizon, Readiness>;
   for (const h of ["0dte", "day", "swing"] as const) {
     const mine = lanes.filter((l) => paramsOf(l).horizon === h);
     const pool = mine;
+    const counts = { paper: mine.filter((l) => l.stage === "paper").length, proven: mine.filter((l) => l.stage === "proven").length };
     const byId = new Map(pool.map((l) => [l.id, l]));
     const rows = pool.length ? ((await db.select().from(optionPaperTradesTable).where(inArray(optionPaperTradesTable.laneId, pool.map((l) => l.id)))) as OptionPaperTrade[]) : [];
     // The record is the last 7 days at most (RECORD_DAYS_MAX).
@@ -404,8 +417,8 @@ export async function liveReadiness(fresh = false): Promise<Record<Horizon, Read
     // Entries actually sent to the broker (not "no contract under the cap" or projection skips).
     const sent = recent.filter((t) => t.entryOrderId);
     const filled = sent.filter((t) => t.entryPrice !== null).length;
-    const r = assessReadiness(h, closed, { attempted: sent.length, filled });
-    if (!pool.length) r.summary = `${r.summary.split(":")[0]}: live locked. No proven ${HORIZON_LABEL[h]} lane yet: lanes must pass their backtest and then paper trade before they count.`;
+    const r = assessReadiness(h, closed, { attempted: sent.length, filled }, undefined, counts);
+    if (!pool.length) r.summary = `${r.summary.split(":")[0]}: live locked. No ${HORIZON_LABEL[h]} lane is paper trading yet: lanes must pass their backtest first (the lab re-tests every night after the close).`;
     out[h] = r;
   }
   readinessCache = { at: Date.now(), value: out };
@@ -583,6 +596,12 @@ export async function paperEntries(now = Date.now()): Promise<void> {
   entryBusy = true;
   try {
     const day = nyDate(now);
+    if (status.scanDay !== day) {
+      status.scanDay = day;
+      status.scansToday = 0;
+    }
+    status.scansToday++;
+    status.lastEntryScanAt = now;
     // Only tickers on the bot watchlist take new trades.
     const all = ((await db.select().from(optionLanesTable).where(inArray(optionLanesTable.stage, ["paper", "proven"]))) as OptionLane[]).filter((l) => onWatchlist(l.underlying));
     if (!all.length) return;
@@ -946,6 +965,22 @@ export async function runLearn(): Promise<{ promoted: number; retired: number; b
     const day = nyDate(Date.now());
     const todays = (await db.select().from(optionPaperTradesTable).where(and(eq(optionPaperTradesTable.day, day), eq(optionPaperTradesTable.status, "closed")))) as OptionPaperTrade[];
     const pnl = todays.reduce((a, t) => a + (t.pnlUsd ?? 0), 0);
+    // Kept up with: a weekday where paper lanes were ready but the lab made no tries at all gets flagged.
+    const tries = (await db.select({ id: optionPaperTradesTable.id }).from(optionPaperTradesTable).where(eq(optionPaperTradesTable.day, day))) as Array<{ id: string }>;
+    const ready = lanes.filter((l) => (l.stage === "paper" || l.stage === "proven") && onWatchlist(l.underlying));
+    if (ready.length && tries.length === 0) {
+      notifyAdmins({
+        level: "warning",
+        title: "Options lab took no trades today",
+        body:
+          `${ready.length} lanes were ready on paper but none tried an entry (${status.scansToday} entry scans today). ` +
+          (status.scansToday === 0
+            ? "The lab never scanned: check the Alpaca paper keys and that the server ran during market hours."
+            : "No lane got a fresh signal before its cutoff, or every 0DTE lane's ticker had no expiry today. If this repeats, check the bot watchlist and the lanes' cutoffs."),
+        email: true,
+        dedupeKey: `lab-idle:${day}`,
+      });
+    }
     notifyAdmins({
       level: "info",
       title: `Options lab day: ${todays.length} paper trades, ${pnl >= 0 ? "+" : "−"}$${Math.abs(pnl).toFixed(0)}`,

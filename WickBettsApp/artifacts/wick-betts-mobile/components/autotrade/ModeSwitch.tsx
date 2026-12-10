@@ -29,7 +29,12 @@ export interface ModeStatus {
   futures: SideStatus;
   crypto: SideStatus;
   /** Options (Robinhood): the paper record of the horizon closest to unlocking. */
-  options?: SideStatus & { horizon?: '0dte' | 'day' | 'swing'; horizons?: Array<{ horizon: '0dte' | 'day' | 'swing'; ready: boolean; met: number; of: number }> };
+  options?: SideStatus & {
+    horizon?: '0dte' | 'day' | 'swing';
+    horizons?: Array<{ horizon: '0dte' | 'day' | 'swing'; ready: boolean; met: number; of: number; lanes?: { paper: number; proven: number } | null }>;
+    /** The lab's heartbeat: is it scanning for paper trades? */
+    lab?: { configured: boolean; keyCheck: string | null; scansToday: number; lastScanAt: number | null; lastError: string | null };
+  };
   anyReady: boolean;
   accounts: { live: number; demo: number; liveOn: number; demoOn: number };
   cryptoOn: boolean;
@@ -174,7 +179,7 @@ export function ModeSwitch({ status, api, onChanged, fixes }: { status: ModeStat
               id="options"
               title={`Options (Robinhood) · paper record · ${HORIZON_NAME[status.options.horizon ?? '0dte']}`}
               side={status.options}
-              sub={status.options.horizons?.length ? status.options.horizons.map((h) => `${HORIZON_NAME[h.horizon]} ${h.ready ? 'ready' : `${h.met}/${h.of}`}`).join(' · ') : undefined}
+              sub={optionsSub(status.options)}
             />
           ) : null}
           {/* Setup steps only once a side's record has earned it. */}
@@ -197,6 +202,23 @@ function fixText(reason: string | null): string {
 }
 
 const HORIZON_NAME = { '0dte': '0DTE', day: 'Day', swing: 'Swing' } as const;
+
+/** Per horizon: standards met and lanes on paper / proven; then whether the lab is scanning today. */
+function optionsSub(o: NonNullable<ModeStatus['options']>): string | undefined {
+  const parts = (o.horizons ?? []).map(
+    (h) => `${HORIZON_NAME[h.horizon]} ${h.ready ? 'ready' : `${h.met}/${h.of}`}${h.lanes ? ` (${h.lanes.paper} on paper, ${h.lanes.proven} proven)` : ''}`,
+  );
+  const lab = o.lab;
+  if (lab) {
+    if (!lab.configured) parts.push('Lab off: add the Alpaca paper keys in Railway');
+    else if (lab.keyCheck && /refused|unreachable/.test(lab.keyCheck)) parts.push(`Lab keys: ${lab.keyCheck}`);
+    else if (lab.lastScanAt) {
+      const t = new Date(lab.lastScanAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      parts.push(`Lab: ${lab.scansToday} scans today, last ${t}${lab.lastError ? ` · error: ${lab.lastError}` : ''}`);
+    } else parts.push('Lab: no scan yet today (scans run 9:55 AM–4 PM ET on weekdays)');
+  }
+  return parts.length ? parts.join(' · ') : undefined;
+}
 
 /**
  * One side: a row of bubbles that fill as each track-record check is met, then

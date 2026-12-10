@@ -61,3 +61,16 @@ test("a week of record is enough: 5 trading days, not weeks", () => {
   assert.equal(r.checks.find((c) => c.key === "minDays")!.ok, true);
   assert.equal(r.ready, true, r.summary);
 });
+
+test("the record counts paper lanes, but live needs a proven lane", () => {
+  const days = ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-07"];
+  const trades = Array.from({ length: 25 }, (_, i) => ({ date: days[i % 5]!, pnlUsd: i % 3 === 0 ? -40 : 60, r: i % 3 === 0 ? -1 : 1.5 }));
+  const noProven = assessReadiness("0dte", trades, { attempted: 25, filled: 25 }, undefined, { paper: 3, proven: 0 });
+  assert.equal(noProven.ready, false);
+  assert.equal(noProven.checks.length, 10);
+  assert.equal(noProven.checks.find((c) => c.key === "provenLanes")!.ok, false);
+  assert.equal(noProven.checks.filter((c) => c.key !== "provenLanes").every((c) => c.ok), true); // the record itself is there
+  const proven = assessReadiness("0dte", trades, { attempted: 25, filled: 25 }, undefined, { paper: 2, proven: 1 });
+  assert.equal(proven.ready, true);
+  assert.deepEqual(proven.lanes, { paper: 2, proven: 1 });
+});
