@@ -17,7 +17,7 @@ import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { GREEN, s, type Api } from '../shared';
 import { buildDrawList, type Camera } from './engine';
-import { MODE_COLOR, buildScene, idleBots, type Info, type WorldData, type WorldOptions, type WorldTrade, type WorldWatchlist } from './scene';
+import { MODE_COLOR, buildScene, idleBots, type Info, type WorldData, type WorldOptions, type WorldProp, type WorldTrade, type WorldWatchlist } from './scene';
 
 /** Scene height: taller on wide screens. */
 const HEIGHT_FOR = (w: number) => (w >= 700 ? 620 : w >= 480 ? 540 : 480);
@@ -80,7 +80,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
   const { cap } = useCapital(api);
   const capTotal = cap?.rows.reduce((a, r) => a + (r.equityUsd ?? r.startUsd), 0) ?? 0;
   const capStart = cap?.rows.reduce((a, r) => a + r.startUsd, 0) ?? 0;
-  const cam = useRef({ yaw: 0.35, pitch: 0.62, dist: 36 });
+  const cam = useRef({ yaw: 0.35, pitch: 0.66, dist: 41 });
   const lastTouch = useRef(0);
   const drag = useRef({ dx: 0, dy: 0 });
   const [, force] = useState(0);
@@ -126,6 +126,31 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
     const h = setInterval(() => void loadOptions(), 30_000);
     return () => clearInterval(h);
   }, [open, paused, loadOptions]);
+
+  // Prop firm accounts' rule status for the PROP FIRMS district (every minute while open).
+  const [prop, setProp] = useState<WorldProp | null>(null);
+  useEffect(() => {
+    if (!open || paused) return;
+    let stop = false;
+    const load = async () => {
+      try {
+        const r = await api<{ accounts: Array<{ id: string; label: string; enabled?: boolean; environment: string; prop: null | { rules: { label: string; mll: { amount: number } }; status: { roomToMll: number; profit: number; goal: number; goalLabel: string; dayPnl: number; dayCap: number | null; lossBudget: number; stopForDay: string | null; goalReached: boolean; window: string }; open: unknown[] } }> }>('/autotrade/prop');
+        if (stop) return;
+        setProp({
+          accounts: r.accounts.filter((a) => a.prop).map((a) => ({
+            id: a.id, label: a.label, rules: a.prop!.rules.label, enabled: !!a.enabled, environment: a.environment, mllAmount: a.prop!.rules.mll.amount,
+            roomToMll: a.prop!.status.roomToMll, profit: a.prop!.status.profit, goal: a.prop!.status.goal, goalLabel: a.prop!.status.goalLabel, dayPnl: a.prop!.status.dayPnl,
+            dayCap: a.prop!.status.dayCap, lossBudget: a.prop!.status.lossBudget, stopForDay: a.prop!.status.stopForDay, goalReached: a.prop!.status.goalReached, window: a.prop!.status.window, open: a.prop!.open.length,
+          })),
+        });
+      } catch {
+        // keep the last good status
+      }
+    };
+    void load();
+    const h = setInterval(() => void load(), 60_000);
+    return () => { stop = true; clearInterval(h); };
+  }, [api, open, paused]);
 
   // The options bots' watchlist: logos around the options desk (refreshes when the picker saves).
   const [watch, setWatch] = useState<WorldWatchlist | null>(null);
@@ -229,11 +254,11 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
 
   tNow.current = t;
   const news = { unread: !!edition && edition.id !== readEdition, headline: edition?.headline ?? '', reader };
-  const world = data ? { ...data, trades, recent, options, news, watchlist: watch } : null;
+  const world = data ? { ...data, trades, recent, options, news, watchlist: watch, prop } : null;
   const scene = world ? buildScene(world, t, cam.current.yaw) : null;
   const HEIGHT = HEIGHT_FOR(width);
   const camera: Camera = { ...cam.current, cx: width / 2, cy: HEIGHT * 0.5, f: Math.min(width, 620) * 1.25, target: [0, 0.6, 0] };
-  const items = scene ? buildDrawList(scene.shapes, camera, { color: '#070B14', near: cam.current.dist - 6, far: cam.current.dist + 14 }) : [];
+  const items = scene ? buildDrawList(scene.shapes, camera, { color: '#070B14', near: cam.current.dist - 8, far: cam.current.dist + 24 }) : [];
   const info: Info | null = selected && scene ? scene.info[selected] ?? null : null;
 
   const mode = data?.mode ?? 'demo';
@@ -255,7 +280,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
   };
   const zoom = (k: number) => {
     lastTouch.current = Date.now();
-    cam.current.dist = Math.max(14, Math.min(64, cam.current.dist * k));
+    cam.current.dist = Math.max(16, Math.min(80, cam.current.dist * k));
     force((n) => n + 1);
   };
 
@@ -374,7 +399,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
             <RoundBtn icon="grid-outline" onPress={() => { setShowBoard((v) => !v); setShowBalances(false); setShowControls(false); }} />
             <RoundBtn icon="add" onPress={() => zoom(0.85)} />
             <RoundBtn icon="remove" onPress={() => zoom(1.18)} />
-            <RoundBtn icon="refresh" onPress={() => { cam.current = { yaw: 0.35, pitch: 0.62, dist: 36 }; setSelected(null); force((n) => n + 1); }} />
+            <RoundBtn icon="refresh" onPress={() => { cam.current = { yaw: 0.35, pitch: 0.66, dist: 41 }; setSelected(null); force((n) => n + 1); }} />
           </View>
 
           {showNews && newspaper ? (

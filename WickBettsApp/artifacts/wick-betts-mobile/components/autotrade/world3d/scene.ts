@@ -1,17 +1,21 @@
 // Builds the bots' little world from live data. Pure: same data + time → same shapes.
 //
-//   center   the Coordinator crystal (blends every agent; color = average bias)
-//   rim      one beacon per market agent (index, intermarket, relationships,
-//            AI analyst, macro, news, calendar), beamed to the crystal
-//   west     FUTURES district: a tower per GenesisFX account, its open
-//            trades floating above it as orbs (green up / red down)
-//   east     CRYPTO district: the pump.fun launchpad with open positions as
-//            coins in orbit (higher = more profit), sparks when launches
-//            stream in, plus a tower for GenesisFX crypto CFD trades
-//   glow     DEMO green / LIVE red ring around the island
+//   center      the Coordinator crystal (blends every agent; color = average bias),
+//               the market news stand in front of it
+//   far rim     one beacon per market agent (index, intermarket, relationships,
+//               AI analyst, macro, news, calendar), beamed to the crystal
+//   west        FUTURES: a booth per GenesisFX / Tradovate account, its open
+//               trades floating above it as orbs (green up / red down)
+//   south-west  PROP FIRMS: the Prop bot at its gold HQ, one pedestal per Lucid
+//               account (pillar = progress to goal, ring = room to the loss limit)
+//   south-east  OPTIONS: the "P" character on the red stage, the watchlist logos
+//   east        CRYPTO: the pump.fun launchpad with open positions as coins in
+//               orbit, sparks when launches stream in, GenesisFX crypto CFDs
+//   paths       paving stones and lamps from the center to every district
+//   glow        DEMO green / LIVE red ring around the island
 
 import { biasColor, box, compose, crystal, frustum, groundDisk, mix, prism, rotX, rotY, rotZ, transform, type Shape, type V3 } from './engine';
-import { OPTIONS_TRAITS, TRAITS, ashhead, faceToward, moodPose, type ArtKey, type Mood, type Pose } from './ashhead';
+import { OPTIONS_TRAITS, PROP_TRAITS, TRAITS, ashhead, faceToward, moodPose, type ArtKey, type Mood, type Pose } from './ashhead';
 import { chartHref } from '../chart/types';
 
 export interface WorldAccount {
@@ -69,8 +73,35 @@ export interface WorldData {
   options?: WorldOptions | null;
   /** The options bots' watchlist: logos circling the options desk. */
   watchlist?: WorldWatchlist | null;
+  /** Prop firm accounts (Lucid) and their rule status, from /autotrade/prop. */
+  prop?: WorldProp | null;
   /** The newspaper (market context + AI analyst) on the platform. */
   news?: WorldNews | null;
+}
+
+export interface WorldPropAccount {
+  id: string;
+  label: string;
+  /** "LucidFlex 50K evaluation" etc. */
+  rules: string;
+  enabled: boolean;
+  environment: string;
+  mllAmount: number;
+  roomToMll: number;
+  profit: number;
+  goal: number;
+  goalLabel: string;
+  dayPnl: number;
+  dayCap: number | null;
+  lossBudget: number;
+  stopForDay: string | null;
+  goalReached: boolean;
+  window: string;
+  open: number;
+}
+
+export interface WorldProp {
+  accounts: WorldPropAccount[];
 }
 
 export interface WorldNews {
@@ -82,7 +113,21 @@ export interface WorldNews {
 }
 
 /** Where the newspaper lies: a small stand in front of the coordinator. */
-export const NEWS_SPOT: V3 = [-1.6, 0, -3.3];
+// ── Layout (island radius ISLAND_R; the default camera looks from the front, −z) ─
+export const NEWS_SPOT: V3 = [0, 0, -5.2];
+const FUTURES_SPOTS: V3[] = [[-9.0, 0, -1.6], [-9.4, 0, 2.6], [-12.6, 0, 0.4], [-12.2, 0, -3.8]];
+const PROP_HQ: V3 = [-5.4, 0, -11.6];
+const OPTIONS_STAGE: V3 = [7.4, 0, -10.0];
+const CRYPTO_PAD: V3 = [10.2, 0, 1.6];
+const CFD_SPOT: V3 = [12.6, 0, -2.4];
+const AGENT_RING_R = 11.6;
+/** Ground tint per district, by direction from the center (radians, atan2(z, x)). */
+const DISTRICT_TINT: Array<{ at: number; color: string; width: number }> = [
+  { at: Math.PI, color: '#3B82F6', width: 0.9 }, // futures, west
+  { at: Math.atan2(PROP_HQ[2], PROP_HQ[0]), color: '#EAB308', width: 0.55 }, // prop, south-west
+  { at: Math.atan2(OPTIONS_STAGE[2], OPTIONS_STAGE[0]), color: '#DC2626', width: 0.55 }, // options, south-east
+  { at: 0, color: '#A855F7', width: 0.9 }, // crypto, east
+];
 const READ_SECONDS = 9;
 const WALK_SPEED = 1.3;
 
@@ -101,10 +146,12 @@ export const WATCH_RING_MAX = 18;
 export function idleBots(d: Pick<WorldData, 'mode' | 'accounts' | 'crypto' | 'options'>): string[] {
   const live = d.mode === 'live';
   const out: string[] = [];
-  d.accounts.slice(0, 4).forEach((a) => {
-    const activeNow = a.enabled && (live ? a.environment === 'live' : a.environment === 'demo') && !a.haltedReason;
-    if (!activeNow && !a.haltedReason) out.push(`acct:${a.id}`);
+  const active = (a: WorldAccount) => a.enabled && (live ? a.environment === 'live' : a.environment === 'demo') && !a.haltedReason;
+  d.accounts.filter((a) => !a.propFirm).slice(0, FUTURES_SPOTS.length).forEach((a) => {
+    if (!active(a) && !a.haltedReason) out.push(`acct:${a.id}`);
   });
+  const props = d.accounts.filter((a) => a.propFirm);
+  if (props.length && !props.some(active)) out.push('prop');
   if (!d.crypto?.enabled && !d.crypto?.halted) out.push('pumpfun');
   const o = d.options;
   if (!o?.connected || !(o.enabled || o.zeroDte)) out.push('options');
@@ -196,14 +243,41 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
   const pulse = 0.5 + 0.5 * Math.sin(t * (live ? 4 : 1.6));
 
   // ── Island ────────────────────────────────────────────────────────────────
+  // Still water around a rocky base; the top is tinted softly toward each district.
+  const water = groundDisk([0, -0.9, 0], ISLAND_R + 4.5, 40, (a) => mix('#0B1626', '#0E2A3D', 0.5 + 0.5 * Math.sin(a * 3 + t * 0.4)));
+  for (const f of water) shapes.push({ ...f, layer: 0, opacity: 0.85 } as Shape);
   const ground = [
-    ...frustum([0, -2.2, 0], ISLAND_R * 0.7, ISLAND_R, 2.2, 24, '#1E293B', undefined, false),
-    ...groundDisk([0, 0, 0], ISLAND_R, 32, (a) => {
-      const x = Math.cos(a);
-      return x < -0.15 ? mix('#16233A', FUTURES, 0.22) : x > 0.15 ? mix('#1E1733', CRYPTO, 0.25) : '#1A2132';
+    ...frustum([0, -2.6, 0], ISLAND_R * 0.72, ISLAND_R, 2.6, 32, '#1E293B', undefined, false),
+    ...groundDisk([0, 0, 0], ISLAND_R, 48, (a) => {
+      let col = '#1A2132';
+      for (const d0 of DISTRICT_TINT) {
+        const da = Math.abs(Math.atan2(Math.sin(a - d0.at), Math.cos(a - d0.at)));
+        if (da < d0.width) col = mix(col, d0.color, 0.2 * (1 - da / d0.width));
+      }
+      return col;
     }),
   ];
   for (const f of ground) shapes.push({ ...f, layer: 0 });
+  // A lighter plaza around the coordinator.
+  for (const f of groundDisk([0, 0.01, 0], 3.2, 24, () => '#232C3F')) shapes.push({ ...f, layer: 0.05 });
+  // Paving-stone paths from the plaza to each district, with a lamp halfway.
+  [FUTURES_SPOTS[0]!, PROP_HQ, OPTIONS_STAGE, CRYPTO_PAD].forEach((to, pi) => {
+    const len = Math.hypot(to[0], to[2]);
+    const ux = to[0] / len;
+    const uz = to[2] / len;
+    const yaw = Math.atan2(ux, uz);
+    for (let d0 = 3.4; d0 < len - 1.9; d0 += 0.95) {
+      const c: V3 = [ux * d0, 0.02, uz * d0];
+      shapes.push(...onGround(transform(box([0, 0, 0], 0.62, 0.02, 0.5, '#334155'), (q: V3): V3 => {
+        const r = rotY(yaw)(q);
+        return [r[0] + c[0], r[1] + c[1], r[2] + c[2]];
+      }), 0.1));
+    }
+    const mid = len * 0.55;
+    const lamp: V3 = [ux * mid + uz * 0.9, 0, uz * mid - ux * 0.9];
+    shapes.push(...frustum(lamp, 0.07, 0.05, 1.5, 5, '#475569'));
+    shapes.push({ kind: 'sphere', c: [lamp[0], 1.6, lamp[2]], r: 0.16, color: '#FDE68A', glow: 0.55 + 0.25 * Math.sin(t * 1.3 + pi * 1.7) });
+  });
   // Mode ring: glowing posts around the rim.
   for (let i = 0; i < 20; i++) {
     const a = (i / 20) * Math.PI * 2;
@@ -211,8 +285,14 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
     const twinkle = 0.5 + 0.5 * Math.sin(t * 3 + i);
     shapes.push({ kind: 'sphere', c: p, r: 0.12 + 0.06 * pulse, color: glow, glow: 0.5 + 0.5 * twinkle });
   }
-  shapes.push({ kind: 'label', p: [-5.4, 0.05, -6.6], text: 'FUTURES', color: mix(FUTURES, '#ffffff', 0.4), size: 60 });
-  shapes.push({ kind: 'label', p: [5.4, 0.05, -6.6], text: 'CRYPTO', color: mix(CRYPTO, '#ffffff', 0.4), size: 60 });
+  // District names out on the rim, in each district's direction, clear of the bots.
+  const rimLabel = (dir: V3, text: string, color: string, r = ISLAND_R - 1.6) => {
+    const len = Math.hypot(dir[0], dir[2]);
+    shapes.push({ kind: 'label', p: [(dir[0] / len) * r, 0.05, (dir[2] / len) * r], text, color, size: 44 });
+  };
+  rimLabel([-1, 0, -0.32], 'FUTURES', mix(FUTURES, '#ffffff', 0.4));
+  // PROP FIRMS and OPTIONS are named by their bots' own labels (see their districts).
+  rimLabel([1, 0, -0.32], 'CRYPTO', mix(CRYPTO, '#ffffff', 0.4));
 
   // ── Coordinator crystal ───────────────────────────────────────────────────
   const biases = Object.values(d.symbols);
@@ -236,7 +316,7 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
   const agents = d.agents.length ? d.agents : Object.keys(AGENT_LABEL).map((name) => ({ name, status: 'unavailable' as const, detail: 'waiting for first run' }));
   agents.forEach((ag, i) => {
     const a = Math.PI * (0.12 + (0.76 * i) / Math.max(1, agents.length - 1)); // spread across the far side (+z)
-    const base: V3 = [Math.cos(a) * 7.4, 0, Math.sin(a) * 7.4];
+    const base: V3 = [Math.cos(a) * AGENT_RING_R, 0, Math.sin(a) * AGENT_RING_R];
     const id = `agent:${ag.name}`;
     const col = ag.status === 'ok' ? '#22D3EE' : ag.status === 'unavailable' ? '#F59E0B' : '#EF4444';
     shapes.push(...frustum(base, 0.45, 0.22, 1.8, 6, '#475569', id));
@@ -250,11 +330,12 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
   // ── Futures district: one ashhead per GenesisFX account ─────────────────
   const fxTrades = d.trades.filter((tr) => tr.source === 'genesisfx');
   const futuresTrades = fxTrades.filter((tr) => tr.category === 'futures');
-  const accounts = d.accounts.length ? d.accounts : null;
-  const spots: V3[] = [[-4.4, 0, -1.6], [-3.4, 0, 2.0], [-6.4, 0, 0.6], [-5.4, 0, -4.4]];
+  const fxAccounts = d.accounts.filter((a) => !a.propFirm);
+  const accounts = fxAccounts.length ? fxAccounts : null;
+  const spots = FUTURES_SPOTS;
   if (!accounts) {
-    shapes.push(...prism([-4.6, 0, 0], 1.3, 0.25, 10, '#1E3A5F', 'fx:none', '#25476F'));
-    shapes.push({ kind: 'label', p: [-4.6, 0.3, -1.6], text: 'connect GenesisFX', color: '#93C5FD', size: 30, id: 'fx:none', minScale: 12 });
+    shapes.push(...onGround(prism(spots[0]!, 1.3, 0.25, 10, '#1E3A5F', 'fx:none', '#25476F')));
+    shapes.push({ kind: 'label', p: [spots[0]![0], 0.3, spots[0]![2] - 1.6], text: 'connect GenesisFX', color: '#93C5FD', size: 30, id: 'fx:none', minScale: 12 });
     info['fx:none'] = { title: 'No GenesisFX account yet', lines: ['Connect a demo account below and its ashhead shows up here.'], tone: 'neutral' };
   }
   (accounts ?? []).slice(0, spots.length).forEach((a, i) => {
@@ -266,20 +347,17 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
     const mood = moodOf({ active: activeNow, halted: !!a.haltedReason, openPnl });
     const traits = TRAITS[i % TRAITS.length]!;
     // Booth: a low platform in the account's color, glowing when it trades.
-    // Prop firm accounts stand on a gold booth.
-    const booth = a.propFirm ? '#854D0E' : a.environment === 'live' ? '#7C2D12' : '#134E4A';
+    const booth = a.environment === 'live' ? '#7C2D12' : '#134E4A';
     shapes.push(...onGround(prism(home, 1.35, 0.22, 12, booth, id, activeNow ? mix(booth, glow, 0.35 + 0.25 * pulse) : mix(booth, '#334155', 0.4))));
     const { pos, yaw, walking, reading } = placeBot(id, home, mood, t, i, 0.22);
     shapes.push(...ashhead({ id, pos, yaw, scale: 1.25, traits, pose: reading ? readingPose(t, i) : moodPose(mood, t, i, walking), t, seed: i, candles: mine.map((tr) => tr.pnlUsd ?? 0) }));
     if (reading) shapes.push(...heldPaper(pos, yaw, 1.25, t));
-    shapes.push({ kind: 'label', p: [home[0], 0.02, home[2] - 2.1], text: `${a.propFirm ? 'PROP · ' : ''}${a.label}`.slice(0, 22), color: a.propFirm ? '#FDE68A' : '#E2E8F0', size: 30, id, minScale: 12 });
+    shapes.push({ kind: 'label', p: [home[0], 0.02, home[2] - 2.1], text: a.label.slice(0, 18), color: '#E2E8F0', size: 30, id, minScale: 12 });
     const today = a.lastEquity !== null && a.dayStartEquity !== null ? a.lastEquity - a.dayStartEquity : null;
-    const propName = a.propFirm ? `Lucid${a.propPlan ? ` ${a.propPlan[0]!.toUpperCase()}${a.propPlan.slice(1)}` : ''}${a.propSize ? ` ${a.propSize / 1000}K` : ''}` : null;
     info[id] = {
-      title: `${a.label} · ${propName ? `${propName} prop` : a.environment.toUpperCase()}`,
+      title: `${a.label} · ${a.environment.toUpperCase()}`,
       lines: [
         MOOD_TEXT[mood],
-        ...(propName ? ['Prop bot: trades inside the firm\'s rules (drawdown, daily limit, consistency, 2-min hold, flat by 4:40 PM ET)'] : []),
         activeNow ? 'Trading now' : a.haltedReason ? `Halted: ${a.haltedReason}` : a.enabled ? `On, waiting for ${a.environment === 'live' ? 'LIVE' : 'DEMO'} mode` : 'Bot off',
         `Equity ${a.lastEquity === null ? '—' : `${a.lastEquity.toLocaleString('en-US', { maximumFractionDigits: 2 })} ${a.currency ?? ''}`}`,
         `Today ${money(today)} · open ${money(openPnl)}`,
@@ -293,8 +371,11 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
     addSettled(shapes, info, settled, [home[0], 2.7, home[2]], 1.5, t);
   });
 
+  // ── Prop firm district: the Prop bot and one pedestal per Lucid account ──
+  buildPropDistrict(shapes, info, d, futuresTrades, t, live, glow, pulse);
+
   // ── Crypto district ───────────────────────────────────────────────────────
-  const pad: V3 = [4.6, 0, 0.4];
+  const pad: V3 = CRYPTO_PAD;
   const c = d.crypto;
   const padId = 'pumpfun';
   shapes.push(...onGround(prism(pad, 1.6, 0.35, 12, '#4C1D95', padId, '#6D28D9')));
@@ -353,7 +434,7 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
   // GenesisFX crypto CFDs: their own small tower.
   const cfd = fxTrades.filter((tr) => tr.category === 'crypto');
   if (cfd.length) {
-    const spot: V3 = [6.4, 0, -3.2];
+    const spot: V3 = CFD_SPOT;
     shapes.push(...box(spot, 0.9, 1.8, 0.9, '#7E22CE', 'cfd'));
     info.cfd = { title: 'GenesisFX crypto CFDs', lines: cfd.map((tr) => `${tr.symbol} ${tr.side} ${money(tr.pnlUsd)}`), tone: 'neutral' };
     cfd.forEach((tr, k) => addOrb(shapes, info, tr, [spot[0], 2.9, spot[2]], k, cfd.length, t));
@@ -362,7 +443,7 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
   // ── Options desk (Robinhood): the "P" character on a red stage ───────────
   {
     const o = d.options;
-    const stage: V3 = [0.8, 0, -5.4];
+    const stage: V3 = OPTIONS_STAGE;
     const id = 'options';
     const on = !!o?.connected && (o.enabled || o.zeroDte);
     shapes.push(...onGround(prism(stage, 1.5, 0.28, 12, '#7F1D1D', id, on ? mix('#B91C1C', glow, 0.3 + 0.25 * pulse) : '#5B1414')));
@@ -373,7 +454,7 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
     const pose = reading ? readingPose(t, 11) : waiting ? moodPose('winning', t, 11, walking) : moodPose(mood, t, 11, walking);
     if (reading) shapes.push(...heldPaper(pos, yaw, 1.25, t));
     shapes.push(...ashhead({ id, pos, yaw, scale: 1.25, traits: OPTIONS_TRAITS, pose, t, seed: 11, candles: [1, -1, 1, 1, -1, 1] }));
-    shapes.push({ kind: 'label', p: [stage[0], 0.02, stage[2] - 2.2], text: 'options desk', color: '#FECACA', size: 32, id, minScale: 12 });
+    shapes.push({ kind: 'label', p: [stage[0], 0.02, stage[2] - 2.3], text: 'OPTIONS', color: '#FECACA', size: 40, id });
     // Proposals waiting for you: amber "?" orbs; open positions: red orbs.
     const orbs = [...(o?.pending ?? []).map((x) => ({ key: `opt:${x.id}`, text: '?', color: '#FBBF24', title: `${x.action === 'open' ? 'Buy' : 'Sell to close'} ${x.contract}`, line: 'Waiting for your Approve in the Options desk card.' })), ...(o?.open ?? []).map((x) => ({ key: `opt:${x.id}`, text: '◆', color: '#F87171', title: x.contract, line: x.maxLossUsd ? `Open · max loss $${x.maxLossUsd.toFixed(0)}` : 'Open' }))];
     orbs.forEach((b, k) => {
@@ -408,7 +489,7 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
   {
     const wl = d.watchlist;
     if (wl && wl.tickers.length) {
-      const stage: V3 = [0.8, 0, -5.4];
+      const stage: V3 = OPTIONS_STAGE;
       const all = ['SPX', ...wl.tickers.filter((x) => x !== 'SPX')];
       const shown = all.slice(0, WATCH_RING_MAX);
       const open = new Set(wl.open);
@@ -585,7 +666,7 @@ function addOrb(shapes: Shape[], info: Record<string, Info>, tr: WorldTrade, cen
  * loop around it when the bot is off (facing the way it walks).
  */
 /** Island radius (the platform the bots live on). */
-const ISLAND_R = 12.5;
+const ISLAND_R = 16;
 /** Ring path the bots stroll on when idle. */
 const STROLL_R = 9.6;
 
@@ -729,4 +810,88 @@ function paceAt(base: V3, t: number, seed: number): { pos: V3; yaw: number; walk
 /** Platforms characters stand on: drawn with the ground so they never cover a character. */
 function onGround(faces: Shape[], layer = 0.6): Shape[] {
   return faces.map((f) => (f.kind === 'face' ? { ...f, layer } : f));
+}
+
+/**
+ * PROP FIRMS: the Prop bot on its gold HQ and a pedestal per Lucid account in
+ * an arc in front of it. Pedestal pillar = progress to the account's goal
+ * (green when reached); ring = room to the Max Loss Limit (gold → amber → red);
+ * a red cap when the bot stopped for the day. Open trades orbit the pedestal.
+ */
+function buildPropDistrict(shapes: Shape[], info: Record<string, Info>, d: WorldData, futuresTrades: WorldTrade[], t: number, live: boolean, glow: string, pulse: number): void {
+  const accts = d.accounts.filter((a) => a.propFirm);
+  const status = new Map((d.prop?.accounts ?? []).map((p) => [p.id, p]));
+  const hq = PROP_HQ;
+  const id = 'prop';
+  const active = accts.filter((a) => a.enabled && (live ? a.environment === 'live' : a.environment === 'demo') && !a.haltedReason);
+  const stopped = accts.some((a) => status.get(a.id)?.stopForDay);
+  const dayPnl = active.reduce((sum, a) => sum + (status.get(a.id)?.dayPnl ?? 0), 0);
+  const mood = moodOf({ active: active.length > 0, halted: active.length > 0 && stopped && active.every((a) => status.get(a.id)?.stopForDay), openPnl: active.length ? dayPnl : null });
+
+  // HQ: a stepped gold plinth with a small banner.
+  shapes.push(...onGround(prism(hq, 1.75, 0.2, 14, '#5C3D0A', id, '#6B470C')));
+  shapes.push(...onGround(prism([hq[0], 0.2, hq[2]], 1.3, 0.16, 14, '#854D0E', id, active.length ? mix('#A16207', glow, 0.3 + 0.25 * pulse) : '#7A520F'), 0.7));
+  shapes.push(...frustum([hq[0] - 1.35, 0, hq[2] + 0.9], 0.06, 0.05, 2.6, 5, '#94A3B8', id));
+  shapes.push(...box([hq[0] - 0.95, 2.25, hq[2] + 0.9], 0.75, 0.42, 0.04, '#EAB308', id));
+  const { pos, yaw, walking, reading } = placeBot(id, [hq[0], 0.36, hq[2]], mood, t, 13, 0.0);
+  shapes.push(...ashhead({ id, pos, yaw, scale: 1.3, traits: PROP_TRAITS, pose: reading ? readingPose(t, 13) : moodPose(mood, t, 13, walking), t, seed: 13, candles: accts.map((a) => status.get(a.id)?.dayPnl ?? 0) }));
+  if (reading) shapes.push(...heldPaper(pos, yaw, 1.3, t));
+  shapes.push({ kind: 'label', p: [hq[0], 0.02, hq[2] - 2.4], text: 'PROP FIRMS', color: '#FDE68A', size: 40, id });
+  info[id] = {
+    title: 'Prop bot · Lucid Trading',
+    lines: !accts.length
+      ? ['No Lucid account yet: connect it with Sign in with Tradovate, then set it up in "Prop firm bot · Lucid".', 'Trades the GenesisFX playbooks at 1:2 / 1:3 / 1:4 inside each account\'s rules.']
+      : [
+          MOOD_TEXT[mood],
+          `${active.length} of ${accts.length} Lucid account${accts.length === 1 ? '' : 's'} trading · today ${money(active.length ? dayPnl : null)}`,
+          'Rules: max loss trail & lock, daily limit, consistency, 2-min hold, break-even at 20% to target, flat by 4:40 PM ET, no hedging',
+          ...(stopped ? ['One or more accounts stopped for today (loss budget)'] : []),
+        ],
+    tone: live ? 'live' : active.length ? 'good' : 'neutral',
+  };
+
+  // Pedestals in two tidy rows of three beside the HQ (up to 6), clear of the bot.
+  const n = Math.min(6, accts.length);
+  accts.slice(0, n).forEach((a, i) => {
+    const col = i % 3;
+    const row = Math.floor(i / 3);
+    const home: V3 = [hq[0] + 3.0 + col * 2.3, 0, hq[2] + 0.8 + row * 2.3 - col * 0.3];
+    // Short name over the pillar ("Flex 50K"); the full label is in the tap card.
+    const short = (status.get(a.id)?.rules.match(/Lucid(\w+) (\d+K)/)?.slice(1).join(' ') ?? a.label).slice(0, 12);
+    const pid = `prop:${a.id}`;
+    const st = status.get(a.id);
+    const progress = st && st.goal > 0 ? Math.max(0, Math.min(1, st.profit / st.goal)) : 0;
+    const room = st ? st.roomToMll / Math.max(1, st.mllAmount) : 1;
+    const ringCol = room < 0.35 ? '#EF4444' : room < 0.6 ? '#F59E0B' : '#EAB308';
+    const on = a.enabled && (live ? a.environment === 'live' : a.environment === 'demo');
+    shapes.push(...onGround(prism(home, 0.75, 0.18, 12, '#3F2C07', pid, on ? mix('#6B470C', glow, 0.25 + 0.2 * pulse) : '#4A3408')));
+    // Room-to-MLL ring: glowing beads around the base.
+    for (let k = 0; k < 10; k++) {
+      const b = (k / 10) * Math.PI * 2 + t * 0.25;
+      shapes.push({ kind: 'sphere', c: [home[0] + Math.cos(b) * 0.95, 0.22, home[2] + Math.sin(b) * 0.95], r: 0.07, color: ringCol, glow: k / 10 <= room ? 0.8 : 0.1, id: pid });
+    }
+    // Progress pillar.
+    const h = 0.3 + 2.0 * progress;
+    shapes.push(...prism([home[0], 0.18, home[2]], 0.28, h, 8, st?.goalReached ? '#16A34A' : '#CA8A04', pid, st?.goalReached ? '#4ADE80' : '#FDE047'));
+    const capY = 0.18 + h + 0.25;
+    shapes.push({ kind: 'sphere', c: [home[0], capY + 0.08 * Math.sin(t * 2 + i), home[2]], r: 0.2, color: st?.stopForDay ? '#EF4444' : st?.goalReached ? '#4ADE80' : '#FDE68A', glow: 0.6 + 0.3 * Math.sin(t * 2.4 + i), id: pid });
+    // Names alternate heights so neighbours don't overlap; hidden when zoomed far out (tap for details).
+    shapes.push({ kind: 'label', p: [home[0], capY + 0.95 + (col % 2) * 0.55, home[2]], text: short, color: '#FDE68A', size: 22, id: pid, minScale: 17 });
+    shapes.push({ kind: 'label', p: [home[0], capY + 0.5, home[2]], text: `${Math.round(progress * 100)}%`, color: st?.goalReached ? '#4ADE80' : '#FFFFFF', size: 20, id: pid, minScale: 16 });
+    info[pid] = {
+      title: `${a.label} · ${st?.rules ?? 'Lucid account'}`,
+      lines: !st
+        ? ['Rule status loading… (needs the account set up in "Prop firm bot · Lucid")']
+        : [
+            on ? (st.stopForDay ? `Done for today: ${st.stopForDay}` : st.window === 'open' ? 'Trading' : 'Waiting for the session') : 'Bot off: tracking the rules only',
+            `${st.goalLabel}: ${money(st.profit)} of $${st.goal.toLocaleString('en-US', { maximumFractionDigits: 0 })} (${Math.round(progress * 100)}%)${st.goalReached ? ' · reached' : ''}`,
+            `Room to max loss limit ${money(st.roomToMll)} of $${st.mllAmount.toLocaleString('en-US')} · can still lose ${money(st.lossBudget)} today`,
+            `Today ${money(st.dayPnl)}${st.dayCap !== null ? ` of a $${st.dayCap.toFixed(0)} cap` : ''} · ${st.open} open`,
+          ],
+      tone: st?.stopForDay ? 'bad' : st?.goalReached ? 'good' : a.environment === 'live' ? 'live' : on ? 'good' : 'neutral',
+    };
+    const mine = futuresTrades.filter((tr) => tr.account === a.label);
+    mine.forEach((tr, k) => addOrb(shapes, info, tr, [home[0], capY + 1.8, home[2]], k, mine.length, t));
+    addSettled(shapes, info, (d.recent ?? []).filter((tr) => tr.source === 'genesisfx' && tr.account === a.label), [home[0], 1.0, home[2]], 1.2, t);
+  });
 }

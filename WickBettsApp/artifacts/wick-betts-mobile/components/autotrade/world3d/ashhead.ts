@@ -51,6 +51,15 @@ export const OPTIONS_TRAITS: Traits = {
   headW: 1.6, puffer: { yoke: '#121212', patch: '#C81E24' }, sparkle: true, image: 'ashhead-p',
 };
 
+/**
+ * The Prop bot: gold face, navy-and-gold puffer, gold teeth, a sparkle.
+ * Lives at the Prop firm HQ and trades the Lucid accounts.
+ */
+export const PROP_TRAITS: Traits = {
+  face: '#F2B92E', eyes: 'wide', iris: '#0EA5E9', mouth: 'gold', shirt: '#0F1B33', bag: '#FACC15', beanie: '#0B1220', pants: '#0B1220',
+  headW: 1.4, puffer: { yoke: '#C8961E', patch: '#FDE68A' }, sparkle: true,
+};
+
 export const TRAITS: Traits[] = [
   // From #2: orange face, pink irises, zipper lips, black sweatshirt, red bag.
   { face: '#FF7A00', eyes: 'wide', iris: '#F472D0', mouth: 'zipper', shirt: '#161616', bag: '#D7262E', beanie: '#141414', pants: '#1F2937', image: 'ashhead-2' },
