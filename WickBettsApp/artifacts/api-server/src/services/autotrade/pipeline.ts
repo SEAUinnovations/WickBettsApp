@@ -133,7 +133,7 @@ export type Tagger = (window: Bar[], idea: TradeIdea) => Tags;
 export async function simulateLane(
   bars: Bar[],
   pb: Playbook,
-  opts: { spread: number; maxHoldBars?: number; yieldEvery?: number; evaluator?: ReturnType<typeof evaluatorForPlaybook>; symbol?: string; tag?: Tagger } = { spread: 0 },
+  opts: { spread: number; maxHoldBars?: number; yieldEvery?: number; evaluator?: ReturnType<typeof evaluatorForPlaybook>; symbol?: string; tag?: Tagger } & WalkOpts = { spread: 0 },
 ): Promise<SimTrade[]> {
   const ev = opts.evaluator ?? evaluatorForPlaybook(pb, opts.symbol);
   const out: SimTrade[] = [];
@@ -151,7 +151,7 @@ export async function simulateLane(
       continue;
     }
     lastSignalBar = idea.barTime;
-    const w = walkTrade(bars, i, idea, pb.rewardRiskRatio, opts.spread, maxHold);
+    const w = walkTrade(bars, i, idea, pb.rewardRiskRatio, opts.spread, maxHold, opts);
     if (!w) break;
     out.push(opts.tag ? { ...w.trade, tags: opts.tag(window, idea) } : w.trade);
     i = Math.max(i + 1, w.exitIndex);
@@ -159,12 +159,22 @@ export async function simulateLane(
   return out;
 }
 
+/**
+ * Prop-firm replay options (propfirm/lanes.ts):
+ *   fixedRR      target always at stop × fixedRR (1:2, 1:3, 1:4 lanes), ignoring structural targets
+ *   noTargetOnFillBar  the fill bar can't take profit (the prop bot holds ≥ 2 minutes); its stop still counts
+ */
+export interface WalkOpts {
+  fixedRR?: number;
+  noTargetOnFillBar?: boolean;
+}
+
 /** Fills at bar i+1's open and walks forward to stop / target / timeout. Null if still open at the end. */
-function walkTrade(bars: Bar[], i: number, idea: TradeIdea, rr: number, spread: number, maxHold: number): { trade: SimTrade; exitIndex: number } | null {
+function walkTrade(bars: Bar[], i: number, idea: TradeIdea, rr: number, spread: number, maxHold: number, w: WalkOpts = {}): { trade: SimTrade; exitIndex: number } | null {
   const dir = idea.side === "buy" ? 1 : -1;
   const entry = bars[i + 1]!.o + (dir * spread) / 2;
   let stop = entry - dir * idea.stopDistance;
-  const target = entry + dir * (idea.targetDistance ?? idea.stopDistance * rr);
+  const target = entry + dir * (w.fixedRR ? idea.stopDistance * w.fixedRR : (idea.targetDistance ?? idea.stopDistance * rr));
   let best = entry;
   let trailed = false;
   let j = i + 1;
@@ -177,7 +187,7 @@ function walkTrade(bars: Bar[], i: number, idea: TradeIdea, rr: number, spread: 
       outcome = trailed ? "trail" : "stop";
       break;
     }
-    if (dir === 1 ? b.h >= target : b.l <= target) {
+    if ((dir === 1 ? b.h >= target : b.l <= target) && !(w.noTargetOnFillBar && j === i + 1)) {
       exit = target;
       outcome = "target";
       break;
@@ -203,7 +213,7 @@ function walkTrade(bars: Bar[], i: number, idea: TradeIdea, rr: number, spread: 
  * is built from the same bars, the thesis is re-detected at every thesis-bar
  * close (using only bars closed by then), and 5m entries are checked bar by bar.
  */
-export async function simulateMtfLane(ltf: Bar[], pb: Playbook, opts: { spread: number; maxHoldBars?: number; symbol?: string; tag?: Tagger } = { spread: 0 }): Promise<SimTrade[]> {
+export async function simulateMtfLane(ltf: Bar[], pb: Playbook, opts: { spread: number; maxHoldBars?: number; symbol?: string; tag?: Tagger } & WalkOpts = { spread: 0 }): Promise<SimTrade[]> {
   const ltfMs = TF_MS[pb.timeframe];
   const htfMs = TF_MS[pb.thesisTf ?? "1H"];
   const htfAll = aggregate(ltf, htfMs);
@@ -228,7 +238,7 @@ export async function simulateMtfLane(ltf: Bar[], pb: Playbook, opts: { spread: 
     const idea = mtfEntry(thesis, win, pb.entry ?? "bos", opts.symbol ?? "", pb.orbMinutes);
     if (!idea || idea.barTime <= lastSignalBar) continue;
     lastSignalBar = idea.barTime;
-    const w = walkTrade(ltf, i, idea, pb.rewardRiskRatio, opts.spread, maxHold);
+    const w = walkTrade(ltf, i, idea, pb.rewardRiskRatio, opts.spread, maxHold, opts);
     if (!w) break;
     out.push(opts.tag ? { ...w.trade, tags: opts.tag(win, idea) } : w.trade);
     // One trade per thesis: the pattern has been played.

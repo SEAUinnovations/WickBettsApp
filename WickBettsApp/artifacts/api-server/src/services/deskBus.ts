@@ -12,7 +12,7 @@
 // In memory (one server process); positions are rebuilt from the bots' own
 // order and close events and expire after a day in case a close was missed.
 
-export type DeskBot = "genesisfx" | "tradovate" | "options" | "zerodte";
+export type DeskBot = "genesisfx" | "tradovate" | "prop" | "options" | "zerodte";
 export type Dir = "long" | "short";
 
 /** Symbols that are the same market. */
@@ -134,7 +134,7 @@ export function deskSnapshot(): { positions: DeskPosition[]; notes: DeskNote[] }
 }
 
 export function botName(b: DeskBot): string {
-  return b === "genesisfx" ? "GenesisFX" : b === "tradovate" ? "Tradovate" : b === "zerodte" ? "0DTE desk" : "Options desk";
+  return b === "genesisfx" ? "GenesisFX" : b === "tradovate" ? "Tradovate" : b === "prop" ? "Prop bot" : b === "zerodte" ? "0DTE desk" : "Options desk";
 }
 
 /** Tests only. */

@@ -35,6 +35,7 @@ import { BotWorld } from '@/components/autotrade/world3d/BotWorld';
 import { PipelineCard } from '@/components/autotrade/PipelineCard';
 import { Collapsible } from '@/components/autotrade/Collapsible';
 import { OptionsDeskCard } from '@/components/autotrade/OptionsDeskCard';
+import { PropFirmCard } from '@/components/autotrade/PropFirmCard';
 import { OptionsLabCard } from '@/components/autotrade/OptionsLabCard';
 import { BotWatchlistPicker } from '@/components/autotrade/BotWatchlistPicker';
 import { DeskCard } from '@/components/autotrade/DeskCard';
@@ -295,6 +296,10 @@ export default function AdminAutotradeScreen() {
             </Collapsible>
             <Collapsible id="desk" title="Desk · bots working together" defaultOpen={false}>
               <DeskCard api={api} />
+            </Collapsible>
+            <Collapsible id="prop" title="Prop firm bot · Lucid" defaultOpen={false}
+              summary={(() => { const n = data.accounts.filter((x) => (x as { propFirm?: string | null }).propFirm).length; return n ? `${n} account${n === 1 ? '' : 's'}` : null; })()}>
+              <PropFirmCard api={api} run={run} busy={busy} confirmTap={confirmTap} />
             </Collapsible>
             <Collapsible id="trades" title="Trades & P&L">
               <LivePricesStrip api={adminApi} />

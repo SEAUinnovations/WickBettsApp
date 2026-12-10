@@ -274,6 +274,13 @@
       "when": 1797020000000,
       "tag": "0038_bot_watchlists",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1797030000000,
+      "tag": "0039_prop_firm",
+      "breakpoints": true
     }
   ]
 }

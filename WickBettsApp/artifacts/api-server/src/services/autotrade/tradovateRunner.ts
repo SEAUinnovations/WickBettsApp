@@ -115,7 +115,7 @@ async function lanesFor(env: TvEnvironment): Promise<AutotradeStrategy[]> {
 
 /** SMA confluence on futures bars. */
 const smaCache = new Map<string, { at: number; bars: Bar[] }>();
-async function smaConfluenceFutures(sym: CanonSymbol, nowMs: number) {
+export async function smaConfluenceFutures(sym: CanonSymbol, nowMs: number) {
   const states = await Promise.all(
     SMA_TFS.map(async (tf) => {
       const len = SMA_TF_MS[tf];

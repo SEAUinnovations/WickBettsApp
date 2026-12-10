@@ -23,6 +23,10 @@ export interface WorldAccount {
   lastEquity: number | null;
   dayStartEquity: number | null;
   currency: string | null;
+  /** "lucid" for a prop firm account (traded by the prop bot under the firm's rules). */
+  propFirm?: string | null;
+  propPlan?: string | null;
+  propSize?: number | null;
 }
 
 export interface WorldTrade {
@@ -262,17 +266,20 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
     const mood = moodOf({ active: activeNow, halted: !!a.haltedReason, openPnl });
     const traits = TRAITS[i % TRAITS.length]!;
     // Booth: a low platform in the account's color, glowing when it trades.
-    const booth = a.environment === 'live' ? '#7C2D12' : '#134E4A';
+    // Prop firm accounts stand on a gold booth.
+    const booth = a.propFirm ? '#854D0E' : a.environment === 'live' ? '#7C2D12' : '#134E4A';
     shapes.push(...onGround(prism(home, 1.35, 0.22, 12, booth, id, activeNow ? mix(booth, glow, 0.35 + 0.25 * pulse) : mix(booth, '#334155', 0.4))));
     const { pos, yaw, walking, reading } = placeBot(id, home, mood, t, i, 0.22);
     shapes.push(...ashhead({ id, pos, yaw, scale: 1.25, traits, pose: reading ? readingPose(t, i) : moodPose(mood, t, i, walking), t, seed: i, candles: mine.map((tr) => tr.pnlUsd ?? 0) }));
     if (reading) shapes.push(...heldPaper(pos, yaw, 1.25, t));
-    shapes.push({ kind: 'label', p: [home[0], 0.02, home[2] - 2.1], text: a.label.slice(0, 18), color: '#E2E8F0', size: 30, id, minScale: 12 });
+    shapes.push({ kind: 'label', p: [home[0], 0.02, home[2] - 2.1], text: `${a.propFirm ? 'PROP · ' : ''}${a.label}`.slice(0, 22), color: a.propFirm ? '#FDE68A' : '#E2E8F0', size: 30, id, minScale: 12 });
     const today = a.lastEquity !== null && a.dayStartEquity !== null ? a.lastEquity - a.dayStartEquity : null;
+    const propName = a.propFirm ? `Lucid${a.propPlan ? ` ${a.propPlan[0]!.toUpperCase()}${a.propPlan.slice(1)}` : ''}${a.propSize ? ` ${a.propSize / 1000}K` : ''}` : null;
     info[id] = {
-      title: `${a.label} · ${a.environment.toUpperCase()}`,
+      title: `${a.label} · ${propName ? `${propName} prop` : a.environment.toUpperCase()}`,
       lines: [
         MOOD_TEXT[mood],
+        ...(propName ? ['Prop bot: trades inside the firm\'s rules (drawdown, daily limit, consistency, 2-min hold, flat by 4:40 PM ET)'] : []),
         activeNow ? 'Trading now' : a.haltedReason ? `Halted: ${a.haltedReason}` : a.enabled ? `On, waiting for ${a.environment === 'live' ? 'LIVE' : 'DEMO'} mode` : 'Bot off',
         `Equity ${a.lastEquity === null ? '—' : `${a.lastEquity.toLocaleString('en-US', { maximumFractionDigits: 2 })} ${a.currency ?? ''}`}`,
         `Today ${money(today)} · open ${money(openPnl)}`,

@@ -100,6 +100,8 @@ export {
   autotradeTradesTable,
   type AutotradeTrade,
   autotradeGoalsTable,
+  propLanesTable,
+  type PropLane,
   type AutotradeGoal,
   brokerConnectionsTable,
   type BrokerConnection,

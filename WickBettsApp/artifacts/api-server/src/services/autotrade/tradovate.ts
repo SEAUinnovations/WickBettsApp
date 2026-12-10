@@ -274,6 +274,20 @@ export class TradovateClient {
     return o ? { id: Number(o.id), qty: Number(o.orderQty ?? 1), stopPrice: o.stopPrice ?? null } : null;
   }
 
+  /** The working take-profit (limit) leg on a contract, if any. */
+  async workingTarget(accountId: number, contractId: number): Promise<{ id: number; qty: number; price: number | null } | null> {
+    const rows = await this.call("GET", "/order/list");
+    const o = (Array.isArray(rows) ? rows : []).find(
+      (r: any) => Number(r.accountId) === accountId && Number(r.contractId) === contractId && /Working|Accepted/i.test(String(r.ordStatus)) && /Limit/i.test(String(r.orderType ?? "")),
+    );
+    return o ? { id: Number(o.id), qty: Number(o.orderQty ?? 1), price: o.price ?? null } : null;
+  }
+
+  /** Moves a working limit (the bracket's take-profit leg keeps its OCO link). */
+  async moveTarget(orderId: number, qty: number, price: number): Promise<void> {
+    await this.call("POST", "/order/modifyOrder", { orderId, orderQty: qty, orderType: "Limit", price, isAutomated: true });
+  }
+
   async moveStop(orderId: number, qty: number, stopPrice: number): Promise<void> {
     await this.call("POST", "/order/modifyOrder", { orderId, orderQty: qty, orderType: "Stop", stopPrice, isAutomated: true });
   }

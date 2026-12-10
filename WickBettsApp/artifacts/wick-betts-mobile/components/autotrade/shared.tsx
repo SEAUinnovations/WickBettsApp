@@ -8,6 +8,10 @@ import { useColors } from '@/hooks/useColors';
 // ── Types mirroring api-server/src/routes/autotrade.ts ───────────────────────
 
 export interface Account {
+  /** Prop firm account (Lucid) traded by the prop bot; null = normal account. */
+  propFirm?: string | null;
+  propPlan?: string | null;
+  propSize?: number | null;
   id: string;
   label: string;
   environment: 'demo' | 'live';

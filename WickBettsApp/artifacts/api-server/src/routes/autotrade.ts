@@ -65,6 +65,7 @@ import { latestSectorScan, publishIdea, runSectorScan } from "../services/autotr
 import { tradeLockerStreamStatus } from "../services/autotrade/streams.js";
 import { TradovateClient, tvAuthorizeUrl, tvExchangeCode, tvOauthConfig, type TvEnvironment } from "../services/autotrade/tradovate.js";
 import { forgetTradovateClient } from "../services/autotrade/tradovateRunner.js";
+import propFirmRouter from "./propfirm.js";
 import { databentoStatus } from "../services/autotrade/databento.js";
 import { oandaStatus } from "../services/autotrade/oanda.js";
 import { OFF_SESSION_MIN_WINRATE, activeSession } from "../services/autotrade/sessions.js";
@@ -169,6 +170,8 @@ router.get("/tradovate/oauth/callback", async (req: Request, res: Response) => {
 });
 
 router.use(requireAuth, requireAdmin);
+// Prop firm bot (Lucid on Tradovate): setup, rule status, lanes.
+router.use("/prop", propFirmRouter);
 
 // GET /api/admin/autotrade/tradovate/oauth/config — is "Sign in with Tradovate" set up?
 router.get("/tradovate/oauth/config", (_req: Request, res: Response) => {
