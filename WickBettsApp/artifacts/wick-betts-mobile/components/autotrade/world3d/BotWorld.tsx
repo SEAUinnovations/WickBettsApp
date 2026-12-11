@@ -1,6 +1,6 @@
 // "Bot world": a small interactive 3D island where the bots live and work,
 // drawn live from the same data as the rest of the screen. Drag to orbit,
-// +/− to zoom, tap anything to see what it is doing.
+// +/− or scroll/pinch to zoom, the navigation ball to orbit and slide, tap anything to see what it is doing.
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useClock } from './useClock';
@@ -9,6 +9,7 @@ import { GoalOverlay } from './GoalOverlay';
 import { MarketBoard } from './MarketBoard';
 import { BalancesPanel, useCapital } from '../BalancesPanel';
 import { Image, PanResponder, Platform, Pressable, ScrollView, Text, View, type LayoutChangeEvent } from 'react-native';
+import { NavBall } from './NavBall';
 import { useRouter } from 'expo-router';
 import Svg, { Circle, ClipPath, Defs, Ellipse, G, Image as SvgImage, Line, LinearGradient, Polygon, Rect, Stop, Text as SvgText } from 'react-native-svg';
 import { tickerColor, tickerLogoUrl, watchlistBus } from '../TickerLogo';
@@ -87,8 +88,11 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
   useEffect(() => {
     AsyncStorage.getItem('botworld.style').then((v) => { if (v === 'town' || v === 'island') setStyleState(v); }).catch(() => undefined);
   }, []);
-  const camFor = (st: 'town' | 'island') => (st === 'town' ? { ...NEIGHBORHOOD_CAMERA } : { yaw: 0.35, pitch: 0.66, dist: 41 });
-  const cam = useRef<{ yaw: number; pitch: number; dist: number }>(camFor('town'));
+  // pan: how far the view has been slid across the map from its usual center (x, z).
+  const camFor = (st: 'town' | 'island') => (st === 'town' ? { ...NEIGHBORHOOD_CAMERA, pan: [0, 0] as [number, number] } : { yaw: 0.35, pitch: 0.66, dist: 41, pan: [0, 0] as [number, number] });
+  const cam = useRef<{ yaw: number; pitch: number; dist: number; pan: [number, number] }>(camFor('town'));
+  /** Spin left over after letting go of the navigation ball (radians per second). */
+  const glide = useRef(0);
   const setStyle = (st: 'town' | 'island') => {
     setStyleState(st);
     cam.current = camFor(st);
@@ -249,32 +253,114 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
     fps: FPS,
     paused: !open || paused,
     onTick: (dt) => {
-      if (Date.now() - lastTouch.current > 4000) cam.current.yaw += dt * 0.12;
+      // A flick of the navigation ball keeps turning for a moment.
+      if (Math.abs(glide.current) > 0.01) {
+        cam.current.yaw += glide.current * dt;
+        glide.current *= Math.exp(-dt * 3);
+        lastTouch.current = Date.now();
+      }
+      // A slow drift only after a long rest, so it never fights you while you look around.
+      else if (Date.now() - lastTouch.current > 20_000) cam.current.yaw += dt * 0.08;
     },
   });
 
+  // ── Moving the camera: orbit, slide across the map, zoom ─────────────────
+  const styleRef = useRef(style);
+  styleRef.current = style;
+  const orbitBy = useCallback((dYaw: number, dPitch: number) => {
+    lastTouch.current = Date.now();
+    glide.current = 0;
+    cam.current.yaw += dYaw;
+    cam.current.pitch = Math.max(0.18, Math.min(1.25, cam.current.pitch + dPitch));
+    force((n) => n + 1);
+  }, []);
+  /** Slide in screen directions: x right, y forward (into the screen), in world units. */
+  const slideBy = useCallback((x: number, y: number) => {
+    lastTouch.current = Date.now();
+    const { yaw, pan: p } = cam.current;
+    const right: [number, number] = [Math.cos(yaw), -Math.sin(yaw)];
+    const fwd: [number, number] = [Math.sin(yaw), Math.cos(yaw)];
+    const lim = styleRef.current === 'town' ? 30 : 14;
+    cam.current.pan = [
+      Math.max(-lim, Math.min(lim, p[0] + right[0] * x + fwd[0] * y)),
+      Math.max(-lim, Math.min(lim, p[1] + right[1] * x + fwd[1] * y)),
+    ];
+    force((n) => n + 1);
+  }, []);
+  const zoomBy = useCallback((k: number) => {
+    lastTouch.current = Date.now();
+    cam.current.dist = Math.max(14, Math.min(90, cam.current.dist * k));
+    force((n) => n + 1);
+  }, []);
+  /** One arrow step on the navigation ball: a slice of the view's width, bigger when zoomed out. */
+  const panStep = useCallback((sx: number, sy: number) => slideBy(sx * cam.current.dist * 0.03, sy * cam.current.dist * 0.03), [slideBy]);
+
+  // On the world itself: one finger orbits; two fingers slide (move together) and zoom (pinch).
+  const pinch = useRef<{ d: number; mx: number; my: number } | null>(null);
   const pan = useMemo(
     () =>
       PanResponder.create({
         onStartShouldSetPanResponder: () => false,
-        onMoveShouldSetPanResponder: (_e, g) => Math.abs(g.dx) + Math.abs(g.dy) > 4,
+        onMoveShouldSetPanResponder: (e, g) => e.nativeEvent.touches.length > 1 || Math.abs(g.dx) + Math.abs(g.dy) > 4,
         onPanResponderGrant: () => {
           lastTouch.current = Date.now();
+          glide.current = 0;
           drag.current = { dx: 0, dy: 0 };
+          pinch.current = null;
         },
-        onPanResponderMove: (_e, g) => {
+        onPanResponderMove: (e, g) => {
           lastTouch.current = Date.now();
+          const ts = e.nativeEvent.touches;
+          if (ts.length >= 2) {
+            const [a, b] = [ts[0]!, ts[1]!];
+            const d = Math.hypot(a.pageX - b.pageX, a.pageY - b.pageY);
+            const mx = (a.pageX + b.pageX) / 2;
+            const my = (a.pageY + b.pageY) / 2;
+            const prev = pinch.current;
+            pinch.current = { d, mx, my };
+            if (prev && prev.d > 0 && d > 0) {
+              zoomBy(prev.d / d);
+              // World units per pixel at the target, so the map follows the fingers.
+              const k = cam.current.dist / Math.max(200, Math.min(width, 620) * 1.25);
+              slideBy(-(mx - prev.mx) * k, (my - prev.my) * k / Math.max(0.3, Math.sin(cam.current.pitch)));
+            }
+            drag.current = { dx: g.dx, dy: g.dy };
+            return;
+          }
+          pinch.current = null;
           const ddx = g.dx - drag.current.dx;
           const ddy = g.dy - drag.current.dy;
           drag.current = { dx: g.dx, dy: g.dy };
-          cam.current.yaw -= ddx * 0.01;
-          cam.current.pitch = Math.max(0.18, Math.min(1.25, cam.current.pitch + ddy * 0.006));
-          force((n) => n + 1);
+          orbitBy(-ddx * 0.01, ddy * 0.006);
+        },
+        onPanResponderRelease: () => {
+          pinch.current = null;
         },
         onPanResponderTerminationRequest: () => false,
       }),
-    [],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [width],
   );
+
+  // Mouse wheel / trackpad scroll over the world zooms instead of scrolling the page (web).
+  const worldRef = useRef<View | null>(null);
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    const el = worldRef.current as unknown as HTMLElement | null;
+    if (!el?.addEventListener) return;
+    const wheel = (e: WheelEvent) => {
+      e.preventDefault();
+      // Shift + scroll (or a sideways trackpad swipe) slides; plain scroll zooms.
+      if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+        const k = cam.current.dist * 0.0025;
+        slideBy((e.shiftKey ? e.deltaY : e.deltaX) * k, 0);
+        return;
+      }
+      zoomBy(Math.exp(Math.max(-0.4, Math.min(0.4, e.deltaY * 0.0015))));
+    };
+    el.addEventListener('wheel', wheel, { passive: false });
+    return () => el.removeEventListener('wheel', wheel);
+  }, [open, slideBy, zoomBy]);
 
   tNow.current = t;
   const news = { unread: !!edition && edition.id !== readEdition, headline: edition?.headline ?? '', reader };
@@ -286,7 +372,8 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
   const night = town ? Math.round(sky.night * 20) / 20 : 0;
   const scene = world ? (town ? buildNeighborhood(world, t, selected, night) : buildScene(world, t, cam.current.yaw)) : null;
   const HEIGHT = HEIGHT_FOR(width);
-  const camera: Camera = { ...cam.current, cx: width / 2, cy: HEIGHT * 0.5, f: Math.min(width, 620) * 1.25, target: style === 'town' ? NEIGHBORHOOD_TARGET : [0, 0.6, 0] };
+  const base = style === 'town' ? NEIGHBORHOOD_TARGET : ([0, 0.6, 0] as const);
+  const camera: Camera = { yaw: cam.current.yaw, pitch: cam.current.pitch, dist: cam.current.dist, cx: width / 2, cy: HEIGHT * 0.5, f: Math.min(width, 620) * 1.25, target: [base[0] + cam.current.pan[0], base[1], base[2] + cam.current.pan[1]] };
   const items = scene ? buildDrawList(scene.shapes, camera, { color: town ? sky.fog : '#070B14', near: cam.current.dist - 8, far: cam.current.dist + (town ? 34 : 24) }, night) : [];
   const info: Info | null = selected && scene ? scene.info[selected] ?? null : null;
 
@@ -386,16 +473,19 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
   };
   // The still town: buildings, streets, billboards. Rebuilt only when the camera, size or market board changes.
   const fog = { color: town ? sky.fog : '#070B14', near: cam.current.dist - 8, far: cam.current.dist + (town ? 34 : 24) };
-  const camKey = `${cam.current.yaw.toFixed(3)}|${cam.current.pitch.toFixed(3)}|${cam.current.dist.toFixed(2)}|${width}`;
+  const camKey = `${cam.current.yaw.toFixed(3)}|${cam.current.pitch.toFixed(3)}|${cam.current.dist.toFixed(2)}|${cam.current.pan[0].toFixed(2)},${cam.current.pan[1].toFixed(2)}|${width}`;
   const staticShapes = useMemo(() => (town ? neighborhoodStatic(board, sky.level) : []), [town, board, sky.level]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const staticItems = useMemo(() => (town ? buildDrawList(staticShapes, camera, fog, night) : []), [staticShapes, camKey, town, night, fog.color]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const staticEls = useMemo(() => staticItems.map((it, i) => drawItem(it, `s${i}`)), [staticItems, selected === 'board']);
 
-  const zoom = (k: number) => {
+  const zoom = zoomBy;
+  const resetView = () => {
+    cam.current = camFor(style);
+    glide.current = 0;
     lastTouch.current = Date.now();
-    cam.current.dist = Math.max(16, Math.min(80, cam.current.dist * k));
+    setSelected(null);
     force((n) => n + 1);
   };
 
@@ -404,7 +494,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
       <Pressable onPress={() => setOpen((v) => !v)} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 14, paddingBottom: open ? 6 : 14 }}>
         <View>
           <Text style={[s.cardTitle, { color: colors.foreground, marginBottom: 0 }]}>Bot world</Text>
-          <Text style={[s.small, { color: colors.mutedForeground }]}>Drag to orbit · tap anything</Text>
+          <Text style={[s.small, { color: colors.mutedForeground }]}>Drag or use the ball to orbit · scroll or pinch to zoom · arrows slide · tap anything</Text>
         </View>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
           <Tag tone={mode === 'live' ? 'orange' : 'green'}>{mode === 'live' ? 'LIVE' : 'DEMO'}</Tag>
@@ -416,7 +506,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
         <>
         <View onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)} style={{ height: HEIGHT, overflow: 'hidden' }}>
           {/* Drag layer: only the scene. Panels and buttons sit beside it, so a tap with a little finger movement isn't taken over by orbiting. */}
-          <View {...pan.panHandlers} style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 }}>
+          <View ref={worldRef} {...pan.panHandlers} style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 }}>
           <Svg width={width} height={HEIGHT}>
             <Defs>
               <LinearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
@@ -489,8 +579,15 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
             <RoundBtn icon="add" onPress={() => zoom(0.85)} />
             <RoundBtn icon="remove" onPress={() => zoom(1.18)} />
             <RoundBtn icon={town ? 'planet-outline' : 'home-outline'} onPress={() => { setStyle(town ? 'island' : 'town'); setSelected(null); }} />
-            <RoundBtn icon="refresh" onPress={() => { cam.current = camFor(style); setSelected(null); force((n) => n + 1); }} />
+            <RoundBtn icon="refresh" onPress={resetView} />
           </View>
+
+          {/* Navigation ball: drag to orbit, arrows to slide, scroll to zoom, center to reset. Out of the way while a card is open. */}
+          {!info && !showNews && !showBoard && !showBalances && !showControls ? (
+            <View style={{ position: 'absolute', right: 10, bottom: 10 }}>
+              <NavBall yaw={cam.current.yaw} pitch={cam.current.pitch} onOrbit={orbitBy} onOrbitEnd={(v) => { glide.current = Math.max(-4, Math.min(4, v)); }} onPan={panStep} onZoom={zoomBy} onReset={resetView} />
+            </View>
+          ) : null}
 
           {showNews && newspaper ? (
             <ScrollView style={{ position: 'absolute', left: 8, right: 8, top: 8, bottom: 8, borderRadius: 12, backgroundColor: '#F4F1EA' }} contentContainerStyle={{ padding: 12 }}>
