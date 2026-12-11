@@ -159,6 +159,7 @@ router.get("/", async (req: Request, res: Response) => {
       symbol: t.contract,
       name: `${t.underlying} ${t.side}`,
       side: "long",
+      optionType: t.side === "put" ? "put" : "call",
       size: `${t.qty} contract${t.qty === 1 ? "" : "s"}`,
       entry,
       current: mid ?? bid,

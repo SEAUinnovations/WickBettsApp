@@ -9,7 +9,7 @@ import { backtestEvidence, estimateLane, backtestLanes, bestProvenLane, ensureSe
 import { STANDARDS } from "../services/options/liveReadiness.js";
 import { clampParams, describeLane, HORIZON_LABEL, PROMOTION, STAGE_LABEL, type LaneParams } from "../services/alpaca/lanes.js";
 import { defaultWatchlist, groupOf, OPTIONS_WATCHLIST, WATCH_GROUP_LABEL, watchlist, watchlistIsCustom } from "../services/options/watchlist.js";
-import { affordability, loadBotWatchlist, saveBotWatchlist } from "../services/alpaca/lab.js";
+import { affordability, estimateFor, loadBotWatchlist, saveBotWatchlist } from "../services/alpaca/lab.js";
 
 const router = Router();
 startOptionsLab();
@@ -78,6 +78,21 @@ router.post("/backtest", async (_req: Request, res: Response) => {
   try {
     await ensureSeeded();
     res.json({ lanes: await backtestLanes() });
+  } catch (err) {
+    res.status(400).json({ error: errMsg(err) });
+  }
+});
+
+// GET /api/admin/options-lab/trades/:tradeId/estimate — "Estimate profits": the probability model
+// projected over time for an open trade (P(take-profit), P(stop), hold value, expected P&L).
+router.get("/trades/:tradeId/estimate", async (req: Request, res: Response) => {
+  try {
+    const e = await estimateFor(String(req.params.tradeId).replace(/^opt:/, ""));
+    if (!e) {
+      res.status(404).json({ error: "No open options trade with that id" });
+      return;
+    }
+    res.json(e);
   } catch (err) {
     res.status(400).json({ error: errMsg(err) });
   }

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { firstPassage, moveForGain, normCdf, targetProbability } from "./targetProb.js";
+import { firstPassage, moveForGain, normCdf, projectOverTime, targetProbability } from "./targetProb.js";
 
 test("normal CDF", () => {
   assert.equal(normCdf(0).toFixed(4), "0.5000");
@@ -54,4 +54,20 @@ test("Greeks: the stock move the option needs for its take-profit, then P(TP) an
   assert.match(atm.explain, /option TP needs .* → P\(TP\) \d+%, EV/);
   // IV feeds σ.
   assert.ok(atm.sigma > 0.0015);
+});
+
+test("projection over time: odds build with time, P&L follows the tape", () => {
+  const base = { side: "call" as const, spot: 100, now: 1.0, entry: 1.0, tpPrice: 1.5, stopPrice: 0.6, qty: 1, delta: 0.5, gamma: 0.15, theta: -0.4, iv: 0.3, sigma5m: 0.0015, minutesLeft: 240 };
+  const up = projectOverTime({ ...base, evidence: { flow: 0.7, close: 0.8, rvol: 2 } });
+  const down = projectOverTime({ ...base, evidence: { flow: -0.7, close: -0.8, rvol: 2 } });
+  assert.equal(up.points.length, 8);
+  assert.equal(up.points.at(-1)!.min, 240);
+  // Odds of the take-profit grow with time.
+  assert.ok(up.points.at(-1)!.pTp > up.points[0]!.pTp);
+  // A buying tape beats a selling tape for a call.
+  assert.ok(up.points.at(-1)!.expPnlUsd > down.points.at(-1)!.expPnlUsd);
+  assert.ok(down.points.at(-1)!.pStop > up.points.at(-1)!.pStop);
+  for (const p of up.points) assert.ok(p.pTp + p.pStop <= 1 + 1e-9);
+  // Already past the take-profit price: P(TP) = 1.
+  assert.equal(projectOverTime({ ...base, now: 1.6, evidence: { flow: 0, close: 0, rvol: 1 } }).points[0]!.pTp, 1);
 });

@@ -38,7 +38,8 @@ import { confluenceGate, confluenceStats, type Tags } from "../autotrade/conflue
 import { entryTags, genesisIdea, greeksConfluence, isGenesisSignal, signalLabel, underlyingExit, underlyingLevels } from "./genesisOptions.js";
 import { confirmedOrb, GENESIS_HISTORY_BARS, replayGenesisDay } from "./lanes.js";
 import { flowConfirms, tapeEvidence } from "./flow.js";
-import { planStrike, type StrikePlan } from "./liquidity.js";
+import { planStrike, vol5m, type StrikePlan } from "./liquidity.js";
+import { normCdf, PROB, projectOverTime, targetProbability } from "./targetProb.js";
 import { blendedScore, clampParams, describeLane, HORIZON_LABEL, STAGE_LABEL, laneKey, laneStats, MAX_ENTRY_PRICE, MIN_ENTRY_PRICE, mutate, nextStage, replayDay, replaySwing, seedLanes, strikeWindow, SWING, swingSignal, swingSignals, type Horizon, type LaneParams, type LaneStats, type OptionBarsDay, type ReplayTrade, type Stage } from "./lanes.js";
 
 export const LAB = {
@@ -1065,6 +1066,90 @@ export async function projectionFor(tradeId: string): Promise<{ trade: OptionPap
   const timeStopMin = p.timeStopMin + daysLeft * 390;
   const projection = projectTakeProfit({ type: occ.type, strike: occ.strike, spot, price: mid, entry: t.entryPrice, nowMin: p.horizon === "swing" ? Math.min(Math.max(nyMinutes(now), 9 * 60 + 30), 16 * 60) : nowMin, timeStopMin, tpPct: p.tpPct, slPct: p.slPct, stop: t.trailStop, minutesAfterClose: after });
   return { trade: t, projection, spot, bid: q?.bid ?? null, nowMin, horizon: p.horizon, expiry: occ.expiry };
+}
+
+/**
+ * "Estimate profits" for an open options trade: the probability model
+ * (targetProb.ts) projected from now to the time stop: P(take-profit),
+ * P(stop), the contract's expected value if held and the expected P&L at each
+ * checkpoint. Live Greeks from the chain; for a contract without them (the
+ * modeled SPX chain) delta/gamma are estimated with Black–Scholes from the
+ * stock's realized volatility and marked as estimated.
+ */
+export async function estimateFor(tradeId: string) {
+  const [t] = (await db.select().from(optionPaperTradesTable).where(eq(optionPaperTradesTable.id, tradeId))) as OptionPaperTrade[];
+  if (!t || t.contract === "-" || t.entryPrice === null) return null;
+  const [l] = (await db.select().from(optionLanesTable).where(eq(optionLanesTable.id, t.laneId))) as OptionLane[];
+  const p = l ? paramsOf(l) : clampParams({});
+  const occ = alpaca.parseOcc(t.contract);
+  if (!occ) return null;
+  const now = Date.now();
+  const hist = await historyBars(t.underlying, now).catch(() => [] as Bar5[]);
+  const live = await liveBars(t.underlying, now).catch(() => [] as Bar5[]);
+  const spot = live[live.length - 1]?.c ?? hist[hist.length - 1]?.c ?? Number((t.features as { spot?: number } | null)?.spot ?? 0);
+  if (!(spot > 0)) throw new Error(`No ${t.underlying} price right now`);
+  // Quote + Greeks for this exact contract.
+  const row = isModelContract(t.contract) ? null : (await alpaca.chain(t.underlying, occ.expiry, occ.type).catch(() => [] as alpaca.ChainQuote[])).find((c) => c.symbol === t.contract) ?? null;
+  const q = row ?? (isModelContract(t.contract) ? await spxModelQuote(t.contract, now).catch(() => null) : null);
+  const mid = q && q.bid > 0 && q.ask > 0 ? (q.bid + q.ask) / 2 : t.entryPrice;
+  const sigma5m = vol5m(hist) ?? 0.0015;
+  const today = nyDate(now);
+  const nowMin = Math.min(Math.max(nyMinutes(now), 9 * 60 + 30), 16 * 60);
+  const daysLeft = p.horizon === "swing" ? Math.max(0, p.holdDays - tradingDaysBetween(t.day, today)) : 0;
+  const minutesLeft = Math.max(5, p.timeStopMin + daysLeft * 390 - nowMin);
+  let delta = row?.delta ?? null;
+  let gamma = row?.gamma ?? null;
+  const theta = row?.theta ?? null;
+  const iv = row?.iv ?? null;
+  let estimated = false;
+  if (delta === null) {
+    // Black–Scholes delta/gamma from realized volatility, to the expiry's close.
+    const sigmaYr = sigma5m * Math.sqrt(PROB.stepsPerYear);
+    const yrs = Math.max(1, 16 * 60 - nowMin + minutesAfterClose(today, occ.expiry)) / (252 * 390);
+    const d1 = (Math.log(spot / occ.strike) + 0.5 * sigmaYr * sigmaYr * yrs) / (sigmaYr * Math.sqrt(yrs));
+    delta = occ.type === "call" ? normCdf(d1) : normCdf(d1) - 1;
+    gamma = Math.exp(-0.5 * d1 * d1) / Math.sqrt(2 * Math.PI) / (spot * sigmaYr * Math.sqrt(yrs));
+    estimated = true;
+  }
+  const last = hist[hist.length - 1] ?? live[live.length - 1];
+  const evidence = last ? tapeEvidence(hist.length ? hist : live, last) : { flow: null, close: 0, rvol: null };
+  const tpPrice = t.entryPrice * (1 + p.tpPct / 100);
+  const stopPrice = t.trailStop ?? t.entryPrice * (1 - p.slPct / 100);
+  const proj = projectOverTime({ side: occ.type, spot, now: mid, entry: t.entryPrice, tpPrice, stopPrice, qty: t.qty, delta, gamma, theta, iv, sigma5m, evidence, minutesLeft, points: 8 });
+  const f = (t.features ?? {}) as { uTarget?: number; uStop?: number };
+  const target = typeof f.uTarget === "number" ? targetProbability({ spot, target: f.uTarget, side: occ.type, sigma5m, minutesLeft, evidence }) : null;
+  const hhmm = (m: number) => `${Math.floor(m / 60) % 24}:${String(m % 60).padStart(2, "0")}`;
+  const end = proj.points[proj.points.length - 1]!;
+  return {
+    tradeId: t.id,
+    contract: t.contract,
+    underlying: t.underlying,
+    type: occ.type,
+    strike: occ.strike,
+    expiry: occ.expiry,
+    horizon: p.horizon,
+    qty: t.qty,
+    spot,
+    entry: t.entryPrice,
+    now: mid,
+    tpPrice,
+    stopPrice,
+    trailing: t.trailStop !== null,
+    greeks: { delta, gamma, theta, iv, estimated },
+    evidence,
+    sigma5m,
+    mu: proj.mu,
+    minutesLeft,
+    points: proj.points.map((pt) => ({ ...pt, clock: p.horizon === "swing" ? `+${Math.round(pt.min / 60)}h` : `${hhmm(nowMin + pt.min)} ET` })),
+    summary: {
+      pTp: end.pTp,
+      pStop: end.pStop,
+      expPnlUsd: end.expPnlUsd,
+      pnlNowUsd: (mid - t.entryPrice) * 100 * t.qty,
+      ...(target ? { underlyingTarget: f.uTarget, pTarget: target.pTarget } : {}),
+    },
+    explain: `${target ? `${target.explain}. ` : ""}By the time stop: ${Math.round(end.pTp * 100)}% take-profit at $${tpPrice.toFixed(2)}, ${Math.round(end.pStop * 100)}% stop at $${stopPrice.toFixed(2)}, expected P&L ${end.expPnlUsd >= 0 ? "+" : "−"}$${Math.abs(end.expPnlUsd).toFixed(0)}${estimated ? " (Greeks estimated)" : ""}.`,
+  };
 }
 
 // ── Schedule ────────────────────────────────────────────────────────────────

@@ -167,3 +167,86 @@ export function targetProbability(x: {
     (pOption !== null && moveForTp !== null ? `; option TP needs ${moveForTp.toFixed(2)} (Δ/Γ/Θ) → P(TP) ${pct(pOption)}${evPct !== null ? `, EV ${evPct >= 0 ? "+" : ""}${evPct.toFixed(0)}%` : ""}` : "");
   return { sigma, mu, steps: T, S, A, pTarget, moveForTp, pOption, evPct, explain };
 }
+
+// ── Projection over time (an open trade's "Estimate profits") ───────────────
+//
+// For checkpoints from now to the time stop, with the same μ, σ and Greeks:
+//   P(TP by m)    first passage to the stock move x* at which the option is
+//                 worth its take-profit price (Δ, Γ; Θ paid over half of m)
+//   P(stop by m)  first passage the other way (drift reversed) to the move y
+//                 at which it's worth its stop price: |Δ|·y = loss − Θ-paid
+//   hold value    E[V(m)] ≈ V₀ + |Δ|·E[ΔS] + ½Γ·Var[ΔS] − |Θ|·m/390, with
+//                 E[ΔS] = S·(e^(μm/5) − 1) toward the trade, Var = (Sσ)²·m/5
+//   expected P&L  P(TP)·(TP − entry) + P(stop)·(stop − entry)
+//                 + (1 − P(TP) − P(stop))·(E[V] − entry), × 100 × contracts
+
+export interface ProjectionPoint {
+  /** Minutes from now. */
+  min: number;
+  pTp: number;
+  pStop: number;
+  /** Expected contract price if still held, $/share. */
+  holdValue: number;
+  /** Expected P&L in $, counting the target and stop exits. */
+  expPnlUsd: number;
+}
+
+export function projectOverTime(x: {
+  side: "call" | "put";
+  spot: number;
+  /** Contract price now (mid), entry, take-profit and stop prices, $/share. */
+  now: number;
+  entry: number;
+  tpPrice: number;
+  stopPrice: number;
+  qty: number;
+  delta: number;
+  gamma: number | null;
+  theta: number | null;
+  iv: number | null;
+  sigma5m: number;
+  evidence: Evidence;
+  minutesLeft: number;
+  points?: number;
+}): { points: ProjectionPoint[]; mu: number; sigma: number } {
+  const ivStep = x.iv && x.iv > 0 ? x.iv / Math.sqrt(PROB.stepsPerYear) : null;
+  const sigma = ivStep !== null ? (1 - PROB.ivBlend) * x.sigma5m + PROB.ivBlend * ivStep : x.sigma5m;
+  const dir = x.side === "call" ? 1 : -1;
+  const e = x.evidence;
+  const S = dir * clamp(e.flow === null ? e.close : PROB.flowWeight * (e.flow ?? 0) + PROB.closeWeight * e.close, -1, 1);
+  const A = e.rvol !== null && e.rvol > 0 ? clamp(1 + Math.log(e.rvol), 0.5, 2) : 1;
+  const mu = PROB.kappa * sigma * S * A;
+  const d = Math.abs(x.delta);
+  const g = x.gamma && x.gamma > 0 ? x.gamma : 0;
+  const th = Math.abs(x.theta ?? 0);
+  const n = Math.max(2, x.points ?? 8);
+  const total = Math.max(5, x.minutesLeft);
+  const out: ProjectionPoint[] = [];
+  for (let k = 1; k <= n; k++) {
+    const m = Math.max(5, Math.round((total * k) / n / 5) * 5);
+    const steps = m / 5;
+    const thetaPaid = th * (m / 2 / 390);
+    // Take-profit: the move that lifts the contract from now to the TP price.
+    const need = x.tpPrice - x.now;
+    const xTp = need <= 0 ? 0 : moveForGain(d, g, need, thetaPaid);
+    let pTp = xTp === null ? 0 : xTp <= 0 ? 1 : firstPassage(Math.log(1 + xTp / x.spot), mu, sigma, steps);
+    // Stop: the move against that drops it to the stop price (theta helps it get there).
+    const loss = x.now - x.stopPrice;
+    const yStop = loss <= thetaPaid ? 0 : d > 0.01 ? (loss - thetaPaid) / d : null;
+    let pStop = yStop === null ? 0 : yStop <= 0 ? 1 : firstPassage(Math.log(1 + yStop / x.spot), -mu, sigma, steps);
+    // Already at an exit price: that exit happens now.
+    if (pTp === 1) pStop = 0;
+    else if (pStop === 1) pTp = 0;
+    if (pTp + pStop > 1) {
+      const s = pTp + pStop;
+      pTp /= s;
+      pStop /= s;
+    }
+    const dS = x.spot * (Math.exp(mu * steps) - 1);
+    const varS = (x.spot * sigma) ** 2 * steps;
+    const holdValue = Math.max(0, x.now + d * dS + 0.5 * g * varS - th * (m / 390));
+    const per = pTp * (x.tpPrice - x.entry) + pStop * (x.stopPrice - x.entry) + (1 - pTp - pStop) * (holdValue - x.entry);
+    out.push({ min: m, pTp, pStop, holdValue, expPnlUsd: per * 100 * x.qty });
+  }
+  return { points: out, mu, sigma };
+}

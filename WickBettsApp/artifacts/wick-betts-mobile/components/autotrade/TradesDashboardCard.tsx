@@ -9,6 +9,7 @@ import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { Chips, GREEN, ORANGE, fmtPrice, s, type Api } from './shared';
 import { chartHref } from './chart/types';
+import { OptionEstimate } from './OptionEstimate';
 
 type Filter = 'all' | 'futures' | 'crypto' | 'options';
 
@@ -21,6 +22,8 @@ interface Trade {
   symbol: string;
   name: string;
   side: 'long' | 'short';
+  /** Options only. */
+  optionType?: 'call' | 'put';
   size: string;
   entry: number;
   current: number | null;
@@ -64,6 +67,8 @@ export function TradesDashboardCard({ api }: { api: Api }) {
   // Force close: first tap arms (4s), second tap closes at market.
   const [armedClose, setArmedClose] = useState<string | null>(null);
   const [closing, setClosing] = useState<string | null>(null);
+  /** Options card whose "Estimate profits" panel is open. */
+  const [estimating, setEstimating] = useState<string | null>(null);
   const [closeMsg, setCloseMsg] = useState('');
 
   const load = useCallback(async () => {
@@ -191,6 +196,8 @@ export function TradesDashboardCard({ api }: { api: Api }) {
                   </Text>
                   <View style={{ flexDirection: 'row', gap: 4, alignItems: 'center' }}>
                     {t.pnlPct !== null ? <Text style={[s.small, { color: tone(t.pnlPct) }]}>{t.pnlPct >= 0 ? '+' : ''}{t.pnlPct.toFixed(1)}%</Text> : null}
+                    {t.category === 'futures' ? <Tag tone={t.side === 'long' ? 'green' : 'orange'}>{t.side === 'long' ? 'LONG' : 'SHORT'}</Tag> : null}
+                    {t.category === 'options' ? <Tag tone={optType(t) === 'call' ? 'green' : 'orange'}>{optType(t) === 'call' ? 'CALL' : 'PUT'}</Tag> : null}
                     <Tag tone={t.category === 'crypto' ? 'purple' : t.category === 'options' ? 'green' : 'muted'}>{t.category.toUpperCase()}</Tag>
                     <Ionicons name="stats-chart" size={13} color={colors.primary} />
                     {t.link ? (
@@ -200,6 +207,20 @@ export function TradesDashboardCard({ api }: { api: Api }) {
                     ) : null}
                   </View>
                 </View>
+                {t.category === 'options' ? (
+                  <>
+                    <Pressable
+                      onPress={() => setEstimating((cur) => (cur === t.id ? null : t.id))}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${estimating === t.id ? 'Hide' : 'Estimate'} profits for ${t.symbol}`}
+                      style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', marginTop: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, borderWidth: 1, borderColor: colors.primary, opacity: pressed ? 0.6 : 1 })}
+                    >
+                      <Ionicons name="trending-up" size={14} color={colors.primary} />
+                      <Text style={{ color: colors.primary, fontSize: 12, fontFamily: 'Inter_700Bold' }}>{estimating === t.id ? 'Hide estimate' : 'Estimate profits'}</Text>
+                    </Pressable>
+                    {estimating === t.id ? <OptionEstimate api={api} tradeId={t.id} /> : null}
+                  </>
+                ) : null}
                 <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginTop: 6 }}>
                   <Pressable
                     disabled={closing === t.id}
@@ -247,4 +268,11 @@ export function TradesDashboardCard({ api }: { api: Api }) {
       ) : null}
     </Card>
   );
+}
+
+/** CALL or PUT for an options row (the server sends it; older rows: read the OCC symbol). */
+function optType(t: Trade): 'call' | 'put' {
+  if (t.optionType) return t.optionType;
+  const m = /\d{6}([CP])\d{8}$/.exec(t.symbol);
+  return m?.[1] === 'P' || / put$/i.test(t.name) ? 'put' : 'call';
 }
