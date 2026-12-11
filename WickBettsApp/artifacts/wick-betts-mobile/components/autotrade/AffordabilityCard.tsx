@@ -100,7 +100,7 @@ export function AffordabilityCard({ adminApi, run, busy }: { adminApi: Api; run:
   return (
     <View>
       <Text style={{ color: colors.mutedForeground, fontSize: 12, marginBottom: 10 }}>
-        Each ticker is priced live: the contract the bot would buy (near the money, delta 0.30–0.55, next weekly expiry). One entry may use half the account.
+        Each ticker is priced live: the contract the bot would buy (the nearest strike at or just out of the money, next weekly expiry). Ranked by today's volume and move first; Greeks are shown for reference only. One entry may use half the account.
       </Text>
 
       {/* Balance */}

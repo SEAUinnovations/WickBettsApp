@@ -21,6 +21,8 @@ export interface Bar5 {
   h: number;
   l: number;
   c: number;
+  /** Shares traded (absent for the SPX index). */
+  v?: number;
 }
 
 export const ZERO_DTE = {

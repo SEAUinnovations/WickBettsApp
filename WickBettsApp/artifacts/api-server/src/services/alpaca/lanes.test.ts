@@ -201,7 +201,8 @@ test("SPX 0DTE lanes: modeled SPXW bars replay like real ones, entry ≤ $2", as
   const t0 = Date.UTC(2026, 11, 1, 14, 30);
   const spx = Array.from({ length: 78 }, (_, i) => {
     const px = i < 3 ? 6000 + (i % 2 ? 3 : -3) : 6000 + (i - 2) * 1.2;
-    return { t: t0 + i * 300_000, o: px - 0.5, h: px + 1.5, l: px - 1.5, c: px };
+    // Trend candles close near their highs (a strong close is part of the entry check).
+    return { t: t0 + i * 300_000, o: px - 0.5, h: px + 0.3, l: px - 1.5, c: px };
   });
   const opts = modelOptionsDay(spx, 16);
   assert.ok(opts[spxwSymbol("2026-12-01", "call", 6000)]);

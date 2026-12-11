@@ -17,6 +17,7 @@ import { projectTakeProfit } from "./projection.js";
 import { watchlist } from "../options/watchlist.js";
 import { entryTags, genesisIdea, isGenesisSignal, OPTION_SIGNALS, signalLabel, underlyingLevels, type OptionSignal } from "./genesisOptions.js";
 import type { Tags } from "../autotrade/confluence.js";
+import { flowConfirms, type FlowRead } from "./flow.js";
 
 export type Horizon = "0dte" | "day" | "swing";
 export const HORIZONS: Horizon[] = ["0dte", "day", "swing"];
@@ -214,11 +215,11 @@ export const COST = { slipPct: 3, minSlip: 0.01, feesUsd: 0.1 };
  * closest to the money whose next-bar open is within the cap, then its own
  * bars decide the exit (stop checked before target in the same bar).
  */
-export function replayDay(underlying: Bar5[], options: OptionBarsDay, p: LaneParams, firstEntryMin: number = OPTIONS_FIRST_ENTRY_MIN): ReplayTrade | null {
+export function replayDay(underlying: Bar5[], options: OptionBarsDay, p: LaneParams, firstEntryMin: number = OPTIONS_FIRST_ENTRY_MIN, history?: Bar5[]): ReplayTrade | null {
   const day = sessionBars(underlying);
   if (day.length < 20) return null;
-  // Same first entry minute as live, so the backtest scores what the bot can actually trade.
-  const sig = orbSignal(day, p.cutoffMin, p.orbMinutes, firstEntryMin);
+  // Same first entry minute and price-action/volume check as live, so the backtest scores what the bot can actually trade.
+  const sig = confirmedOrb(day, history ?? day, p, firstEntryMin);
   if (!sig) return null;
   return walkOption(day, sig.index, sig.side, sig.price, options, p, null);
 }
@@ -245,8 +246,28 @@ export function replayGenesisDay(history: Bar5[], date: string, options: OptionB
     const idea = genesisIdea(p.signal, upto, symbol, closeT);
     if (!idea) continue;
     const side = idea.side === "buy" ? "call" : "put";
+    // The entry candle's own tape must back it (price action + volume).
+    if (!flowConfirms(upto, day[j]!, side).ok) continue;
     const t = walkOption(day, j, side, idea.referencePrice, options, p, underlyingLevels(idea, 2));
     return t ? { ...t, tags: entryTags(upto, p.signal, idea, closeT), why: idea.reason } : null;
+  }
+  return null;
+}
+
+/**
+ * The first opening-range breakout from `earliest` whose candle the tape backs
+ * (flow.ts: volume vs. that slot on prior days, and a strong close). A
+ * breakout on thin volume or with a long wick is passed over and the next
+ * candle that closes outside the range gets its turn.
+ */
+export function confirmedOrb(day: Bar5[], history: Bar5[], p: Pick<LaneParams, "cutoffMin" | "orbMinutes">, earliest: number): (NonNullable<ReturnType<typeof orbSignal>> & { flow: FlowRead }) | null {
+  let from = earliest;
+  for (let k = 0; k < 40; k++) {
+    const sig = orbSignal(day, p.cutoffMin, p.orbMinutes, from);
+    if (!sig) return null;
+    const flow = flowConfirms(history, day[sig.index]!, sig.side);
+    if (flow.ok) return { ...sig, flow };
+    from = sig.closeMin + 1;
   }
   return null;
 }

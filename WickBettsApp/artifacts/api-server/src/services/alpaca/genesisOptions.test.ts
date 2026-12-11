@@ -5,15 +5,23 @@ import { clampParams, describeLane, laneKey, replayGenesisDay, type OptionBarsDa
 
 const OPEN = Date.UTC(2026, 2, 10, 13, 30); // 09:30 ET
 
-test("Greeks: delta band, spread and payoff after theta", () => {
+test("Greeks inform, only a wide spread blocks", () => {
   const ok = greeksConfluence({ bid: 0.95, ask: 1.0, mid: 0.975, delta: 0.45, theta: -0.4 }, 1.5, 0.5);
   assert.equal(ok.ok, true, ok.reason);
-  assert.equal(greeksConfluence({ bid: 0.95, ask: 1.0, mid: 0.975, delta: 0.1, theta: -0.4 }, 1.5, 0.5).reason.includes("delta"), true);
-  assert.equal(greeksConfluence({ bid: 0.6, ask: 1.0, mid: 0.8, delta: 0.45, theta: -0.4 }, 1.5, 0.5).reason.includes("spread"), true);
-  // Theta eats the move: 0.45 × 0.6 − 0.5 × 0.5 = 0.02 on a $1 premium.
+  assert.match(ok.reason, /info only/);
+  // Delta outside the band: noted, not blocking (it swings with momentum).
+  const far = greeksConfluence({ bid: 0.95, ask: 1.0, mid: 0.975, delta: 0.1, theta: -0.4 }, 1.5, 0.5);
+  assert.equal(far.ok, true);
+  assert.match(far.reason, /watch: delta 0.10/);
+  assert.equal(far.tags.delta, false);
+  // Theta eats the move: noted.
   const thin = greeksConfluence({ bid: 0.95, ask: 1.0, mid: 0.975, delta: 0.45, theta: -0.5 }, 0.6, 0.5);
-  assert.equal(thin.ok, false);
-  assert.match(thin.reason, /after theta/);
+  assert.equal(thin.ok, true);
+  assert.match(thin.reason, /thin payoff/);
+  // A wide spread is a real cost: blocks.
+  const wide = greeksConfluence({ bid: 0.6, ask: 1.0, mid: 0.8, delta: 0.45, theta: -0.4 }, 1.5, 0.5);
+  assert.equal(wide.ok, false);
+  assert.match(wide.reason, /spread/);
   // Missing Greeks (modeled SPX chain) never block.
   assert.equal(greeksConfluence({ bid: 0.95, ask: 1.0, mid: 0.975, delta: null, theta: null }, 1.5, 0.5).ok, true);
 });

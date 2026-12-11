@@ -8,6 +8,7 @@ import { Ionicons } from '@expo/vector-icons';
 import Svg, { Circle, Line, Polyline, Text as SvgText } from 'react-native-svg';
 import { useColors } from '@/hooks/useColors';
 import { Btn, GREEN, ORANGE, s as ui, type Api, type Run } from './shared';
+import { AddToWatchlist } from './AddToWatchlist';
 import { type Readiness } from './LiveReadinessView';
 
 interface Stats { trades: number; winRate: number; expectancyUsd: number; expectancyR: number; winningWeeks: number; weeks: number; consistency: number; totalUsd: number; maxDrawdownUsd: number }
@@ -90,7 +91,7 @@ export function OptionsLabCard({ adminApi, run, busy }: { adminApi: Api; run: Ru
       </View>
 
       {open.length ? <Text style={[ui.fieldLabel, { color: colors.mutedForeground, marginTop: 10 }]}>OPEN PAPER TRADES · TAKE-PROFIT PROJECTION</Text> : null}
-      {open.map((t) => <OpenTrade key={t.id} t={t} api={api} lane={laneLabel(t.laneId)} />)}
+      {open.map((t) => <OpenTrade key={t.id} t={t} api={api} adminApi={adminApi} lane={laneLabel(t.laneId)} />)}
 
       <Text style={[ui.fieldLabel, { color: colors.mutedForeground, marginTop: 10 }]}>LANES · {(['0dte', 'day', 'swing'] as Horizon[]).map((h) => `${H[h]} ${d.lanes.filter((l) => l.stage !== 'retired' && hOf(l) === h).length}`).join(' · ')}</Text>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
@@ -167,10 +168,13 @@ export function OptionsLabCard({ adminApi, run, busy }: { adminApi: Api; run: Ru
 
       {closed.length ? <Text style={[ui.fieldLabel, { color: colors.mutedForeground, marginTop: 10 }]}>RECENT PAPER TRADES</Text> : null}
       {closed.map((t) => (
-        <Text key={t.id} style={[ui.small, { color: (t.pnlUsd ?? 0) >= 0 ? GREEN : colors.destructive }]}>
-          {t.day} · {t.features?.horizon ? `${H[t.features.horizon]} · ` : ''}{t.contract} · ${t.entryPrice?.toFixed(2)} → ${t.exitPrice?.toFixed(2)} · {money(t.pnlUsd ?? 0)} · {t.exitReason}
-          {t.features?.reachProb !== undefined ? ` · ${Math.round(t.features.reachProb * 100)}% reach at entry` : ''}
-        </Text>
+        <View key={t.id} style={{ marginBottom: 2 }}>
+          <Text style={[ui.small, { color: (t.pnlUsd ?? 0) >= 0 ? GREEN : colors.destructive }]}>
+            {t.day} · {t.features?.horizon ? `${H[t.features.horizon]} · ` : ''}{t.contract} · ${t.entryPrice?.toFixed(2)} → ${t.exitPrice?.toFixed(2)} · {money(t.pnlUsd ?? 0)} · {t.exitReason}
+            {t.features?.reachProb !== undefined ? ` · ${Math.round(t.features.reachProb * 100)}% reach at entry` : ''}
+          </Text>
+          <AddToWatchlist api={adminApi} symbol={t.contract} />
+        </View>
       ))}
     </View>
   );
@@ -186,7 +190,7 @@ interface Proj {
 const when = (m: number, horizon?: Horizon) => (horizon === 'swing' && m > 16 * 60 ? `+${Math.ceil((m - 16 * 60) / 390)}d` : hhmm(m));
 const hhmm = (m: number) => { const h = Math.floor(m / 60); const mm = m % 60; return `${h > 12 ? h - 12 : h}:${String(mm).padStart(2, '0')}${h >= 12 ? 'pm' : 'am'}`; };
 
-function OpenTrade({ t, api, lane }: { t: Trade; api: Api; lane: string }) {
+function OpenTrade({ t, api, adminApi, lane }: { t: Trade; api: Api; adminApi: Api; lane: string }) {
   const colors = useColors();
   const [p, setP] = useState<Proj | null>(null);
   useEffect(() => {
@@ -200,6 +204,7 @@ function OpenTrade({ t, api, lane }: { t: Trade; api: Api; lane: string }) {
     <View style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 10, padding: 8, marginTop: 6 }}>
       <Text style={[ui.small, { color: colors.foreground, fontFamily: 'Inter_600SemiBold' }]}>{t.contract} · in ${entry.toFixed(2)}{p?.bid ? ` · bid $${p.bid.toFixed(2)} (${(((p.bid - entry) / entry) * 100).toFixed(0)}%)` : ''}</Text>
       <Text style={[ui.small, { color: colors.mutedForeground }]}>{lane}{p?.expiry ? ` · expires ${p.expiry}` : ''}</Text>
+      <AddToWatchlist api={adminApi} symbol={t.contract} />
       {p ? <ProjectionChart p={p} entry={entry} /> : <Text style={[ui.small, { color: colors.mutedForeground }]}>Projecting…</Text>}
       {p ? (
         <Text style={[ui.small, { color: colors.mutedForeground }]}>

@@ -26,7 +26,7 @@ import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { nyClock } from "../autotrade/sessions.js";
 import { nyDate, nyMinutes, OPTIONS_FIRST_ENTRY_MIN, orbSignal, sessionBars, type Bar5 } from "../robinhood/zeroDte.js";
 import * as alpaca from "./client.js";
-import { chooseContract, rankFits, rateTicker, type TickerFit } from "../options/affordability.js";
+import { chooseContract, rankFits, rateTicker, relVolume, type TickerFit } from "../options/affordability.js";
 import { calendarDaysBetween, cleanTickers, OPTIONS_WATCHLIST, SECTOR_CANDIDATES, dailyExpiry, isExpiryDay, nextExpiry, setChosenWatchlist, strikeStep, swingExpiry, watchlist, watchlistIsCustom } from "../options/watchlist.js";
 import { projectTakeProfit, type Projection } from "./projection.js";
 import { assessReadiness, RECORD_DAYS_MAX, type Readiness } from "../options/liveReadiness.js";
@@ -36,7 +36,8 @@ import { modelOptionsDay, spxModelPrice, spxwSymbol, SPX_STRIKE_STEP } from "./l
 import { yahooChart, vixFor } from "../robinhood/spxData.js";
 import { confluenceGate, confluenceStats, type Tags } from "../autotrade/confluence.js";
 import { entryTags, genesisIdea, greeksConfluence, isGenesisSignal, signalLabel, underlyingExit, underlyingLevels } from "./genesisOptions.js";
-import { GENESIS_HISTORY_BARS, replayGenesisDay } from "./lanes.js";
+import { confirmedOrb, GENESIS_HISTORY_BARS, replayGenesisDay } from "./lanes.js";
+import { flowConfirms } from "./flow.js";
 import { blendedScore, clampParams, describeLane, HORIZON_LABEL, STAGE_LABEL, laneKey, laneStats, MAX_ENTRY_PRICE, MIN_ENTRY_PRICE, mutate, nextStage, replayDay, replaySwing, seedLanes, strikeWindow, SWING, swingSignal, swingSignals, type Horizon, type LaneParams, type LaneStats, type OptionBarsDay, type ReplayTrade, type Stage } from "./lanes.js";
 
 export const LAB = {
@@ -263,7 +264,8 @@ async function runAffordScan(now: number): Promise<void> {
         if (!snap) continue;
         const expiry = nextExpiry(u.ticker, day);
         const ch = await alpaca.chain(u.ticker, expiry).catch(() => [] as alpaca.ChainQuote[]);
-        rows.push({ ...u, spot: snap.price, volume: snap.volume, expiry, call: chooseContract(ch, snap.price, "call"), put: chooseContract(ch, snap.price, "put") });
+        const changePct = snap.prevClose > 0 ? ((snap.price - snap.prevClose) / snap.prevClose) * 100 : null;
+        rows.push({ ...u, spot: snap.price, volume: snap.volume, changePct, rvol: relVolume(snap.volume, snap.prevVolume, nyMinutes(now)), expiry, call: chooseContract(ch, snap.price, "call"), put: chooseContract(ch, snap.price, "put") });
         await new Promise((r) => setTimeout(r, 250)); // stay well under the data API's rate limit
       }
     };
@@ -348,7 +350,7 @@ export async function backtestLanes(only?: string[]): Promise<number> {
       if (isGenesisSignal(p.signal)) await new Promise((r) => setImmediate(r));
       const trades =
         horizon === "swing" ? replaySwingLane(setups, p)
-        : sessions.map((s) => (isGenesisSignal(p.signal) ? replayGenesisDay(s.history, s.date, s.options, p, u) : replayDay(s.bars, s.options, p))).filter((t): t is ReplayTrade => t !== null);
+        : sessions.map((s) => (isGenesisSignal(p.signal) ? replayGenesisDay(s.history, s.date, s.options, p, u) : replayDay(s.bars, s.options, p, OPTIONS_FIRST_ENTRY_MIN, s.history))).filter((t): t is ReplayTrade => t !== null);
       const stats = laneStats(trades);
       // Which GenesisFX confluences earned the right to block this lane's entries (same proof rules as GenesisFX).
       const tagged = trades.filter((t) => t.tags).map((t) => ({ r: t.r, tags: t.tags as Tags }));
@@ -614,11 +616,15 @@ function tradingDaysBetween(a: string, b: string): number {
 }
 
 type Pick = alpaca.ChainQuote;
-/** Contracts further out than this |delta| aren't bought, even when they're all the account can afford. */
-export const MIN_PICK_DELTA = 0.2;
-const nearest = (ch: Pick[], side: "call" | "put", spot: number, cap: number, band: number) =>
+/**
+ * How far out of the money a contract may be (% of the share price), even when
+ * it's all the account can afford. Judged on the strike, not delta: delta
+ * swings with momentum and IV, the distance the stock has to travel doesn't.
+ */
+export const MAX_OTM_PCT = { intraday: 2.5, swing: 6 } as const;
+const nearest = (ch: Pick[], side: "call" | "put", spot: number, cap: number, band: number, maxOtmPct: number = MAX_OTM_PCT.intraday) =>
   ch
-    .filter((c) => c.ask >= MIN_ENTRY_PRICE && c.ask <= affordableCap(cap) && (side === "call" ? c.strike >= spot - band : c.strike <= spot + band) && (c.delta === null || Math.abs(c.delta) >= MIN_PICK_DELTA))
+    .filter((c) => c.ask >= MIN_ENTRY_PRICE && c.ask <= affordableCap(cap) && (side === "call" ? c.strike >= spot - band : c.strike <= spot + band) && (Math.abs(c.strike - spot) / spot) * 100 <= maxOtmPct)
     .sort((a, b) => Math.abs(a.strike - spot) - Math.abs(b.strike - spot))[0];
 
 /**
@@ -724,7 +730,7 @@ export async function paperEntries(now = Date.now()): Promise<void> {
         if (!sig) continue;
         tradedToday.add(l.id);
         const expiry = swingExpiry(day);
-        const pick = nearest(await chainFor(l.underlying, expiry, sig.side), sig.side, sig.price, p.priceCap, sig.price * 0.005);
+        const pick = nearest(await chainFor(l.underlying, expiry, sig.side), sig.side, sig.price, p.priceCap, sig.price * 0.005, MAX_OTM_PCT.swing);
         const features = {
           horizon: "swing",
           expiry,
@@ -745,8 +751,10 @@ export async function paperEntries(now = Date.now()): Promise<void> {
         continue;
       }
       const bars = (await liveBars(l.underlying, now)).filter((b) => b.t + 300_000 <= now);
-      // After a failed try, only a breakout candle closing after it counts.
-      const sig = orbSignal(bars, p.cutoffMin, p.orbMinutes, Math.max(OPTIONS_FIRST_ENTRY_MIN, failedAt !== undefined ? failedAt + 1 : 0));
+      // After a failed try, only a breakout candle closing after it counts. The breakout's
+      // own candle must be backed by volume and a strong close (flow.ts); Greeks never decide.
+      const hist = await historyBars(l.underlying, now).catch(() => bars);
+      const sig = confirmedOrb(bars, hist, p, Math.max(OPTIONS_FIRST_ENTRY_MIN, failedAt !== undefined ? failedAt + 1 : 0));
       if (!sig) continue;
       // Only act on a fresh signal (its candle closed in the last 10 minutes).
       if (now - (bars[sig.index]!.t + 300_000) > 10 * 60_000) continue;
@@ -760,6 +768,9 @@ export async function paperEntries(now = Date.now()): Promise<void> {
         horizon: p.horizon,
         expiry,
         signalMin: sig.closeMin,
+        rvol: sig.flow.rvol,
+        closePos: sig.flow.closePos,
+        flow: sig.flow.reason,
         rangeHigh: sig.rangeHigh,
         rangeLow: sig.rangeLow,
         rangePct: ((sig.rangeHigh - sig.rangeLow) / sig.price) * 100,
@@ -803,6 +814,9 @@ async function genesisEntry(
   const idea = genesisIdea(p.signal, hist, l.underlying, closeT);
   if (!idea) return;
   const side: "call" | "put" = idea.side === "buy" ? "call" : "put";
+  // Price action and volume on the entry candle decide; the playbook's idea alone isn't enough.
+  const flow = flowConfirms(hist, last, side);
+  if (!flow.ok) return;
   const lv = underlyingLevels(idea, 2);
   const tags = entryTags(hist, p.signal, idea, closeT);
   const laneConf = (l.backtest as { confluence?: Parameters<typeof confluenceGate>[0] } | null)?.confluence;
@@ -824,6 +838,9 @@ async function genesisEntry(
     expiry,
     signal: p.signal,
     signalMin: nyMinutes(last.t) + 5,
+    rvol: flow.rvol,
+    closePos: flow.closePos,
+    flow: flow.reason,
     spot: idea.referencePrice,
     why: idea.reason,
     uStop: lv.stop,
@@ -835,7 +852,7 @@ async function genesisEntry(
     minutesLeft: 16 * 60 - minutes,
     ...(proj ? { reachProb: Math.round(proj.reachProb * 100) / 100 } : {}),
   };
-  await recordEntry(l, p, day, side, pick, features, `${signalLabel(p.signal)} on ${l.underlying}: ${idea.reason}. Underlying stop ${lv.stop.toFixed(2)}, target ${lv.target.toFixed(2)}. ${greeks?.reason ?? ""} ${cg.ok ? `(${cg.note})` : ""}`.trim(), skip);
+  await recordEntry(l, p, day, side, pick, features, `${signalLabel(p.signal)} on ${l.underlying}: ${idea.reason}. ${flow.reason}. Underlying stop ${lv.stop.toFixed(2)}, target ${lv.target.toFixed(2)}. ${greeks?.reason ?? ""} ${cg.ok ? `(${cg.note})` : ""}`.trim(), skip);
 }
 
 /** Every 10 seconds in market hours: fills, targets, stops, time stops, end-of-day flatten (0DTE and day trades). */
@@ -960,7 +977,7 @@ export async function estimateLane(laneId: string, now = Date.now()): Promise<{
   const expiry = p.horizon === "swing" ? swingExpiry(day) : p.horizon === "day" ? nextExpiry(u, day) : isExpiryDay(u, day) ? day : nextExpiry(u, day);
   const cap = p.horizon === "0dte" ? Math.min(p.priceCap, MAX_ENTRY_PRICE) : p.priceCap;
   const ch = isSpx(u) ? await spxModelChain(side, now) : await alpaca.chain(u, expiry, side).catch(() => [] as alpaca.ChainQuote[]);
-  const pick = nearest(ch, side, spot, cap, p.horizon === "swing" ? spot * 0.005 : 0.5);
+  const pick = nearest(ch, side, spot, cap, p.horizon === "swing" ? spot * 0.005 : 0.5, p.horizon === "swing" ? MAX_OTM_PCT.swing : MAX_OTM_PCT.intraday);
   if (!pick) throw new Error(`No ${u} ${side} at or under $${cap.toFixed(2)} for ${expiry}`);
   const minutes = nyMinutes(now);
   const nowMin = Math.min(Math.max(minutes, 9 * 60 + 45), p.timeStopMin - 5);

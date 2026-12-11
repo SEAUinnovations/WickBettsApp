@@ -280,7 +280,7 @@ export default function AdminAutotradeScreen() {
               newspaper={
                 <>
                   <AnalystCard analyst={data.analyst} busy={busy} run={run} api={api} />
-                  <SectorCard scan={data.sectorScan} busy={busy} run={run} api={api} />
+                  <SectorCard scan={data.sectorScan} busy={busy} run={run} api={api} adminApi={adminApi} />
                   <ContextCard context={data.context} symbols={data.symbols} busy={busy} run={run} api={api} />
                 </>
               }

@@ -188,15 +188,17 @@ export async function stockBars(symbol: string, startIso: string, endIso: string
 }
 
 /** Last price and today's share volume for many stocks/ETFs at once (100 per request). */
-export async function stockSnapshots(symbols: string[]): Promise<Record<string, { price: number; volume: number }>> {
-  const out: Record<string, { price: number; volume: number }> = {};
+export async function stockSnapshots(symbols: string[]): Promise<Record<string, { price: number; volume: number; prevClose: number; prevVolume: number }>> {
+  const out: Record<string, { price: number; volume: number; prevClose: number; prevVolume: number }> = {};
   for (let i = 0; i < symbols.length; i += 100) {
     const q = new URLSearchParams({ symbols: symbols.slice(i, i + 100).join(","), feed: STOCK_FEED });
     const j = await call<Record<string, any>>(DATA, `/v2/stocks/snapshots?${q}`);
     for (const [sym, snap] of Object.entries(j ?? {})) {
       const price = Number(snap?.latestTrade?.p) || Number(snap?.dailyBar?.c) || Number(snap?.prevDailyBar?.c) || 0;
       const volume = Number(snap?.dailyBar?.v) || Number(snap?.prevDailyBar?.v) || 0;
-      if (price > 0) out[sym] = { price, volume };
+      const prevClose = Number(snap?.prevDailyBar?.c) || 0;
+      const prevVolume = Number(snap?.prevDailyBar?.v) || 0;
+      if (price > 0) out[sym] = { price, volume, prevClose, prevVolume };
     }
   }
   return out;

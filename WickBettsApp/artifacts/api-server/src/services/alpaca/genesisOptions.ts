@@ -12,10 +12,9 @@
 // trade is tagged with what the SMA stack, volume, order flow, profile,
 // relative volume, session and candles said at entry; a confluence that
 // proved an edge on the lane's backtest blocks live when it disagrees.
-// Greeks are the options-only addition: delta in a tradable band, a tight
-// spread, and enough payoff at the underlying's target after theta. Option
-// history carries no Greeks, so they can't be proven on the backtest; they
-// are checked on every paper/live entry instead.
+// Greeks are the options-only addition, as information: delta, payoff after
+// theta and the spread are read and logged on every entry, but only a wide
+// spread blocks. Price action and volume on the entry candle (flow.ts) decide.
 
 import { evaluatorForPlaybook, mtfEntry, playbookByKey, TF_MS, type Playbook } from "../autotrade/pipeline.js";
 import { aggregate, detectThesis, MTF_DEFAULTS } from "../autotrade/patterns.js";
@@ -143,10 +142,10 @@ export function greeksConfluence(q: { bid: number; ask: number; mid: number; del
     notes.push(`≈${payoff >= 0 ? "+" : ""}${((payoff / q.ask) * 100).toFixed(0)}% at the target after theta`);
   }
   const tags = { delta, spread, payoff: payoffOk };
-  const fail =
-    delta === false ? `delta ${d!.toFixed(2)} outside ${GREEKS.minDelta}–${GREEKS.maxDelta}`
-    : spread === false ? `spread ${spreadPct!.toFixed(0)}% of mid (max ${GREEKS.maxSpreadPct}%)`
-    : payoffOk === false ? `the move to the underlying's target pays only ${((payoff! / q.ask) * 100).toFixed(0)}% after theta (needs ${GREEKS.minPayoffPct}%)`
-    : null;
-  return { ok: !fail, reason: fail ? `Greeks: ${fail}` : `Greeks ok: ${notes.join(", ")}`, tags, payoff };
+  // Greeks inform, they don't decide (Dec 2026): delta and IV swing with momentum, so an
+  // out-of-band delta or a thin payoff is noted, not a reason to skip. Price action and
+  // volume (flow.ts) decide. The spread is a real cost paid twice, so it still blocks.
+  const fail = spread === false ? `spread ${spreadPct!.toFixed(0)}% of mid (max ${GREEKS.maxSpreadPct}%)` : null;
+  const watch = [delta === false ? `delta ${d!.toFixed(2)} outside ${GREEKS.minDelta}–${GREEKS.maxDelta}` : null, payoffOk === false ? "thin payoff at the target after theta" : null].filter(Boolean);
+  return { ok: !fail, reason: fail ? `Greeks: ${fail}` : `Greeks (info only): ${notes.join(", ")}${watch.length ? `; watch: ${watch.join(", ")}` : ""}`, tags, payoff };
 }

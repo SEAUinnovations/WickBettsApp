@@ -5,11 +5,12 @@ import { Text, View } from 'react-native';
 import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { BiasBar, Btn, GREEN, fmtTime, s, type Api, type OptionIdea, type Run, type SectorScan } from './shared';
+import { AddToWatchlist } from './AddToWatchlist';
 
 const pts = (n: number | null) => (n === null ? 'n/a' : `${n >= 0 ? '+' : ''}${n.toFixed(1)}`);
 const usd = (n: number) => `$${n.toFixed(2)}`;
 
-export function SectorCard({ scan, busy, run, api }: { scan: SectorScan | null; busy: string | null; run: Run; api: Api }) {
+export function SectorCard({ scan, busy, run, api, adminApi }: { scan: SectorScan | null; busy: string | null; run: Run; api: Api; adminApi?: Api }) {
   const colors = useColors();
   return (
     <Card style={{ marginBottom: 14 }}>
@@ -52,7 +53,7 @@ export function SectorCard({ scan, busy, run, api }: { scan: SectorScan | null; 
           {scan.ideas.length === 0 ? (
             <Text style={[s.small, { color: colors.mutedForeground }]}>No setups passed the filters this run.</Text>
           ) : (
-            scan.ideas.map((idea) => <IdeaRow key={idea.id} idea={idea} busy={busy} run={run} api={api} />)
+            scan.ideas.map((idea) => <IdeaRow adminApi={adminApi} key={idea.id} idea={idea} busy={busy} run={run} api={api} />)
           )}
 
           {scan.skipped.length ? (
@@ -72,7 +73,7 @@ export function SectorCard({ scan, busy, run, api }: { scan: SectorScan | null; 
   );
 }
 
-function IdeaRow({ idea, busy, run, api }: { idea: OptionIdea; busy: string | null; run: Run; api: Api }) {
+function IdeaRow({ idea, busy, run, api, adminApi }: { idea: OptionIdea; busy: string | null; run: Run; api: Api; adminApi?: Api }) {
   const colors = useColors();
   const call = idea.optionType === 'Call';
   return (
@@ -87,6 +88,7 @@ function IdeaRow({ idea, busy, run, api }: { idea: OptionIdea; busy: string | nu
       <Text style={[s.small, { color: colors.foreground, marginTop: 4 }]}>
         {idea.ticker} {usd(idea.underlying.price)} → target {usd(idea.underlying.target)} · stop {usd(idea.underlying.stop)}
       </Text>
+      {adminApi ? <AddToWatchlist api={adminApi} symbol={idea.ticker} /> : null}
       <Text style={[s.small, { color: colors.foreground }]}>
         Option ≈ <Text style={{ color: GREEN }}>{usd(idea.option.target)}</Text> at target · ≈ <Text style={{ color: colors.destructive }}>{usd(idea.option.stop)}</Text> at stop (modeled, ~1 week out)
       </Text>

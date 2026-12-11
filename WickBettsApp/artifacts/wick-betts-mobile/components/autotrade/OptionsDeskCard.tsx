@@ -6,6 +6,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import * as WebBrowser from 'expo-web-browser';
 import { useColors } from '@/hooks/useColors';
 import { Btn, Chips, GREEN, Metric, ORANGE, Stepper, fmtTime, s as ui, type Api, type ConfirmTap, type Run } from './shared';
+import { AddToWatchlist } from './AddToWatchlist';
 import { type Horizon, type Readiness } from './LiveReadinessView';
 
 interface Stats { trades: number; winRate: number; avgPnlPct: number; expectancyUsd: number; profitFactor: number | null; maxDrawdownUsd: number; avgEntry: number }
@@ -129,7 +130,7 @@ export function OptionsDeskCard({ adminApi, run, busy, confirmTap }: { adminApi:
       <Text style={[styles.h, { color: colors.foreground }]}>Proposals {pending.length ? `· ${pending.length} to approve` : ''}</Text>
       {!pending.length && !recent.length ? <Text style={[ui.small, { color: colors.mutedForeground }]}>Nothing yet.</Text> : null}
       {pending.map((p) => (
-        <ProposalView key={p.id} p={p}>
+        <ProposalView key={p.id} p={p} api={adminApi}>
           <View style={ui.btnRow}>
             <Btn label={p.action === 'open' ? 'Approve buy' : 'Approve sell'} icon="checkmark" tone="go" disabled={!!busy}
               onPress={() => confirmTap(`rh-ok-${p.id}`, () => act(`rh-ok-${p.id}`, () => api(`/proposals/${p.id}/approve`, 'POST'), 'Sent to Robinhood.'))} />
@@ -137,12 +138,12 @@ export function OptionsDeskCard({ adminApi, run, busy, confirmTap }: { adminApi:
           </View>
         </ProposalView>
       ))}
-      {recent.map((p) => <ProposalView key={p.id} p={p} />)}
+      {recent.map((p) => <ProposalView key={p.id} p={p} api={adminApi} />)}
     </View>
   );
 }
 
-function ProposalView({ p, children }: { p: Proposal; children?: React.ReactNode }) {
+function ProposalView({ p, children, api }: { p: Proposal; children?: React.ReactNode; api?: Api }) {
   const colors = useColors();
   const [open, setOpen] = useState(p.status === 'pending');
   const d = p.data;
@@ -158,6 +159,7 @@ function ProposalView({ p, children }: { p: Proposal; children?: React.ReactNode
           <Text style={{ color: tone }}>  {p.status.toUpperCase()}</Text>
         </Text>
       </Pressable>
+      {api && d.contract && p.action === 'open' ? <AddToWatchlist api={api} symbol={d.contract} /> : null}
       {open ? (
         <>
           {d.maxLossUsd ? <Text style={[ui.small, { color: colors.mutedForeground }]}>Max loss {usd(d.maxLossUsd)} · {fmtTime(p.createdAt)}</Text> : null}
