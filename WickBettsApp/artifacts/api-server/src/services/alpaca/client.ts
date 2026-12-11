@@ -100,15 +100,18 @@ export interface ChainQuote {
   iv: number | null;
   delta: number | null;
   theta: number | null;
+  gamma?: number | null;
+  vega?: number | null;
   at: number | null;
 }
 
 /** Today's (or a given expiry's) chain with quotes and greeks. */
-export async function chain(underlying: string, expiry: string, type: "call" | "put"): Promise<ChainQuote[]> {
+export async function chain(underlying: string, expiry: string, type?: "call" | "put"): Promise<ChainQuote[]> {
   const out: ChainQuote[] = [];
   let token: string | null = null;
   for (let page = 0; page < 6; page++) {
-    const q = new URLSearchParams({ feed: OPTIONS_FEED, expiration_date: expiry, type, limit: "1000" });
+    // No type: calls and puts in one request.
+    const q = new URLSearchParams({ feed: OPTIONS_FEED, expiration_date: expiry, limit: "1000", ...(type ? { type } : {}) });
     if (token) q.set("page_token", token);
     const j = await call<{ snapshots?: Record<string, any>; next_page_token?: string | null }>(DATA, `/v1beta1/options/snapshots/${underlying}?${q}`);
     for (const [sym, s] of Object.entries(j.snapshots ?? {})) {
@@ -126,6 +129,8 @@ export async function chain(underlying: string, expiry: string, type: "call" | "
         iv: Number.isFinite(Number(s?.impliedVolatility)) ? Number(s.impliedVolatility) : null,
         delta: Number.isFinite(Number(s?.greeks?.delta)) ? Number(s.greeks.delta) : null,
         theta: Number.isFinite(Number(s?.greeks?.theta)) ? Number(s.greeks.theta) : null,
+        gamma: Number.isFinite(Number(s?.greeks?.gamma)) ? Number(s.greeks.gamma) : null,
+        vega: Number.isFinite(Number(s?.greeks?.vega)) ? Number(s.greeks.vega) : null,
         at: s?.latestQuote?.t ? Date.parse(s.latestQuote.t) : null,
       });
     }
@@ -133,6 +138,28 @@ export async function chain(underlying: string, expiry: string, type: "call" | "
     if (!token) break;
   }
   return out.sort((a, b) => a.strike - b.strike);
+}
+
+/**
+ * Open interest by strike for one expiry and side (the trading API's contract
+ * list carries the latest open interest; the market-data snapshots don't).
+ */
+export async function openInterest(underlying: string, expiry: string, type: "call" | "put"): Promise<Map<number, number>> {
+  const out = new Map<number, number>();
+  let token: string | null = null;
+  for (let page = 0; page < 5; page++) {
+    const q = new URLSearchParams({ underlying_symbols: underlying, expiration_date: expiry, type, limit: "1000", status: "active" });
+    if (token) q.set("page_token", token);
+    const j = await call<{ option_contracts?: Array<{ strike_price?: string | number; open_interest?: string | number | null }>; next_page_token?: string | null }>(TRADE, `/v2/options/contracts?${q}`);
+    for (const c of j.option_contracts ?? []) {
+      const k = Number(c.strike_price);
+      const oi = Number(c.open_interest);
+      if (Number.isFinite(k) && Number.isFinite(oi) && oi > 0) out.set(k, oi);
+    }
+    token = j.next_page_token ?? null;
+    if (!token) break;
+  }
+  return out;
 }
 
 export async function latestQuotes(symbols: string[]): Promise<Record<string, { bid: number; ask: number; at: number }>> {
@@ -182,6 +209,23 @@ export async function stockBars(symbol: string, startIso: string, endIso: string
     out.push(...(j.bars?.[symbol] ?? []).map(toBar));
     token = j.next_page_token ?? null;
     if (!token) break;
+  }
+  return out;
+}
+
+/** Last price and today's share volume for many stocks/ETFs at once (100 per request). */
+export async function stockSnapshots(symbols: string[]): Promise<Record<string, { price: number; volume: number; prevClose: number; prevVolume: number }>> {
+  const out: Record<string, { price: number; volume: number; prevClose: number; prevVolume: number }> = {};
+  for (let i = 0; i < symbols.length; i += 100) {
+    const q = new URLSearchParams({ symbols: symbols.slice(i, i + 100).join(","), feed: STOCK_FEED });
+    const j = await call<Record<string, any>>(DATA, `/v2/stocks/snapshots?${q}`);
+    for (const [sym, snap] of Object.entries(j ?? {})) {
+      const price = Number(snap?.latestTrade?.p) || Number(snap?.dailyBar?.c) || Number(snap?.prevDailyBar?.c) || 0;
+      const volume = Number(snap?.dailyBar?.v) || Number(snap?.prevDailyBar?.v) || 0;
+      const prevClose = Number(snap?.prevDailyBar?.c) || 0;
+      const prevVolume = Number(snap?.prevDailyBar?.v) || 0;
+      if (price > 0) out[sym] = { price, volume, prevClose, prevVolume };
+    }
   }
   return out;
 }

@@ -13,6 +13,22 @@ export const OPTIONS_WATCHLIST = {
   bigtech: ["AAPL", "ADBE", "ASTS", "AVGO", "CRM", "IBM", "MDB", "META", "MSFT", "MSTR", "NBIS", "NDAQ", "NFLX", "NOW", "ORCL", "PLTR", "RBLX", "RKLB", "RKT", "SPOT", "SYM", "T", "TKO", "TMUS", "TSLA", "TTWO", "WMT"],
 } as const;
 
+/**
+ * Names in the same sectors that aren't on the watchlist: liquid optionable
+ * stocks and ETFs, leaning to lower share prices, whose options a small
+ * account can usually buy. The affordability scan (options/affordability.ts)
+ * prices them live next to the watchlist; any that turn out to have no
+ * options data are simply left out of the results.
+ */
+export const SECTOR_CANDIDATES: Record<WatchGroup, readonly string[]> = {
+  index: ["IWM", "TQQQ", "XLF", "XLE", "KRE", "GDX", "SLV", "TLT", "EEM", "SQQQ"],
+  semis: ["ON", "MCHP", "GFS", "AMAT", "LRCX", "QCOM", "TXN", "SOXS", "WOLF"],
+  cyber: ["S", "FTNT", "ZS", "GEN", "TENB", "CHKP"],
+  banks: ["SOFI", "HOOD", "PYPL", "SCHW", "USB", "KEY", "ALLY", "COF", "NU", "AFRM"],
+  industrials: ["F", "GM", "GE", "DAL", "UAL", "AAL", "CSX", "UBER"],
+  bigtech: ["AMZN", "GOOGL", "SHOP", "SNAP", "PINS", "LYFT", "COIN", "RIVN", "SOUN", "IONQ", "HIMS", "INTU", "DIS", "BABA"],
+};
+
 export type WatchGroup = keyof typeof OPTIONS_WATCHLIST;
 export const WATCH_GROUP_LABEL: Record<WatchGroup, string> = { index: "SPY / QQQ", semis: "Semiconductors", cyber: "Cybersecurity", banks: "Banks & Dow financials", industrials: "Dow industrials", bigtech: "Big tech" };
 

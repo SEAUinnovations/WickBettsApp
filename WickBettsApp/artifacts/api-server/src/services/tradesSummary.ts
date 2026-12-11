@@ -13,6 +13,8 @@ export interface DashboardTrade {
   symbol: string;
   name: string;
   side: "long" | "short";
+  /** Options only: the contract's type (the app shows CALL / PUT). */
+  optionType?: "call" | "put";
   size: string;
   entry: number;
   current: number | null;

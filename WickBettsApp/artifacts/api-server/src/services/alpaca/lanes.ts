@@ -12,11 +12,13 @@
 // variants, and losers retire.
 
 import { nyDate, nyMinutes, OPTIONS_FIRST_ENTRY_MIN, orbSignal, sessionBars, ZERO_DTE, zeroDtePrice, type Bar5 } from "../robinhood/zeroDte.js";
-import { trailStop } from "../autotrade/trailing.js";
+import { optionTrailStop } from "../autotrade/trailing.js";
 import { projectTakeProfit } from "./projection.js";
 import { watchlist } from "../options/watchlist.js";
 import { entryTags, genesisIdea, isGenesisSignal, OPTION_SIGNALS, signalLabel, underlyingLevels, type OptionSignal } from "./genesisOptions.js";
 import type { Tags } from "../autotrade/confluence.js";
+import { flowConfirms, tapeEvidence, type FlowRead } from "./flow.js";
+import { planStrike } from "./liquidity.js";
 
 export type Horizon = "0dte" | "day" | "swing";
 export const HORIZONS: Horizon[] = ["0dte", "day", "swing"];
@@ -214,13 +216,16 @@ export const COST = { slipPct: 3, minSlip: 0.01, feesUsd: 0.1 };
  * closest to the money whose next-bar open is within the cap, then its own
  * bars decide the exit (stop checked before target in the same bar).
  */
-export function replayDay(underlying: Bar5[], options: OptionBarsDay, p: LaneParams, firstEntryMin: number = OPTIONS_FIRST_ENTRY_MIN): ReplayTrade | null {
+/** usePlan = false: nearest strike, no liquidity target (exit-mechanics tests only). */
+export function replayDay(underlying: Bar5[], options: OptionBarsDay, p: LaneParams, firstEntryMin: number = OPTIONS_FIRST_ENTRY_MIN, history?: Bar5[], usePlan = true): ReplayTrade | null {
   const day = sessionBars(underlying);
   if (day.length < 20) return null;
-  // Same 9:55 ET first entry as live, so the backtest scores what the bot can actually trade.
-  const sig = orbSignal(day, p.cutoffMin, p.orbMinutes, firstEntryMin);
+  // Same first entry minute and price-action/volume check as live, so the backtest scores what the bot can actually trade.
+  const sig = confirmedOrb(day, history ?? day, p, firstEntryMin);
   if (!sig) return null;
-  return walkOption(day, sig.index, sig.side, sig.price, options, p, null);
+  // Strike aimed at the next liquidity pool; the opening range's far edge is the fallback stop.
+  const upto = (history ?? day).filter((b) => b.t <= day[sig.index]!.t);
+  return walkOption(day, sig.index, sig.side, sig.price, options, p, null, usePlan ? { history: upto, fallbackStop: sig.side === "call" ? sig.rangeLow : sig.rangeHigh } : undefined);
 }
 
 /**
@@ -245,10 +250,23 @@ export function replayGenesisDay(history: Bar5[], date: string, options: OptionB
     const idea = genesisIdea(p.signal, upto, symbol, closeT);
     if (!idea) continue;
     const side = idea.side === "buy" ? "call" : "put";
-    const t = walkOption(day, j, side, idea.referencePrice, options, p, underlyingLevels(idea, 2));
-    return t ? { ...t, tags: entryTags(upto, p.signal, idea, closeT), why: idea.reason } : null;
+    // The playbook's own stop stays; the target and strike come from the liquidity plan.
+    const t = walkOption(day, j, side, idea.referencePrice, options, p, underlyingLevels(idea, 2), { history: upto, keepStop: true });
+    if (!t) continue;
+    return { ...t, tags: entryTags(upto, p.signal, idea, closeT), why: `${idea.reason}${t.why ? `; ${t.why}` : ""}` };
   }
   return null;
+}
+
+/**
+ * The first opening-range breakout from `earliest`, with its tape read
+ * (flow.ts). The tape no longer gates it: volume, order flow and the candle's
+ * close feed the probability model (targetProb.ts) through planStrike, which
+ * decides.
+ */
+export function confirmedOrb(day: Bar5[], history: Bar5[], p: Pick<LaneParams, "cutoffMin" | "orbMinutes">, earliest: number): (NonNullable<ReturnType<typeof orbSignal>> & { flow: FlowRead }) | null {
+  const sig = orbSignal(day, p.cutoffMin, p.orbMinutes, earliest);
+  return sig ? { ...sig, flow: flowConfirms(history, day[sig.index]!, sig.side) } : null;
 }
 
 /** 5m bars of underlying history a GenesisFX playbook sees (about 32 sessions). */
@@ -259,14 +277,42 @@ export const GENESIS_HISTORY_BARS = 2500;
  * after signal bar `si`, then walks its bars: option stop / target / trail /
  * time stop, and (GenesisFX lanes) the underlying's own stop and target.
  */
-function walkOption(day: Bar5[], si: number, side: "call" | "put", spot: number, options: OptionBarsDay, p: LaneParams, lv: { stop: number; target: number } | null): ReplayTrade | null {
+function walkOption(
+  day: Bar5[],
+  si: number,
+  side: "call" | "put",
+  spot: number,
+  options: OptionBarsDay,
+  p: LaneParams,
+  lv: { stop: number; target: number } | null,
+  plan?: { history: Bar5[]; fallbackStop?: number; keepStop?: boolean },
+): ReplayTrade | null {
   const entryT = day[si]!.t + 5 * 60_000;
   const cands = Object.entries(options)
     .filter(([, o]) => o.type === side && (side === "call" ? o.strike >= spot - 0.5 : o.strike <= spot + 0.5))
     .map(([sym, o]) => ({ sym, ...o, at: o.bars.findIndex((b) => b.t === entryT) }))
     .filter((c) => c.at >= 0 && c.bars[c.at]!.o <= p.priceCap && c.bars[c.at]!.o >= MIN_ENTRY_PRICE)
     .sort((a, b) => Math.abs(a.strike - spot) - Math.abs(b.strike - spot));
-  const pick = cands[0];
+  let pick: (typeof cands)[number] | undefined = cands[0];
+  let why: string | undefined;
+  if (plan && p.horizon !== "swing") {
+    // Liquidity plan (liquidity.ts): a high-probability target or no trade; the strike between price and it.
+    const sp = planStrike({
+      history: plan.history,
+      spot,
+      side,
+      strikes: cands.map((c) => c.strike),
+      minutesLeft: p.timeStopMin - nyMinutes(entryT),
+      fallbackStop: plan.fallbackStop,
+      evidence: tapeEvidence(plan.history, day[si]!),
+      tpPct: p.tpPct,
+      slPct: p.slPct,
+    });
+    if ("skip" in sp) return null;
+    pick = cands.find((c) => c.strike === sp.strike);
+    lv = { stop: plan.keepStop && lv ? lv.stop : sp.stop, target: sp.target };
+    why = sp.reason;
+  }
   if (!pick) return null;
   const slip = (px: number) => Math.max(COST.minSlip, (px * COST.slipPct) / 100);
   const entry = pick.bars[pick.at]!.o + slip(pick.bars[pick.at]!.o);
@@ -317,13 +363,13 @@ function walkOption(day: Bar5[], si: number, side: "call" | "put", spot: number,
     }
     // Trail exactly like GenesisFX (trailing.ts), from the bar's best price.
     best = Math.max(best, b.h);
-    const next = trailStop("buy", entry, risk1, best, stopPx, entry * (p.tpPct / 100));
+    const next = optionTrailStop(entry, risk1, best, stopPx, entry * (p.tpPct / 100));
     if (next !== null) stopPx = next;
   }
   exit = Math.max(0, exit - slip(exit));
   const pnlUsd = (exit - entry) * 100 - COST.feesUsd;
   const risk = entry * 100 * (p.slPct / 100);
-  return { date: nyDate(entryT), side, contract: pick.sym, strike: pick.strike, entryMin, entry: round2(entry), exit: round2(exit), exitMin, reason, pnlUsd: round2(pnlUsd), r: risk > 0 ? pnlUsd / risk : 0, reachProb: proj ? Math.round(proj.reachProb * 100) / 100 : null };
+  return { date: nyDate(entryT), side, contract: pick.sym, strike: pick.strike, entryMin, entry: round2(entry), exit: round2(exit), exitMin, reason, pnlUsd: round2(pnlUsd), r: risk > 0 ? pnlUsd / risk : 0, reachProb: proj ? Math.round(proj.reachProb * 100) / 100 : null, ...(why ? { why } : {}) };
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -418,7 +464,7 @@ export function replaySwing(
       break;
     }
     best = Math.max(best, b.h);
-    const next = trailStop("buy", entry, risk1, best, stopPx, entry * (p.tpPct / 100));
+    const next = optionTrailStop(entry, risk1, best, stopPx, entry * (p.tpPct / 100));
     if (next !== null) stopPx = next;
   }
   exit = Math.max(0, exit - slip(exit));

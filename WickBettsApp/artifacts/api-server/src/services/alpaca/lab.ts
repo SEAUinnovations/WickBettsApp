@@ -26,16 +26,20 @@ import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { nyClock } from "../autotrade/sessions.js";
 import { nyDate, nyMinutes, OPTIONS_FIRST_ENTRY_MIN, orbSignal, sessionBars, type Bar5 } from "../robinhood/zeroDte.js";
 import * as alpaca from "./client.js";
-import { calendarDaysBetween, cleanTickers, dailyExpiry, isExpiryDay, nextExpiry, setChosenWatchlist, strikeStep, swingExpiry, watchlist, watchlistIsCustom } from "../options/watchlist.js";
+import { chooseContract, rankFits, rateTicker, relVolume, type TickerFit } from "../options/affordability.js";
+import { calendarDaysBetween, cleanTickers, OPTIONS_WATCHLIST, SECTOR_CANDIDATES, dailyExpiry, isExpiryDay, nextExpiry, setChosenWatchlist, strikeStep, swingExpiry, watchlist, watchlistIsCustom } from "../options/watchlist.js";
 import { projectTakeProfit, type Projection } from "./projection.js";
 import { assessReadiness, RECORD_DAYS_MAX, type Readiness } from "../options/liveReadiness.js";
 import { optionsCapital, optionsEntryBudget } from "../capital.js";
-import { trailStop } from "../autotrade/trailing.js";
+import { optionTrailStop } from "../autotrade/trailing.js";
 import { modelOptionsDay, spxModelPrice, spxwSymbol, SPX_STRIKE_STEP } from "./lanes.js";
 import { yahooChart, vixFor } from "../robinhood/spxData.js";
 import { confluenceGate, confluenceStats, type Tags } from "../autotrade/confluence.js";
 import { entryTags, genesisIdea, greeksConfluence, isGenesisSignal, signalLabel, underlyingExit, underlyingLevels } from "./genesisOptions.js";
-import { GENESIS_HISTORY_BARS, replayGenesisDay } from "./lanes.js";
+import { confirmedOrb, GENESIS_HISTORY_BARS, replayGenesisDay } from "./lanes.js";
+import { flowConfirms, tapeEvidence } from "./flow.js";
+import { planStrike, vol5m, type StrikePlan } from "./liquidity.js";
+import { normCdf, PROB, projectOverTime, targetProbability } from "./targetProb.js";
 import { blendedScore, clampParams, describeLane, HORIZON_LABEL, STAGE_LABEL, laneKey, laneStats, MAX_ENTRY_PRICE, MIN_ENTRY_PRICE, mutate, nextStage, replayDay, replaySwing, seedLanes, strikeWindow, SWING, swingSignal, swingSignals, type Horizon, type LaneParams, type LaneStats, type OptionBarsDay, type ReplayTrade, type Stage } from "./lanes.js";
 
 export const LAB = {
@@ -230,6 +234,65 @@ export async function saveBotWatchlist(raw: unknown): Promise<{ tickers: string[
   return { tickers: watchlist(), custom: watchlistIsCustom() };
 }
 
+// ── Affordability: which tickers' options fit the account ─────────────────
+
+type AffordRaw = Omit<TickerFit, "fit" | "contracts" | "score" | "note" | "cost">;
+let affordCache: { at: number; rows: AffordRaw[]; running: boolean; error: string | null } = { at: 0, rows: [], running: false, error: null };
+const AFFORD_TTL_MS = 15 * 60_000;
+
+/** Every watchlist ticker plus the sector candidates, with its sector. */
+function affordUniverse(): Array<{ ticker: string; group: string; onWatchlist: boolean }> {
+  const wl = new Set(watchlist());
+  const groupOfT = new Map<string, string>();
+  for (const [g, list] of Object.entries(OPTIONS_WATCHLIST)) for (const t of list) groupOfT.set(t, g);
+  for (const [g, list] of Object.entries(SECTOR_CANDIDATES)) for (const t of list) if (!groupOfT.has(t)) groupOfT.set(t, g);
+  const all = [...new Set([...wl, ...groupOfT.keys()])];
+  return all.map((t) => ({ ticker: t, group: groupOfT.get(t) ?? "bigtech", onWatchlist: wl.has(t) }));
+}
+
+/** Prices the contract the bot would buy on every ticker (next weekly expiry). Slow (~1 request per ticker); cached 15 min. */
+async function runAffordScan(now: number): Promise<void> {
+  if (affordCache.running) return;
+  affordCache.running = true;
+  try {
+    const uni = affordUniverse();
+    const snaps = await alpaca.stockSnapshots(uni.map((u) => u.ticker));
+    const day = nyDate(now);
+    const rows: AffordRaw[] = [];
+    const queue = [...uni];
+    const worker = async () => {
+      for (let u = queue.shift(); u; u = queue.shift()) {
+        const snap = snaps[u.ticker];
+        if (!snap) continue;
+        const expiry = nextExpiry(u.ticker, day);
+        const ch = await alpaca.chain(u.ticker, expiry).catch(() => [] as alpaca.ChainQuote[]);
+        const changePct = snap.prevClose > 0 ? ((snap.price - snap.prevClose) / snap.prevClose) * 100 : null;
+        rows.push({ ...u, spot: snap.price, volume: snap.volume, changePct, rvol: relVolume(snap.volume, snap.prevVolume, nyMinutes(now)), expiry, call: chooseContract(ch, snap.price, "call"), put: chooseContract(ch, snap.price, "put") });
+        await new Promise((r) => setTimeout(r, 250)); // stay well under the data API's rate limit
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    affordCache = { at: Date.now(), rows, running: false, error: null };
+  } catch (err) {
+    affordCache = { ...affordCache, running: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * Which tickers' options a balance can trade, best first. balance defaults to
+ * the lab's paper capital. Returns the last scan at once and refreshes in the
+ * background when it's over 15 minutes old.
+ */
+export async function affordability(balance?: number, refresh = false): Promise<{ balance: number; openCost: number; budget: number; at: number | null; scanning: boolean; error: string | null; rows: TickerFit[] }> {
+  if (!alpaca.alpacaConfigured()) throw new Error("Alpaca isn't configured");
+  const cap = await optionsCapital().catch(() => null);
+  const bal = balance && balance > 0 ? balance : cap?.equity ?? 500;
+  const openCost = balance && balance > 0 ? 0 : cap?.openCost ?? 0;
+  if (refresh || Date.now() - affordCache.at > AFFORD_TTL_MS) void runAffordScan(Date.now());
+  const rows = rankFits(affordCache.rows.map((r) => rateTicker(r, bal, openCost)));
+  return { balance: bal, openCost, budget: optionsEntryBudget(bal, openCost), at: affordCache.at || null, scanning: affordCache.running, error: affordCache.error, rows };
+}
+
 // ── Lanes ───────────────────────────────────────────────────────────────────
 
 /** Adds any seed lane that isn't there yet (new watchlist tickers get theirs). */
@@ -289,7 +352,7 @@ export async function backtestLanes(only?: string[]): Promise<number> {
       if (isGenesisSignal(p.signal)) await new Promise((r) => setImmediate(r));
       const trades =
         horizon === "swing" ? replaySwingLane(setups, p)
-        : sessions.map((s) => (isGenesisSignal(p.signal) ? replayGenesisDay(s.history, s.date, s.options, p, u) : replayDay(s.bars, s.options, p))).filter((t): t is ReplayTrade => t !== null);
+        : sessions.map((s) => (isGenesisSignal(p.signal) ? replayGenesisDay(s.history, s.date, s.options, p, u) : replayDay(s.bars, s.options, p, OPTIONS_FIRST_ENTRY_MIN, s.history))).filter((t): t is ReplayTrade => t !== null);
       const stats = laneStats(trades);
       // Which GenesisFX confluences earned the right to block this lane's entries (same proof rules as GenesisFX).
       const tagged = trades.filter((t) => t.tags).map((t) => ({ r: t.r, tags: t.tags as Tags }));
@@ -555,10 +618,77 @@ function tradingDaysBetween(a: string, b: string): number {
 }
 
 type Pick = alpaca.ChainQuote;
-const nearest = (ch: Pick[], side: "call" | "put", spot: number, cap: number, band: number) =>
+/**
+ * How far out of the money a contract may be (% of the share price), even when
+ * it's all the account can afford. Judged on the strike, not delta: delta
+ * swings with momentum and IV, the distance the stock has to travel doesn't.
+ */
+export const MAX_OTM_PCT = { intraday: 2.5, swing: 6 } as const;
+const nearest = (ch: Pick[], side: "call" | "put", spot: number, cap: number, band: number, maxOtmPct: number = MAX_OTM_PCT.intraday) =>
   ch
-    .filter((c) => c.ask >= MIN_ENTRY_PRICE && c.ask <= cap && (side === "call" ? c.strike >= spot - band : c.strike <= spot + band))
+    .filter((c) => c.ask >= MIN_ENTRY_PRICE && c.ask <= affordableCap(cap) && (side === "call" ? c.strike >= spot - band : c.strike <= spot + band) && (Math.abs(c.strike - spot) / spot) * 100 <= maxOtmPct)
     .sort((a, b) => Math.abs(a.strike - spot) - Math.abs(b.strike - spot))[0];
+
+const oiCache = new Map<string, { at: number; oi: Map<number, number> }>();
+/** Open interest by strike (cached 30 min; it only updates once a day). Empty for SPX's modeled chain or on error. */
+async function oiFor(underlying: string, expiry: string, side: "call" | "put"): Promise<Map<number, number>> {
+  if (isSpx(underlying)) return new Map();
+  const k = `${underlying}|${expiry}|${side}`;
+  const hit = oiCache.get(k);
+  if (hit && Date.now() - hit.at < 30 * 60_000) return hit.oi;
+  const oi = await alpaca.openInterest(underlying, expiry, side).catch(() => new Map<number, number>());
+  oiCache.set(k, { at: Date.now(), oi });
+  if (oiCache.size > 300) oiCache.delete(oiCache.keys().next().value!);
+  return oi;
+}
+
+/**
+ * Strike by liquidity (liquidity.ts): the next swing high / resistance for a
+ * call (low / support for a put) that's a high-probability reach before the
+ * time stop, and the affordable strike between price and it. No such target →
+ * a skip with the reason.
+ */
+function liquidityPick(
+  ch: Pick[],
+  side: "call" | "put",
+  spot: number,
+  cap: number,
+  hist: Bar5[],
+  minutesLeft: number,
+  p: LaneParams,
+  oi: Map<number, number> | undefined,
+  fallbackStop?: number,
+): { pick?: Pick; plan?: StrikePlan; skip?: string } {
+  const afford = ch.filter((c) => c.ask >= MIN_ENTRY_PRICE && c.ask <= affordableCap(cap) && (Math.abs(c.strike - spot) / spot) * 100 <= 5);
+  if (!afford.length) return {};
+  const signal = hist[hist.length - 1];
+  const sp = planStrike({
+    history: hist,
+    spot,
+    side,
+    // Each strike with its Greeks: the model picks the best expected value.
+    strikes: afford.map((c) => ({ strike: c.strike, ask: c.ask, delta: c.delta, gamma: c.gamma ?? null, theta: c.theta, iv: c.iv })),
+    minutesLeft,
+    fallbackStop,
+    evidence: signal ? tapeEvidence(hist, signal) : undefined,
+    oi,
+    tpPct: p.tpPct,
+    slPct: p.slPct,
+  });
+  if ("skip" in sp) return { skip: `skipped: ${sp.skip}` };
+  return { pick: afford.find((c) => c.strike === sp.strike), plan: sp };
+}
+
+/**
+ * The most a contract may cost: the lane's price cap, or what the account can
+ * spend on one entry right now if that's less. Picking under this (instead of
+ * picking at the cap and then skipping "too big for the account") takes the
+ * nearest strike the account can actually buy, one step further out.
+ */
+function affordableCap(cap: number): number {
+  if (!capRun) return cap;
+  return Math.min(cap, optionsEntryBudget(capRun.equity, capRun.openCost) / (100 * LAB.qty));
+}
 
 /** Starting capital for the lab (e.g. $500): equity and money tied up this run. Null = no cap. */
 let capRun: { equity: number; openCost: number } | null = null;
@@ -600,7 +730,7 @@ export async function paperEntries(now = Date.now()): Promise<void> {
   if (entryBusy || !alpaca.alpacaConfigured()) return;
   const { minutes, weekday } = nyClock(new Date(now));
   const swingTime = minutes >= LAB.swingEntryMin && minutes < LAB.flattenMin;
-  // No entries before 9:55 ET (8:55 Central): the open gets time to find its direction.
+  // Entries from OPTIONS_FIRST_ENTRY_MIN (9:45 ET by default).
   if (weekday < 1 || weekday > 5 || minutes < OPTIONS_FIRST_ENTRY_MIN || (minutes > 14 * 60 + 30 && !swingTime)) return;
   entryBusy = true;
   try {
@@ -652,7 +782,7 @@ export async function paperEntries(now = Date.now()): Promise<void> {
         if (!sig) continue;
         tradedToday.add(l.id);
         const expiry = swingExpiry(day);
-        const pick = nearest(await chainFor(l.underlying, expiry, sig.side), sig.side, sig.price, p.priceCap, sig.price * 0.005);
+        const pick = nearest(await chainFor(l.underlying, expiry, sig.side), sig.side, sig.price, p.priceCap, sig.price * 0.005, MAX_OTM_PCT.swing);
         const features = {
           horizon: "swing",
           expiry,
@@ -673,31 +803,39 @@ export async function paperEntries(now = Date.now()): Promise<void> {
         continue;
       }
       const bars = (await liveBars(l.underlying, now)).filter((b) => b.t + 300_000 <= now);
-      // After a failed try, only a breakout candle closing after it counts.
-      const sig = orbSignal(bars, p.cutoffMin, p.orbMinutes, Math.max(OPTIONS_FIRST_ENTRY_MIN, failedAt !== undefined ? failedAt + 1 : 0));
+      // After a failed try, only a breakout candle closing after it counts. The breakout's
+      // own candle must be backed by volume and a strong close (flow.ts); Greeks never decide.
+      const hist = await historyBars(l.underlying, now).catch(() => bars);
+      const sig = confirmedOrb(bars, hist, p, Math.max(OPTIONS_FIRST_ENTRY_MIN, failedAt !== undefined ? failedAt + 1 : 0));
       if (!sig) continue;
       // Only act on a fresh signal (its candle closed in the last 10 minutes).
       if (now - (bars[sig.index]!.t + 300_000) > 10 * 60_000) continue;
       tradedToday.add(l.id);
       const expiry = p.horizon === "0dte" ? day : nextExpiry(l.underlying, day);
       const cap = p.horizon === "0dte" ? Math.min(p.priceCap, MAX_ENTRY_PRICE) : p.priceCap;
-      const pick = nearest(await chainFor(l.underlying, expiry, sig.side), sig.side, sig.price, cap, 0.5);
+      // Strike aimed at the next liquidity pool; the opening range's far edge is the fallback stop.
+      const lp = liquidityPick(await chainFor(l.underlying, expiry, sig.side), sig.side, sig.price, cap, hist.filter((b) => b.t + 300_000 <= now), p.timeStopMin - minutes, p, await oiFor(l.underlying, expiry, sig.side), sig.side === "call" ? sig.rangeLow : sig.rangeHigh);
+      const pick = lp.pick;
       // Projection: chance the underlying reaches the target level by the time stop.
       const proj = pick ? projectTakeProfit({ type: sig.side, strike: pick.strike, spot: sig.price, price: pick.mid || pick.ask, entry: pick.ask, nowMin: minutes, timeStopMin: p.timeStopMin, tpPct: p.tpPct, slPct: p.slPct, minutesAfterClose: minutesAfterClose(day, expiry) }) : null;
       const features = {
         horizon: p.horizon,
         expiry,
         signalMin: sig.closeMin,
+        rvol: sig.flow.rvol,
+        closePos: sig.flow.closePos,
+        flow: sig.flow.reason,
         rangeHigh: sig.rangeHigh,
         rangeLow: sig.rangeLow,
         rangePct: ((sig.rangeHigh - sig.rangeLow) / sig.price) * 100,
         spot: sig.price,
+        ...(lp.plan ? { uStop: lp.plan.stop, uTarget: lp.plan.target, targetProb: Math.round(lp.plan.prob * 100) / 100, optionTpProb: lp.plan.probOption, evPct: lp.plan.evPct, math: lp.plan.math, target: lp.plan.reason } : {}),
         ...(pick ? { strike: pick.strike, distancePct: ((pick.strike - sig.price) / sig.price) * 100, bid: pick.bid, ask: pick.ask, spreadPct: pick.mid > 0 ? ((pick.ask - pick.bid) / pick.mid) * 100 : null, iv: pick.iv, delta: pick.delta, theta: pick.theta } : {}),
         minutesLeft: 16 * 60 - minutes,
         ...(proj ? { reachProb: Math.round(proj.reachProb * 100) / 100, spotForTarget: proj.spotForTargetAtStop, flatAtTimeStop: proj.flatAtTimeStop } : {}),
       };
-      const skip = pick && proj && p.minReachPct && proj.reachProb * 100 < p.minReachPct ? `skipped: ${Math.round(proj.reachProb * 100)}% chance to reach the target by the time stop (lane needs ${p.minReachPct}%)` : undefined;
-      await recordEntry(l, p, day, sig.side, pick, features, `${l.underlying} closed ${sig.side === "call" ? "above" : "below"} its ${p.orbMinutes}m range (${sig.rangeLow.toFixed(2)}–${sig.rangeHigh.toFixed(2)}).`, skip);
+      const skip = lp.skip ?? (pick && proj && p.minReachPct && proj.reachProb * 100 < p.minReachPct ? `skipped: ${Math.round(proj.reachProb * 100)}% chance to reach the target by the time stop (lane needs ${p.minReachPct}%)` : undefined);
+      await recordEntry(l, p, day, sig.side, pick, features, `${l.underlying} closed ${sig.side === "call" ? "above" : "below"} its ${p.orbMinutes}m range (${sig.rangeLow.toFixed(2)}–${sig.rangeHigh.toFixed(2)}). ${sig.flow.reason}.${lp.plan ? ` ${lp.plan.reason}.` : ""}`, skip);
     }
   } catch (err) {
     status.lastError = err instanceof Error ? err.message : String(err);
@@ -731,19 +869,25 @@ async function genesisEntry(
   const idea = genesisIdea(p.signal, hist, l.underlying, closeT);
   if (!idea) return;
   const side: "call" | "put" = idea.side === "buy" ? "call" : "put";
-  const lv = underlyingLevels(idea, 2);
+  // The entry candle's tape (volume, order flow, close) feeds the probability model.
+  const flow = flowConfirms(hist, last, side);
+  const ideaLv = underlyingLevels(idea, 2);
   const tags = entryTags(hist, p.signal, idea, closeT);
   const laneConf = (l.backtest as { confluence?: Parameters<typeof confluenceGate>[0] } | null)?.confluence;
   const cg = confluenceGate(laneConf, tags);
   const expiry = p.horizon === "0dte" ? day : nextExpiry(l.underlying, day);
   const cap = p.horizon === "0dte" ? Math.min(p.priceCap, MAX_ENTRY_PRICE) : p.priceCap;
-  const pick = nearest(await chainFor(l.underlying, expiry, side), side, idea.referencePrice, cap, 0.5);
+  // The playbook's stop stays; the target and strike come from the next liquidity pool.
+  const lp = liquidityPick(await chainFor(l.underlying, expiry, side), side, idea.referencePrice, cap, hist, p.timeStopMin - minutes, p, await oiFor(l.underlying, expiry, side), ideaLv.stop);
+  const pick = lp.pick;
+  const lv = lp.plan ? { stop: ideaLv.stop, target: lp.plan.target } : ideaLv;
   // Theta paid to the time stop, in days (intraday share of a 390-minute session).
   const thetaDays = Math.max(0, p.timeStopMin - minutes) / 390;
   const greeks = pick ? greeksConfluence(pick, Math.abs(lv.target - idea.referencePrice), thetaDays) : null;
   const proj = pick ? projectTakeProfit({ type: side, strike: pick.strike, spot: idea.referencePrice, price: pick.mid || pick.ask, entry: pick.ask, nowMin: minutes, timeStopMin: p.timeStopMin, tpPct: p.tpPct, slPct: p.slPct, minutesAfterClose: minutesAfterClose(day, expiry) }) : null;
   const skip =
     !cg.ok ? `skipped: ${cg.reason}`
+    : lp.skip ? lp.skip
     : greeks && !greeks.ok ? `skipped: ${greeks.reason}`
     : pick && proj && p.minReachPct && proj.reachProb * 100 < p.minReachPct ? `skipped: ${Math.round(proj.reachProb * 100)}% chance to reach the target by the time stop (lane needs ${p.minReachPct}%)`
     : undefined;
@@ -752,10 +896,14 @@ async function genesisEntry(
     expiry,
     signal: p.signal,
     signalMin: nyMinutes(last.t) + 5,
+    rvol: flow.rvol,
+    closePos: flow.closePos,
+    flow: flow.reason,
     spot: idea.referencePrice,
     why: idea.reason,
     uStop: lv.stop,
     uTarget: lv.target,
+    ...(lp.plan ? { targetProb: Math.round(lp.plan.prob * 100) / 100, optionTpProb: lp.plan.probOption, evPct: lp.plan.evPct, math: lp.plan.math, target: lp.plan.reason } : {}),
     tags,
     confluence: cg.ok ? cg.note : cg.reason,
     ...(greeks ? { greeks: greeks.tags, greeksNote: greeks.reason, payoff: greeks.payoff } : {}),
@@ -763,7 +911,7 @@ async function genesisEntry(
     minutesLeft: 16 * 60 - minutes,
     ...(proj ? { reachProb: Math.round(proj.reachProb * 100) / 100 } : {}),
   };
-  await recordEntry(l, p, day, side, pick, features, `${signalLabel(p.signal)} on ${l.underlying}: ${idea.reason}. Underlying stop ${lv.stop.toFixed(2)}, target ${lv.target.toFixed(2)}. ${greeks?.reason ?? ""} ${cg.ok ? `(${cg.note})` : ""}`.trim(), skip);
+  await recordEntry(l, p, day, side, pick, features, `${signalLabel(p.signal)} on ${l.underlying}: ${idea.reason}. ${flow.reason}. Underlying stop ${lv.stop.toFixed(2)}, target ${lv.target.toFixed(2)}. ${greeks?.reason ?? ""} ${cg.ok ? `(${cg.note})` : ""}`.trim(), skip);
 }
 
 /** Every 10 seconds in market hours: fills, targets, stops, time stops, end-of-day flatten (0DTE and day trades). */
@@ -819,7 +967,7 @@ export async function paperExits(now = Date.now()): Promise<void> {
       const risk = entry * (p.slPct / 100);
       const best = Math.max(t.bestPrice ?? entry, bid);
       let stop = t.trailStop ?? entry - risk;
-      const next = bid > 0 ? trailStop("buy", entry, risk, best, stop, entry * (p.tpPct / 100)) : null;
+      const next = bid > 0 ? optionTrailStop(entry, risk, best, stop, entry * (p.tpPct / 100)) : null;
       if (next !== null) stop = next;
       if (best !== t.bestPrice || stop !== t.trailStop) {
         await db.update(optionPaperTradesTable).set({ bestPrice: best, trailStop: stop }).where(eq(optionPaperTradesTable.id, t.id));
@@ -888,7 +1036,7 @@ export async function estimateLane(laneId: string, now = Date.now()): Promise<{
   const expiry = p.horizon === "swing" ? swingExpiry(day) : p.horizon === "day" ? nextExpiry(u, day) : isExpiryDay(u, day) ? day : nextExpiry(u, day);
   const cap = p.horizon === "0dte" ? Math.min(p.priceCap, MAX_ENTRY_PRICE) : p.priceCap;
   const ch = isSpx(u) ? await spxModelChain(side, now) : await alpaca.chain(u, expiry, side).catch(() => [] as alpaca.ChainQuote[]);
-  const pick = nearest(ch, side, spot, cap, p.horizon === "swing" ? spot * 0.005 : 0.5);
+  const pick = nearest(ch, side, spot, cap, p.horizon === "swing" ? spot * 0.005 : 0.5, p.horizon === "swing" ? MAX_OTM_PCT.swing : MAX_OTM_PCT.intraday);
   if (!pick) throw new Error(`No ${u} ${side} at or under $${cap.toFixed(2)} for ${expiry}`);
   const minutes = nyMinutes(now);
   const nowMin = Math.min(Math.max(minutes, 9 * 60 + 45), p.timeStopMin - 5);
@@ -918,6 +1066,90 @@ export async function projectionFor(tradeId: string): Promise<{ trade: OptionPap
   const timeStopMin = p.timeStopMin + daysLeft * 390;
   const projection = projectTakeProfit({ type: occ.type, strike: occ.strike, spot, price: mid, entry: t.entryPrice, nowMin: p.horizon === "swing" ? Math.min(Math.max(nyMinutes(now), 9 * 60 + 30), 16 * 60) : nowMin, timeStopMin, tpPct: p.tpPct, slPct: p.slPct, stop: t.trailStop, minutesAfterClose: after });
   return { trade: t, projection, spot, bid: q?.bid ?? null, nowMin, horizon: p.horizon, expiry: occ.expiry };
+}
+
+/**
+ * "Estimate profits" for an open options trade: the probability model
+ * (targetProb.ts) projected from now to the time stop: P(take-profit),
+ * P(stop), the contract's expected value if held and the expected P&L at each
+ * checkpoint. Live Greeks from the chain; for a contract without them (the
+ * modeled SPX chain) delta/gamma are estimated with Black–Scholes from the
+ * stock's realized volatility and marked as estimated.
+ */
+export async function estimateFor(tradeId: string) {
+  const [t] = (await db.select().from(optionPaperTradesTable).where(eq(optionPaperTradesTable.id, tradeId))) as OptionPaperTrade[];
+  if (!t || t.contract === "-" || t.entryPrice === null) return null;
+  const [l] = (await db.select().from(optionLanesTable).where(eq(optionLanesTable.id, t.laneId))) as OptionLane[];
+  const p = l ? paramsOf(l) : clampParams({});
+  const occ = alpaca.parseOcc(t.contract);
+  if (!occ) return null;
+  const now = Date.now();
+  const hist = await historyBars(t.underlying, now).catch(() => [] as Bar5[]);
+  const live = await liveBars(t.underlying, now).catch(() => [] as Bar5[]);
+  const spot = live[live.length - 1]?.c ?? hist[hist.length - 1]?.c ?? Number((t.features as { spot?: number } | null)?.spot ?? 0);
+  if (!(spot > 0)) throw new Error(`No ${t.underlying} price right now`);
+  // Quote + Greeks for this exact contract.
+  const row = isModelContract(t.contract) ? null : (await alpaca.chain(t.underlying, occ.expiry, occ.type).catch(() => [] as alpaca.ChainQuote[])).find((c) => c.symbol === t.contract) ?? null;
+  const q = row ?? (isModelContract(t.contract) ? await spxModelQuote(t.contract, now).catch(() => null) : null);
+  const mid = q && q.bid > 0 && q.ask > 0 ? (q.bid + q.ask) / 2 : t.entryPrice;
+  const sigma5m = vol5m(hist) ?? 0.0015;
+  const today = nyDate(now);
+  const nowMin = Math.min(Math.max(nyMinutes(now), 9 * 60 + 30), 16 * 60);
+  const daysLeft = p.horizon === "swing" ? Math.max(0, p.holdDays - tradingDaysBetween(t.day, today)) : 0;
+  const minutesLeft = Math.max(5, p.timeStopMin + daysLeft * 390 - nowMin);
+  let delta = row?.delta ?? null;
+  let gamma = row?.gamma ?? null;
+  const theta = row?.theta ?? null;
+  const iv = row?.iv ?? null;
+  let estimated = false;
+  if (delta === null) {
+    // Black–Scholes delta/gamma from realized volatility, to the expiry's close.
+    const sigmaYr = sigma5m * Math.sqrt(PROB.stepsPerYear);
+    const yrs = Math.max(1, 16 * 60 - nowMin + minutesAfterClose(today, occ.expiry)) / (252 * 390);
+    const d1 = (Math.log(spot / occ.strike) + 0.5 * sigmaYr * sigmaYr * yrs) / (sigmaYr * Math.sqrt(yrs));
+    delta = occ.type === "call" ? normCdf(d1) : normCdf(d1) - 1;
+    gamma = Math.exp(-0.5 * d1 * d1) / Math.sqrt(2 * Math.PI) / (spot * sigmaYr * Math.sqrt(yrs));
+    estimated = true;
+  }
+  const last = hist[hist.length - 1] ?? live[live.length - 1];
+  const evidence = last ? tapeEvidence(hist.length ? hist : live, last) : { flow: null, close: 0, rvol: null };
+  const tpPrice = t.entryPrice * (1 + p.tpPct / 100);
+  const stopPrice = t.trailStop ?? t.entryPrice * (1 - p.slPct / 100);
+  const proj = projectOverTime({ side: occ.type, spot, now: mid, entry: t.entryPrice, tpPrice, stopPrice, qty: t.qty, delta, gamma, theta, iv, sigma5m, evidence, minutesLeft, points: 8 });
+  const f = (t.features ?? {}) as { uTarget?: number; uStop?: number };
+  const target = typeof f.uTarget === "number" ? targetProbability({ spot, target: f.uTarget, side: occ.type, sigma5m, minutesLeft, evidence }) : null;
+  const hhmm = (m: number) => `${Math.floor(m / 60) % 24}:${String(m % 60).padStart(2, "0")}`;
+  const end = proj.points[proj.points.length - 1]!;
+  return {
+    tradeId: t.id,
+    contract: t.contract,
+    underlying: t.underlying,
+    type: occ.type,
+    strike: occ.strike,
+    expiry: occ.expiry,
+    horizon: p.horizon,
+    qty: t.qty,
+    spot,
+    entry: t.entryPrice,
+    now: mid,
+    tpPrice,
+    stopPrice,
+    trailing: t.trailStop !== null,
+    greeks: { delta, gamma, theta, iv, estimated },
+    evidence,
+    sigma5m,
+    mu: proj.mu,
+    minutesLeft,
+    points: proj.points.map((pt) => ({ ...pt, clock: p.horizon === "swing" ? `+${Math.round(pt.min / 60)}h` : `${hhmm(nowMin + pt.min)} ET` })),
+    summary: {
+      pTp: end.pTp,
+      pStop: end.pStop,
+      expPnlUsd: end.expPnlUsd,
+      pnlNowUsd: (mid - t.entryPrice) * 100 * t.qty,
+      ...(target ? { underlyingTarget: f.uTarget, pTarget: target.pTarget } : {}),
+    },
+    explain: `${target ? `${target.explain}. ` : ""}By the time stop: ${Math.round(end.pTp * 100)}% take-profit at $${tpPrice.toFixed(2)}, ${Math.round(end.pStop * 100)}% stop at $${stopPrice.toFixed(2)}, expected P&L ${end.expPnlUsd >= 0 ? "+" : "−"}$${Math.abs(end.expPnlUsd).toFixed(0)}${estimated ? " (Greeks estimated)" : ""}.`,
+  };
 }
 
 // ── Schedule ────────────────────────────────────────────────────────────────

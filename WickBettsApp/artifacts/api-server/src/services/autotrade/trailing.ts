@@ -46,6 +46,22 @@ export function trailStop(side: Side, entry: number, risk: number, best: number,
   return dir * (stop - currentStop) >= TRAIL.minStepR * risk ? stop : null;
 }
 
+/**
+ * Options only (Dec 2026): the stop doesn't trail, and doesn't move to break
+ * even, until the contract's best price is at least this % above entry.
+ * Option premiums swing hard, so a trail armed on a small gain gets shaken out
+ * of trades that go on to work. OPTIONS_TRAIL_START_PCT overrides it (25–30 suggested).
+ */
+export const OPTION_TRAIL = {
+  startPct: Number(process.env.OPTIONS_TRAIL_START_PCT) > 0 ? Number(process.env.OPTIONS_TRAIL_START_PCT) : 25,
+} as const;
+
+/** trailStop for a long option position: nothing moves until it's up OPTION_TRAIL.startPct. */
+export function optionTrailStop(entry: number, risk: number, best: number, currentStop: number, targetDistance?: number | null): number | null {
+  if (!(entry > 0) || ((best - entry) / entry) * 100 < OPTION_TRAIL.startPct) return null;
+  return trailStop("buy", entry, risk, best, currentStop, targetDistance);
+}
+
 /** Is the price at or through the stop? (the bot's own check, independent of the broker). */
 export function stopBreached(side: Side, price: number, stop: number): boolean {
   if (!(price > 0) || !Number.isFinite(stop)) return false;
