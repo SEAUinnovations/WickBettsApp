@@ -58,3 +58,24 @@ test("plan: strike between price and the high-probability target; stop at the la
   // No affordable strike between price and target.
   assert.ok("skip" in planStrike({ history: tape(), spot: 100.5, side: "call", strikes: [103, 104], minutesLeft: 240 }));
 });
+
+test("plan with Greeks and the tape: best expected value wins; the tape moves the odds", () => {
+  const h = tape();
+  const strikes = [
+    { strike: 100.5, ask: 0.9, delta: 0.5, gamma: 0.25, theta: -0.4, iv: 0.25 },
+    { strike: 101, ask: 0.55, delta: 0.36, gamma: 0.22, theta: -0.35, iv: 0.25 },
+  ];
+  const bull = planStrike({ history: h, spot: 100.5, side: "call", strikes, minutesLeft: 240, evidence: { flow: 0.6, close: 0.8, rvol: 1.8 }, tpPct: 50, slPct: 40 });
+  const bear = planStrike({ history: h, spot: 100.5, side: "call", strikes, minutesLeft: 240, evidence: { flow: -0.6, close: -0.8, rvol: 1.8 }, tpPct: 50, slPct: 40 });
+  assert.ok(!("skip" in bull), JSON.stringify(bull));
+  if ("skip" in bull) return;
+  assert.ok(bull.probOption !== null && bull.evPct !== null && bull.evPct > 0);
+  assert.match(bull.math, /P\(target\) \d+%.*option TP needs .* EV/);
+  // Selling into a call: lower odds (or no trade at all).
+  if (!("skip" in bear)) assert.ok(bear.prob < bull.prob);
+  // Open interest piled at the target pulls the odds up.
+  const flat = { flow: 0, close: 0, rvol: 1 };
+  const noOi = planStrike({ history: h, spot: 100.5, side: "call", strikes: [100.5, 101], minutesLeft: 240, evidence: flat });
+  const oi = planStrike({ history: h, spot: 100.5, side: "call", strikes: [100.5, 101], minutesLeft: 240, evidence: flat, oi: new Map([[100.5, 100], [101, 9000], [102, 50]]) });
+  if (!("skip" in noOi) && !("skip" in oi) && noOi.target === oi.target && Math.abs(oi.target - 101) / 101 < 0.005) assert.ok(oi.prob > noOi.prob);
+});

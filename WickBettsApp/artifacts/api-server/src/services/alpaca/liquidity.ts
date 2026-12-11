@@ -1,4 +1,5 @@
-// Strike selection by liquidity. Pure (liquidity.test.ts).
+// Strike selection by liquidity. Pure (liquidity.test.ts). Probabilities come
+// from the one model in targetProb.ts (tape, open interest, Greeks).
 //
 // A call aims at the next swing high / resistance above (where buy-stop
 // liquidity rests: equal highs, the prior day's high, round numbers); a put
@@ -8,6 +9,8 @@
 // volatility), not by the Greeks. The strike is the nearest one between price
 // and the target, so the option is in the money when the target trades. The
 // last opposite swing (or the opening range edge) is the stop on the stock.
+
+import { targetProbability, type Evidence } from "./targetProb.js";
 
 export interface LBar {
   t: number;
@@ -133,51 +136,100 @@ export interface StrikePlan {
   /** The liquidity pool aimed at (underlying price). */
   target: number;
   targetKinds: string[];
-  /** Chance the target trades before the time stop. */
+  /** P(target): the stock reaches the pool before the time stop (targetProb.ts). */
   prob: number;
+  /** P(option take-profit) for the chosen strike, when its Greeks are known. */
+  probOption: number | null;
+  /** Expected value per trade, % of premium, when Greeks are known. */
+  evPct: number | null;
   /** Stop on the underlying: the last opposite swing, or `fallbackStop`. */
   stop: number;
-  /** Chosen strike: nearest between price and the target. */
+  /** Chosen strike. */
   strike: number;
+  /** The probability model's working, for the trade log. */
+  math: string;
   reason: string;
 }
 
+export interface StrikeCandidate {
+  strike: number;
+  ask: number;
+  delta: number | null;
+  gamma?: number | null;
+  theta: number | null;
+  iv: number | null;
+}
+
 /**
- * The high-probability target and the strike to buy for it. Null (with why)
- * when no liquidity pool beyond price is likely enough to trade in time, or
- * none is far enough to pay.
- * strikes: strikes available (affordable) on that side.
+ * The high-probability target and the strike to buy for it, from one
+ * probability model (targetProb.ts) fed by the tape (volume, order flow, the
+ * signal candle), open interest and, per strike, the Greeks.
+ *   1. Every liquidity pool beyond price gets P(target); pools under
+ *      LIQ.minProb are out. Of the rest, the deepest pool (most touches), then
+ *      the nearest.
+ *   2. Strikes between price and that pool: with Greeks, the one with the
+ *      best EV = P(TP)·TP% − (1−P(TP))·SL% (and EV must be > 0); without
+ *      Greeks (backtests), the one nearest the pool.
+ * Null (with why) when nothing passes.
  */
 export function planStrike(x: {
   history: LBar[];
   spot: number;
   side: "call" | "put";
-  strikes: number[];
+  /** Strikes available (affordable) on that side: numbers, or contracts with Greeks. */
+  strikes: number[] | StrikeCandidate[];
   minutesLeft: number;
   fallbackStop?: number;
+  evidence?: Evidence;
+  /** Open interest by strike for this side and expiry. */
+  oi?: Map<number, number>;
+  tpPct?: number;
+  slPct?: number;
 }): StrikePlan | { skip: string } {
   const { history, spot, side } = x;
   const up = side === "call";
   const sigma = vol5m(history);
   if (sigma === null) return { skip: "not enough price history to judge the move" };
-  const bars5 = Math.max(1, Math.floor(x.minutesLeft / 5));
+  const ev: Evidence = x.evidence ?? { flow: null, close: 0, rvol: null };
   const levels = liquidityLevels(history, spot, side).filter((l) => (Math.abs(l.price - spot) / spot) * 100 >= LIQ.minDistPct);
-  // Nearest pool first; the most liquid of those that are likely enough.
-  const scored = levels.slice(0, 4).map((l) => ({ l, prob: touchProb((Math.abs(l.price - spot) / spot) * 100, sigma, bars5) }));
+  const oiRank = oiRanker(x.oi);
+  const scored = levels.slice(0, 4).map((l) => {
+    const r = targetProbability({ spot, target: l.price, side, sigma5m: sigma, minutesLeft: x.minutesLeft, evidence: { ...ev, oiRank: oiRank(l.price) } });
+    return { l, prob: r.pTarget, math: r.explain };
+  });
   const ok = scored.filter((s) => s.prob >= LIQ.minProb);
   if (!ok.length) {
     const n = scored[0];
-    return { skip: n ? `next ${up ? "resistance" : "support"} ${n.l.price.toFixed(2)} (${n.l.kinds.join(", ")}) is only a ${Math.round(n.prob * 100)}% reach before the time stop (needs ${Math.round(LIQ.minProb * 100)}%)` : `no swing ${up ? "high" : "low"} or level ${up ? "above" : "below"} far enough to pay` };
+    return { skip: n ? `next ${up ? "resistance" : "support"} ${n.l.price.toFixed(2)} (${n.l.kinds.join(", ")}): ${n.math}, needs ${Math.round(LIQ.minProb * 100)}%` : `no swing ${up ? "high" : "low"} or level ${up ? "above" : "below"} far enough to pay` };
   }
   const best = ok.sort((a, b) => b.l.touches - a.l.touches || Math.abs(a.l.price - spot) - Math.abs(b.l.price - spot))[0]!;
   const target = best.l.price;
-  // Strike: between price and the target, nearest the target, so the target trading puts it in the money.
-  const between = x.strikes.filter((k) => (up ? k >= spot * 0.998 && k < target : k <= spot * 1.002 && k > target));
-  const strike = between.sort((a, b) => Math.abs(a - target) - Math.abs(b - target))[0];
-  if (strike === undefined) return { skip: `no affordable strike between ${spot.toFixed(2)} and the target ${target.toFixed(2)}` };
-  // Stop: the last opposite swing beyond price (where the idea is wrong).
+  const cands: StrikeCandidate[] = (x.strikes as Array<number | StrikeCandidate>).map((k) => (typeof k === "number" ? { strike: k, ask: 0, delta: null, theta: null, iv: null } : k));
+  const between = cands.filter((c) => (up ? c.strike >= spot * 0.998 && c.strike < target : c.strike <= spot * 1.002 && c.strike > target));
+  if (!between.length) return { skip: `no affordable strike between ${spot.toFixed(2)} and the target ${target.toFixed(2)}` };
+  // With Greeks: best expected value. Without: nearest the target.
+  let pick = between.sort((a, b) => Math.abs(a.strike - target) - Math.abs(b.strike - target))[0]!;
+  let probOption: number | null = null;
+  let evPct: number | null = null;
+  let math = best.math;
+  const withGreeks = between.filter((c) => c.delta !== null && c.ask > 0);
+  if (withGreeks.length && x.tpPct && x.slPct) {
+    const rated = withGreeks
+      .map((c) => ({ c, r: targetProbability({ spot, target, side, sigma5m: sigma, minutesLeft: x.minutesLeft, evidence: { ...ev, oiRank: oiRank(target) }, option: { premium: c.ask, delta: c.delta, gamma: c.gamma ?? null, theta: c.theta, iv: c.iv }, tpPct: x.tpPct, slPct: x.slPct }) }))
+      .filter((z) => z.r.evPct !== null)
+      .sort((a, b) => b.r.evPct! - a.r.evPct!);
+    const top = rated[0];
+    if (top) {
+      if (top.r.evPct! <= 0) return { skip: `target ${target.toFixed(2)} is likely (${Math.round(best.prob * 100)}%), but no strike pays: best ${top.c.strike} ${top.r.explain}` };
+      pick = top.c;
+      probOption = top.r.pOption;
+      evPct = top.r.evPct;
+      math = top.r.explain;
+    }
+  }
+  // Stop: the nearest opposite swing beyond price (where the idea is wrong).
   const sw = swingPoints(history.slice(-78));
-  const opp = (up ? sw.lows.map((b) => b.l).filter((p) => p < spot) : sw.highs.map((b) => b.h).filter((p) => p > spot)).sort((a, b) => Math.abs(b - spot) - Math.abs(a - spot));
+  const opp = up ? sw.lows.map((b) => b.l).filter((p) => p < spot) : sw.highs.map((b) => b.h).filter((p) => p > spot);
   const nearestOpp = opp.length ? opp.reduce((m, p) => (Math.abs(p - spot) < Math.abs(m - spot) ? p : m)) : undefined;
   const stop = nearestOpp ?? x.fallbackStop ?? (up ? spot * (1 - LIQ.minDistPct / 100) : spot * (1 + LIQ.minDistPct / 100));
   return {
@@ -185,8 +237,24 @@ export function planStrike(x: {
     target,
     targetKinds: best.l.kinds,
     prob: best.prob,
+    probOption,
+    evPct,
     stop,
-    strike,
-    reason: `aiming at ${up ? "resistance" : "support"} ${target.toFixed(2)} (${best.l.kinds.join(" + ")}${best.l.touches > 1 ? `, ${best.l.touches} touches` : ""}), ${Math.round(best.prob * 100)}% reach before the time stop; strike ${strike}; stop on the stock ${stop.toFixed(2)}`,
+    strike: pick.strike,
+    math,
+    reason: `aiming at ${up ? "resistance" : "support"} ${target.toFixed(2)} (${best.l.kinds.join(" + ")}${best.l.touches > 1 ? `, ${best.l.touches} touches` : ""}); ${math}; strike ${pick.strike}; stop on the stock ${stop.toFixed(2)}`,
+  };
+}
+
+/** OI percentile (0…1) of the strike nearest a price; null without OI. */
+function oiRanker(oi?: Map<number, number>): (price: number) => number | null {
+  if (!oi || !oi.size) return () => null;
+  const vals = [...oi.values()].sort((a, b) => a - b);
+  const keys = [...oi.keys()];
+  return (price) => {
+    const k = keys.reduce((m, s) => (Math.abs(s - price) < Math.abs(m - price) ? s : m));
+    if (Math.abs(k - price) / price > 0.005) return 0;
+    const v = oi.get(k)!;
+    return vals.filter((x) => x <= v).length / vals.length;
   };
 }

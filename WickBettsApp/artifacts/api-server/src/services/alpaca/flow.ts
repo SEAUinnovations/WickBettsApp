@@ -66,6 +66,30 @@ export interface FlowRead {
   reason: string;
 }
 
+/**
+ * Order flow over the last `n` candles: volume-weighted close position,
+ * −1 (every candle closed at its low: sellers in control) … +1 (at the high:
+ * buyers). Without volume, plain average. Null with no bars.
+ */
+export function orderFlowBias(bars: FlowBar[], n = 6): number | null {
+  const b = bars.slice(-n);
+  if (!b.length) return null;
+  let w = 0;
+  let sum = 0;
+  for (const x of b) {
+    const v = x.v && x.v > 0 ? x.v : 1;
+    sum += v * (2 * closePos(x) - 1);
+    w += v;
+  }
+  return w > 0 ? sum / w : null;
+}
+
+/** The tape evidence for the probability model (targetProb.ts) at a signal candle. */
+export function tapeEvidence(history: FlowBar[], bar: FlowBar): { flow: number | null; close: number; rvol: number | null } {
+  const upto = history.filter((b) => b.t <= bar.t);
+  return { flow: orderFlowBias(upto.length ? upto : [bar]), close: 2 * closePos(bar) - 1, rvol: slotRvol(history, bar) };
+}
+
 /** Does the tape on the signal candle back a trade this way? */
 export function flowConfirms(history: FlowBar[], bar: FlowBar, side: "call" | "put"): FlowRead {
   const rv = slotRvol(history, bar);

@@ -17,7 +17,7 @@ import { projectTakeProfit } from "./projection.js";
 import { watchlist } from "../options/watchlist.js";
 import { entryTags, genesisIdea, isGenesisSignal, OPTION_SIGNALS, signalLabel, underlyingLevels, type OptionSignal } from "./genesisOptions.js";
 import type { Tags } from "../autotrade/confluence.js";
-import { flowConfirms, type FlowRead } from "./flow.js";
+import { flowConfirms, tapeEvidence, type FlowRead } from "./flow.js";
 import { planStrike } from "./liquidity.js";
 
 export type Horizon = "0dte" | "day" | "swing";
@@ -250,8 +250,6 @@ export function replayGenesisDay(history: Bar5[], date: string, options: OptionB
     const idea = genesisIdea(p.signal, upto, symbol, closeT);
     if (!idea) continue;
     const side = idea.side === "buy" ? "call" : "put";
-    // The entry candle's own tape must back it (price action + volume).
-    if (!flowConfirms(upto, day[j]!, side).ok) continue;
     // The playbook's own stop stays; the target and strike come from the liquidity plan.
     const t = walkOption(day, j, side, idea.referencePrice, options, p, underlyingLevels(idea, 2), { history: upto, keepStop: true });
     if (!t) continue;
@@ -261,21 +259,14 @@ export function replayGenesisDay(history: Bar5[], date: string, options: OptionB
 }
 
 /**
- * The first opening-range breakout from `earliest` whose candle the tape backs
- * (flow.ts: volume vs. that slot on prior days, and a strong close). A
- * breakout on thin volume or with a long wick is passed over and the next
- * candle that closes outside the range gets its turn.
+ * The first opening-range breakout from `earliest`, with its tape read
+ * (flow.ts). The tape no longer gates it: volume, order flow and the candle's
+ * close feed the probability model (targetProb.ts) through planStrike, which
+ * decides.
  */
 export function confirmedOrb(day: Bar5[], history: Bar5[], p: Pick<LaneParams, "cutoffMin" | "orbMinutes">, earliest: number): (NonNullable<ReturnType<typeof orbSignal>> & { flow: FlowRead }) | null {
-  let from = earliest;
-  for (let k = 0; k < 40; k++) {
-    const sig = orbSignal(day, p.cutoffMin, p.orbMinutes, from);
-    if (!sig) return null;
-    const flow = flowConfirms(history, day[sig.index]!, sig.side);
-    if (flow.ok) return { ...sig, flow };
-    from = sig.closeMin + 1;
-  }
-  return null;
+  const sig = orbSignal(day, p.cutoffMin, p.orbMinutes, earliest);
+  return sig ? { ...sig, flow: flowConfirms(history, day[sig.index]!, sig.side) } : null;
 }
 
 /** 5m bars of underlying history a GenesisFX playbook sees (about 32 sessions). */
@@ -306,7 +297,17 @@ function walkOption(
   let why: string | undefined;
   if (plan && p.horizon !== "swing") {
     // Liquidity plan (liquidity.ts): a high-probability target or no trade; the strike between price and it.
-    const sp = planStrike({ history: plan.history, spot, side, strikes: cands.map((c) => c.strike), minutesLeft: p.timeStopMin - nyMinutes(entryT), fallbackStop: plan.fallbackStop });
+    const sp = planStrike({
+      history: plan.history,
+      spot,
+      side,
+      strikes: cands.map((c) => c.strike),
+      minutesLeft: p.timeStopMin - nyMinutes(entryT),
+      fallbackStop: plan.fallbackStop,
+      evidence: tapeEvidence(plan.history, day[si]!),
+      tpPct: p.tpPct,
+      slPct: p.slPct,
+    });
     if ("skip" in sp) return null;
     pick = cands.find((c) => c.strike === sp.strike);
     lv = { stop: plan.keepStop && lv ? lv.stop : sp.stop, target: sp.target };

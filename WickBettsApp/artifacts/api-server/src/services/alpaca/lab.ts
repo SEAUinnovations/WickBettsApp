@@ -37,7 +37,7 @@ import { yahooChart, vixFor } from "../robinhood/spxData.js";
 import { confluenceGate, confluenceStats, type Tags } from "../autotrade/confluence.js";
 import { entryTags, genesisIdea, greeksConfluence, isGenesisSignal, signalLabel, underlyingExit, underlyingLevels } from "./genesisOptions.js";
 import { confirmedOrb, GENESIS_HISTORY_BARS, replayGenesisDay } from "./lanes.js";
-import { flowConfirms } from "./flow.js";
+import { flowConfirms, tapeEvidence } from "./flow.js";
 import { planStrike, type StrikePlan } from "./liquidity.js";
 import { blendedScore, clampParams, describeLane, HORIZON_LABEL, STAGE_LABEL, laneKey, laneStats, MAX_ENTRY_PRICE, MIN_ENTRY_PRICE, mutate, nextStage, replayDay, replaySwing, seedLanes, strikeWindow, SWING, swingSignal, swingSignals, type Horizon, type LaneParams, type LaneStats, type OptionBarsDay, type ReplayTrade, type Stage } from "./lanes.js";
 
@@ -628,16 +628,52 @@ const nearest = (ch: Pick[], side: "call" | "put", spot: number, cap: number, ba
     .filter((c) => c.ask >= MIN_ENTRY_PRICE && c.ask <= affordableCap(cap) && (side === "call" ? c.strike >= spot - band : c.strike <= spot + band) && (Math.abs(c.strike - spot) / spot) * 100 <= maxOtmPct)
     .sort((a, b) => Math.abs(a.strike - spot) - Math.abs(b.strike - spot))[0];
 
+const oiCache = new Map<string, { at: number; oi: Map<number, number> }>();
+/** Open interest by strike (cached 30 min; it only updates once a day). Empty for SPX's modeled chain or on error. */
+async function oiFor(underlying: string, expiry: string, side: "call" | "put"): Promise<Map<number, number>> {
+  if (isSpx(underlying)) return new Map();
+  const k = `${underlying}|${expiry}|${side}`;
+  const hit = oiCache.get(k);
+  if (hit && Date.now() - hit.at < 30 * 60_000) return hit.oi;
+  const oi = await alpaca.openInterest(underlying, expiry, side).catch(() => new Map<number, number>());
+  oiCache.set(k, { at: Date.now(), oi });
+  if (oiCache.size > 300) oiCache.delete(oiCache.keys().next().value!);
+  return oi;
+}
+
 /**
  * Strike by liquidity (liquidity.ts): the next swing high / resistance for a
  * call (low / support for a put) that's a high-probability reach before the
  * time stop, and the affordable strike between price and it. No such target →
  * a skip with the reason.
  */
-function liquidityPick(ch: Pick[], side: "call" | "put", spot: number, cap: number, hist: Bar5[], minutesLeft: number, fallbackStop?: number): { pick?: Pick; plan?: StrikePlan; skip?: string } {
+function liquidityPick(
+  ch: Pick[],
+  side: "call" | "put",
+  spot: number,
+  cap: number,
+  hist: Bar5[],
+  minutesLeft: number,
+  p: LaneParams,
+  oi: Map<number, number> | undefined,
+  fallbackStop?: number,
+): { pick?: Pick; plan?: StrikePlan; skip?: string } {
   const afford = ch.filter((c) => c.ask >= MIN_ENTRY_PRICE && c.ask <= affordableCap(cap) && (Math.abs(c.strike - spot) / spot) * 100 <= 5);
   if (!afford.length) return {};
-  const sp = planStrike({ history: hist, spot, side, strikes: afford.map((c) => c.strike), minutesLeft, fallbackStop });
+  const signal = hist[hist.length - 1];
+  const sp = planStrike({
+    history: hist,
+    spot,
+    side,
+    // Each strike with its Greeks: the model picks the best expected value.
+    strikes: afford.map((c) => ({ strike: c.strike, ask: c.ask, delta: c.delta, gamma: c.gamma ?? null, theta: c.theta, iv: c.iv })),
+    minutesLeft,
+    fallbackStop,
+    evidence: signal ? tapeEvidence(hist, signal) : undefined,
+    oi,
+    tpPct: p.tpPct,
+    slPct: p.slPct,
+  });
   if ("skip" in sp) return { skip: `skipped: ${sp.skip}` };
   return { pick: afford.find((c) => c.strike === sp.strike), plan: sp };
 }
@@ -777,7 +813,7 @@ export async function paperEntries(now = Date.now()): Promise<void> {
       const expiry = p.horizon === "0dte" ? day : nextExpiry(l.underlying, day);
       const cap = p.horizon === "0dte" ? Math.min(p.priceCap, MAX_ENTRY_PRICE) : p.priceCap;
       // Strike aimed at the next liquidity pool; the opening range's far edge is the fallback stop.
-      const lp = liquidityPick(await chainFor(l.underlying, expiry, sig.side), sig.side, sig.price, cap, hist.filter((b) => b.t + 300_000 <= now), p.timeStopMin - minutes, sig.side === "call" ? sig.rangeLow : sig.rangeHigh);
+      const lp = liquidityPick(await chainFor(l.underlying, expiry, sig.side), sig.side, sig.price, cap, hist.filter((b) => b.t + 300_000 <= now), p.timeStopMin - minutes, p, await oiFor(l.underlying, expiry, sig.side), sig.side === "call" ? sig.rangeLow : sig.rangeHigh);
       const pick = lp.pick;
       // Projection: chance the underlying reaches the target level by the time stop.
       const proj = pick ? projectTakeProfit({ type: sig.side, strike: pick.strike, spot: sig.price, price: pick.mid || pick.ask, entry: pick.ask, nowMin: minutes, timeStopMin: p.timeStopMin, tpPct: p.tpPct, slPct: p.slPct, minutesAfterClose: minutesAfterClose(day, expiry) }) : null;
@@ -792,7 +828,7 @@ export async function paperEntries(now = Date.now()): Promise<void> {
         rangeLow: sig.rangeLow,
         rangePct: ((sig.rangeHigh - sig.rangeLow) / sig.price) * 100,
         spot: sig.price,
-        ...(lp.plan ? { uStop: lp.plan.stop, uTarget: lp.plan.target, targetProb: Math.round(lp.plan.prob * 100) / 100, target: lp.plan.reason } : {}),
+        ...(lp.plan ? { uStop: lp.plan.stop, uTarget: lp.plan.target, targetProb: Math.round(lp.plan.prob * 100) / 100, optionTpProb: lp.plan.probOption, evPct: lp.plan.evPct, math: lp.plan.math, target: lp.plan.reason } : {}),
         ...(pick ? { strike: pick.strike, distancePct: ((pick.strike - sig.price) / sig.price) * 100, bid: pick.bid, ask: pick.ask, spreadPct: pick.mid > 0 ? ((pick.ask - pick.bid) / pick.mid) * 100 : null, iv: pick.iv, delta: pick.delta, theta: pick.theta } : {}),
         minutesLeft: 16 * 60 - minutes,
         ...(proj ? { reachProb: Math.round(proj.reachProb * 100) / 100, spotForTarget: proj.spotForTargetAtStop, flatAtTimeStop: proj.flatAtTimeStop } : {}),
@@ -832,9 +868,8 @@ async function genesisEntry(
   const idea = genesisIdea(p.signal, hist, l.underlying, closeT);
   if (!idea) return;
   const side: "call" | "put" = idea.side === "buy" ? "call" : "put";
-  // Price action and volume on the entry candle decide; the playbook's idea alone isn't enough.
+  // The entry candle's tape (volume, order flow, close) feeds the probability model.
   const flow = flowConfirms(hist, last, side);
-  if (!flow.ok) return;
   const ideaLv = underlyingLevels(idea, 2);
   const tags = entryTags(hist, p.signal, idea, closeT);
   const laneConf = (l.backtest as { confluence?: Parameters<typeof confluenceGate>[0] } | null)?.confluence;
@@ -842,7 +877,7 @@ async function genesisEntry(
   const expiry = p.horizon === "0dte" ? day : nextExpiry(l.underlying, day);
   const cap = p.horizon === "0dte" ? Math.min(p.priceCap, MAX_ENTRY_PRICE) : p.priceCap;
   // The playbook's stop stays; the target and strike come from the next liquidity pool.
-  const lp = liquidityPick(await chainFor(l.underlying, expiry, side), side, idea.referencePrice, cap, hist, p.timeStopMin - minutes, ideaLv.stop);
+  const lp = liquidityPick(await chainFor(l.underlying, expiry, side), side, idea.referencePrice, cap, hist, p.timeStopMin - minutes, p, await oiFor(l.underlying, expiry, side), ideaLv.stop);
   const pick = lp.pick;
   const lv = lp.plan ? { stop: ideaLv.stop, target: lp.plan.target } : ideaLv;
   // Theta paid to the time stop, in days (intraday share of a 390-minute session).
@@ -867,7 +902,7 @@ async function genesisEntry(
     why: idea.reason,
     uStop: lv.stop,
     uTarget: lv.target,
-    ...(lp.plan ? { targetProb: Math.round(lp.plan.prob * 100) / 100, target: lp.plan.reason } : {}),
+    ...(lp.plan ? { targetProb: Math.round(lp.plan.prob * 100) / 100, optionTpProb: lp.plan.probOption, evPct: lp.plan.evPct, math: lp.plan.math, target: lp.plan.reason } : {}),
     tags,
     confluence: cg.ok ? cg.note : cg.reason,
     ...(greeks ? { greeks: greeks.tags, greeksNote: greeks.reason, payoff: greeks.payoff } : {}),

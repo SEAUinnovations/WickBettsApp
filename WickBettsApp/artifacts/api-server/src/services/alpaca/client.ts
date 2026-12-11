@@ -100,6 +100,8 @@ export interface ChainQuote {
   iv: number | null;
   delta: number | null;
   theta: number | null;
+  gamma?: number | null;
+  vega?: number | null;
   at: number | null;
 }
 
@@ -127,6 +129,8 @@ export async function chain(underlying: string, expiry: string, type?: "call" | 
         iv: Number.isFinite(Number(s?.impliedVolatility)) ? Number(s.impliedVolatility) : null,
         delta: Number.isFinite(Number(s?.greeks?.delta)) ? Number(s.greeks.delta) : null,
         theta: Number.isFinite(Number(s?.greeks?.theta)) ? Number(s.greeks.theta) : null,
+        gamma: Number.isFinite(Number(s?.greeks?.gamma)) ? Number(s.greeks.gamma) : null,
+        vega: Number.isFinite(Number(s?.greeks?.vega)) ? Number(s.greeks.vega) : null,
         at: s?.latestQuote?.t ? Date.parse(s.latestQuote.t) : null,
       });
     }
@@ -134,6 +138,28 @@ export async function chain(underlying: string, expiry: string, type?: "call" | 
     if (!token) break;
   }
   return out.sort((a, b) => a.strike - b.strike);
+}
+
+/**
+ * Open interest by strike for one expiry and side (the trading API's contract
+ * list carries the latest open interest; the market-data snapshots don't).
+ */
+export async function openInterest(underlying: string, expiry: string, type: "call" | "put"): Promise<Map<number, number>> {
+  const out = new Map<number, number>();
+  let token: string | null = null;
+  for (let page = 0; page < 5; page++) {
+    const q = new URLSearchParams({ underlying_symbols: underlying, expiration_date: expiry, type, limit: "1000", status: "active" });
+    if (token) q.set("page_token", token);
+    const j = await call<{ option_contracts?: Array<{ strike_price?: string | number; open_interest?: string | number | null }>; next_page_token?: string | null }>(TRADE, `/v2/options/contracts?${q}`);
+    for (const c of j.option_contracts ?? []) {
+      const k = Number(c.strike_price);
+      const oi = Number(c.open_interest);
+      if (Number.isFinite(k) && Number.isFinite(oi) && oi > 0) out.set(k, oi);
+    }
+    token = j.next_page_token ?? null;
+    if (!token) break;
+  }
+  return out;
 }
 
 export async function latestQuotes(symbols: string[]): Promise<Record<string, { bid: number; ask: number; at: number }>> {
