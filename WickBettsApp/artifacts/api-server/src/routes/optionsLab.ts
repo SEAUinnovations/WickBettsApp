@@ -9,7 +9,7 @@ import { backtestEvidence, estimateLane, backtestLanes, bestProvenLane, ensureSe
 import { STANDARDS } from "../services/options/liveReadiness.js";
 import { clampParams, describeLane, HORIZON_LABEL, PROMOTION, STAGE_LABEL, type LaneParams } from "../services/alpaca/lanes.js";
 import { defaultWatchlist, groupOf, OPTIONS_WATCHLIST, WATCH_GROUP_LABEL, watchlist, watchlistIsCustom } from "../services/options/watchlist.js";
-import { loadBotWatchlist, saveBotWatchlist } from "../services/alpaca/lab.js";
+import { affordability, loadBotWatchlist, saveBotWatchlist } from "../services/alpaca/lab.js";
 
 const router = Router();
 startOptionsLab();
@@ -33,6 +33,17 @@ router.get("/watchlist", async (_req: Request, res: Response) => {
     open: [...new Set(open)],
     alwaysOn: ["SPX"],
   });
+});
+
+// GET /api/admin/options-lab/affordability?balance=500&refresh=1 — which tickers' options fit the balance
+// (watchlist + sector names not on it), best first. No balance = the lab's paper capital.
+router.get("/affordability", async (req: Request, res: Response) => {
+  try {
+    const balance = Number(req.query.balance);
+    res.json(await affordability(Number.isFinite(balance) && balance > 0 ? balance : undefined, req.query.refresh === "1"));
+  } catch (err) {
+    res.status(500).json({ error: errMsg(err) });
+  }
 });
 
 // PUT /api/admin/options-lab/watchlist { tickers: string[] } — save the pick (empty = back to the built-in list).

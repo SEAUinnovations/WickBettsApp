@@ -101,12 +101,13 @@ export function sessionBars(bars: Bar5[]): Bar5[] {
 }
 
 /**
- * No options entry before this New York minute (9:55 ET = 8:55 Central): the
- * open gets 25 minutes to find its direction. OPTIONS_FIRST_ENTRY_ET overrides it ("HH:MM", New York time).
+ * First New York minute an options entry may go in: 9:45 ET (8:45 Central),
+ * the bots' original start. The 9:55 wait was taken out in Dec 2026.
+ * OPTIONS_FIRST_ENTRY_ET ("HH:MM", New York time) moves it.
  */
 export const OPTIONS_FIRST_ENTRY_MIN = (() => {
   const m = /^(\d{1,2}):(\d{2})$/.exec(process.env.OPTIONS_FIRST_ENTRY_ET ?? "");
-  return m ? Number(m[1]) * 60 + Number(m[2]) : 9 * 60 + 55;
+  return m ? Number(m[1]) * 60 + Number(m[2]) : 9 * 60 + 45;
 })();
 
 /**

@@ -104,11 +104,12 @@ export interface ChainQuote {
 }
 
 /** Today's (or a given expiry's) chain with quotes and greeks. */
-export async function chain(underlying: string, expiry: string, type: "call" | "put"): Promise<ChainQuote[]> {
+export async function chain(underlying: string, expiry: string, type?: "call" | "put"): Promise<ChainQuote[]> {
   const out: ChainQuote[] = [];
   let token: string | null = null;
   for (let page = 0; page < 6; page++) {
-    const q = new URLSearchParams({ feed: OPTIONS_FEED, expiration_date: expiry, type, limit: "1000" });
+    // No type: calls and puts in one request.
+    const q = new URLSearchParams({ feed: OPTIONS_FEED, expiration_date: expiry, limit: "1000", ...(type ? { type } : {}) });
     if (token) q.set("page_token", token);
     const j = await call<{ snapshots?: Record<string, any>; next_page_token?: string | null }>(DATA, `/v1beta1/options/snapshots/${underlying}?${q}`);
     for (const [sym, s] of Object.entries(j.snapshots ?? {})) {
@@ -182,6 +183,21 @@ export async function stockBars(symbol: string, startIso: string, endIso: string
     out.push(...(j.bars?.[symbol] ?? []).map(toBar));
     token = j.next_page_token ?? null;
     if (!token) break;
+  }
+  return out;
+}
+
+/** Last price and today's share volume for many stocks/ETFs at once (100 per request). */
+export async function stockSnapshots(symbols: string[]): Promise<Record<string, { price: number; volume: number }>> {
+  const out: Record<string, { price: number; volume: number }> = {};
+  for (let i = 0; i < symbols.length; i += 100) {
+    const q = new URLSearchParams({ symbols: symbols.slice(i, i + 100).join(","), feed: STOCK_FEED });
+    const j = await call<Record<string, any>>(DATA, `/v2/stocks/snapshots?${q}`);
+    for (const [sym, snap] of Object.entries(j ?? {})) {
+      const price = Number(snap?.latestTrade?.p) || Number(snap?.dailyBar?.c) || Number(snap?.prevDailyBar?.c) || 0;
+      const volume = Number(snap?.dailyBar?.v) || Number(snap?.prevDailyBar?.v) || 0;
+      if (price > 0) out[sym] = { price, volume };
+    }
   }
   return out;
 }

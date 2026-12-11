@@ -217,7 +217,7 @@ export const COST = { slipPct: 3, minSlip: 0.01, feesUsd: 0.1 };
 export function replayDay(underlying: Bar5[], options: OptionBarsDay, p: LaneParams, firstEntryMin: number = OPTIONS_FIRST_ENTRY_MIN): ReplayTrade | null {
   const day = sessionBars(underlying);
   if (day.length < 20) return null;
-  // Same 9:55 ET first entry as live, so the backtest scores what the bot can actually trade.
+  // Same first entry minute as live, so the backtest scores what the bot can actually trade.
   const sig = orbSignal(day, p.cutoffMin, p.orbMinutes, firstEntryMin);
   if (!sig) return null;
   return walkOption(day, sig.index, sig.side, sig.price, options, p, null);

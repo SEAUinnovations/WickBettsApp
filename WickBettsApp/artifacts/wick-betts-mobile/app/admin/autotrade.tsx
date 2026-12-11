@@ -38,6 +38,7 @@ import { OptionsDeskCard } from '@/components/autotrade/OptionsDeskCard';
 import { PropFirmCard } from '@/components/autotrade/PropFirmCard';
 import { OptionsLabCard } from '@/components/autotrade/OptionsLabCard';
 import { BotWatchlistPicker } from '@/components/autotrade/BotWatchlistPicker';
+import { AffordabilityCard } from '@/components/autotrade/AffordabilityCard';
 import { DeskCard } from '@/components/autotrade/DeskCard';
 import { LivePricesStrip } from '@/components/autotrade/LivePricesStrip';
 import { SetupGuide, type SetupState } from '@/components/autotrade/SetupGuide';
@@ -352,6 +353,9 @@ export default function AdminAutotradeScreen() {
               <CryptoBotCard data={crypto} api={adminApi} run={run} busy={busy} armed={armed} confirmTap={confirmTap} />
             </Collapsible>
             {/* Step one of starting the options bots: which tickers they search (shown in Bot World as logos). */}
+            <Collapsible id="affordability" title="Options that fit your balance">
+              <AffordabilityCard adminApi={adminApi} run={run} busy={busy} />
+            </Collapsible>
             <Collapsible id="watchlist" title="Bot watchlist · tickers the bots search">
               <BotWatchlistPicker adminApi={adminApi} run={run} busy={busy} />
             </Collapsible>

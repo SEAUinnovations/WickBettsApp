@@ -62,8 +62,8 @@ test("replay on real-style option bars: breakout up, call under the cap hits its
   assert.equal(t.reason, "target");
   assert.ok(t.entry <= 2.0 + 0.1);
   assert.ok(t.pnlUsd > 0 && t.r > 1.5);
-  // With the default 9:55 ET first entry, the trade goes in on a later candle, never before 9:55.
-  const late = replayDay(u, opts, P);
+  // With a 9:55 ET first entry, the trade goes in on a later candle, never before 9:55.
+  const late = replayDay(u, opts, P, 9 * 60 + 55);
   assert.ok(!late || late.entryMin === undefined || late.entryMin >= 9 * 60 + 55);
 });
 

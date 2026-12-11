@@ -26,7 +26,8 @@ import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { nyClock } from "../autotrade/sessions.js";
 import { nyDate, nyMinutes, OPTIONS_FIRST_ENTRY_MIN, orbSignal, sessionBars, type Bar5 } from "../robinhood/zeroDte.js";
 import * as alpaca from "./client.js";
-import { calendarDaysBetween, cleanTickers, dailyExpiry, isExpiryDay, nextExpiry, setChosenWatchlist, strikeStep, swingExpiry, watchlist, watchlistIsCustom } from "../options/watchlist.js";
+import { chooseContract, rankFits, rateTicker, type TickerFit } from "../options/affordability.js";
+import { calendarDaysBetween, cleanTickers, OPTIONS_WATCHLIST, SECTOR_CANDIDATES, dailyExpiry, isExpiryDay, nextExpiry, setChosenWatchlist, strikeStep, swingExpiry, watchlist, watchlistIsCustom } from "../options/watchlist.js";
 import { projectTakeProfit, type Projection } from "./projection.js";
 import { assessReadiness, RECORD_DAYS_MAX, type Readiness } from "../options/liveReadiness.js";
 import { optionsCapital, optionsEntryBudget } from "../capital.js";
@@ -228,6 +229,64 @@ export async function saveBotWatchlist(raw: unknown): Promise<{ tickers: string[
   setChosenWatchlist(tickers.length ? tickers : null);
   if (alpaca.alpacaConfigured() && !status.running) void ensureSeeded().then(() => backtestLanes()).catch(() => undefined);
   return { tickers: watchlist(), custom: watchlistIsCustom() };
+}
+
+// ── Affordability: which tickers' options fit the account ─────────────────
+
+type AffordRaw = Omit<TickerFit, "fit" | "contracts" | "score" | "note" | "cost">;
+let affordCache: { at: number; rows: AffordRaw[]; running: boolean; error: string | null } = { at: 0, rows: [], running: false, error: null };
+const AFFORD_TTL_MS = 15 * 60_000;
+
+/** Every watchlist ticker plus the sector candidates, with its sector. */
+function affordUniverse(): Array<{ ticker: string; group: string; onWatchlist: boolean }> {
+  const wl = new Set(watchlist());
+  const groupOfT = new Map<string, string>();
+  for (const [g, list] of Object.entries(OPTIONS_WATCHLIST)) for (const t of list) groupOfT.set(t, g);
+  for (const [g, list] of Object.entries(SECTOR_CANDIDATES)) for (const t of list) if (!groupOfT.has(t)) groupOfT.set(t, g);
+  const all = [...new Set([...wl, ...groupOfT.keys()])];
+  return all.map((t) => ({ ticker: t, group: groupOfT.get(t) ?? "bigtech", onWatchlist: wl.has(t) }));
+}
+
+/** Prices the contract the bot would buy on every ticker (next weekly expiry). Slow (~1 request per ticker); cached 15 min. */
+async function runAffordScan(now: number): Promise<void> {
+  if (affordCache.running) return;
+  affordCache.running = true;
+  try {
+    const uni = affordUniverse();
+    const snaps = await alpaca.stockSnapshots(uni.map((u) => u.ticker));
+    const day = nyDate(now);
+    const rows: AffordRaw[] = [];
+    const queue = [...uni];
+    const worker = async () => {
+      for (let u = queue.shift(); u; u = queue.shift()) {
+        const snap = snaps[u.ticker];
+        if (!snap) continue;
+        const expiry = nextExpiry(u.ticker, day);
+        const ch = await alpaca.chain(u.ticker, expiry).catch(() => [] as alpaca.ChainQuote[]);
+        rows.push({ ...u, spot: snap.price, volume: snap.volume, expiry, call: chooseContract(ch, snap.price, "call"), put: chooseContract(ch, snap.price, "put") });
+        await new Promise((r) => setTimeout(r, 250)); // stay well under the data API's rate limit
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    affordCache = { at: Date.now(), rows, running: false, error: null };
+  } catch (err) {
+    affordCache = { ...affordCache, running: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * Which tickers' options a balance can trade, best first. balance defaults to
+ * the lab's paper capital. Returns the last scan at once and refreshes in the
+ * background when it's over 15 minutes old.
+ */
+export async function affordability(balance?: number, refresh = false): Promise<{ balance: number; openCost: number; budget: number; at: number | null; scanning: boolean; error: string | null; rows: TickerFit[] }> {
+  if (!alpaca.alpacaConfigured()) throw new Error("Alpaca isn't configured");
+  const cap = await optionsCapital().catch(() => null);
+  const bal = balance && balance > 0 ? balance : cap?.equity ?? 500;
+  const openCost = balance && balance > 0 ? 0 : cap?.openCost ?? 0;
+  if (refresh || Date.now() - affordCache.at > AFFORD_TTL_MS) void runAffordScan(Date.now());
+  const rows = rankFits(affordCache.rows.map((r) => rateTicker(r, bal, openCost)));
+  return { balance: bal, openCost, budget: optionsEntryBudget(bal, openCost), at: affordCache.at || null, scanning: affordCache.running, error: affordCache.error, rows };
 }
 
 // ── Lanes ───────────────────────────────────────────────────────────────────
@@ -555,10 +614,23 @@ function tradingDaysBetween(a: string, b: string): number {
 }
 
 type Pick = alpaca.ChainQuote;
+/** Contracts further out than this |delta| aren't bought, even when they're all the account can afford. */
+export const MIN_PICK_DELTA = 0.2;
 const nearest = (ch: Pick[], side: "call" | "put", spot: number, cap: number, band: number) =>
   ch
-    .filter((c) => c.ask >= MIN_ENTRY_PRICE && c.ask <= cap && (side === "call" ? c.strike >= spot - band : c.strike <= spot + band))
+    .filter((c) => c.ask >= MIN_ENTRY_PRICE && c.ask <= affordableCap(cap) && (side === "call" ? c.strike >= spot - band : c.strike <= spot + band) && (c.delta === null || Math.abs(c.delta) >= MIN_PICK_DELTA))
     .sort((a, b) => Math.abs(a.strike - spot) - Math.abs(b.strike - spot))[0];
+
+/**
+ * The most a contract may cost: the lane's price cap, or what the account can
+ * spend on one entry right now if that's less. Picking under this (instead of
+ * picking at the cap and then skipping "too big for the account") takes the
+ * nearest strike the account can actually buy, one step further out.
+ */
+function affordableCap(cap: number): number {
+  if (!capRun) return cap;
+  return Math.min(cap, optionsEntryBudget(capRun.equity, capRun.openCost) / (100 * LAB.qty));
+}
 
 /** Starting capital for the lab (e.g. $500): equity and money tied up this run. Null = no cap. */
 let capRun: { equity: number; openCost: number } | null = null;
@@ -600,7 +672,7 @@ export async function paperEntries(now = Date.now()): Promise<void> {
   if (entryBusy || !alpaca.alpacaConfigured()) return;
   const { minutes, weekday } = nyClock(new Date(now));
   const swingTime = minutes >= LAB.swingEntryMin && minutes < LAB.flattenMin;
-  // No entries before 9:55 ET (8:55 Central): the open gets time to find its direction.
+  // Entries from OPTIONS_FIRST_ENTRY_MIN (9:45 ET by default).
   if (weekday < 1 || weekday > 5 || minutes < OPTIONS_FIRST_ENTRY_MIN || (minutes > 14 * 60 + 30 && !swingTime)) return;
   entryBusy = true;
   try {
