@@ -18,7 +18,7 @@
 
 import { bestProvenLane, liveReadiness } from "../alpaca/lab.js";
 import { describeLane } from "../alpaca/lanes.js";
-import { trailStop } from "../autotrade/trailing.js";
+import { optionTrailStop } from "../autotrade/trailing.js";
 import { deskCheck } from "../deskBus.js";
 import { and, desc, eq, gte } from "drizzle-orm";
 import { db, brokerConnectionsTable, optionProposalsTable } from "../../lib/db.js";
@@ -209,7 +209,7 @@ async function watchOpen(bars: Bar5[], today: string, settings: ReturnType<typeo
     const risk = entry * (sl / 100);
     const best = Math.max(Number(z.best) || entry, value);
     let stop = Number(z.stop) || entry - risk;
-    const next = trailStop("buy", entry, risk, best, stop, entry * (tp / 100));
+    const next = optionTrailStop(entry, risk, best, stop, entry * (tp / 100));
     if (next !== null) stop = next;
     if (best !== z.best || stop !== z.stop) {
       d.zeroDte = { ...z, best, stop };

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { breakevenTrigger, emergencyStop, stopBreached, trailStop } from "./trailing.js";
+import { breakevenTrigger, emergencyStop, optionTrailStop, stopBreached, trailStop } from "./trailing.js";
 
 test("no change until the trade is in profit", () => {
   assert.equal(trailStop("buy", 100, 2, 100, 98), null);
@@ -41,4 +41,14 @@ test("the bot's own stop check and the emergency stop", () => {
   assert.equal(stopBreached("sell", 0, 100), false); // no quote: no action
   assert.equal(emergencyStop("buy", 3833.18).toFixed(2), "3794.85");
   assert.equal(emergencyStop("sell", 100).toFixed(2), "101.00");
+});
+
+test("options: no trail and no break-even until the contract is up 25%", () => {
+  // $1.00 entry, 50% stop (risk $0.50), 100% target ($1.00 away).
+  assert.equal(optionTrailStop(1, 0.5, 1.2, 0.5, 1), null); // +20%: would arm break-even for stock, not for options
+  assert.equal(optionTrailStop(1, 0.5, 1.24, 0.5, 1), null);
+  const at25 = optionTrailStop(1, 0.5, 1.25, 0.5, 1);
+  assert.ok(at25 !== null && at25 >= 1, `stop ${at25}`); // +25%: break-even (entry + buffer) at least
+  // Bigger winner: the normal trail follows it.
+  assert.ok(optionTrailStop(1, 0.5, 2, 1.025, 1)! > 1.4);
 });

@@ -56,14 +56,14 @@ test("replay on real-style option bars: breakout up, call under the cap hits its
     SPY260310C00601000: { strike: 601, type: "call", bars: optBars((i) => (i < 3 ? 1.2 : 1.2 + (i - 3) * 0.15)) },
     SPY260310P00599000: { strike: 599, type: "put", bars: optBars(() => 1) },
   };
-  const t = replayDay(u, opts, P)!;
+  const t = replayDay(u, opts, P, undefined, undefined, false)!; // exit mechanics: no liquidity plan
   assert.equal(t.side, "call");
   assert.equal(t.contract, "SPY260310C00601000");
   assert.equal(t.reason, "target");
   assert.ok(t.entry <= 2.0 + 0.1);
   assert.ok(t.pnlUsd > 0 && t.r > 1.5);
   // With a 9:55 ET first entry, the trade goes in on a later candle, never before 9:55.
-  const late = replayDay(u, opts, P, 9 * 60 + 55);
+  const late = replayDay(u, opts, P, 9 * 60 + 55, undefined, false);
   assert.ok(!late || late.entryMin === undefined || late.entryMin >= 9 * 60 + 55);
 });
 
@@ -72,7 +72,7 @@ test("replay: the stop is taken before the target in the same bar", () => {
   const bars = optBars(() => 1);
   bars[4] = { ...bars[4]!, h: 3, l: 0.3 };
   // Exit mechanics on the 9:45 candle (0 = no first-entry wait).
-  const t = replayDay(u, { SPY260310C00601000: { strike: 601, type: "call", bars } }, P, 0)!;
+  const t = replayDay(u, { SPY260310C00601000: { strike: 601, type: "call", bars } }, P, 0, undefined, false)!;
   assert.equal(t.reason, "stop");
   assert.ok(t.pnlUsd < 0);
 });
@@ -100,7 +100,7 @@ test("replay trails profits like GenesisFX: a run-up that fades exits on the tra
   const u = underlying((i) => (i < 3 ? 600 : 600 + (i - 2) * 0.2));
   // Option runs from 1.00 to ~1.90 (below the +100% target) then falls back.
   const bars = optBars((i) => (i < 3 ? 1 : i < 9 ? 1 + (i - 3) * 0.15 : Math.max(0.2, 1.9 - (i - 9) * 0.2)));
-  const t = replayDay(u, { SPY260310C00601000: { strike: 601, type: "call", bars } }, P, 0)!;
+  const t = replayDay(u, { SPY260310C00601000: { strike: 601, type: "call", bars } }, P, 0, undefined, false)!;
   assert.equal(t.reason, "trail");
   assert.ok(t.pnlUsd > 0, `trail locked a profit (${t.pnlUsd})`);
 });
@@ -208,7 +208,7 @@ test("SPX 0DTE lanes: modeled SPXW bars replay like real ones, entry ≤ $2", as
   assert.ok(opts[spxwSymbol("2026-12-01", "call", 6000)]);
   assert.equal(opts[spxwSymbol("2026-12-01", "call", 6000)]!.bars.length, 78);
   const p = clampParams({ horizon: "0dte", orbMinutes: 15, priceCap: 2, cutoffMin: 13 * 60, tpPct: 100, slPct: 50, timeStopMin: 15 * 60 + 30, minReachPct: 0 });
-  const t = replayDay(spx, opts, p);
+  const t = replayDay(spx, opts, p, undefined, undefined, false);
   assert.ok(t, "a trade");
   assert.equal(t!.side, "call");
   assert.ok(t!.entry <= 2.1, `entry ${t!.entry}`);
