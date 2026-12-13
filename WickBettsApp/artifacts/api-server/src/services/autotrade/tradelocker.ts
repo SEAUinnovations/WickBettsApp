@@ -487,6 +487,8 @@ export class TradeLockerClient {
       const sym = canonicalSymbol(ins.name) ?? ALLOWED_SYMBOLS.find((x) => matchBrokerName(x, [ins.name]) !== null) ?? null;
       const backup = sym ? await oandaBars(sym, resolution, fromMs, toMs) : null;
       if (backup && backup.length) return backup;
+      // "no_data" means no bars in that window (market closed, weekend, holiday): not a failure.
+      if (/rejected: no_data/i.test(err instanceof Error ? err.message : String(err))) return [];
       throw err;
     }
     const bars: any[] = json?.d?.barDetails ?? [];
