@@ -98,8 +98,8 @@ export type CryptoBotSettings = typeof cryptoBotSettingsTable.$inferSelect;
 export type CryptoPosition = typeof cryptoPositionsTable.$inferSelect;
 
 /**
- * The one DEMO ↔ LIVE switch at the top of the admin screen (single row,
- * id "default"). DEMO: GenesisFX demo accounts trade and the crypto bot
+ * DEMO ↔ LIVE switches, one row per bot (0042): "futures", "prop", "crypto",
+ * "options". The old single row id "default" is kept but unused. DEMO: GenesisFX demo accounts trade and the crypto bot
  * paper-trades. LIVE: only GenesisFX live accounts trade and the crypto bot
  * uses real SOL. Server gates (AUTOTRADE_ALLOW_LIVE, CRYPTO_ALLOW_LIVE) still apply.
  */
@@ -107,6 +107,8 @@ export const botControlTable = pgTable("bot_control", {
   id: text("id").primaryKey(),
   /** "demo" | "live" */
   mode: text("mode").notNull().default("demo"),
+  /** Owner-adjusted evaluation thresholds for this bot (services/liveGates.ts); null = defaults. */
+  rules: jsonb("rules"),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 

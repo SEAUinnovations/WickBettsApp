@@ -21,7 +21,7 @@ import { db, cryptoBotSettingsTable, cryptoEventsTable, cryptoPositionsTable, ty
 import { logger } from "../../lib/logger.js";
 import { decryptSecret } from "../../lib/secretBox.js";
 import { notifyAdmins, type AdminAlert } from "../../utils/adminAlerts.js";
-import { getBotMode } from "../botMode.js";
+import { cryptoPaperOrLive } from "../botMode.js";
 import { hourlyBars } from "../marketData.js";
 import { indexTrendScores } from "../autotrade/context.js";
 import { latestContext } from "../autotrade/contextAgents.js";
@@ -419,7 +419,7 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
   try {
     // The DEMO ↔ LIVE switch decides paper vs real SOL.
     const stored = await loadCryptoSettings();
-    const settings = { ...stored, mode: (await getBotMode().catch(() => "demo")) === "live" ? "live" : "paper" };
+    const settings = { ...stored, mode: await cryptoPaperOrLive() };
     const on =
       settings.enabled &&
       cryptoBotServerEnabled() &&

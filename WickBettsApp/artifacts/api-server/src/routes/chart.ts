@@ -135,7 +135,7 @@ router.get("/futures", async (req: Request, res: Response) => {
   }
   const tf = chartTf(req.query.tf, "15m");
   try {
-    const mode = await getBotMode().catch(() => "demo" as const);
+    const mode = await getBotMode("futures").catch(() => "demo" as const);
     const all = (await db.select().from(autotradeAccountsTable)) as AutotradeAccount[];
     const wanted = typeof req.query.account === "string" ? all.filter((a) => a.id === req.query.account) : [];
     const ordered = [...wanted, ...all.filter((a) => a.environment === mode && !wanted.includes(a)), ...all.filter((a) => a.environment !== mode && !wanted.includes(a))];

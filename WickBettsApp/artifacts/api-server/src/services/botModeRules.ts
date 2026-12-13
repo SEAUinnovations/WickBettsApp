@@ -47,6 +47,7 @@ export interface ReadinessCheck {
 export const READINESS = {
   futures: { minTrades: 30, minDays: 5, minWinRate: 0.4, minProfitFactor: 1.3, maxDrawdownPct: 10, minActiveLanes: 1 },
   crypto: { minTrades: 50, minDays: 7, minProfitFactor: 1.2, maxDrawdownPct: 25 },
+  prop: { minTrades: 20, minDays: 5, minProfitFactor: 1.2, maxDrawdownPct: 3 },
 } as const;
 
 const clamp01 = (n: number) => (Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0);
@@ -94,14 +95,25 @@ function common(pnls: number[], firstAt: number | null, now: number, start: numb
   return { checks, n };
 }
 
-export function futuresChecks(trades: { pnl: number | null; closedAt: Date }[], startEquity: number, activeLanes: number, now = Date.now()): ReadinessCheck[] {
-  const r = READINESS.futures;
+/** Owner-adjusted thresholds (liveGates.ts); missing keys use READINESS. minWinRate is in %. */
+export type GateValues = Record<string, number>;
+
+export function futuresChecks(trades: { pnl: number | null; closedAt: Date }[], startEquity: number, activeLanes: number, now = Date.now(), v: GateValues = {}): ReadinessCheck[] {
+  const d = READINESS.futures;
+  const r = {
+    minTrades: v.minTrades ?? d.minTrades,
+    minDays: v.minDays ?? d.minDays,
+    minWinRate: v.minWinRate !== undefined ? v.minWinRate / 100 : d.minWinRate,
+    minProfitFactor: v.minProfitFactor ?? d.minProfitFactor,
+    maxDrawdownPct: v.maxDrawdownPct ?? d.maxDrawdownPct,
+    minActiveLanes: v.minActiveLanes ?? d.minActiveLanes,
+  };
   const sorted = [...trades].filter((t) => t.pnl !== null).sort((a, b) => a.closedAt.getTime() - b.closedAt.getTime());
   const pnls = sorted.map((t) => t.pnl as number);
   const { checks, n } = common(pnls, sorted[0]?.closedAt.getTime() ?? null, now, startEquity, r);
   const wins = pnls.filter((p) => p > 0).length;
   const wr = n ? wins / n : 0;
-  checks.splice(2, 0, { key: "winrate", label: "Win rate", value: `${Math.round(wr * 100)}% / ${r.minWinRate * 100}%`, done: n > 0 && wr >= r.minWinRate, progress: clamp01(wr / r.minWinRate) });
+  checks.splice(2, 0, { key: "winrate", label: "Win rate", value: `${Math.round(wr * 100)}% / ${Math.round(r.minWinRate * 100)}%`, done: n > 0 && wr >= r.minWinRate, progress: clamp01(wr / r.minWinRate) });
   checks.push({ key: "lanes", label: "Proven strategies (ACTIVE)", value: `${activeLanes} / ${r.minActiveLanes}`, done: activeLanes >= r.minActiveLanes, progress: clamp01(activeLanes / r.minActiveLanes) });
   return checks;
 }
@@ -118,14 +130,32 @@ export function cryptoRecordRows<T extends { strategy: string }>(rows: T[]): T[]
   return rows.filter((r) => (CRYPTO_RECORD_STRATEGIES as readonly string[]).includes(r.strategy));
 }
 
-export function cryptoChecks(positions: { entrySol: number; solOut: number; closedAt: Date }[], paperStartSol: number, now = Date.now()): ReadinessCheck[] {
+export function cryptoChecks(positions: { entrySol: number; solOut: number; closedAt: Date }[], paperStartSol: number, now = Date.now(), v: GateValues = {}): ReadinessCheck[] {
   const sorted = [...positions].sort((a, b) => a.closedAt.getTime() - b.closedAt.getTime());
+  const d = READINESS.crypto;
   return common(
     sorted.map((p) => p.solOut - p.entrySol),
     sorted[0]?.closedAt.getTime() ?? null,
     now,
     paperStartSol,
-    READINESS.crypto,
+    { minTrades: v.minTrades ?? d.minTrades, minDays: v.minDays ?? d.minDays, minProfitFactor: v.minProfitFactor ?? d.minProfitFactor, maxDrawdownPct: v.maxDrawdownPct ?? d.maxDrawdownPct },
+  ).checks;
+}
+
+/**
+ * Prop bot: its record on Lucid EVALUATION accounts (demo mode) must pass
+ * before it may trade FUNDED accounts (live mode). Drawdown is % of the
+ * evaluation balance.
+ */
+export function propChecks(trades: { pnl: number | null; closedAt: Date }[], evalBalance: number, now = Date.now(), v: GateValues = {}): ReadinessCheck[] {
+  const d = READINESS.prop;
+  const sorted = [...trades].filter((t) => t.pnl !== null).sort((a, b) => a.closedAt.getTime() - b.closedAt.getTime());
+  return common(
+    sorted.map((t) => t.pnl as number),
+    sorted[0]?.closedAt.getTime() ?? null,
+    now,
+    evalBalance,
+    { minTrades: v.minTrades ?? d.minTrades, minDays: v.minDays ?? d.minDays, minProfitFactor: v.minProfitFactor ?? d.minProfitFactor, maxDrawdownPct: v.maxDrawdownPct ?? d.maxDrawdownPct },
   ).checks;
 }
 

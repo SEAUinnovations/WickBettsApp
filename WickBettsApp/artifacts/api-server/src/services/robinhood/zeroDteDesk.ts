@@ -16,6 +16,7 @@
 //           −50% stop, 15:30 ET time stop → close proposal (or close, in auto).
 //           No AI calls while watching, so watching costs nothing.
 
+import { getBotMode } from "../botMode.js";
 import { bestProvenLane, liveReadiness } from "../alpaca/lab.js";
 import { describeLane } from "../alpaca/lanes.js";
 import { optionTrailStop } from "../autotrade/trailing.js";
@@ -108,7 +109,12 @@ export async function zeroDteTick(now = new Date()): Promise<void> {
     // The SPX 0DTE lanes are studied in the options lab (backtest → test → active);
     // live needs the 0DTE paper record to meet the live-unlock standards.
     const ready = (await liveReadiness().catch(() => null))?.["0dte"];
-    const gate = ready?.ready ? { ok: true, why: ready.summary } : { ok: false, why: ready?.summary ?? "0DTE: live locked until the paper record can be checked." };
+    const optionsLive = (await getBotMode("options").catch(() => "demo")) === "live";
+    const gate = !optionsLive
+      ? { ok: false, why: "Options is in DEMO (switch it to LIVE for real orders)." }
+      : ready?.ready
+        ? { ok: true, why: ready.summary }
+        : { ok: false, why: ready?.summary ?? "0DTE: live locked until the paper record can be checked." };
     if (!gate.ok) {
       notifyAdmins({ level: "info", title: `0DTE ${sig.side === "call" ? "call" : "put"} signal skipped`, body: `SPX broke the opening range ${sig.side === "call" ? "up" : "down"} at ${fmt(sig.closeMin)} ET, but: ${gate.why}`, dedupeKey: `0dte-skip:${today}` });
       return;

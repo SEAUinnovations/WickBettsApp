@@ -460,3 +460,35 @@ pump.fun has no account, login or official API, so there's nothing to sign up fo
 - The step ticks when the live stream is up, or when a test passed in the last 7 days.
 - A **Playbooks** step shows each playbook's stage.
 - The funding step says live majors need USDC.
+
+## Addendum: a DEMO/LIVE switch per bot, with evaluation gates (Dec 2026)
+
+The single switch moved every bot at once, so a crypto live test would have stopped the Lucid prop accounts (they run in Tradovate's demo environment). Each bot now has its own switch: Futures, Prop, Crypto and Options. They are stored in `bot_control`, one row per bot (migration 0042), and managed in `services/botMode.ts`.
+
+| Bot | DEMO | LIVE |
+|---|---|---|
+| Futures | GenesisFX/Tradovate demo-environment accounts | live-environment accounts |
+| Prop | Lucid evaluation accounts only | funded accounts too |
+| Crypto | paper | real SOL/USDC from the bot wallet |
+| Options | Alpaca paper lab only | Robinhood desks, for horizons that passed |
+
+**Evaluation gates**
+- A bot goes LIVE only through `POST /api/admin/mode { bot, mode: "live", confirm: "LIVE" }`, and only when its own record passes every check:
+  - **Futures:** its demo accounts' record.
+  - **Prop:** its evaluation accounts' record (new `propChecks`).
+  - **Crypto:** its majors paper record.
+  - **Options:** each horizon's paper record.
+- **DEMO** is always allowed.
+- **Switching affects one bot only.** The Futures switch still turns live-environment accounts on and off. It no longer touches Lucid accounts.
+
+**Adjustable thresholds** (`services/liveGates.ts`, `PUT /api/admin/mode/rules`)
+- Each threshold has a default, a floor and a ceiling. Owners can make a check stricter freely, and looser only down to the floor (for example, profit factor never below 1.1 and crypto drawdown never above 30%). The server validates and clamps.
+- Values are saved in `bot_control.rules`. They're checked when a bot is switched to LIVE; a bot that's already LIVE isn't switched back automatically, but the app flags it when its record no longer passes.
+- Options: each horizon's trades, days, average R, profit factor and drawdown are adjustable; the other standards stay fixed.
+
+**No change on deploy.** Migration 0042 seeds:
+- Futures and Crypto from the old switch.
+- Prop as LIVE only if funded Lucid accounts were already trading.
+- Options as LIVE, because the Robinhood desks still need their own passed record.
+
+**App.** The mode card shows four rows. Each has a DEMO/LIVE pill (press and hold for LIVE), evaluation bubbles, and an **Evaluation settings** editor with steppers limited to the allowed range.

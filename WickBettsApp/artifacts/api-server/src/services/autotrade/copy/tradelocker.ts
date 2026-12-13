@@ -33,7 +33,7 @@ export async function copyTradeLockerEntry(leader: AutotradeAccount, t: LeaderTr
     await logEvent({ accountId: leader.id, kind: "copy_skipped", symbol: t.symbol, side: t.side, message: "Copy trading paused: accept the automated trading terms in the Setup guide" });
     return;
   }
-  const mode = await getBotMode().catch(() => "demo" as const);
+  const mode = await getBotMode("futures").catch(() => "demo" as const);
   const rows = (await db.select().from(autotradeAccountsTable)) as AutotradeAccount[];
   const results = await Promise.allSettled(
     g.followers.map(async (f) => {
@@ -53,7 +53,7 @@ async function copyOne(leader: AutotradeAccount, acct: AutotradeAccount, multipl
   };
   if (!acct.enabled) return skip("the bot can't trade this account (turn it on to receive copies)");
   if (acct.provider !== "tradelocker") return skip("not a GenesisFX account");
-  if (!accountTradesIn(acct.environment, mode)) return skip(`the app is in ${mode.toUpperCase()} mode`);
+  if (!accountTradesIn(acct.environment, mode)) return skip(`Futures is in ${mode.toUpperCase()} mode`);
   if (acct.environment === "live" && !liveTradingAllowed()) return skip("live trading is off on the server");
   if (acct.haltedReason) return skip(`halted: ${acct.haltedReason}`);
 
