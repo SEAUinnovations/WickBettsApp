@@ -13,7 +13,8 @@ import { tvOauthConfig } from "../services/autotrade/tradovate.js";
 import { allPropLanes, tradableLanes } from "../services/autotrade/propfirm/lanes.js";
 import { pendingCountFor } from "../services/autotrade/connectPending.js";
 import { autotradeEnabled, liveTradingAllowed } from "../services/autotrade/runner.js";
-import { cryptoBotServerEnabled, cryptoLiveAllowed, loadCryptoSettings } from "../services/crypto/cryptoRunner.js";
+import { connectionTestStatus, cryptoBotServerEnabled, cryptoLiveAllowed, feedStatus, loadCryptoSettings } from "../services/crypto/cryptoRunner.js";
+import { playbookStage } from "../services/crypto/shadow.js";
 import { getBotMode } from "../services/botMode.js";
 import { buildGuides } from "../services/autotrade/setupGuide.js";
 import { TERMS_SECTIONS, TERMS_TITLE, TERMS_VERSION, latestAcceptance, recordAcceptance, termsAccepted, termsFingerprint, validSignature } from "../services/autotrade/terms.js";
@@ -33,6 +34,8 @@ router.get("/", async (req: Request, res: Response) => {
     termsAccepted(me),
   ]);
   const oauth = tvOauthConfig();
+  const stages: Record<string, string> = {};
+  for (const id of ["majors", "new_launch", "trending"] as const) stages[id] = await playbookStage(id).catch(() => "unknown");
   res.json(
     buildGuides({
       termsAccepted: accepted,
@@ -72,6 +75,10 @@ router.get("/", async (req: Request, res: Response) => {
             backedUp: Boolean(crypto.walletBackedUpAt),
             mfa: Boolean(crypto.mfaEnabled),
             owner: Boolean(crypto.ownerWalletVerifiedAt),
+            feedConnected: feedStatus().connected,
+            lastTest: connectionTestStatus(),
+            pumpportalKey: Boolean(process.env.PUMPPORTAL_API_KEY?.trim()),
+            stages,
           }
         : null,
     }),

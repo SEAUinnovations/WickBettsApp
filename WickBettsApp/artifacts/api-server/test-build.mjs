@@ -41,6 +41,7 @@ const testEntries = {
   "crypto-strategy.test": path.resolve(artifactDir, "src/services/crypto/strategy.test.ts"),
   "crypto-playbooks.test": path.resolve(artifactDir, "src/services/crypto/playbooks.test.ts"),
   "crypto-majors.test": path.resolve(artifactDir, "src/services/crypto/majors.test.ts"),
+  "setup-guide.test": path.resolve(artifactDir, "src/services/autotrade/setupGuide.test.ts"),
   "trades-summary.test": path.resolve(artifactDir, "src/services/tradesSummary.test.ts"),
   "bot-mode.test": path.resolve(artifactDir, "src/services/botMode.test.ts"),
   "market-data-parse.test": path.resolve(artifactDir, "src/services/marketDataParse.test.ts"),
