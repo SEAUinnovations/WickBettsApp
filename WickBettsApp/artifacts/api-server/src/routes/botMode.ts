@@ -80,7 +80,7 @@ async function status() {
       ? db.select({ id: autotradeStrategiesTable.id }).from(autotradeStrategiesTable).where(and(inArray(autotradeStrategiesTable.accountId, demoIds), eq(autotradeStrategiesTable.managed, true), eq(autotradeStrategiesTable.stage, "active")))
       : Promise.resolve([]),
     db
-      .select({ entrySol: cryptoPositionsTable.entrySol, solOut: cryptoPositionsTable.solOut, closedAt: cryptoPositionsTable.closedAt, strategy: cryptoPositionsTable.strategy })
+      .select({ entrySol: cryptoPositionsTable.entrySol, solOut: cryptoPositionsTable.solOut, closedAt: cryptoPositionsTable.closedAt, strategy: cryptoPositionsTable.strategy, meta: cryptoPositionsTable.meta })
       .from(cryptoPositionsTable)
       .where(and(eq(cryptoPositionsTable.mode, "paper"), eq(cryptoPositionsTable.status, "closed"))),
   ]);

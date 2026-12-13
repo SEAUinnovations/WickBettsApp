@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MAJORS_RULES, btcRegimeUp, channelLow, majorsEntry, majorsExit, majorsPlan, majorsSizeSol, pickSignals, toFourHour, type Candle } from "./majors.js";
+import { MAJORS_RULES, slippagePct, btcRegimeUp, channelLow, majorsEntry, majorsExit, majorsPlan, majorsSizeSol, pickSignals, toFourHour, type Candle } from "./majors.js";
 
 const H = 3_600_000;
 const bar = (t: number, c: number, v = 100, range = 1): Candle => ({ t, o: c, h: c + range, l: c - range, c, v });
@@ -72,4 +72,22 @@ test("pickSignals: BTC, ETH, SOL first, within the open-slot limit", () => {
   const s = [{ symbol: "WIF" as const }, { symbol: "ETH" as const }, { symbol: "BTC" as const }, { symbol: "BONK" as const }];
   assert.deepEqual(pickSignals(s, MAJORS_RULES.maxOpen - 2).map((x) => x.symbol), ["BTC", "ETH"]);
   assert.equal(pickSignals(s, MAJORS_RULES.maxOpen).length, 0);
+});
+
+test("pilot settings: risk % and max open, clamped to their limits", () => {
+  // 0.25% of 10 SOL = 0.025 SOL at risk; 5% stop -> 0.5 SOL.
+  assert.equal(majorsSizeSol({ equitySol: 10, entry: 100, stop: 95, maxSol: 1, freeSol: 10, stageMult: 1, riskPct: 0.25 }), 0.5);
+  // 5% asked -> clamped to 2%: 0.2 / 0.05 = 4 -> capped at 1 SOL.
+  assert.equal(majorsSizeSol({ equitySol: 10, entry: 100, stop: 95, maxSol: 1, freeSol: 10, stageMult: 1, riskPct: 5 }), 1);
+  const s = [{ symbol: "SOL" as const }, { symbol: "BTC" as const }];
+  assert.deepEqual(pickSignals(s, 0, 1).map((x) => x.symbol), ["BTC"]);
+  assert.equal(pickSignals(s, 1, 1).length, 0);
+  assert.equal(pickSignals(s, 0, 99).length, 2, "max open never above 4");
+});
+
+test("slippagePct: positive means a worse fill than Coinbase", () => {
+  assert.equal(slippagePct("buy", 101, 100), 1);
+  assert.equal(slippagePct("sell", 99.5, 100), 0.5);
+  assert.equal(slippagePct("buy", 99, 100), -1);
+  assert.equal(slippagePct("buy", 100, null), null);
 });

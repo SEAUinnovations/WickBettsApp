@@ -52,6 +52,8 @@ export interface GuideInput {
   propMode?: "demo" | "live";
   server: {
     encryptionKey: boolean;
+    /** The key is derived from CLERK_SECRET_KEY (works, but rotating Clerk would lock every saved secret). */
+    encryptionKeyDerived?: boolean;
     autotradeEnabled: boolean;
     allowLive: boolean;
     tradovateOauth: boolean;
@@ -195,7 +197,9 @@ export function futuresGuide(i: GuideInput): Guide {
       title: "Server ready",
       status: i.server.encryptionKey ? "done" : "blocked",
       how: "In Railway → Variables set AUTOTRADE_ENCRYPTION_KEY (openssl rand -base64 32) so logins are stored encrypted. Optional: TRADELOCKER_DEVELOPER_API_KEY for live streaming prices and positions.",
-      state: i.server.encryptionKey ? `Encryption key set${i.server.tradelockerDeveloperKey ? ", streaming on" : "; streaming off (polling instead)"}` : "Missing: AUTOTRADE_ENCRYPTION_KEY",
+      state: i.server.encryptionKey
+        ? `${i.server.encryptionKeyDerived ? "Encryption key derived from CLERK_SECRET_KEY: set AUTOTRADE_ENCRYPTION_KEY (openssl rand -hex 32) so rotating Clerk can't lock saved logins and the bot wallet" : "Encryption key set"}${i.server.tradelockerDeveloperKey ? ", streaming on" : "; streaming off (polling instead)"}`
+        : "Missing: AUTOTRADE_ENCRYPTION_KEY",
       action: "none",
     },
     {

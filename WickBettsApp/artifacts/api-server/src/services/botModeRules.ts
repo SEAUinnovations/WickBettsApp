@@ -126,8 +126,9 @@ export function futuresChecks(trades: { pnl: number | null; closedAt: Date }[], 
  */
 export const CRYPTO_RECORD_STRATEGIES = ["majors"] as const;
 
-export function cryptoRecordRows<T extends { strategy: string }>(rows: T[]): T[] {
-  return rows.filter((r) => (CRYPTO_RECORD_STRATEGIES as readonly string[]).includes(r.strategy));
+export function cryptoRecordRows<T extends { strategy: string; meta?: unknown }>(rows: T[]): T[] {
+  // Hand-opened test trades (majors "Test trade") never count.
+  return rows.filter((r) => (CRYPTO_RECORD_STRATEGIES as readonly string[]).includes(r.strategy) && !(r.meta as { test?: boolean } | null | undefined)?.test);
 }
 
 export function cryptoChecks(positions: { entrySol: number; solOut: number; closedAt: Date }[], paperStartSol: number, now = Date.now(), v: GateValues = {}): ReadinessCheck[] {

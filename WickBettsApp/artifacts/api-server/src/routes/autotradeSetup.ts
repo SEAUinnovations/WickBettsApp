@@ -8,7 +8,7 @@
 
 import { Router, type Request, type Response } from "express";
 import { db, autotradeAccountsTable, autotradeCopyGroupsTable, autotradeStrategiesTable, type AutotradeAccount } from "../lib/db.js";
-import { hasEncryptionKey } from "../lib/secretBox.js";
+import { encryptionKeySource, hasEncryptionKey } from "../lib/secretBox.js";
 import { tvOauthConfig } from "../services/autotrade/tradovate.js";
 import { allPropLanes, tradableLanes } from "../services/autotrade/propfirm/lanes.js";
 import { pendingCountFor } from "../services/autotrade/connectPending.js";
@@ -44,6 +44,7 @@ router.get("/", async (req: Request, res: Response) => {
       propMode,
       server: {
         encryptionKey: hasEncryptionKey(),
+        encryptionKeyDerived: encryptionKeySource() === "derived",
         autotradeEnabled: autotradeEnabled(),
         allowLive: liveTradingAllowed(),
         tradovateOauth: oauth.configured,
