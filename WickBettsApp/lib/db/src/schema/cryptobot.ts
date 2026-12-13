@@ -98,7 +98,7 @@ export type CryptoBotSettings = typeof cryptoBotSettingsTable.$inferSelect;
 export type CryptoPosition = typeof cryptoPositionsTable.$inferSelect;
 
 /**
- * DEMO ↔ LIVE switches, one row per bot (0042): "futures", "prop", "crypto",
+ * DEMO ↔ LIVE switches, one row per bot (0043): "futures", "prop", "crypto",
  * "options". The old single row id "default" is kept but unused. DEMO: GenesisFX demo accounts trade and the crypto bot
  * paper-trades. LIVE: only GenesisFX live accounts trade and the crypto bot
  * uses real SOL. Server gates (AUTOTRADE_ALLOW_LIVE, CRYPTO_ALLOW_LIVE) still apply.

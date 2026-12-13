@@ -131,6 +131,15 @@ export async function fetchYahooHourlyBars(symbol: string, range: string): Promi
   return fetchYahooBars(symbol, "60m", range);
 }
 
+/**
+ * Bars at any Yahoo interval ("15m", "60m", "1d") over a range. Used by the
+ * member bots (services/members) for backtests and signals; Yahoo serves
+ * 15m bars for ~60 days and 60m bars for ~730 days.
+ */
+export async function fetchYahooIntervalBars(symbol: string, interval: "15m" | "60m" | "1d", range: string): Promise<DailyBar[]> {
+  return fetchYahooBars(symbol, interval, range);
+}
+
 /** Daily bars for any Yahoo symbol (stocks and ETFs), e.g. range "6mo". Includes today's bar while the session is open. */
 export async function fetchYahooDailyBars(symbol: string, range: string): Promise<DailyBar[]> {
   return fetchYahooBars(symbol, "1d", range);

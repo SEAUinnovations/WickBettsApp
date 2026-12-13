@@ -463,7 +463,7 @@ pump.fun has no account, login or official API, so there's nothing to sign up fo
 
 ## Addendum: a DEMO/LIVE switch per bot, with evaluation gates (Dec 2026)
 
-The single switch moved every bot at once, so a crypto live test would have stopped the Lucid prop accounts (they run in Tradovate's demo environment). Each bot now has its own switch: Futures, Prop, Crypto and Options. They are stored in `bot_control`, one row per bot (migration 0042), and managed in `services/botMode.ts`.
+The single switch moved every bot at once, so a crypto live test would have stopped the Lucid prop accounts (they run in Tradovate's demo environment). Each bot now has its own switch: Futures, Prop, Crypto and Options. They are stored in `bot_control`, one row per bot (migration 0043), and managed in `services/botMode.ts`.
 
 | Bot | DEMO | LIVE |
 |---|---|---|
@@ -486,7 +486,7 @@ The single switch moved every bot at once, so a crypto live test would have stop
 - Values are saved in `bot_control.rules`. They're checked when a bot is switched to LIVE; a bot that's already LIVE isn't switched back automatically, but the app flags it when its record no longer passes.
 - Options: each horizon's trades, days, average R, profit factor and drawdown are adjustable; the other standards stay fixed.
 
-**No change on deploy.** Migration 0042 seeds:
+**No change on deploy.** Migration 0043 seeds:
 - Futures and Crypto from the old switch.
 - Prop as LIVE only if funded Lucid accounts were already trading.
 - Options as LIVE, because the Robinhood desks still need their own passed record.

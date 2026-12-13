@@ -1,6 +1,6 @@
 // DEMO ↔ LIVE switches, one per bot (Futures, Prop, Crypto, Options), and each
 // bot's evaluation thresholds (services/liveGates.ts). Stored in bot_control,
-// one row per bot (migration 0042).
+// one row per bot (migration 0043).
 //
 //   futures  DEMO: demo-environment GenesisFX/Tradovate accounts; LIVE: live-environment accounts
 //   prop     DEMO: Lucid evaluation accounts only; LIVE: funded accounts too
@@ -28,7 +28,7 @@ async function rows(): Promise<Map<string, { mode: BotMode; rules: unknown }>> {
   return map;
 }
 
-/** One bot's mode. Before migration 0042 runs, falls back to the old single switch. */
+/** One bot's mode. Before migration 0043 runs, falls back to the old single switch. */
 export async function getBotMode(bot: BotId): Promise<BotMode> {
   const r = await rows();
   return r.get(bot)?.mode ?? r.get("default")?.mode ?? "demo";

@@ -1,4 +1,4 @@
--- 0042: one DEMO/LIVE switch per bot, plus each bot's evaluation thresholds.
+-- 0043: one DEMO/LIVE switch per bot, plus each bot's evaluation thresholds.
 -- Rows "futures", "prop", "crypto" and "options" replace the single "default"
 -- switch (kept, unused). Modes are seeded so nothing changes on deploy:
 --   futures, crypto  = the old switch's mode
