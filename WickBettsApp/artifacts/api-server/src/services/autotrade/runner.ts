@@ -808,6 +808,9 @@ async function protectPosition(
   const next = trailStop(side, st.entry, st.risk, st.best, st.stop, st.target !== null ? Math.abs(st.target - st.entry) : null);
   if (next === null) return;
   const stopLoss = roundPrice(next);
+  // After rounding to the price step the "new" stop can equal the current one:
+  // nothing to send (TradeLocker would reject it with "Nothing to change").
+  if (stopLoss === roundPrice(st.stop)) return;
   const lockedR = ((side === "buy" ? 1 : -1) * (stopLoss - st.entry)) / st.risk;
   // The bot enforces the new stop even if the broker refuses the move.
   st.stop = stopLoss;
