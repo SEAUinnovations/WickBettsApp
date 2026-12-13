@@ -20,9 +20,12 @@ import { getSolBalance, rpcUrl } from "../services/crypto/rpc.js";
 import { pairsForMints } from "../services/crypto/dexscreener.js";
 import { evaluatePlaybooks, playbooksSnapshot, shadowDetail } from "../services/crypto/shadow.js";
 import { PLAYBOOK_RULES, REPLAY_COST_PCT } from "../services/crypto/playbooks.js";
+import { MAJORS, MAJORS_RULES } from "../services/crypto/majors.js";
+import { majorsEnabled, majorsStatus } from "../services/crypto/majorsRunner.js";
 import { RUG, TIMING } from "../services/crypto/strategy.js";
 import { EXITS, MAX_SOL_PER_TRADE, NEW_LAUNCH, TRENDING, positionPnl, validateCryptoSettings } from "../services/crypto/strategy.js";
 import {
+  closeMajorPosition,
   cryptoBotServerEnabled,
   cryptoLiveAllowed,
   currentCryptoContext,
@@ -143,6 +146,7 @@ router.get("/", async (_req: Request, res: Response) => {
     limits: { maxSolPerTrade: MAX_SOL_PER_TRADE, exits: EXITS, newLaunch: NEW_LAUNCH, trending: TRENDING },
     feed: feedStatus(),
     scanner: scannerStats,
+    majors: { enabled: majorsEnabled(), rules: MAJORS_RULES, coins: MAJORS.map((m) => m.symbol), ...majorsStatus },
     context: ctx,
     solUsd,
     balances: {
@@ -478,6 +482,7 @@ router.delete("/wallet", async (req: Request, res: Response) => {
 });
 
 export async function closeOne(p: CryptoPosition, reason: string) {
+  if (p.strategy === "majors") return closeMajorPosition(p, reason);
   const settings = await loadCryptoSettings();
   const pair = (await pairsForMints([p.mint])).get(p.mint) ?? null;
   if (pair) p = { ...p, lastPriceSol: pair.priceNative };

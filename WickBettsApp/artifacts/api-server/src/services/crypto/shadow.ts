@@ -13,7 +13,7 @@ import { logger } from "../../lib/logger.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { pairsForMints, type DexPair } from "./dexscreener.js";
 import { streamPrice } from "./tape.js";
-import { nextPlaybookStage, playbookStats, replayPath, STAGE_SIZE, STUDY_PAPER_SIZE, type PlaybookStage, type PlaybookStats } from "./playbooks.js";
+import { nextPlaybookStage, playbookStats, replayPath, STAGE_SIZE, studyPaperSize, type PlaybookId, type PlaybookStage, type PlaybookStats } from "./playbooks.js";
 import type { CryptoStrategy } from "./strategy.js";
 import type { EntryFeatures } from "./entryChecks.js";
 
@@ -72,7 +72,7 @@ export async function trackShadows(now = Date.now()): Promise<void> {
 
 const stageCache = new Map<string, { at: number; stage: PlaybookStage }>();
 
-export async function playbookStage(strategy: CryptoStrategy): Promise<PlaybookStage> {
+export async function playbookStage(strategy: PlaybookId): Promise<PlaybookStage> {
   const hit = stageCache.get(strategy);
   if (hit && Date.now() - hit.at < 60_000) return hit.stage;
   const [row] = (await db.select().from(cryptoPlaybooksTable).where(eq(cryptoPlaybooksTable.id, strategy))) as CryptoPlaybook[];
@@ -82,10 +82,10 @@ export async function playbookStage(strategy: CryptoStrategy): Promise<PlaybookS
 }
 
 /** Size multiplier for a stage; paper mode trades study at a quarter size (live never trades below "active"). */
-export const stageSize = (s: PlaybookStage, mode: "paper" | "live" = "live") => (mode === "paper" && s === "study" ? STUDY_PAPER_SIZE : STAGE_SIZE[s]);
+export const stageSize = (s: PlaybookStage, mode: "paper" | "live" = "live", id: PlaybookId = "trending") => (mode === "paper" && s === "study" ? studyPaperSize(id) : STAGE_SIZE[s]);
 
 /** Paper results of v3 positions for one playbook. */
-async function paperRows(strategy: CryptoStrategy, since: Date): Promise<Array<{ pnlPct: number; at: number }>> {
+async function paperRows(strategy: PlaybookId, since: Date): Promise<Array<{ pnlPct: number; at: number }>> {
   const rows = (await db.select().from(cryptoPositionsTable).where(and(eq(cryptoPositionsTable.strategy, strategy), eq(cryptoPositionsTable.mode, "paper"), eq(cryptoPositionsTable.status, "closed"), gte(cryptoPositionsTable.openedAt, since)))) as CryptoPosition[];
   return rows
     .filter((p) => (p.meta as { v3?: boolean } | null)?.v3)
@@ -96,10 +96,12 @@ async function paperRows(strategy: CryptoStrategy, since: Date): Promise<Array<{
 /** Every 30 minutes: score each playbook and move it up or down a stage. */
 export async function evaluatePlaybooks(now = Date.now()): Promise<void> {
   const since = new Date(now - 14 * 86_400_000);
-  for (const strategy of ["new_launch", "trending"] as const) {
-    const sh = (await db.select({ result: cryptoShadowTable.result, createdAt: cryptoShadowTable.createdAt }).from(cryptoShadowTable).where(and(eq(cryptoShadowTable.strategy, strategy), eq(cryptoShadowTable.passed, true), eq(cryptoShadowTable.status, "done"), gte(cryptoShadowTable.createdAt, since)))) as Array<{ result: { pnlPct: number } | null; createdAt: Date }>;
+  for (const strategy of ["new_launch", "trending", "majors"] as const) {
+    // Majors has no shadow trades (it trades every signal on paper); its record is its paper trades.
+    const sh = strategy === "majors" ? [] : (await db.select({ result: cryptoShadowTable.result, createdAt: cryptoShadowTable.createdAt }).from(cryptoShadowTable).where(and(eq(cryptoShadowTable.strategy, strategy), eq(cryptoShadowTable.passed, true), eq(cryptoShadowTable.status, "done"), gte(cryptoShadowTable.createdAt, since)))) as Array<{ result: { pnlPct: number } | null; createdAt: Date }>;
     const shadow = playbookStats(sh.filter((r) => r.result).map((r) => ({ pnlPct: r.result!.pnlPct, at: r.createdAt.getTime() })));
-    const paperAll = await paperRows(strategy, since);
+    // Majors trades a few times a week, so its record is judged over 90 days, not 14.
+    const paperAll = await paperRows(strategy, strategy === "majors" ? new Date(now - 90 * 86_400_000) : since);
     const paper = playbookStats(paperAll);
     const recent = playbookStats(paperAll.slice(-15));
     const stage = await playbookStage(strategy);

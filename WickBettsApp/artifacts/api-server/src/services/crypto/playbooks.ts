@@ -19,6 +19,17 @@ export const STAGE_SIZE: Record<PlaybookStage, number> = { study: 0, test: 0.5, 
  */
 export const STUDY_PAPER_SIZE = 0.25;
 
+/** Playbooks the bot runs: the two pump.fun playbooks plus majors (v5, majors.ts). */
+export type PlaybookId = "new_launch" | "trending" | "majors";
+
+/**
+ * v5 (Dec 2026): the quarter-size study trades above apply to majors only.
+ * The memecoin record (66 trades, −9.5%/trade, t = −2.31) showed a negative
+ * edge, so a memecoin playbook in study is back to shadow trades only and
+ * must earn "test" on its shadow record before it gets paper capital again.
+ */
+export const studyPaperSize = (id: PlaybookId) => (id === "majors" ? STUDY_PAPER_SIZE : 0);
+
 /** Costs per round trip in the replay: slippage both ways plus pump.fun / PumpPortal fees. */
 export const REPLAY_COST_PCT = 7;
 
