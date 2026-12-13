@@ -76,6 +76,9 @@ const testEntries = {
   "options-readiness.test": path.resolve(artifactDir, "src/services/options/liveReadiness.test.ts"),
   "options-projection.test": path.resolve(artifactDir, "src/services/alpaca/projection.test.ts"),
   "market-board.test": path.resolve(artifactDir, "src/services/marketBoard.test.ts"),
+  "member-rules.test": path.resolve(artifactDir, "src/services/members/rules.test.ts"),
+  "member-paper.test": path.resolve(artifactDir, "src/services/members/paper.test.ts"),
+  "member-builder.test": path.resolve(artifactDir, "src/services/members/laneBuilder.test.ts"),
 };
 
 await esbuild({

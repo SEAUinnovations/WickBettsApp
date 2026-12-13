@@ -34,6 +34,7 @@ export function pathForNotification(data: unknown): string | null {
   const d = data as { type?: unknown; path?: unknown };
   if (typeof d.path === 'string' && d.path.startsWith('/')) return d.path;
   if (d.type === 'admin_alert') return '/admin/autotrade';
+  if (d.type === 'member_order') return '/member-bot';
   if (d.type === 'signal') return '/(tabs)/signals';
   if (d.type === 'news') return '/(tabs)/news';
   return null;
