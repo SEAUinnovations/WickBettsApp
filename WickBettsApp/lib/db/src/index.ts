@@ -19,9 +19,12 @@ if (!process.env.DATABASE_URL) {
 // silent-hang failure mode is exactly what took the API down repeatedly.
 export const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  max: 10,
+  // 20 connections (Postgres allows 500): the crypto exits (every 2 s), majors
+  // (every minute), Futures, Prop and Options loops share this pool, and 10
+  // ran out in bursts (Dec 10–11: "timeout exceeded when trying to connect").
+  max: 20,
   idleTimeoutMillis: 30_000,
-  connectionTimeoutMillis: 5_000,
+  connectionTimeoutMillis: 10_000,
   statement_timeout: 15_000,
   query_timeout: 15_000,
   keepAlive: true,

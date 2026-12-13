@@ -22,6 +22,7 @@ import { logger } from "../../lib/logger.js";
 import { decryptSecret } from "../../lib/secretBox.js";
 import { notifyAdmins, type AdminAlert } from "../../utils/adminAlerts.js";
 import { cryptoPaperOrLive } from "../botMode.js";
+import { describeTickError } from "./tickError.js";
 import { hourlyBars } from "../marketData.js";
 import { indexTrendScores } from "../autotrade/context.js";
 import { latestContext } from "../autotrade/contextAgents.js";
@@ -416,6 +417,7 @@ let lastCryptoStatusAt = 0;
 export async function runCryptoTick(now = Date.now()): Promise<void> {
   if (running) return;
   running = true;
+  let failed = false;
   try {
     // The DEMO ↔ LIVE switch decides paper vs real SOL.
     const stored = await loadCryptoSettings();
@@ -768,13 +770,14 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
       }
     }
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    failed = true;
     logger.error({ err }, "[crypto] tick failed");
-    await db.update(cryptoBotSettingsTable).set({ lastError: message }).where(eq(cryptoBotSettingsTable.id, SETTINGS_ID)).catch(() => undefined);
+    await db.update(cryptoBotSettingsTable).set({ lastError: describeTickError(err) }).where(eq(cryptoBotSettingsTable.id, SETTINGS_ID)).catch(() => undefined);
   } finally {
+    // A good tick clears the card's "Last error": it only shows a problem that is still happening.
     await db
       .update(cryptoBotSettingsTable)
-      .set({ lastTickAt: new Date() })
+      .set(failed ? { lastTickAt: new Date() } : { lastTickAt: new Date(), lastError: null })
       .where(eq(cryptoBotSettingsTable.id, SETTINGS_ID))
       .catch(() => undefined);
     running = false;
