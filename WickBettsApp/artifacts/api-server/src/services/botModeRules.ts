@@ -106,6 +106,18 @@ export function futuresChecks(trades: { pnl: number | null; closedAt: Date }[], 
   return checks;
 }
 
+/**
+ * v5 (Dec 2026): the crypto LIVE record counts only the playbooks that can go
+ * live under the current rules. The memecoin playbooks were sent back to study
+ * on a negative record (66 trades, −9.5%/trade), so their old losses no longer
+ * count against the majors playbook that replaced them.
+ */
+export const CRYPTO_RECORD_STRATEGIES = ["majors"] as const;
+
+export function cryptoRecordRows<T extends { strategy: string }>(rows: T[]): T[] {
+  return rows.filter((r) => (CRYPTO_RECORD_STRATEGIES as readonly string[]).includes(r.strategy));
+}
+
 export function cryptoChecks(positions: { entrySol: number; solOut: number; closedAt: Date }[], paperStartSol: number, now = Date.now()): ReadinessCheck[] {
   const sorted = [...positions].sort((a, b) => a.closedAt.getTime() - b.closedAt.getTime());
   return common(

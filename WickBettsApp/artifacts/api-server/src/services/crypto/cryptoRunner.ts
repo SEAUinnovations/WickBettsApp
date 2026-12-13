@@ -38,6 +38,7 @@ import { forget, highSince, originOf, recordOrigin, recordTrade, streamPrice, tr
 import { checkEntry, jupiterPricesSol, type EntryFeatures } from "./entryChecks.js";
 import { evaluatePlaybooks, playbookStage, pruneShadows, recordShadow, stageSize, trackShadows } from "./shadow.js";
 import { reviewCandidate } from "./specialist.js";
+import { MAJORS_STRATEGY, closeMajor, majorsEnabled, manageMajors, scanMajors } from "./majorsRunner.js";
 import {
   MAX_SOL_PER_TRADE,
   canEnter,
@@ -431,7 +432,8 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
 
     // 1. Open positions: mark, then exits. Runs even when the bot is off, so
     // turning it off never strands a position without its stop.
-    const open = await db.select().from(cryptoPositionsTable).where(eq(cryptoPositionsTable.status, "open"));
+    // Majors positions have their own loop (majorsRunner.ts, every minute).
+    const open = ((await db.select().from(cryptoPositionsTable).where(eq(cryptoPositionsTable.status, "open"))) as CryptoPosition[]).filter((p) => p.strategy !== MAJORS_STRATEGY);
     heldMints = new Set(open.map((p: CryptoPosition) => p.mint));
     if (open.length) feed.watch([...heldMints]);
     if (open.length) {
@@ -485,6 +487,25 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
 
     // 3. Candidates.
     const { ctx, solUsd } = await currentCryptoContext();
+
+    // 3a. Majors (v5): 4h trend breakouts on BTC, ETH, SOL and Solana blue chips. Scans once per 4h bar.
+    if (majorsEnabled()) {
+      const mStage = await playbookStage("majors");
+      const mMode = settings.mode as "paper" | "live";
+      const mMult = mMode === "live" && mStage !== "active" ? 0 : stageSize(mStage, mMode, "majors");
+      await scanMajors({
+        settings,
+        on: mMult > 0,
+        stage: mStage,
+        stageMult: mMult,
+        solUsd,
+        freeSol: settings.mode === "paper" ? await paperFreeSol(settings) : 0,
+        pnlTodaySol: stats.pnlTodaySol,
+        log: logCryptoEvent,
+        alert: (title, body, rows, dedupeKey) =>
+          alert(settings, { level: "info", title, body, sections: [{ heading: "Trade plan", rows }], email: true, ...(settings.mode === "paper" ? { digest: true } : { live: true }), dedupeKey }),
+      }, now).catch((err) => logger.warn(`[crypto] majors: ${err instanceof Error ? err.message : String(err)}`));
+    }
     const candidates: Array<{ strategy: CryptoStrategy; pair: DexPair; screen: Screen; launch?: NewToken; copy?: CopySignal }> = [];
 
     if (settings.newLaunches && ctx.size.new_launch > 0) {
@@ -577,7 +598,7 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
       .from(cryptoPositionsTable)
       .where(gte(cryptoPositionsTable.openedAt, new Date(now - 24 * HOUR)));
     const recentMints = new Set(recent.map((r: { mint: string }) => r.mint));
-    let openCount = stats.open.length;
+    let openCount = stats.open.filter((p: CryptoPosition) => p.strategy !== MAJORS_STRATEGY).length;
     let tradesToday = stats.tradesToday;
     let freeSol = settings.mode === "paper" ? await paperFreeSol(settings) : await getSolBalance(walletOf(settings).publicKey);
 
@@ -594,12 +615,12 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
       }
       const stage = await playbookStage(c.strategy);
       const mode = settings.mode as "paper" | "live";
-      if (stageSize(stage, mode) === 0 || (mode === "live" && stage !== "active")) {
+      if (stageSize(stage, mode, c.strategy) === 0 || (mode === "live" && stage !== "active")) {
         scannerStats.funnel.stage++;
         remember({ at: now, mint: c.pair.baseToken.address, symbol: symv3, strategy: c.strategy, ok: false, note: stage === "study" ? "playbook in study: shadow trade only" : `playbook in ${stage}: live needs active` });
         continue;
       }
-      const stageMult = stageSize(stage, mode) * (feat.top10Share === null ? 0.5 : 1);
+      const stageMult = stageSize(stage, mode, c.strategy) * (feat.top10Share === null ? 0.5 : 1);
       const sizeSol = Math.min(MAX_SOL_PER_TRADE, Number((settings.tradeSizeSol * ctx.size[c.strategy] * stageMult).toFixed(4)));
       const gate = canEnter({
         enabled: true,
@@ -713,7 +734,7 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
                 ["Target 1 (sell half)", `${(entryPrice * (c.strategy === "new_launch" ? 1.35 : 1.2)).toExponential(4)} SOL`],
                 ["Target 2 (sell rest)", `${(entryPrice * (c.strategy === "new_launch" ? 2.2 : 1.7)).toExponential(4)} SOL`],
                 ["Entry checks", `${feat.timing}; ${feat.rug}`],
-                ["Playbook stage", `${stage} (${stageSize(stage, mode) === 1 ? "full" : stageSize(stage, mode) === 0.5 ? "half" : "quarter"} size)`],
+                ["Playbook stage", `${stage} (${stageSize(stage, mode, c.strategy) === 1 ? "full" : stageSize(stage, mode, c.strategy) === 0.5 ? "half" : "quarter"} size)`],
                 ["Market context", `${ctx.label}: ${ctx.notes.join(", ")}`],
               ],
               paragraphs: [...c.screen.reasons, `Specialist: ${read.reason}`],
@@ -744,6 +765,11 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
   }
 }
 
+/** Manual close of a majors position (the "Close" / close-all buttons). */
+export async function closeMajorPosition(pos: CryptoPosition, reason: string): Promise<void> {
+  await closeMajor(await loadCryptoSettings(), pos, reason, null, logCryptoEvent);
+}
+
 export async function recentCryptoEvents(limit = 60) {
   return db.select().from(cryptoEventsTable).orderBy(desc(cryptoEventsTable.createdAt)).limit(limit);
 }
@@ -761,7 +787,7 @@ async function fastExits(now = Date.now()): Promise<void> {
   if (fastBusy || running) return;
   fastBusy = true;
   try {
-    const open = (await db.select().from(cryptoPositionsTable).where(eq(cryptoPositionsTable.status, "open"))) as CryptoPosition[];
+    const open = ((await db.select().from(cryptoPositionsTable).where(eq(cryptoPositionsTable.status, "open"))) as CryptoPosition[]).filter((p) => p.strategy !== MAJORS_STRATEGY);
     if (!open.length) return;
     heldMints = new Set(open.map((p) => p.mint));
     feed.watch([...heldMints]);
@@ -796,6 +822,16 @@ export function startCryptoRunner(): void {
   if (started) return;
   started = true;
   setInterval(() => void fastExits(), 2_000).unref?.();
+  // Majors stops, break-even and 4h trail: every minute, bot on or off (a position is never left without its stop).
+  let majorsBusy = false;
+  setInterval(() => {
+    if (majorsBusy) return;
+    majorsBusy = true;
+    void loadCryptoSettings()
+      .then((s) => manageMajors(s, logCryptoEvent))
+      .catch((err) => logger.warn(`[crypto] majors exits: ${err instanceof Error ? err.message : String(err)}`))
+      .finally(() => (majorsBusy = false));
+  }, 60_000).unref?.();
   setInterval(() => void trackShadows().catch(() => undefined), 60_000).unref?.();
   setInterval(() => void evaluatePlaybooks().catch((err) => logger.warn(`[crypto] playbooks: ${err instanceof Error ? err.message : String(err)}`)), 30 * 60_000).unref?.();
   setInterval(() => void pruneShadows().catch(() => undefined), 6 * 3600_000).unref?.();

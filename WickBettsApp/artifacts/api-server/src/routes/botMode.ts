@@ -6,7 +6,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { db, autotradeAccountsTable, autotradeStrategiesTable, autotradeTradesTable, cryptoBotSettingsTable, cryptoPositionsTable, type AutotradeAccount } from "../lib/db.js";
 import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
 import { notifyAdmins } from "../utils/adminAlerts.js";
-import { READINESS, cryptoChecks, futuresChecks, getBotMode, liveReadiness, withTrackRecord, writeBotMode } from "../services/botMode.js";
+import { READINESS, cryptoChecks, cryptoRecordRows, futuresChecks, getBotMode, liveReadiness, withTrackRecord, writeBotMode } from "../services/botMode.js";
 import { liveTradingAllowed, logEvent } from "../services/autotrade/runner.js";
 import { cryptoLiveAllowed, loadCryptoSettings, logCryptoEvent } from "../services/crypto/cryptoRunner.js";
 import { labStatus, liveReadiness as optionsReadiness } from "../services/alpaca/lab.js";
@@ -39,7 +39,7 @@ async function status() {
           .where(and(inArray(autotradeStrategiesTable.accountId, demoIds), eq(autotradeStrategiesTable.managed, true), eq(autotradeStrategiesTable.stage, "active")))
       : Promise.resolve([]),
     db
-      .select({ entrySol: cryptoPositionsTable.entrySol, solOut: cryptoPositionsTable.solOut, closedAt: cryptoPositionsTable.closedAt })
+      .select({ entrySol: cryptoPositionsTable.entrySol, solOut: cryptoPositionsTable.solOut, closedAt: cryptoPositionsTable.closedAt, strategy: cryptoPositionsTable.strategy })
       .from(cryptoPositionsTable)
       .where(and(eq(cryptoPositionsTable.mode, "paper"), eq(cryptoPositionsTable.status, "closed"))),
   ]);
@@ -49,7 +49,8 @@ async function status() {
   const futures = withTrackRecord(setup.futures, futuresChecks(demoTrades as any, startEquity, (activeLanes as unknown[]).length), "Demo");
   const cryptoSide = withTrackRecord(
     setup.crypto,
-    cryptoChecks((paper as any[]).filter((p) => p.closedAt), crypto.paperStartSol ?? 10),
+    // Only playbooks that can go live count (v5: majors); the old memecoin record is left out.
+    cryptoChecks(cryptoRecordRows((paper as any[]).filter((p) => p.closedAt)), crypto.paperStartSol ?? 10),
     "Paper",
   );
   // Options: the paper record (Alpaca) per horizon; the row shows the horizon closest to unlocking (0DTE first on ties).

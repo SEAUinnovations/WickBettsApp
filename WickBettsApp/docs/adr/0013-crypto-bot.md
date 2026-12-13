@@ -388,3 +388,53 @@ Review of the v2 paper record: 36 trades, 28% wins, −0.61 SOL. Stops filled at
   - The crypto card shows each playbook's stage and record, plus a chart of each shadow trade.
 
 The "To unlock live" panel now has a third row: Options (Robinhood). Its bubbles show the paper record of whichever horizon is closest to unlocking, with all three horizons summarised. Each row can be minimized, folding right to left into a dot summary; the choice is remembered on the device.
+
+## Addendum: v5, the majors playbook and the memecoin verdict (Dec 2026)
+
+**The memecoin record.** The LIVE panel showed 80 closed paper trades over 6 days, PF 0.59, net −0.67 SOL. Railway's 7-day logs held 66 of them (Dec 7–13):
+
+| | Value |
+|---|---|
+| Win rate | 31.8% |
+| Average win / loss | +23.4% / −24.9% (payoff 0.94) |
+| Win rate needed to break even at that payoff | 51.5% |
+| Expectancy | −9.5% per trade (−12.2% without the one +166% trade) |
+| t-statistic | −2.31 (p ≈ 0.01): a real negative edge, not bad luck |
+| Hard stops (set at −20% / −12%) | filled at −32% on average, 10 of 31 worse than −30% |
+| "Break-even" stops | 14 exits averaged −4.4% |
+
+Even if every stop had filled at −24% and every break-even exit at +2%, the same trades still average −2.9% (PF 0.73). Tuning can't fix a negative edge, so both memecoin playbooks go back to **study** (shadow trades only, migration 0041). Quarter-size study paper trades now apply to majors only (`studyPaperSize`). A memecoin playbook gets paper capital again only by clearing the study → test bar on its shadow record.
+
+**The majors playbook** (`services/crypto/majors.ts`, `majorsRunner.ts`). It trades crypto's blue chips like stocks: BTC (cbBTC), ETH, SOL, BONK, WIF, JTO, RAY, PYTH and RENDER. Candles and prices come from Coinbase Exchange (no key). Execution is USDC ↔ coin through Jupiter.
+
+The backtest used 400 days of 1h candles with 0.30% round-trip costs, split into the first 60% (in-sample) and the last 40% (out-of-sample). Every coin fell 17–82% over the period.
+
+- **Lost after costs, in both halves:** 1h pullbacks, 1h breakouts and RSI(2) dip-buying (PF 0.3–0.9), and shorting breakdowns.
+- **Won in both halves:** a 4h trend breakout with a BTC regime filter. The shipped code replays at 179 trades, +0.17R per trade, PF 1.57 in R (in-sample 1.21, out-of-sample 1.98).
+- **Robustness:** all 27 neighbouring settings were profitable overall. A cluster bootstrap gives about an 89% chance that the edge is real. That's evidence, not proof.
+
+| Rule | Value |
+|---|---|
+| Regime | BTC 4h close above its 200-bar average; otherwise cash |
+| Entry | 4h close above the prior 20 bars' high, volume ≥ 1.2× average |
+| Stop | entry − 3 × ATR(14), placed with the entry |
+| Break-even | stop to entry + costs once +0.4R (20% of a 2R target, the owner's rule) |
+| Exit | 4h close below the prior 10 bars' low (the trail); no fixed target |
+| Size | 1% of equity at risk per trade, ≤ 1 SOL, ≤ 4 majors open |
+
+Win rate is low (most trades are small losses or break-even); a few long trends pay for them. Expect losing streaks of 10+.
+
+**How it runs**
+- Every minute, bot on or off: prices from the Coinbase ticker, stops, the break-even move, and the 4h trail on each new bar.
+- Entries are scanned once per 4h bar, two minutes after the close (00/04/08/12/16/20 UTC).
+- Positions are stored in `crypto_positions` with strategy `majors`. The price fields hold USD prices, and `tokens` = entrySol ÷ entry price, so P&L, the paper balance, the daily loss limit and the LIVE checks need no changes.
+- Stages: majors starts in **test** (paper, half size). Its record is judged over 90 days because it trades a few times a week. Live still needs **active** and `CRYPTO_ALLOW_LIVE`.
+- The live wallet must hold USDC for majors.
+- `CRYPTO_MAJORS_ENABLED=false` turns the playbook off.
+- The status API returns `majors` (regime, last scan, per-coin signal reasons).
+
+**LIVE record reset (owner's decision).** The crypto LIVE checks (50 trades, 7 days, PF 1.2, drawdown ≤ 25%) now count only playbooks that can go live under v5: majors (`CRYPTO_RECORD_STRATEGIES` in `botModeRules.ts`). The −0.67 SOL memecoin record no longer counts. At about 3 majors trades a week, 50 trades takes roughly 4 months.
+
+**Open**
+- Jupiter live swaps are untested with real funds. Run one small manual trade before relying on them.
+- Mints in `MAJORS` should be checked once on Solscan.

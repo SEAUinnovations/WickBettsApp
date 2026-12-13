@@ -20,7 +20,7 @@ test("demo mode trades demo accounts only; live mode live only", () => {
   assert.equal(accountTradesIn("demo", "live"), false);
 });
 
-import { cryptoChecks, futuresChecks, maxDrawdownPct, withTrackRecord } from "./botModeRules.js";
+import { cryptoChecks, cryptoRecordRows, futuresChecks, maxDrawdownPct, withTrackRecord } from "./botModeRules.js";
 
 test("drawdown from cumulative P&L", () => {
   assert.equal(maxDrawdownPct([100, -50, -100, 200], 1000), 15);
@@ -47,4 +47,18 @@ test("crypto paper record", () => {
   const c = cryptoChecks(pos, 10, now);
   assert.equal(c.find((x) => x.key === "trades")!.done, true);
   assert.equal(c.find((x) => x.key === "pf")!.done, true);
+});
+
+test("crypto record counts majors only (v5): old memecoin losses are left out", () => {
+  const now = Date.parse("2026-12-31T00:00:00Z");
+  const rows = [
+    { strategy: "new_launch", entrySol: 1, solOut: 0.2, closedAt: new Date(now - 86_400_000) },
+    { strategy: "trending", entrySol: 1, solOut: 0.5, closedAt: new Date(now - 86_400_000) },
+    { strategy: "majors", entrySol: 0.5, solOut: 0.6, closedAt: new Date(now - 3_600_000) },
+  ];
+  const kept = cryptoRecordRows(rows);
+  assert.deepEqual(kept.map((r) => r.strategy), ["majors"]);
+  const c = cryptoChecks(kept, 10, now);
+  assert.equal(c.find((x) => x.key === "trades")!.value, "1 / 50");
+  assert.equal(c.find((x) => x.key === "net")!.done, true);
 });
