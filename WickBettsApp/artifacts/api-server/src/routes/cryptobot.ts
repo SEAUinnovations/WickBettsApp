@@ -14,7 +14,7 @@ import { generateKeypair, keypairFromSecret, solanaPayUrl, verifySolanaSignature
 import { newTotpSecret, otpauthUri, verifyTotp } from "../services/crypto/totp.js";
 import { randomBytes } from "node:crypto";
 import { decryptSecret } from "../lib/secretBox.js";
-import { getBotMode } from "../services/botMode.js";
+import { cryptoPaperOrLive } from "../services/botMode.js";
 import { TERMS_REQUIRED, termsAccepted } from "../services/autotrade/terms.js";
 import { getSolBalance, rpcUrl } from "../services/crypto/rpc.js";
 import { pairsForMints } from "../services/crypto/dexscreener.js";
@@ -116,7 +116,7 @@ export function positionView(p: CryptoPosition, solUsd: number | null) {
 // GET /api/admin/cryptobot — everything the crypto card needs.
 router.get("/", async (_req: Request, res: Response) => {
   const stored = await loadCryptoSettings();
-  const settings = { ...stored, mode: (await getBotMode()) === "live" ? "live" : "paper" };
+  const settings = { ...stored, mode: await cryptoPaperOrLive() };
   const [{ ctx, solUsd }, open, closed, events, stats] = await Promise.all([
     currentCryptoContext().catch(() => ({ ctx: null, solUsd: null })),
     db.select().from(cryptoPositionsTable).where(eq(cryptoPositionsTable.status, "open")).orderBy(desc(cryptoPositionsTable.openedAt)),
@@ -532,7 +532,7 @@ router.post("/connection/test", async (_req: Request, res: Response) => {
   lastConnTestAt = Date.now();
   try {
     const settings = await loadCryptoSettings();
-    const mode = (await getBotMode().catch(() => "demo")) === "live" ? "live" : "paper";
+    const mode = await cryptoPaperOrLive();
     const result = await checkCryptoConnection({ settings, feed: feedStatus(), sampleMint: recentLaunchMint(), mode });
     recordConnectionTest(result.ok);
     await logCryptoEvent("settings", `Connection test: ${result.ok ? "all required checks passed" : "problems found"} (${result.checks.map((c) => `${c.key} ${c.ok ? "ok" : c.optional ? "optional" : "FAIL"}`).join(", ")})`);

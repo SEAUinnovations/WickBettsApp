@@ -51,7 +51,7 @@ import { databentoStatus } from "./databento.js";
 export const isTradovate = (a: Pick<AutotradeAccount, "provider">) => a.provider === "tradovate";
 import { LIVE_TRADES_PER_SESSION, OFF_SESSION_MIN_WINRATE, SESSION_LABEL, activeSession, sessionWindowStart, type SessionName } from "./sessions.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
-import { accountTradesIn, getBotMode } from "../botMode.js";
+import { accountTradesInMode, getBotMode } from "../botMode.js";
 import { alertFor } from "./alerts.js";
 import { decryptSecret, encryptSecret } from "../../lib/secretBox.js";
 import { TradeLockerClient, type TlEnvironment, type TlInstrument, type TlPosition, type TlSession } from "./tradelocker.js";
@@ -337,18 +337,19 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
     await maybeRunPipeline(all.filter((a: AutotradeAccount) => !isTradovate(a))).catch((err) => logger.warn(`[autotrade] pipeline: ${err instanceof Error ? err.message : String(err)}`));
 
     if (!autotradeEnabled()) return;
-    // The DEMO ↔ LIVE switch: only accounts matching the current mode trade.
-    const mode = await getBotMode().catch(() => "demo" as const);
+    // Per-bot DEMO ↔ LIVE switches: Futures decides demo vs live environment
+    // accounts; Prop decides evaluation-only vs funded accounts too.
+    const modes = { futures: await getBotMode("futures").catch(() => "demo" as const), prop: await getBotMode("prop").catch(() => "demo" as const) };
     if (Date.now() - lastStatusLogAt > 10 * 60_000) {
       lastStatusLogAt = Date.now();
       const strats = await db.select({ accountId: autotradeStrategiesTable.accountId, enabled: autotradeStrategiesTable.enabled }).from(autotradeStrategiesTable).where(eq(autotradeStrategiesTable.managed, true));
       logger.info(
-        `[autotrade] status: mode ${mode}; ${session ? SESSION_LABEL[session] : `off-session (suggestions only; lanes with ${OFF_SESSION_MIN_WINRATE * 100}%+ backtest wins still trade)`}; ` +
+        `[autotrade] status: futures ${modes.futures}, prop ${modes.prop}; ${session ? SESSION_LABEL[session] : `off-session (suggestions only; lanes with ${OFF_SESSION_MIN_WINRATE * 100}%+ backtest wins still trade)`}; ` +
           (all.length
             ? all
                 .map((a: AutotradeAccount) => {
                   const on = strats.filter((x: { accountId: string; enabled: boolean }) => x.accountId === a.id && x.enabled).length;
-                  const why = !a.enabled ? "bot off" : !accountTradesIn(a.environment, mode) ? `waiting for ${a.environment} mode` : a.haltedReason ? `halted: ${a.haltedReason}` : on === 0 ? "no lanes qualified yet (pipeline grading)" : a.lastError ? `error: ${a.lastError}` : "trading";
+                  const why = !a.enabled ? "bot off" : !accountTradesInMode(a, modes) ? (a.propFirm ? "funded: Prop is in DEMO (evaluations only)" : `waiting for ${a.environment} mode`) : a.haltedReason ? `halted: ${a.haltedReason}` : on === 0 ? "no lanes qualified yet (pipeline grading)" : a.lastError ? `error: ${a.lastError}` : "trading";
                   return `${a.label} (${a.environment}): ${why}, ${on} strategies on, equity ${a.lastEquity ?? "?"}`;
                 })
                 .join(" | ")
@@ -373,12 +374,12 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
       );
     }
     // Prop accounts the bot isn't trading still get their Lucid rule tracking every 5 minutes.
-    for (const acct of all.filter((a: AutotradeAccount) => isProp(a) && !(a.enabled && accountTradesIn(a.environment, mode)))) {
+    for (const acct of all.filter((a: AutotradeAccount) => isProp(a) && !(a.enabled && accountTradesInMode(a, modes)))) {
       if (Date.now() - (propObservedAt.get(acct.id) ?? 0) < 5 * 60_000) continue;
       propObservedAt.set(acct.id, Date.now());
       await tickPropAccount(acct, now, { observe: true }).catch((err) => logger.warn(`[prop] observe ${acct.label}: ${err instanceof Error ? err.message : String(err)}`));
     }
-    for (const acct of enabled.filter((a: AutotradeAccount) => accountTradesIn(a.environment, mode))) {
+    for (const acct of enabled.filter((a: AutotradeAccount) => accountTradesInMode(a, modes))) {
       await (isProp(acct) ? tickPropAccount(acct, now) : isTradovate(acct) ? tickTradovateAccount(acct, now, session) : tickAccount(acct, now, session)).then(() => trackTickHealth(acct, true)).catch(async (err) => {
         const message = err instanceof Error ? err.message : String(err);
         trackTickHealth(acct, false, message);

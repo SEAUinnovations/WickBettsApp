@@ -24,13 +24,14 @@ const userIdOf = (req: Request) => String((req as { dbUser?: { id?: unknown } })
 
 router.get("/", async (req: Request, res: Response) => {
   const me = userIdOf(req);
-  const [accounts, strategies, groups, lanes, crypto, mode, accepted] = await Promise.all([
+  const [accounts, strategies, groups, lanes, crypto, mode, propMode, accepted] = await Promise.all([
     db.select().from(autotradeAccountsTable) as Promise<AutotradeAccount[]>,
     db.select({ accountId: autotradeStrategiesTable.accountId, enabled: autotradeStrategiesTable.enabled, managed: autotradeStrategiesTable.managed }).from(autotradeStrategiesTable),
     db.select().from(autotradeCopyGroupsTable),
     allPropLanes().catch(() => []),
     loadCryptoSettings().catch(() => null),
-    getBotMode().catch(() => "demo" as const),
+    getBotMode("crypto").catch(() => "demo" as const),
+    getBotMode("prop").catch(() => "demo" as const),
     termsAccepted(me),
   ]);
   const oauth = tvOauthConfig();
@@ -40,6 +41,7 @@ router.get("/", async (req: Request, res: Response) => {
     buildGuides({
       termsAccepted: accepted,
       mode,
+      propMode,
       server: {
         encryptionKey: hasEncryptionKey(),
         autotradeEnabled: autotradeEnabled(),

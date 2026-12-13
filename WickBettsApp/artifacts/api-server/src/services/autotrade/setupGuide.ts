@@ -46,7 +46,10 @@ export interface Guide {
 
 export interface GuideInput {
   termsAccepted: boolean;
+  /** The Crypto bot's mode (each bot has its own switch). */
   mode: "demo" | "live";
+  /** The Prop bot's mode: DEMO trades evaluation accounts only, LIVE also funded accounts. */
+  propMode?: "demo" | "live";
   server: {
     encryptionKey: boolean;
     autotradeEnabled: boolean;
@@ -164,7 +167,7 @@ export function propGuide(i: GuideInput): Guide {
       key: "on",
       title: "Turn the Prop bot on",
       status: on.length ? "done" : !i.termsAccepted || !props.length ? "blocked" : "todo",
-      how: `In Prop firm bot · Lucid, turn the bot on for each account. It holds trades at least 2 minutes, always has a stop, trails once in profit, and is flat by 4:40 PM ET.${i.mode !== "demo" ? " The app is in LIVE mode: prop accounts are demo accounts, so switch to DEMO mode for them to trade." : ""}${i.server.autotradeEnabled ? "" : " Also set AUTOTRADE_ENABLED=true in Railway."}`,
+      how: `In Prop firm bot · Lucid, turn the bot on for each account. It holds trades at least 2 minutes, always has a stop, trails once in profit, and is flat by 4:40 PM ET.${i.propMode === "live" ? " The Prop bot is LIVE: evaluation and funded accounts trade." : " The Prop bot is in DEMO: evaluation accounts trade; funded accounts start once its evaluation record passes and you switch Prop to LIVE."}${i.server.autotradeEnabled ? "" : " Also set AUTOTRADE_ENABLED=true in Railway."}`,
       state: on.length ? `On for ${on.map((a) => a.label).join(", ")}` : !i.termsAccepted ? "Accept the terms first" : !props.length ? "Set up a Lucid account first" : undefined,
       action: "prop",
       actionLabel: "Open Prop firm bot",
