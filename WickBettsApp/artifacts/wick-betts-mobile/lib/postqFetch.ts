@@ -19,7 +19,9 @@ import { API_BASE } from './apiUrl';
 import { ENVELOPE_HEADER, SEALED_HEADER, sealRequest, toBase64, verifyKeyInfo, type SealedResponse, type TransportKeyInfo } from './postqTransport';
 
 const PINS: string[] = String(process.env.EXPO_PUBLIC_POSTQ_PINS ?? '').split(',').map((p: string) => p.trim()).filter(Boolean);
-const origin = () => API_BASE.replace(/\/api\/?$/, '');
+// Under the API base, not the site root: wickbetts.com serves the web app at the root and
+// forwards only /api to the server, so the root path would return the web page instead.
+const keyUrl = () => `${API_BASE.replace(/\/$/, '')}/.well-known/postq-transport`;
 
 let keyPromise: Promise<{ kid: string; publicKey: Uint8Array; fingerprint: string } | null> | null = null;
 let sealedOnce = false;
@@ -29,7 +31,7 @@ function loadKey(refresh = false) {
   if (!keyPromise || refresh) {
     keyPromise = (async () => {
       try {
-        const res = await fetch(`${origin()}/.well-known/postq-transport`, { headers: { accept: 'application/json' } });
+        const res = await fetch(keyUrl(), { headers: { accept: 'application/json' } });
         if (!res.ok) return null;
         const k = verifyKeyInfo((await res.json()) as TransportKeyInfo, PINS);
         postqState.fingerprint = k.fingerprint;
