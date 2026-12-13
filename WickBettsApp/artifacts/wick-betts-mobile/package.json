@@ -65,6 +65,9 @@
     "@expo-google-fonts/fredoka": "^0.4.1",
     "@expo-google-fonts/permanent-marker": "^0.4.0",
     "@expo-google-fonts/playfair-display": "^0.4.2",
+    "@noble/ciphers": "^2.5.0",
+    "@noble/hashes": "^2.5.0",
+    "@noble/post-quantum": "~0.7.1",
     "expo-notifications": "^57.0.9",
     "expo-secure-store": "^15.0.8"
   }

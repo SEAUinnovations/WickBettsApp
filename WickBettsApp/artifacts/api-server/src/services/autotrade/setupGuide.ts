@@ -52,6 +52,9 @@ export interface GuideInput {
   propMode?: "demo" | "live";
   server: {
     encryptionKey: boolean;
+    /** SEAU PostQ: this server as a post-quantum node, and app ↔ server sealed transport. */
+    postq?: { configured: boolean; registered: boolean; lastHandshakeAt: string | null; error: string | null };
+    transport?: { fingerprint: string | null; source: "env" | "derived" | null; required: boolean; sealed: number; plainSensitive: number };
     /** The key is derived from CLERK_SECRET_KEY (works, but rotating Clerk would lock every saved secret). */
     encryptionKeyDerived?: boolean;
     autotradeEnabled: boolean;
@@ -340,6 +343,31 @@ export function cryptoGuide(i: GuideInput): Guide {
   return finish("crypto", "Crypto", "Trades crypto majors and pump.fun tokens on Solana from a wallet of its own.", steps);
 }
 
+/** Post-quantum security (SEAU PostQ), shown after "Server ready" in every guide. Optional: never blocks setup. */
+export function securityStep(i: GuideInput): Step {
+  const p = i.server.postq;
+  const t = i.server.transport;
+  const parts = [
+    t?.fingerprint ? `sealed transport on (key ${t.fingerprint.slice(0, 12)}…${t.source === "derived" ? ", derived" : ""})${t.required ? ", required for sensitive changes" : ", not yet required"}` : "sealed transport unavailable",
+    !p?.configured ? "PostQ node off (no POSTQ_API_KEY)" : p.error ? `PostQ node error: ${p.error}` : p.lastHandshakeAt ? `PostQ node live, last handshake ${p.lastHandshakeAt.slice(11, 16)} UTC` : "PostQ node starting",
+  ];
+  return {
+    key: "postq",
+    title: "Post-quantum security (PostQ)",
+    status: p?.configured && !p.error && t?.fingerprint && t.required ? "done" : "optional",
+    how:
+      "The app seals broker logins, wallet and two-factor actions and LIVE switches with SEAU PostQ: ML-KEM-768 (FIPS 203) inside TLS, so a recorded connection can't be decrypted later, even by a quantum computer. To finish: in PostQ (seaupostq.com → Dashboard → API keys) create a key and set POSTQ_API_KEY in Railway (this server then registers as a PostQ node, handshakes and logs security events to PostQ's audit trail); set POSTQ_TRANSPORT_KEYS (kid:base64 64-byte seed) for a dedicated transport key; once the updated app is on every phone, set POSTQ_TRANSPORT_REQUIRED=true.",
+    state: parts.join(" · "),
+    action: "none",
+  };
+}
+
 export function buildGuides(i: GuideInput) {
-  return { termsAccepted: i.termsAccepted, guides: [propGuide(i), futuresGuide(i), cryptoGuide(i)] };
+  const withSecurity = (g: Guide): Guide => {
+    const at = g.steps.findIndex((s) => s.key === "server");
+    const steps = [...g.steps];
+    steps.splice(at === -1 ? 1 : at + 1, 0, securityStep(i));
+    return finish(g.bot, g.name, g.summary, steps);
+  };
+  return { termsAccepted: i.termsAccepted, guides: [propGuide(i), futuresGuide(i), cryptoGuide(i)].map(withSecurity) };
 }

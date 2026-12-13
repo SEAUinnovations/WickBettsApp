@@ -6,6 +6,8 @@
 //   GET  /terms         the terms text, version, fingerprint, and whether you accepted
 //   POST /terms/accept  { typedName, fingerprint, agree: true }
 
+import { keyRing, transportRequired, transportStats } from "../lib/postq/sealedTransport.js";
+import { postqStatus } from "../services/postqNode.js";
 import { Router, type Request, type Response } from "express";
 import { db, autotradeAccountsTable, autotradeCopyGroupsTable, autotradeStrategiesTable, type AutotradeAccount } from "../lib/db.js";
 import { encryptionKeySource, hasEncryptionKey } from "../lib/secretBox.js";
@@ -45,6 +47,10 @@ router.get("/", async (req: Request, res: Response) => {
       server: {
         encryptionKey: hasEncryptionKey(),
         encryptionKeyDerived: encryptionKeySource() === "derived",
+        postq: { configured: postqStatus.configured, registered: postqStatus.registered, lastHandshakeAt: postqStatus.lastHandshakeAt, error: postqStatus.lastError },
+        transport: await keyRing()
+          .then((r) => ({ fingerprint: r.active.fingerprint, source: r.source, required: transportRequired(), sealed: transportStats.sealed, plainSensitive: transportStats.plainSensitive }))
+          .catch(() => ({ fingerprint: null, source: null, required: transportRequired(), sealed: transportStats.sealed, plainSensitive: transportStats.plainSensitive })),
         autotradeEnabled: autotradeEnabled(),
         allowLive: liveTradingAllowed(),
         tradovateOauth: oauth.configured,

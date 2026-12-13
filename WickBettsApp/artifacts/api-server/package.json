@@ -14,6 +14,9 @@
   "dependencies": {
     "@clerk/express": "^2.1.52",
     "@clerk/shared": "^4.27.1",
+    "@noble/ciphers": "^2.5.0",
+    "@noble/hashes": "^2.5.0",
+    "@noble/post-quantum": "~0.7.1",
     "@workspace/api-zod": "workspace:*",
     "@workspace/db": "workspace:*",
     "connect-pg-simple": "^10.0.0",

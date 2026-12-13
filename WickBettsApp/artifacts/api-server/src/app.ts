@@ -1,4 +1,6 @@
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
+import { mustBeSealed, sealedTransport, transportInfoHandler } from "./lib/postq/sealedTransport.js";
+import { securityEvent } from "./services/postqNode.js";
 import cors from "cors";
 import pinoHttp from "pino-http";
 import fs from "node:fs";
@@ -126,6 +128,8 @@ app.use(
       }
     },
     credentials: true,
+    // The app reads this to know a response is PostQ-sealed (browser builds).
+    exposedHeaders: ["x-postq-sealed"],
   })
 );
 
@@ -155,6 +159,36 @@ app.use((req: Request & { rawBody?: Buffer }, _res: Response, next: NextFunction
 // see docs/adr/0004-security-hardening.md.
 app.use(express.json({ limit: "6mb" }));
 app.use(express.urlencoded({ extended: true, limit: "6mb" }));
+
+// ── PostQ sealed transport (post-quantum, inside TLS) ────────────────────────────
+// Publishes this server's ML-KEM-768 transport key and opens sealed requests
+// before rate limiting, Clerk and the routers, so the session token and body
+// come out of the envelope here and every response to a sealed request is
+// sealed. See lib/postq/sealedTransport.ts.
+app.get("/.well-known/postq-transport", (req, res) => void transportInfoHandler(req, res));
+app.get("/api/.well-known/postq-transport", (req, res) => void transportInfoHandler(req, res));
+let lastRejectLog = 0;
+app.use(
+  "/api",
+  sealedTransport((path, reason) => {
+    // One audit line a minute at most, so a flood can't flood PostQ.
+    if (Date.now() - lastRejectLog < 60_000) return;
+    lastRejectLog = Date.now();
+    securityEvent("warn", `Sealed request rejected: ${reason}`, { path: path.split("?")[0] });
+  }),
+);
+// Audit: every change to a sensitive route (broker logins, wallet, two-factor,
+// DEMO/LIVE, real-money tests, terms) goes to PostQ's signed audit log.
+app.use("/api", (req: Request, res: Response, next: NextFunction) => {
+  if (mustBeSealed(req.method, req.originalUrl)) {
+    res.on("finish", () =>
+      securityEvent(res.statusCode < 400 ? "info" : "warn", `${req.method} ${req.originalUrl.split("?")[0]} → ${res.statusCode}`, {
+        sealed: Boolean((req as Request & { postqSealed?: boolean }).postqSealed),
+      }),
+    );
+  }
+  next();
+});
 
 // ── Rate limiting ──────────────────────────────────────────────────────────────
 // Applied after body parsing (parsing itself is cheap relative to a full
