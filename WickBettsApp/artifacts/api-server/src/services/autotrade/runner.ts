@@ -39,7 +39,7 @@ import { logger } from "../../lib/logger.js";
 import { tradeLockerStreamStatus } from "./streams.js";
 import { isBackup, oandaStatus } from "./oanda.js";
 import { goalMultiplier, updateGoal } from "./goalsRunner.js";
-import { RISK_LIMITS } from "./risk.js";
+import { RISK_LIMITS, fxWeekOpen } from "./risk.js";
 import { volumeConfluence } from "./volume.js";
 import { flattenTradovate, tickTradovateAccount } from "./tradovateRunner.js";
 import { isProp, tickPropAccount } from "./propfirm/runner.js";
@@ -73,7 +73,7 @@ import {
   type ContextSnapshot,
 } from "./contextAgents.js";
 import type { PlanContext, TradePlan } from "./tradePlan.js";
-import { trades247, type CanonSymbol } from "./symbols.js";
+import { canonicalSymbol, trades247, type CanonSymbol } from "./symbols.js";
 import { maybeRunPipeline, regradeSoon } from "./pipelineRunner.js";
 import { effectiveRiskPct, evaluatorFor, resolveInstrument } from "./execution.js";
 import {
@@ -466,23 +466,47 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
   // Live: at most LIVE_TRADES_PER_SESSION orders per session.
   let sessionTrades = acct.environment === "live" ? await countTradesSince(acct.id, sessionWindowStart(now)) : 0;
 
+  const weekOpen = fxWeekOpen(now);
+  const is247 = (symbol: string) => {
+    const c = canonicalSymbol(symbol);
+    return c ? trades247(c) : false;
+  };
+  const laneErrors: string[] = [];
   for (const strat of strategies) {
-    const placed = await tickStrategy(acct, strat, rules, client, {
-      now,
-      equity,
-      dayStartEquity,
-      positions,
-      tradesToday,
-      sessionTrades,
-      session,
-      placed: placedThisPass,
-    });
+    // Gold, indices and FX are closed over the weekend: don't ask for their bars (crypto keeps trading).
+    if (!weekOpen && !is247(strat.symbol)) {
+      laneChecks.set(strat.id, { at: now.getTime(), bars: 0, newestBarAt: null, note: "market closed for the weekend" });
+      continue;
+    }
+    let placed = false;
+    try {
+      placed = await tickStrategy(acct, strat, rules, client, {
+        now,
+        equity,
+        dayStartEquity,
+        positions,
+        tradesToday,
+        sessionTrades,
+        session,
+        placed: placedThisPass,
+      });
+    } catch (err) {
+      // One lane's trouble (a symbol with no data, a bad instrument) skips that lane only; the others still trade.
+      const message = err instanceof Error ? err.message : String(err);
+      laneErrors.push(`${strat.symbol} ${strat.timeframe}: ${message}`);
+      laneChecks.set(strat.id, { at: now.getTime(), bars: 0, newestBarAt: null, note: `error: ${message.slice(0, 140)}` });
+      continue;
+    }
     if (placed) {
       tradesToday++;
       sessionTrades++;
       positions = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum, { fresh: true });
     }
   }
+  // Only when every lane that ran failed is the account itself in trouble (and alerted on).
+  const ran = strategies.filter((st) => weekOpen || is247(st.symbol)).length;
+  if (ran > 0 && laneErrors.length === ran) throw new Error(laneErrors[0]!);
+  if (laneErrors.length) logger.warn(`[autotrade] ${acct.label}: ${laneErrors.length} lane(s) skipped this pass: ${laneErrors.slice(0, 3).join("; ")}`);
 }
 
 export async function countTradesSince(accountId: string, since: Date): Promise<number> {
