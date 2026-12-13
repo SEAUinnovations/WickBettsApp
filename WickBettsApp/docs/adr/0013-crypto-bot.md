@@ -433,7 +433,8 @@ Win rate is low (most trades are small losses or break-even); a few long trends 
 - `CRYPTO_MAJORS_ENABLED=false` turns the playbook off.
 - The status API returns `majors` (regime, last scan, per-coin signal reasons).
 
+**LIVE record reset (owner's decision).** The crypto LIVE checks (50 trades, 7 days, PF 1.2, drawdown ≤ 25%) now count only playbooks that can go live under v5: majors (`CRYPTO_RECORD_STRATEGIES` in `botModeRules.ts`). The −0.67 SOL memecoin record no longer counts. At about 3 majors trades a week, 50 trades takes roughly 4 months.
+
 **Open**
-- The crypto LIVE checks (50 trades, 7 days, PF 1.2) still count the memecoin trades, so majors starts −0.67 SOL behind. At about 3 trades a week, 50 trades takes about 4 months. Whether to reset the record for v5 is the owner's call.
 - Jupiter live swaps are untested with real funds. Run one small manual trade before relying on them.
 - Mints in `MAJORS` should be checked once on Solscan.
