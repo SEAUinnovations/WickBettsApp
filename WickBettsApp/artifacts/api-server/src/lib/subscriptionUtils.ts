@@ -3,7 +3,7 @@ import type { Subscription } from "./db.js";
 const ENTITLING_STATUSES = new Set(["active", "trialing"]);
 const GRACE_PERIOD_DAYS = 5;
 
-function isEntitled(sub: Subscription, now: Date): boolean {
+export function isEntitled(sub: Subscription, now: Date): boolean {
   if (ENTITLING_STATUSES.has(sub.status)) return true;
   if (sub.status === "past_due" && sub.currentPeriodEnd) {
     const graceCutoff = new Date(now.getTime() - GRACE_PERIOD_DAYS * 24 * 60 * 60 * 1000);

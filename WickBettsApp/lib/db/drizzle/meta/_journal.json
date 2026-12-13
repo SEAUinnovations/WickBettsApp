@@ -288,6 +288,13 @@
       "when": 1797040000000,
       "tag": "0040_copy_trading",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1797060000000,
+      "tag": "0041_autotrader_plan",
+      "breakpoints": true
     }
   ]
 }

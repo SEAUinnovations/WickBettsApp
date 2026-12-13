@@ -5,6 +5,8 @@ const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY;
 export const PRICE_SIGNALS = process.env.STRIPE_PRICE_SIGNALS;
 export const PRICE_MENTORSHIP = process.env.STRIPE_PRICE_MENTORSHIP;
 export const PRICE_MEMBERSHIP = process.env.STRIPE_PRICE_MEMBERSHIP;
+/** The Auto Trader plan (Product or Price ID, like the others). */
+export const PRICE_AUTOTRADER = process.env.STRIPE_PRICE_AUTOTRADER;
 
 export function getStripe(): Stripe | null {
   if (!STRIPE_SECRET_KEY) return null;

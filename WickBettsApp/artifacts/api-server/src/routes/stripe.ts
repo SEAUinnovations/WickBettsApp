@@ -6,7 +6,7 @@ import { randomUUID } from "crypto";
 import { logger } from "../lib/logger.js";
 import { requireAuth } from "../middlewares/requireAuth.js";
 import { pickPrimarySubscription } from "../lib/subscriptionUtils.js";
-import { getStripe, resolvePriceId, PRICE_SIGNALS, PRICE_MENTORSHIP, PRICE_MEMBERSHIP } from "../lib/stripeClient.js";
+import { getStripe, resolvePriceId, PRICE_SIGNALS, PRICE_AUTOTRADER, PRICE_MENTORSHIP, PRICE_MEMBERSHIP } from "../lib/stripeClient.js";
 import { syncSubscriptionsFromStripe, resolvePlanForSubscription, type ProductPlan } from "../lib/subscriptionSync.js";
 import { maybeRecordReferralConversion, clawBackReferralIfAny, ensureAmbassadorCoupon, applyAmbassadorRewardIfEligible } from "../lib/referrals.js";
 
@@ -19,7 +19,7 @@ const STRIPE_WEBHOOK_SECRET = process.env.STRIPE_WEBHOOK_SECRET;
 // for ops to configure. See docs/adr/0003-trade-review-ai-provider.md.
 const TRADE_REVIEW_CREDIT_PRICE_CENTS = 250;
 
-const ALLOWED_PLANS: ProductPlan[] = ["signals", "mentorship", "membership"];
+const ALLOWED_PLANS: ProductPlan[] = ["signals", "mentorship", "membership", "autotrader"];
 
 function resolveAppOrigin(): string {
   const configured = process.env.APP_ORIGIN?.trim();
@@ -37,6 +37,11 @@ function resolveAppOrigin(): string {
 
 const router = Router();
 
+/** The STRIPE_PRICE_* value configured for a plan (undefined = not set up in this environment). */
+export function priceEnvFor(plan: ProductPlan): string | undefined {
+  return plan === "mentorship" ? PRICE_MENTORSHIP : plan === "membership" ? PRICE_MEMBERSHIP : plan === "autotrader" ? PRICE_AUTOTRADER : PRICE_SIGNALS;
+}
+
 // ── POST /api/stripe/create-checkout ──────────────────────────────────────────
 router.post("/create-checkout", requireAuth, async (req: Request, res: Response) => {
     const stripe = getStripe();
@@ -51,12 +56,7 @@ router.post("/create-checkout", requireAuth, async (req: Request, res: Response)
     return;
   }
 
-  const configuredId =
-    plan === "mentorship"
-      ? PRICE_MENTORSHIP
-      : plan === "membership"
-        ? PRICE_MEMBERSHIP
-        : PRICE_SIGNALS;
+  const configuredId = priceEnvFor(plan as ProductPlan);
   if (!configuredId) {
     res.status(503).json({ error: `Stripe price ID for plan "${plan}" is not set.` });
     return;
@@ -103,7 +103,7 @@ router.post("/create-checkout", requireAuth, async (req: Request, res: Response)
       subscription_data: {
         metadata: {
           userId: user.id,
-          plan: plan === "mentorship" ? "mentorship" : plan === "membership" ? "membership" : "signals",
+          plan: plan as ProductPlan,
         },
       },
       success_url: `${appOrigin}/?checkout=success`,
