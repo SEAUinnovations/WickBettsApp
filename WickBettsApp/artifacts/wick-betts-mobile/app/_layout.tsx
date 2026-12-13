@@ -57,7 +57,8 @@ const proxyUrl: string | undefined =
 function isPublicRoute(segments: string[]): boolean {
   const first = segments[0];
   if (!first) return true;
-  return first === 'login' || first === 'sign-in' || first === 'auth' || first === 'sign-up' || first === 'sso-callback' || first === 'r';
+  // ashheads: the website shop is browsable signed out; minting asks for sign-in.
+  return first === 'login' || first === 'sign-in' || first === 'auth' || first === 'sign-up' || first === 'sso-callback' || first === 'r' || first === 'ashheads';
 }
 
 function isAuthRoute(segments: string[]): boolean {
@@ -137,6 +138,7 @@ function RootLayoutNav() {
       <Stack.Screen name="admin/lane-templates" options={{ headerShown: false }} />
       <Stack.Screen name="member-bot/index" options={{ headerShown: false }} />
       <Stack.Screen name="member-bot/strategy" options={{ headerShown: false }} />
+      <Stack.Screen name="ashheads/index" options={{ headerShown: false, title: 'ASHHEADS' }} />
       <Stack.Screen name="contact" options={{ headerShown: false }} />
       <Stack.Screen name="notifications" options={{ headerShown: false }} />
     </Stack>

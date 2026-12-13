@@ -14,3 +14,4 @@ export * from "./notifications";
 export * from "./autotrade";
 export * from "./cryptobot";
 export * from "./memberBots";
+export * from "./ashheads";

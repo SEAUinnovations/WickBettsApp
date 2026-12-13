@@ -83,6 +83,8 @@ const testEntries = {
   "member-rules.test": path.resolve(artifactDir, "src/services/members/rules.test.ts"),
   "member-paper.test": path.resolve(artifactDir, "src/services/members/paper.test.ts"),
   "member-builder.test": path.resolve(artifactDir, "src/services/members/laneBuilder.test.ts"),
+  "ashheads-catalog.test": path.resolve(artifactDir, "src/services/ashheads/catalog.test.ts"),
+  "ashheads-solana-tx.test": path.resolve(artifactDir, "src/services/ashheads/solanaTx.test.ts"),
 };
 
 await esbuild({
@@ -101,6 +103,9 @@ await esbuild({
     "pg-native",
     "bufferutil",
     "utf-8-validate",
+    "sharp",
+    "@irys/upload",
+    "@irys/upload-solana",
   ],
   sourcemap: "inline",
   banner: {

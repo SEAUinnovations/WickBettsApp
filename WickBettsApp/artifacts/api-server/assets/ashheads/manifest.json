@@ -1,0 +1,1090 @@
+{
+  "version": 1,
+  "canvas": 2048,
+  "slots": [
+    {
+      "key": "background",
+      "label": "Background",
+      "optional": false,
+      "options": [
+        {
+          "key": "bg-1",
+          "name": "Background 1",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-2",
+          "name": "Background 2",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-3",
+          "name": "Background 3",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-4",
+          "name": "Background 4",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-5",
+          "name": "Background 5",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-6",
+          "name": "Background 6",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-7",
+          "name": "Background 7",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-8",
+          "name": "Background 8",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-9",
+          "name": "Background 9",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-10",
+          "name": "Background 10",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-11",
+          "name": "Background 11",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-12",
+          "name": "Background 12",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-13",
+          "name": "Background 13",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-14",
+          "name": "Background 14",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-15",
+          "name": "Background 15",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-16",
+          "name": "Background 16",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-17",
+          "name": "Background 17",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-18",
+          "name": "Background 18",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-19",
+          "name": "Background 19",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-20",
+          "name": "Background 20",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-21",
+          "name": "Background 21",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-22",
+          "name": "Background 22",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-23",
+          "name": "Background 23",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-24",
+          "name": "Background 24",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-25",
+          "name": "Background 25",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-26",
+          "name": "Background 26",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-27",
+          "name": "Background 27",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-28",
+          "name": "Background 28",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-29",
+          "name": "Background 29",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-30",
+          "name": "Background 30",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-33",
+          "name": "Background 33",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-34",
+          "name": "Background 34",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-35",
+          "name": "Background 35",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-36",
+          "name": "Background 36",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "bg-37",
+          "name": "Background 37",
+          "rarity": "common",
+          "weight": 10
+        }
+      ]
+    },
+    {
+      "key": "body",
+      "label": "Body",
+      "optional": false,
+      "options": [
+        {
+          "key": "black-body",
+          "name": "Black Body",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "body"
+        },
+        {
+          "key": "black-body-w-as-hwoods",
+          "name": "Black Body A$HWOODS",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "body"
+        },
+        {
+          "key": "black-body-wpocket",
+          "name": "Black Body w/ Pocket",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "body"
+        },
+        {
+          "key": "blue-body",
+          "name": "Blue Body",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "body"
+        },
+        {
+          "key": "brown-body",
+          "name": "Brown Body",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "body"
+        },
+        {
+          "key": "brown-body-wpocket",
+          "name": "Brown Body w/ Pocket",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "body"
+        },
+        {
+          "key": "green-body",
+          "name": "Green Body",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "body"
+        },
+        {
+          "key": "green-body-w-as-hwoods",
+          "name": "Green Body A$HWOODS",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "body"
+        },
+        {
+          "key": "green-body-wpocket",
+          "name": "Green Body w/ Pocket",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "body"
+        },
+        {
+          "key": "pink-body",
+          "name": "Pink Body",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "body"
+        },
+        {
+          "key": "polka-body",
+          "name": "Polka Body",
+          "rarity": "uncommon",
+          "weight": 5,
+          "kind": "body"
+        },
+        {
+          "key": "red-body",
+          "name": "Red Body",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "body"
+        },
+        {
+          "key": "red-body-wpocket",
+          "name": "Red Body w/ Pocket",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "body"
+        },
+        {
+          "key": "red-polka-body",
+          "name": "Red Polka Body",
+          "rarity": "uncommon",
+          "weight": 5,
+          "kind": "body"
+        },
+        {
+          "key": "sky-blue-body",
+          "name": "Sky Blue Body",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "body"
+        },
+        {
+          "key": "white-body",
+          "name": "White Body",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "body"
+        },
+        {
+          "key": "white-body-w-as-hwoods",
+          "name": "White Body A$HWOODS",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "body"
+        },
+        {
+          "key": "yellow-body",
+          "name": "Yellow Body",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "body"
+        },
+        {
+          "key": "blue-sleepy",
+          "name": "Blue Shirt",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "shirt"
+        },
+        {
+          "key": "buds-r-us-sleepy2",
+          "name": "Buds R Us Shirt 2",
+          "rarity": "rare",
+          "weight": 2,
+          "maxSupply": 150,
+          "kind": "shirt"
+        },
+        {
+          "key": "buds-r-us-sleepy",
+          "name": "Buds R Us Shirt",
+          "rarity": "rare",
+          "weight": 2,
+          "maxSupply": 150,
+          "kind": "shirt"
+        },
+        {
+          "key": "green-sleepy",
+          "name": "Green Shirt",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "shirt"
+        },
+        {
+          "key": "grey-sleepy",
+          "name": "Grey Shirt",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "shirt"
+        },
+        {
+          "key": "orange-sleepy",
+          "name": "Orange Shirt",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "shirt"
+        },
+        {
+          "key": "pink-sleepy",
+          "name": "Pink Shirt",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "shirt"
+        },
+        {
+          "key": "purple-sleepy",
+          "name": "Purple Shirt",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "shirt"
+        },
+        {
+          "key": "red-sleepy",
+          "name": "Red Shirt",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "shirt"
+        },
+        {
+          "key": "white-sleepy",
+          "name": "White Shirt",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "shirt"
+        },
+        {
+          "key": "yellow-sleepy",
+          "name": "Yellow Shirt",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "shirt"
+        }
+      ]
+    },
+    {
+      "key": "outfit",
+      "label": "Outfit",
+      "optional": true,
+      "options": [
+        {
+          "key": "black-diamond",
+          "name": "Black Diamond Hoodie",
+          "rarity": "uncommon",
+          "weight": 5,
+          "kind": "hoodie"
+        },
+        {
+          "key": "black-ra-whoodie",
+          "name": "Black RAW Hoodie",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "hoodie"
+        },
+        {
+          "key": "black-za",
+          "name": "Black ZA Hoodie",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "hoodie"
+        },
+        {
+          "key": "brown-ra-whoodie",
+          "name": "Brown RAW Hoodie",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "hoodie"
+        },
+        {
+          "key": "pink-get-me-lit",
+          "name": "Pink Get Me Lit Hoodie",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "hoodie"
+        },
+        {
+          "key": "purple-get-me-lit",
+          "name": "Purple Get Me Lit Hoodie",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "hoodie"
+        },
+        {
+          "key": "purple-ra-whoodie",
+          "name": "Purple RAW Hoodie",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "hoodie"
+        },
+        {
+          "key": "red-diamond",
+          "name": "Red Diamond Hoodie",
+          "rarity": "uncommon",
+          "weight": 5,
+          "kind": "hoodie"
+        },
+        {
+          "key": "red-get-me-lit",
+          "name": "Red Get Me Lit Hoodie",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "hoodie"
+        },
+        {
+          "key": "red-raw-hoodie",
+          "name": "Red RAW Hoodie",
+          "rarity": "common",
+          "weight": 10,
+          "kind": "hoodie"
+        },
+        {
+          "key": "spacera-whoodie",
+          "name": "Space RAW Hoodie",
+          "rarity": "rare",
+          "weight": 2,
+          "maxSupply": 150,
+          "kind": "hoodie"
+        },
+        {
+          "key": "blue-p-bubble-coat",
+          "name": "Blue Bubble Coat",
+          "rarity": "uncommon",
+          "weight": 5,
+          "kind": "bubble-coat"
+        },
+        {
+          "key": "green-p-bubble-coat",
+          "name": "Green Bubble Coat",
+          "rarity": "uncommon",
+          "weight": 5,
+          "kind": "bubble-coat"
+        },
+        {
+          "key": "red-p-bubble-coat",
+          "name": "Red Bubble Coat",
+          "rarity": "uncommon",
+          "weight": 5,
+          "kind": "bubble-coat"
+        },
+        {
+          "key": "black-red-suit",
+          "name": "Black and Red Suit",
+          "rarity": "legendary",
+          "weight": 1,
+          "maxSupply": 60,
+          "kind": "suit"
+        },
+        {
+          "key": "grey-white-suit",
+          "name": "Grey and White Suit",
+          "rarity": "legendary",
+          "weight": 1,
+          "maxSupply": 60,
+          "kind": "suit"
+        },
+        {
+          "key": "black-p-coat",
+          "name": "Black Pea Coat",
+          "rarity": "uncommon",
+          "weight": 5,
+          "kind": "pea-coat"
+        },
+        {
+          "key": "brown-p-coat",
+          "name": "Brown Pea Coat",
+          "rarity": "uncommon",
+          "weight": 5,
+          "kind": "pea-coat"
+        },
+        {
+          "key": "brown-pmf-scarf-brown-p-coat",
+          "name": "Brown Pea Coat + Brown PMF Scarf",
+          "rarity": "uncommon",
+          "weight": 5,
+          "kind": "pea-coat",
+          "hasScarf": true
+        },
+        {
+          "key": "pmf-scarf-brown-p-coat",
+          "name": "Brown Pea Coat + White PMF Scarf",
+          "rarity": "uncommon",
+          "weight": 5,
+          "kind": "pea-coat",
+          "hasScarf": true
+        },
+        {
+          "key": "red-pmf-scarf-black-p-coat",
+          "name": "Black Pea Coat + Red PMF Scarf",
+          "rarity": "uncommon",
+          "weight": 5,
+          "kind": "pea-coat",
+          "hasScarf": true
+        },
+        {
+          "key": "white-pmf-scarf-black-p-coat",
+          "name": "Black Pea Coat + White PMF Scarf",
+          "rarity": "uncommon",
+          "weight": 5,
+          "kind": "pea-coat",
+          "hasScarf": true
+        }
+      ],
+      "noneWeight": 74.85
+    },
+    {
+      "key": "scarf",
+      "label": "Scarf",
+      "optional": true,
+      "options": [
+        {
+          "key": "brown-pmf-scarf",
+          "name": "Brown PMF Scarf",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "red-pmf-scarf",
+          "name": "Red PMF Scarf",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "white-pmf-scarf",
+          "name": "White PMF Scarf",
+          "rarity": "common",
+          "weight": 10
+        }
+      ],
+      "noneWeight": 120.0
+    },
+    {
+      "key": "chain",
+      "label": "Chain",
+      "optional": true,
+      "options": [
+        {
+          "key": "ash-head-chain",
+          "name": "Ashhead Chain",
+          "rarity": "rare",
+          "weight": 2,
+          "maxSupply": 300
+        },
+        {
+          "key": "ash-head-vv-chain",
+          "name": "Ashhead VV Chain",
+          "rarity": "legendary",
+          "weight": 1,
+          "maxSupply": 120
+        }
+      ],
+      "noneWeight": 9.0
+    },
+    {
+      "key": "head",
+      "label": "Head",
+      "optional": false,
+      "options": [
+        {
+          "key": "ash-head-1",
+          "name": "Ashhead 1",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "ash-head-2",
+          "name": "Ashhead 2",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "ash-head-3",
+          "name": "Ashhead 3",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "ash-head-4",
+          "name": "Ashhead 4",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "ash-head-5",
+          "name": "Ashhead 5",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "ash-head-6",
+          "name": "Ashhead 6",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "ash-head-7",
+          "name": "Ashhead 7",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "ash-head-8",
+          "name": "Ashhead 8",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "ash-head-9",
+          "name": "Ashhead 9",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "ash-head-10",
+          "name": "Ashhead 10",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "ash-head-11",
+          "name": "Ashhead 11",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "ash-head-12",
+          "name": "Ashhead 12",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "ash-head-13",
+          "name": "Ashhead 13",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "ash-head-14",
+          "name": "Ashhead 14",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "ash-head-15",
+          "name": "Ashhead 15",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "ash-head-16",
+          "name": "Ashhead 16",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "ash-head-17",
+          "name": "Ashhead 17",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "ash-head-18",
+          "name": "Ashhead 18",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "ash-head-19",
+          "name": "Ashhead 19",
+          "rarity": "rare",
+          "weight": 2,
+          "maxSupply": 150
+        },
+        {
+          "key": "ash-head-20",
+          "name": "Ashhead 20",
+          "rarity": "rare",
+          "weight": 2,
+          "maxSupply": 150
+        }
+      ]
+    },
+    {
+      "key": "eyes",
+      "label": "Eyes",
+      "optional": false,
+      "options": [
+        {
+          "key": "blue-eyes",
+          "name": "Blue Eyes",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "brown-eyes",
+          "name": "Brown Eyes",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "clear-eyes",
+          "name": "Clear Eyes",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "green-eyes",
+          "name": "Green Eyes",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "grey-eyes",
+          "name": "Grey Eyes",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "light-blue-eyes",
+          "name": "Light Blue Eyes",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "light-brown-eyes",
+          "name": "Light Brown Eyes",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "pink-eyes",
+          "name": "Pink Eyes",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "purple-eyes",
+          "name": "Purple Eyes",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "red-eyes",
+          "name": "Red Eyes",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "stoned-eyes",
+          "name": "Stoned Eyes",
+          "rarity": "uncommon",
+          "weight": 5
+        },
+        {
+          "key": "watery-eyes",
+          "name": "Watery Eyes",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "watery-red-eyes",
+          "name": "Watery Red Eyes",
+          "rarity": "uncommon",
+          "weight": 5
+        },
+        {
+          "key": "yellow-eyes",
+          "name": "Yellow Eyes",
+          "rarity": "common",
+          "weight": 10
+        }
+      ]
+    },
+    {
+      "key": "lids",
+      "label": "Eyelids",
+      "optional": true,
+      "options": [
+        {
+          "key": "dark-purple-lids",
+          "name": "Dark Purple Lids",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "green-lids",
+          "name": "Green Lids",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "grey-lids",
+          "name": "Grey Lids",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "pink-lids",
+          "name": "Pink Lids",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "purple-lids",
+          "name": "Purple Lids",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "red-lids",
+          "name": "Red Lids",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "teal-lids",
+          "name": "Teal Lids",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "yellow-lids",
+          "name": "Yellow Lids",
+          "rarity": "common",
+          "weight": 10
+        }
+      ],
+      "noneWeight": 80.0
+    },
+    {
+      "key": "nose",
+      "label": "Nose",
+      "optional": true,
+      "options": [
+        {
+          "key": "blue-dream-nose",
+          "name": "Blue Dream Nose",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "cherry-pie-nose-2",
+          "name": "Cherry Pie Nose",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "purp-nose-2",
+          "name": "Purp Nose",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "ruby-nose",
+          "name": "Ruby Nose",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "sour-nose",
+          "name": "Sour Nose",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "za-nose-1",
+          "name": "Za Nose",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "za-nose-3",
+          "name": "Za Nose 2",
+          "rarity": "common",
+          "weight": 10
+        }
+      ],
+      "noneWeight": 30.0
+    },
+    {
+      "key": "lips",
+      "label": "Lips",
+      "optional": false,
+      "options": [
+        {
+          "key": "diamond-grill-red-lip",
+          "name": "Red Lips Diamond Grill",
+          "rarity": "rare",
+          "weight": 2,
+          "maxSupply": 200
+        },
+        {
+          "key": "doughnut-lip",
+          "name": "Doughnut Lips",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "no-snitchin-lip",
+          "name": "No Snitchin Lips",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "pink-lip-plane",
+          "name": "Pink Lips",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "red-lip-blunt",
+          "name": "Red Lips Blunt",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "red-lip-golds",
+          "name": "Red Lips Golds",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "red-lip-outline",
+          "name": "Red Lips Outline",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "red-lip-paper",
+          "name": "Red Lips Paper",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "red-lip-plane",
+          "name": "Red Lips",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "tongue-red-lip",
+          "name": "Red Lips Tongue",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "weed-lip",
+          "name": "Weed Lips",
+          "rarity": "common",
+          "weight": 10
+        }
+      ]
+    },
+    {
+      "key": "bandana",
+      "label": "Bandana",
+      "optional": true,
+      "options": [
+        {
+          "key": "blue-bandana",
+          "name": "Blue Bandana",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "green-bandana",
+          "name": "Green Bandana",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "pink-bandana",
+          "name": "Pink Bandana",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "red-bandana",
+          "name": "Red Bandana",
+          "rarity": "common",
+          "weight": 10
+        },
+        {
+          "key": "yellow-bandana",
+          "name": "Yellow Bandana",
+          "rarity": "common",
+          "weight": 10
+        }
+      ],
+      "noneWeight": 283.33
+    }
+  ]
+}
