@@ -20,6 +20,10 @@ export const cryptoBotSettingsTable = pgTable("crypto_bot_settings", {
   maxTradesPerDay: integer("max_trades_per_day").notNull().default(20),
   /** Stops new entries for the UTC day once realized + open losses pass this. */
   maxDailyLossSol: real("max_daily_loss_sol").notNull().default(2),
+  /** Majors: risk per trade, % of the bot's equity (pilot starts at 0.25). */
+  majorsRiskPct: real("majors_risk_pct").notNull().default(1),
+  /** Majors: most positions open at once (pilot starts at 1). */
+  majorsMaxOpen: integer("majors_max_open").notNull().default(4),
   slippagePct: real("slippage_pct").notNull().default(15),
   priorityFeeSol: real("priority_fee_sol").notNull().default(0.0005),
   /** Virtual starting balance for paper mode. */

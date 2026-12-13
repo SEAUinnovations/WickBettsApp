@@ -30,11 +30,14 @@ import {
   WSOL_MINT,
   btcRegimeUp,
   channelLow,
+  clampMaxOpen,
+  clampRiskPct,
   majorsEntry,
   majorsExit,
   majorsPlan,
   majorsSizeSol,
   pickSignals,
+  slippagePct,
   toFourHour,
   type Candle,
   type MajorAsset,
@@ -76,7 +79,13 @@ interface PosMeta {
   usdcIn?: number;
   lastBarChecked?: number;
   stage?: string;
+  /** Paper test trade opened by hand (excluded from the record, the stage and the slots). */
+  test?: boolean;
+  /** Paper copy of a live trade on the same signal (for comparing live with paper). */
+  twinOf?: string;
 }
+
+const isTest = (p: CryptoPosition) => Boolean((p.meta as PosMeta | null)?.test);
 
 // ── Market data (Coinbase Exchange, no key) ─────────────────────────────────
 
@@ -269,7 +278,8 @@ export async function scanMajors(d: MajorsDeps, now = Date.now()): Promise<void>
       return;
     }
     const open = (await db.select().from(cryptoPositionsTable).where(and(eq(cryptoPositionsTable.status, "open"), eq(cryptoPositionsTable.strategy, MAJORS_STRATEGY)))) as CryptoPosition[];
-    const held = new Set(open.map((p) => (p.meta as PosMeta).coin));
+    const real = open.filter((p) => !isTest(p) && p.mode === d.settings.mode);
+    const held = new Set(real.map((p) => (p.meta as PosMeta).coin));
     const hits: Array<{ symbol: MajorSymbol; a: MajorAsset; sig: ReturnType<typeof majorsEntry> }> = [];
     majorsStatus.signals = [];
     for (const a of MAJORS) {
@@ -285,13 +295,15 @@ export async function scanMajors(d: MajorsDeps, now = Date.now()): Promise<void>
       }
     }
     if (d.pnlTodaySol <= -d.settings.maxDailyLossSol) return;
-    const equitySol = d.freeSol + open.reduce((s, p) => s + p.tokens * p.lastPriceSol, 0);
+    const equitySol = d.freeSol + real.reduce((s, p) => s + p.tokens * p.lastPriceSol, 0);
     let freeSol = d.freeSol;
-    for (const h of pickSignals(hits, open.length)) {
+    const riskPct = clampRiskPct(d.settings.majorsRiskPct ?? MAJORS_RULES.riskPct);
+    const maxOpen = clampMaxOpen(d.settings.majorsMaxOpen ?? MAJORS_RULES.maxOpen);
+    for (const h of pickSignals(hits, real.length, maxOpen)) {
       const price = (await coinbasePrice(h.a.coinbase)) ?? h.sig.close!;
       const fill = d.settings.mode === "paper" ? price * (1 + MAJORS_RULES.costPerSidePct / 100) : price;
       const plan = majorsPlan(fill, h.sig.atr!);
-      const sizeSol = majorsSizeSol({ equitySol, entry: fill, stop: plan.stop, maxSol: MAX_SOL_PER_TRADE, freeSol, stageMult: d.stageMult });
+      const sizeSol = majorsSizeSol({ equitySol, entry: fill, stop: plan.stop, maxSol: MAX_SOL_PER_TRADE, freeSol, stageMult: d.stageMult, riskPct });
       if (sizeSol <= 0) {
         await d.log("skip", `Majors ${h.symbol}: breakout, but no size (free ${freeSol.toFixed(3)} SOL)`, { mint: h.a.mint, symbol: h.symbol });
         continue;
@@ -321,8 +333,9 @@ export async function scanMajors(d: MajorsDeps, now = Date.now()): Promise<void>
       }
       const livePlan = majorsPlan(entryUsd, h.sig.atr!);
       const meta: PosMeta = { majors: true, coin: h.symbol, coinbase: h.a.coinbase, stop: livePlan.stop, risk: livePlan.risk, atr: h.sig.atr!, breakoutLevel: h.sig.breakoutLevel!, volumeRatio: h.sig.volumeRatio!, qty, usdcIn, lastBarChecked: lastClosed, stage: d.stage };
+      const positionId = randomUUID();
       await db.insert(cryptoPositionsTable).values({
-        id: randomUUID(),
+        id: positionId,
         mode: d.settings.mode,
         strategy: MAJORS_STRATEGY,
         mint: h.a.mint,
@@ -342,16 +355,44 @@ export async function scanMajors(d: MajorsDeps, now = Date.now()): Promise<void>
         meta: { ...meta, v3: true, unit: "usd-price", regime } as any,
       });
       freeSol -= entrySol;
-      const riskPct = (livePlan.risk / entryUsd) * 100;
+      // Live pilot: a paper twin on the same signal, to compare fills and exits with paper.
+      if (d.settings.mode === "live") {
+        const twinFill = price * (1 + MAJORS_RULES.costPerSidePct / 100);
+        const twinPlan = majorsPlan(twinFill, h.sig.atr!);
+        await db
+          .insert(cryptoPositionsTable)
+          .values({
+            id: randomUUID(),
+            mode: "paper",
+            strategy: MAJORS_STRATEGY,
+            mint: h.a.mint,
+            symbol: h.symbol,
+            name: h.a.name,
+            venue: "jupiter",
+            status: "open",
+            entrySol,
+            tokensBought: entrySol / twinFill,
+            tokens: entrySol / twinFill,
+            entryPriceSol: twinFill,
+            lastPriceSol: price,
+            highPriceSol: Math.max(twinFill, price),
+            solUsdAtEntry: d.solUsd,
+            buySignature: null,
+            sellSignatures: [],
+            meta: { ...meta, stop: twinPlan.stop, risk: twinPlan.risk, qty: undefined, usdcIn: undefined, twinOf: positionId, v3: true, unit: "usd-price", regime } as any,
+          })
+          .catch((err: unknown) => logger.warn(`[crypto] majors paper twin: ${err instanceof Error ? err.message : String(err)}`));
+      }
+      const riskPctOfPrice = (livePlan.risk / entryUsd) * 100;
       const msg = `${d.settings.mode === "paper" ? "Paper-bought" : "Bought"} ${h.symbol} at $${entryUsd.toPrecision(6)} for ${entrySol.toFixed(4)} SOL (majors): ${h.sig.reason}; BTC above its 200-bar average`;
       await d.log("buy", msg, { mint: h.a.mint, symbol: h.symbol, payload: { strategy: MAJORS_STRATEGY, signature, sizeSol: entrySol } });
       d.alert(
         `${d.settings.mode === "paper" ? "Paper " : ""}BUY ${h.symbol}: ${entrySol.toFixed(3)} SOL (majors)`,
-        `4h trend breakout. Stop −${riskPct.toFixed(1)}% (−1R), break-even after +${(riskPct * MAJORS_RULES.breakevenR).toFixed(1)}%, then trails on the 10-bar 4h low. No fixed target.`,
+        `4h trend breakout. Stop −${riskPctOfPrice.toFixed(1)}% (−1R), break-even after +${(riskPctOfPrice * MAJORS_RULES.breakevenR).toFixed(1)}%, then trails on the 10-bar 4h low. No fixed target.`,
         [
           ["Coin", `${h.a.name} (${h.symbol})`],
           ["Mode", d.settings.mode === "paper" ? "Paper (simulated)" : "LIVE (USDC → coin via Jupiter)"],
-          ["Size", `${entrySol.toFixed(4)} SOL${d.solUsd ? ` (~$${(entrySol * d.solUsd).toFixed(2)})` : ""}, risking ~${(entrySol * riskPct / 100).toFixed(4)} SOL`],
+          ["Size", `${entrySol.toFixed(4)} SOL${d.solUsd ? ` (~$${(entrySol * d.solUsd).toFixed(2)})` : ""}, risking ~${(entrySol * riskPctOfPrice / 100).toFixed(4)} SOL`],
           ["Entry", `$${entryUsd.toPrecision(6)}`],
           ["Stop", `$${livePlan.stop.toPrecision(6)} (3 × ATR ${h.sig.atr!.toPrecision(4)})`],
           ["Break-even", `stop to $${livePlan.breakevenStop.toPrecision(6)} once price reaches $${livePlan.breakevenAt.toPrecision(6)}`],
@@ -366,4 +407,141 @@ export async function scanMajors(d: MajorsDeps, now = Date.now()): Promise<void>
     majorsStatus.error = err instanceof Error ? err.message : String(err);
     logger.warn(`[crypto] majors scan: ${majorsStatus.error}`);
   }
+}
+
+// ── Testing tools (test plan Phases 1 and 3) ─────────────────────────────────
+
+/**
+ * Paper-only test trade: opens a small majors position on a coin at the live
+ * price, with a stop `stopPct` below (default: the normal 3 × ATR stop). It
+ * runs through the real exit loop, alerts, dashboard and close buttons, but is
+ * marked `test`: it never counts toward the record, the stage or the slots.
+ */
+export async function openTestTrade(settings: CryptoBotSettings, coin: string, stopPct: number | null, log: Logger): Promise<CryptoPosition> {
+  if (settings.mode !== "paper") throw new Error("Test trades are paper only: switch Crypto to DEMO first.");
+  const a = MAJORS.find((m) => m.symbol === coin.toUpperCase());
+  if (!a) throw new Error(`Unknown coin ${coin}; use one of ${MAJORS.map((m) => m.symbol).join(", ")}`);
+  const open = (await db.select().from(cryptoPositionsTable).where(and(eq(cryptoPositionsTable.status, "open"), eq(cryptoPositionsTable.strategy, MAJORS_STRATEGY)))) as CryptoPosition[];
+  if (open.filter(isTest).length >= 3) throw new Error("Three test trades are already open: close one first.");
+  const price = await coinbasePrice(a.coinbase);
+  if (!price) throw new Error(`No live price for ${a.symbol} from Coinbase right now.`);
+  const fill = price * (1 + MAJORS_RULES.costPerSidePct / 100);
+  let risk: number;
+  let atr = 0;
+  if (stopPct !== null) {
+    if (!(stopPct >= 0.2 && stopPct <= 20)) throw new Error("Test stop must be 0.2–20% below entry.");
+    risk = fill * (stopPct / 100);
+  } else {
+    const bars = toFourHour(await coinbaseHourly(a.coinbase, 40 * MAJORS_RULES.barHours), Date.now());
+    const sig = majorsEntry(bars);
+    if (!sig.atr) throw new Error(`Not enough 4h candles for ${a.symbol} to size a normal stop.`);
+    atr = sig.atr;
+    risk = majorsPlan(fill, atr).risk;
+  }
+  const entrySol = 0.05; // small and fixed: this tests the plumbing, not the strategy
+  const lastClosed = Math.floor(Date.now() / BAR_MS) * BAR_MS - BAR_MS;
+  const meta: PosMeta = { majors: true, coin: a.symbol, coinbase: a.coinbase, stop: fill - risk, risk, atr, breakoutLevel: 0, volumeRatio: 0, lastBarChecked: lastClosed, stage: "test-trade", test: true };
+  const id = randomUUID();
+  await db.insert(cryptoPositionsTable).values({
+    id,
+    mode: "paper",
+    strategy: MAJORS_STRATEGY,
+    mint: a.mint,
+    symbol: a.symbol,
+    name: a.name,
+    venue: "jupiter",
+    status: "open",
+    entrySol,
+    tokensBought: entrySol / fill,
+    tokens: entrySol / fill,
+    entryPriceSol: fill,
+    lastPriceSol: price,
+    highPriceSol: fill,
+    solUsdAtEntry: null,
+    buySignature: null,
+    sellSignatures: [],
+    meta: { ...meta, v3: true, unit: "usd-price" } as any,
+  });
+  await log("buy", `TEST trade (paper): bought ${a.symbol} at $${fill.toPrecision(6)} for ${entrySol} SOL; stop $${(fill - risk).toPrecision(6)} (−${((risk / fill) * 100).toFixed(2)}%), break-even at +${((MAJORS_RULES.breakevenR * risk / fill) * 100).toFixed(2)}%. Not counted in the record.`, {
+    mint: a.mint,
+    symbol: a.symbol,
+    payload: { strategy: MAJORS_STRATEGY, test: true },
+  });
+  const [row] = (await db.select().from(cryptoPositionsTable).where(eq(cryptoPositionsTable.id, id))) as CryptoPosition[];
+  return row!;
+}
+
+export interface SmokeTestReport {
+  ok: boolean;
+  usdcIn: number;
+  solReceived: number;
+  usdcBack: number;
+  /** Round-trip cost in USDC and %, fees and slippage together. */
+  costUsdc: number;
+  costPct: number;
+  /** Each leg's fill vs the Coinbase SOL price at the time, % (positive = worse). */
+  buySlippagePct: number | null;
+  sellSlippagePct: number | null;
+  signatures: string[];
+  verdict: string;
+}
+
+/**
+ * Live smoke test: swaps `usd` of USDC to SOL and straight back through
+ * Jupiter from the bot wallet, and reports fills, cost and slippage. Real
+ * money (a few dollars); run by hand only.
+ */
+export async function smokeTest(settings: CryptoBotSettings, usd: number, log: Logger): Promise<SmokeTestReport> {
+  if (!(usd >= 2 && usd <= 10)) throw new Error("Smoke test amount must be $2–$10.");
+  const kp = walletOf(settings);
+  const usdcFree = await getTokenBalance(kp.publicKey, USDC_MINT);
+  if (usdcFree < usd + 0.5) throw new Error(`The bot wallet has ${usdcFree.toFixed(2)} USDC; send at least $${(usd + 1).toFixed(0)} of USDC to run the test.`);
+  const sol = MAJORS.find((m) => m.symbol === "SOL")!;
+  const ref1 = await coinbasePrice("SOL-USD");
+  const buy = await liveBuy(settings, sol, usd);
+  const ref2 = await coinbasePrice("SOL-USD");
+  // Sell back what arrived (wrapped SOL is unwrapped by Jupiter, so sell exactly that amount).
+  const sig2 = await jupiterSwap(settings, WSOL_MINT, USDC_MINT, BigInt(Math.floor(buy.qty * 1e9)), 100);
+  const back = await getTransactionEffect(sig2, kp.publicKey, USDC_MINT);
+  const usdcBack = Math.max(0, back?.tokenDelta ?? 0);
+  const costUsdc = buy.usdcIn - usdcBack;
+  const buySlip = slippagePct("buy", buy.usdcIn / buy.qty, ref1);
+  const sellSlip = slippagePct("sell", usdcBack / buy.qty, ref2);
+  const costPct = buy.usdcIn > 0 ? (costUsdc / buy.usdcIn) * 100 : 0;
+  const ok = usdcBack > 0 && (buySlip ?? 0) < 0.3 && (sellSlip ?? 0) < 0.3;
+  const verdict = ok
+    ? `Passed: both swaps confirmed, round trip cost ${costPct.toFixed(2)}% ($${costUsdc.toFixed(4)}).`
+    : usdcBack > 0
+      ? `Swaps worked, but slippage is above the 0.3% plan limit (buy ${buySlip ?? "?"}%, sell ${sellSlip ?? "?"}%). Check the RPC and priority fee before a pilot.`
+      : "The sell leg returned no USDC: check the wallet on Solscan.";
+  await log("settings", `Live smoke test: $${buy.usdcIn.toFixed(2)} USDC → ${buy.qty.toFixed(6)} SOL → $${usdcBack.toFixed(2)} USDC; ${verdict}`, { payload: { signatures: [buy.signature, sig2], buySlip, sellSlip, costUsdc } });
+  return { ok, usdcIn: buy.usdcIn, solReceived: buy.qty, usdcBack, costUsdc, costPct, buySlippagePct: buySlip, sellSlippagePct: sellSlip, signatures: [buy.signature, sig2], verdict };
+}
+
+/** Live trades and their paper twins, side by side (test plan Phase 4). */
+export async function twinReport(): Promise<{ pairs: Array<{ coin: string; liveR: number | null; paperR: number | null; entryGapPct: number | null; liveExit: string | null; paperExit: string | null; openedAt: string }>; avgGapR: number | null }> {
+  const rows = (await db.select().from(cryptoPositionsTable).where(eq(cryptoPositionsTable.strategy, MAJORS_STRATEGY))) as CryptoPosition[];
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const rOf = (p: CryptoPosition) => {
+    const m = p.meta as PosMeta;
+    return p.status === "closed" && m.risk > 0 && p.entrySol > 0 ? (((p.solOut - p.entrySol) / p.entrySol) * p.entryPriceSol) / m.risk : null;
+  };
+  const pairs = rows
+    .filter((p) => (p.meta as PosMeta | null)?.twinOf && byId.has((p.meta as PosMeta).twinOf!))
+    .map((twin) => {
+      const live = byId.get((twin.meta as PosMeta).twinOf!)!;
+      return {
+        coin: (twin.meta as PosMeta).coin,
+        liveR: rOf(live),
+        paperR: rOf(twin),
+        entryGapPct: twin.entryPriceSol > 0 ? Math.round((live.entryPriceSol / twin.entryPriceSol - 1) * 10_000) / 100 : null,
+        liveExit: live.exitReason,
+        paperExit: twin.exitReason,
+        openedAt: live.openedAt.toISOString(),
+      };
+    })
+    .sort((a, b) => b.openedAt.localeCompare(a.openedAt));
+  const closed = pairs.filter((p) => p.liveR !== null && p.paperR !== null);
+  const avgGapR = closed.length ? closed.reduce((s, p) => s + (p.liveR! - p.paperR!), 0) / closed.length : null;
+  return { pairs, avgGapR };
 }

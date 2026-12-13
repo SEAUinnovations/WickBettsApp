@@ -309,6 +309,20 @@
       "when": 1797070000000,
       "tag": "0043_per_bot_modes",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1797080000000,
+      "tag": "0044_news_overrides_hidden",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1797090000000,
+      "tag": "0045_crypto_pilot_settings",
+      "breakpoints": true
     }
   ]
 }

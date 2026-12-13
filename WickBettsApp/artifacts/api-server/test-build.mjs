@@ -44,6 +44,8 @@ const testEntries = {
   "setup-guide.test": path.resolve(artifactDir, "src/services/autotrade/setupGuide.test.ts"),
   "live-gates.test": path.resolve(artifactDir, "src/services/liveGates.test.ts"),
   "crypto-tick-error.test": path.resolve(artifactDir, "src/services/crypto/tickError.test.ts"),
+  "rekey.test": path.resolve(artifactDir, "src/lib/rekeyValue.test.ts"),
+  "schema-drift.test": path.resolve(artifactDir, "src/lib/schemaDrift.test.ts"),
   "trades-summary.test": path.resolve(artifactDir, "src/services/tradesSummary.test.ts"),
   "bot-mode.test": path.resolve(artifactDir, "src/services/botMode.test.ts"),
   "market-data-parse.test": path.resolve(artifactDir, "src/services/marketDataParse.test.ts"),

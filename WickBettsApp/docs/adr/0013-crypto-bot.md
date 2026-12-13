@@ -492,3 +492,14 @@ The single switch moved every bot at once, so a crypto live test would have stop
 - Options as LIVE, because the Robinhood desks still need their own passed record.
 
 **App.** The mode card shows four rows. Each has a DEMO/LIVE pill (press and hold for LIVE), evaluation bubbles, and an **Evaluation settings** editor with steppers limited to the allowed range.
+
+## Addendum: production readiness (Dec 2026)
+
+- **Encryption key.** Stored secrets (broker logins, the bot wallet key, two-factor, Robinhood) used a key derived from `CLERK_SECRET_KEY`, so rotating Clerk would have locked them all. Once `AUTOTRADE_ENCRYPTION_KEY` is set (`openssl rand -hex 32`), startup re-encrypts every `v1d` value as `v1`. Each one is checked by a round trip before it's saved, and admins are told what moved (`lib/rekey.ts`). The setup guide flags a derived key.
+- **Schema drift.** `news_overrides.hidden` was in the schema with no migration, so every news query failed in production. Migration 0044 adds the column. A new test (`schemaDrift.test.ts`) fails when a schema column has no migration; 17 older columns created outside migrations are listed as known exceptions.
+- **Majors pilot settings.** `crypto_bot_settings.majors_risk_pct` (0.1–2%, default 1) and `majors_max_open` (1–4, default 4), migration 0045.
+- **Testing tools**
+  - **Paper test trade:** `POST /cryptobot/majors/test-trade`. Paper only, 0.05 SOL, an optional tight stop, at most 3 open. It's marked `test` and left out of the record, the stage and the slots.
+  - **Live smoke test:** `POST /cryptobot/smoke-test`, $2–10 of USDC → SOL → USDC via Jupiter. It needs typed SMOKE, `CRYPTO_ALLOW_LIVE` and two-factor if on. It reports cost and slippage against Coinbase.
+  - **Paper twins:** while Crypto is LIVE, every live majors entry gets a paper twin on the same signal (`GET /cryptobot/majors/twins`).
+- **Coin mints:** all 9 were checked on Solscan on Dec 13 (name, symbol, decimals), and their decimals match `DECIMALS` in `majorsRunner.ts`.

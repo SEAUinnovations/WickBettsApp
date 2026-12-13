@@ -88,7 +88,7 @@ export const stageSize = (s: PlaybookStage, mode: "paper" | "live" = "live", id:
 async function paperRows(strategy: PlaybookId, since: Date): Promise<Array<{ pnlPct: number; at: number }>> {
   const rows = (await db.select().from(cryptoPositionsTable).where(and(eq(cryptoPositionsTable.strategy, strategy), eq(cryptoPositionsTable.mode, "paper"), eq(cryptoPositionsTable.status, "closed"), gte(cryptoPositionsTable.openedAt, since)))) as CryptoPosition[];
   return rows
-    .filter((p) => (p.meta as { v3?: boolean } | null)?.v3)
+    .filter((p) => (p.meta as { v3?: boolean } | null)?.v3 && !(p.meta as { test?: boolean } | null)?.test)
     .sort((a, b) => a.openedAt.getTime() - b.openedAt.getTime())
     .map((p) => ({ pnlPct: p.entrySol > 0 ? ((p.solOut - p.entrySol) / p.entrySol) * 100 : 0, at: p.openedAt.getTime() }));
 }

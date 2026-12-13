@@ -62,3 +62,12 @@ test("crypto record counts majors only (v5): old memecoin losses are left out", 
   assert.equal(c.find((x) => x.key === "trades")!.value, "1 / 50");
   assert.equal(c.find((x) => x.key === "net")!.done, true);
 });
+
+test("crypto record leaves out hand-opened test trades", () => {
+  const at = new Date();
+  const rows = [
+    { strategy: "majors", entrySol: 0.05, solOut: 0.01, closedAt: at, meta: { test: true } },
+    { strategy: "majors", entrySol: 0.5, solOut: 0.6, closedAt: at, meta: { v3: true } },
+  ];
+  assert.equal(cryptoRecordRows(rows).length, 1);
+});

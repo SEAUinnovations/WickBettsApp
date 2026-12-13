@@ -20,8 +20,8 @@ import { getSolBalance, rpcUrl } from "../services/crypto/rpc.js";
 import { pairsForMints } from "../services/crypto/dexscreener.js";
 import { evaluatePlaybooks, playbooksSnapshot, shadowDetail } from "../services/crypto/shadow.js";
 import { PLAYBOOK_RULES, REPLAY_COST_PCT } from "../services/crypto/playbooks.js";
-import { MAJORS, MAJORS_RULES } from "../services/crypto/majors.js";
-import { majorsEnabled, majorsStatus } from "../services/crypto/majorsRunner.js";
+import { MAJORS, MAJORS_RULES, PILOT_LIMITS } from "../services/crypto/majors.js";
+import { majorsEnabled, majorsStatus, openTestTrade, smokeTest, twinReport } from "../services/crypto/majorsRunner.js";
 import { checkCryptoConnection } from "../services/crypto/connectionCheck.js";
 import { RUG, TIMING } from "../services/crypto/strategy.js";
 import { EXITS, MAX_SOL_PER_TRADE, NEW_LAUNCH, TRENDING, positionPnl, validateCryptoSettings } from "../services/crypto/strategy.js";
@@ -149,7 +149,7 @@ router.get("/", async (_req: Request, res: Response) => {
     limits: { maxSolPerTrade: MAX_SOL_PER_TRADE, exits: EXITS, newLaunch: NEW_LAUNCH, trending: TRENDING },
     feed: feedStatus(),
     scanner: scannerStats,
-    majors: { enabled: majorsEnabled(), rules: MAJORS_RULES, coins: MAJORS.map((m) => m.symbol), ...majorsStatus },
+    majors: { enabled: majorsEnabled(), rules: MAJORS_RULES, pilotLimits: PILOT_LIMITS, coins: MAJORS.map((m) => m.symbol), ...majorsStatus },
     context: ctx,
     solUsd,
     balances: {
@@ -184,6 +184,11 @@ router.patch("/settings", async (req: Request, res: Response) => {
     paperStartSol: num(b.paperStartSol, cur.paperStartSol),
   };
   const problems = validateCryptoSettings(next);
+  // Majors pilot settings (test plan Phase 4): risk % per trade and most open at once.
+  const majorsRiskPct = num(b.majorsRiskPct, cur.majorsRiskPct ?? MAJORS_RULES.riskPct);
+  const majorsMaxOpen = num(b.majorsMaxOpen, cur.majorsMaxOpen ?? MAJORS_RULES.maxOpen);
+  if (!(majorsRiskPct >= PILOT_LIMITS.riskPct.min && majorsRiskPct <= PILOT_LIMITS.riskPct.max)) problems.push(`Majors risk must be ${PILOT_LIMITS.riskPct.min}–${PILOT_LIMITS.riskPct.max}% per trade`);
+  if (!(Number.isInteger(majorsMaxOpen) && majorsMaxOpen >= PILOT_LIMITS.maxOpen.min && majorsMaxOpen <= PILOT_LIMITS.maxOpen.max)) problems.push(`Majors open at once must be ${PILOT_LIMITS.maxOpen.min}–${PILOT_LIMITS.maxOpen.max}`);
   if (problems.length) {
     res.status(400).json({ error: problems.join(". ") });
     return;
@@ -202,6 +207,8 @@ router.patch("/settings", async (req: Request, res: Response) => {
     .update(cryptoBotSettingsTable)
     .set({
       ...next,
+      majorsRiskPct,
+      majorsMaxOpen,
       mode,
       enabled,
       newLaunches: typeof b.newLaunches === "boolean" ? b.newLaunches : cur.newLaunches,
@@ -518,6 +525,55 @@ router.post("/close-all", async (_req: Request, res: Response) => {
   }
   await logCryptoEvent("halt", `Close all: bot off, ${open.length - failed.length}/${open.length} positions sold`);
   res.status(failed.length ? 502 : 200).json({ closed: open.length - failed.length, failed });
+});
+
+// POST /api/admin/cryptobot/majors/test-trade { coin, stopPct? } — paper only; never counts in the record.
+router.post("/majors/test-trade", async (req: Request, res: Response) => {
+  try {
+    const settings = { ...(await loadCryptoSettings()), mode: await cryptoPaperOrLive() };
+    const raw = req.body?.stopPct;
+    const stopPct = raw === undefined || raw === null || raw === "" ? null : Number(raw);
+    const pos = await openTestTrade(settings, String(req.body?.coin ?? ""), stopPct, logCryptoEvent);
+    res.json({ ok: true, position: { id: pos.id, symbol: pos.symbol, entryUsd: pos.entryPriceSol, stopUsd: (pos.meta as { stop?: number }).stop ?? null } });
+  } catch (err) {
+    res.status(400).json({ error: errMsg(err) });
+  }
+});
+
+// POST /api/admin/cryptobot/smoke-test { usd, confirm: "SMOKE", mfaCode? } — REAL money: USDC → SOL → USDC.
+let smokeRunning = false;
+router.post("/smoke-test", async (req: Request, res: Response) => {
+  if (req.body?.confirm !== "SMOKE") {
+    res.status(400).json({ error: "Type SMOKE to confirm: this swaps real USDC to SOL and back." });
+    return;
+  }
+  if (!cryptoLiveAllowed()) {
+    res.status(400).json({ error: "Real-money trading is off on the server: set CRYPTO_ALLOW_LIVE=true in Railway for the test, and unset it after if you like." });
+    return;
+  }
+  const cur = await loadCryptoSettings();
+  if (!cur.walletSecretCiphertext) {
+    res.status(400).json({ error: "Create the bot wallet first." });
+    return;
+  }
+  if (!mfaOk(cur, req, res)) return;
+  if (smokeRunning) {
+    res.status(409).json({ error: "A smoke test is already running." });
+    return;
+  }
+  smokeRunning = true;
+  try {
+    res.json(await smokeTest(cur, Number(req.body?.usd ?? 5), logCryptoEvent));
+  } catch (err) {
+    res.status(400).json({ error: errMsg(err) });
+  } finally {
+    smokeRunning = false;
+  }
+});
+
+// GET /api/admin/cryptobot/majors/twins — live trades next to their paper twins.
+router.get("/majors/twins", async (_req: Request, res: Response) => {
+  res.json(await twinReport());
 });
 
 // POST /api/admin/cryptobot/connection/test — checks pump.fun (PumpPortal stream + trade

@@ -218,19 +218,31 @@ export function majorsExit(pos: MajorsPositionState, price: number, closedBar?: 
  * Position size in SOL for a fixed risk: risk = equity × riskPct, size =
  * risk ÷ stop distance, capped by the 1 SOL ceiling and the cash available.
  */
-export function majorsSizeSol(i: { equitySol: number; entry: number; stop: number; maxSol: number; freeSol: number; stageMult: number }): number {
+export function majorsSizeSol(i: { equitySol: number; entry: number; stop: number; maxSol: number; freeSol: number; stageMult: number; riskPct?: number }): number {
   const stopFrac = (i.entry - i.stop) / i.entry;
   if (!(stopFrac > 0) || !(i.equitySol > 0) || !(i.stageMult > 0)) return 0;
-  const riskSol = i.equitySol * (MAJORS_RULES.riskPct / 100) * i.stageMult;
+  const riskSol = i.equitySol * (clampRiskPct(i.riskPct ?? MAJORS_RULES.riskPct) / 100) * i.stageMult;
   const size = Math.min(riskSol / stopFrac, i.maxSol, Math.max(0, i.freeSol - 0.02));
   return size >= 0.01 ? Number(size.toFixed(4)) : 0;
 }
 
+/** Pilot settings: risk 0.1–2% per trade, 1–4 majors open (the backtest ran 1% and 4). */
+export const PILOT_LIMITS = { riskPct: { min: 0.1, max: 2 }, maxOpen: { min: 1, max: MAJORS_RULES.maxOpen } } as const;
+export const clampRiskPct = (x: number) => Math.min(PILOT_LIMITS.riskPct.max, Math.max(PILOT_LIMITS.riskPct.min, Number.isFinite(x) ? x : MAJORS_RULES.riskPct));
+export const clampMaxOpen = (x: number) => Math.min(PILOT_LIMITS.maxOpen.max, Math.max(PILOT_LIMITS.maxOpen.min, Number.isInteger(x) ? x : MAJORS_RULES.maxOpen));
+
 /** Signals beyond the open-slot limit are taken in MAJORS priority order (BTC, ETH, SOL first). */
-export function pickSignals<T extends { symbol: MajorSymbol }>(signals: T[], openCount: number): T[] {
-  const slots = Math.max(0, MAJORS_RULES.maxOpen - openCount);
+export function pickSignals<T extends { symbol: MajorSymbol }>(signals: T[], openCount: number, maxOpen: number = MAJORS_RULES.maxOpen): T[] {
+  const slots = Math.max(0, clampMaxOpen(maxOpen) - openCount);
   const order = new Map(MAJORS.map((m, i) => [m.symbol, i]));
   return [...signals].sort((a, b) => (order.get(a.symbol) ?? 99) - (order.get(b.symbol) ?? 99)).slice(0, slots);
+}
+
+/** % worse than the reference price for a buy (paid more) or a sell (got less). */
+export function slippagePct(side: "buy" | "sell", fillPrice: number, reference: number | null): number | null {
+  if (!reference || !(fillPrice > 0)) return null;
+  const pct = side === "buy" ? (fillPrice / reference - 1) * 100 : (1 - fillPrice / reference) * 100;
+  return Math.round(pct * 1000) / 1000;
 }
 
 const fmt = (x: number) => (x >= 100 ? x.toFixed(2) : x >= 1 ? x.toFixed(4) : x.toPrecision(4));

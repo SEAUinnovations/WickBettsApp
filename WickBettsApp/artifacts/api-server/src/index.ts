@@ -1,4 +1,6 @@
 import { fileURLToPath } from "node:url";
+import { notifyAdmins } from "./utils/adminAlerts.js";
+import { rekeySecrets } from "./lib/rekey.js";
 import path from "node:path";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { db, pool } from "./lib/db.js";
@@ -47,6 +49,21 @@ const migrationsFolder = path.join(__dirname, "migrations");
 try {
   await migrate(db, { migrationsFolder });
   logger.info("Database migrations applied");
+  // Move secrets off the Clerk-derived key once AUTOTRADE_ENCRYPTION_KEY is set (no-op otherwise).
+  void rekeySecrets()
+    .then((r) => {
+      if (!r.ran || (!r.moved && !r.failed.length)) return;
+      logger.info({ moved: r.moved, failed: r.failed }, `[rekey] moved ${r.moved} secret(s) to AUTOTRADE_ENCRYPTION_KEY; ${r.failed.length} failed`);
+      notifyAdmins({
+        level: r.failed.length ? "warning" : "info",
+        title: r.failed.length ? "Some secrets couldn't move to the new encryption key" : "Secrets moved to AUTOTRADE_ENCRYPTION_KEY",
+        body: r.failed.length
+          ? `${r.moved} moved; ${r.failed.length} failed (${r.failed.map((f) => `${f.table}.${f.column}`).join(", ")}). Those still use the Clerk-derived key: don't rotate CLERK_SECRET_KEY until they're reconnected.`
+          : `${r.moved} stored secret(s) (broker logins, bot wallet, two-factor, Robinhood) now use AUTOTRADE_ENCRYPTION_KEY, so rotating CLERK_SECRET_KEY can't lock them. Keep AUTOTRADE_ENCRYPTION_KEY safe: losing it means reconnecting everything and restoring the wallet from its saved key.`,
+        dedupeKey: `rekey:${r.moved}:${r.failed.length}`,
+      });
+    })
+    .catch((err) => logger.warn({ err }, "[rekey] failed"));
 } catch (err) {
   logger.error({ err }, "Failed to run database migrations");
   logger.warn("Continuing startup without applying migrations; some database-backed routes may be degraded");
