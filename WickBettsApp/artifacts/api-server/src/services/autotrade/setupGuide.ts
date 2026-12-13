@@ -15,10 +15,11 @@ export type StepStatus = "done" | "todo" | "blocked" | "optional";
  *   prop            open the Prop firm bot card (plan, size, bot on)
  *   copy            open Copy trading
  *   crypto          open the Crypto bot card (wallet, two-factor, on/off)
+ *   test-crypto     run the Crypto connection test (pump.fun, RPC, Jupiter, Coinbase) and show the results
  *   link            open `url`
  *   none            nothing to tap (automatic or server-side)
  */
-export type StepAction = "terms" | "oauth" | "pick" | "connect-futures" | "accounts" | "prop" | "copy" | "crypto" | "link" | "none";
+export type StepAction = "terms" | "oauth" | "pick" | "connect-futures" | "accounts" | "prop" | "copy" | "crypto" | "test-crypto" | "link" | "none";
 
 export interface Step {
   key: string;
@@ -64,7 +65,20 @@ export interface GuideInput {
   propLanesTotal: number;
   pendingSignIns: number;
   copyGroups: Array<{ kind: string; enabled: boolean }>;
-  crypto: { enabled: boolean; wallet: boolean; backedUp: boolean; mfa: boolean; owner: boolean } | null;
+  crypto: {
+    enabled: boolean;
+    wallet: boolean;
+    backedUp: boolean;
+    mfa: boolean;
+    owner: boolean;
+    /** The bot's PumpPortal stream is up (only while the bot is on). */
+    feedConnected?: boolean;
+    /** Last "Test connection" result. */
+    lastTest?: { at: number; ok: boolean } | null;
+    pumpportalKey?: boolean;
+    /** Playbook stages: new_launch, trending, majors. */
+    stages?: Record<string, string>;
+  } | null;
 }
 
 const LUCID_URL = "https://lucidtrading.com";
@@ -242,11 +256,31 @@ export function cryptoGuide(i: GuideInput): Guide {
       state: [!i.server.encryptionKey && "Missing AUTOTRADE_ENCRYPTION_KEY", !i.server.cryptoEnabled && "CRYPTO_BOT_ENABLED is false", !i.server.solanaRpc && "public RPC (slower)"].filter(Boolean).join("; ") || "Ready",
       action: "none",
     },
+    (() => {
+      const tested = c?.lastTest && Date.now() - c.lastTest.at < 7 * 86_400_000 ? c.lastTest : null;
+      const ok = Boolean(c?.feedConnected || tested?.ok);
+      return {
+        key: "pumpfun",
+        title: "Connect pump.fun",
+        status: ok ? "done" : "todo",
+        how:
+          "pump.fun has no account, login or official API, so there's nothing to sign up for. The bot connects through PumpPortal: a free live stream of new launches and graduations, and PumpPortal's trade API, which builds each buy or sell for the bot wallet to sign (0.5% fee). Tap Test connection: it checks the stream, builds a test trade (not signed, nothing spent), and checks the Solana RPC, Jupiter and Coinbase. Optional: PUMPPORTAL_API_KEY in Railway for real-time prices after a token graduates to PumpSwap.",
+        state: c?.feedConnected
+          ? `Live stream connected${c.pumpportalKey ? ", PumpSwap stream on" : ""}`
+          : tested
+            ? tested.ok
+              ? `Connection test passed ${new Date(tested.at).toISOString().slice(0, 16).replace("T", " ")} UTC`
+              : "Last connection test found a problem: tap Test connection to see it"
+            : "Not tested yet",
+        action: "test-crypto",
+        actionLabel: "Test connection",
+      } satisfies Step;
+    })(),
     {
       key: "paper",
       title: "Start in paper mode",
       status: "done",
-      how: "With the switch at the top on DEMO, the Crypto bot trades a paper wallet on real pump.fun prices: nothing is spent. Watch it for a while before going live.",
+      how: "With the switch at the top on DEMO, the Crypto bot trades a paper wallet on real prices: nothing is spent. Watch it for a while before going live.",
       state: live ? "The app is in LIVE mode" : "Paper (DEMO mode)",
       action: "none",
     },
@@ -272,7 +306,7 @@ export function cryptoGuide(i: GuideInput): Guide {
       key: "fund",
       title: "Fund the bot wallet (live only)",
       status: live ? (c?.wallet ? "optional" : "blocked") : "optional",
-      how: "Send only the SOL you set aside for the bot to its address (the card shows a QR code). Each trade is capped in size and a daily loss limit halts it.",
+      how: "Send only the money you set aside for the bot to its address (the card shows a QR code): SOL for pump.fun trades and fees, and USDC for majors (BTC, ETH, SOL and the other blue chips trade USDC ↔ coin). Each trade is capped in size and a daily loss limit halts it.",
       action: "crypto",
       actionLabel: "Open Crypto bot",
     },
@@ -285,8 +319,18 @@ export function cryptoGuide(i: GuideInput): Guide {
       action: "crypto",
       actionLabel: "Open Crypto bot",
     },
+    {
+      key: "playbooks",
+      title: "Playbooks: what's trading",
+      status: "optional",
+      how:
+        "Each playbook earns its way up on its own record: study (tracked only, no money), test (paper at half size), active (full size, the only stage allowed live). Majors trades 4h trend breakouts. The pump.fun playbooks (new launches, trending) are followed on every coin they would buy and go back to paper trading by themselves once that record is good enough: the pump.fun connection stays ready for it.",
+      state: c?.stages ? Object.entries(c.stages).map(([k, v]) => `${k.replace("_", " ")}: ${v}`).join(" · ") : undefined,
+      action: "crypto",
+      actionLabel: "Open Crypto bot",
+    },
   ];
-  return finish("crypto", "Crypto", "Trades pump.fun tokens on Solana from a wallet of its own.", steps);
+  return finish("crypto", "Crypto", "Trades crypto majors and pump.fun tokens on Solana from a wallet of its own.", steps);
 }
 
 export function buildGuides(i: GuideInput) {

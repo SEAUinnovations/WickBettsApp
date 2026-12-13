@@ -438,3 +438,25 @@ Win rate is low (most trades are small losses or break-even); a few long trends 
 **Open**
 - Jupiter live swaps are untested with real funds. Run one small manual trade before relying on them.
 - Mints in `MAJORS` should be checked once on Solscan.
+
+## Addendum: connecting pump.fun (Dec 2026)
+
+pump.fun has no account, login or official API, so there's nothing to sign up for. The bot connects through PumpPortal: a free WebSocket of launches and graduations, and the Local Transaction API, which builds each trade for the bot wallet to sign.
+
+**Setup guide, Crypto tab.** A **Connect pump.fun** step now sits after the server step. Its **Test connection** button calls `POST /api/admin/cryptobot/connection/test` (`services/crypto/connectionCheck.ts`). That call checks:
+
+| Check | How |
+|---|---|
+| PumpPortal stream | the bot's own feed, or one short probe socket while the bot is off |
+| PumpPortal trade building | builds a 0.001 SOL buy; it's never signed, so nothing is spent |
+| Solana RPC | latency, and whether it's the public endpoint |
+| Bot wallet | connected and backed up (needed for live) |
+| PumpSwap stream (optional) | whether `PUMPPORTAL_API_KEY` is set |
+| Jupiter | a quote |
+| Coinbase | a ticker |
+
+**Limits and behavior**
+- One test every 20 s, so PumpPortal doesn't drop the server.
+- The step ticks when the live stream is up, or when a test passed in the last 7 days.
+- A **Playbooks** step shows each playbook's stage.
+- The funding step says live majors need USDC.

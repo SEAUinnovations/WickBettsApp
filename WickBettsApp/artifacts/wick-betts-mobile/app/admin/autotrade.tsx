@@ -256,7 +256,7 @@ export default function AdminAutotradeScreen() {
             <Collapsible id="setup" title="Setup guide" defaultOpen={!setup || setup.guides.some((g) => !g.ready)}
               summary={setup ? `${setup.guides.filter((g) => g.ready).length} of ${setup.guides.length} bots ready` : null}
               summaryColor={setup && setup.guides.every((g) => g.ready) ? GREEN : undefined}>
-              <SetupGuide api={api} run={run} busy={busy} refreshKey={tick} onTerms={needTerms} onState={setSetup} />
+              <SetupGuide api={api} adminApi={adminApi} run={run} busy={busy} refreshKey={tick} onTerms={needTerms} onState={setSetup} />
             </Collapsible>
             <Collapsible id="signin" title="Sign in with Tradovate · Lucid accounts" defaultOpen>
               <SignInPicker api={api} run={run} busy={busy} termsAccepted={termsAccepted} onNeedTerms={needTerms} refreshKey={tick} />

@@ -22,6 +22,7 @@ import { evaluatePlaybooks, playbooksSnapshot, shadowDetail } from "../services/
 import { PLAYBOOK_RULES, REPLAY_COST_PCT } from "../services/crypto/playbooks.js";
 import { MAJORS, MAJORS_RULES } from "../services/crypto/majors.js";
 import { majorsEnabled, majorsStatus } from "../services/crypto/majorsRunner.js";
+import { checkCryptoConnection } from "../services/crypto/connectionCheck.js";
 import { RUG, TIMING } from "../services/crypto/strategy.js";
 import { EXITS, MAX_SOL_PER_TRADE, NEW_LAUNCH, TRENDING, positionPnl, validateCryptoSettings } from "../services/crypto/strategy.js";
 import {
@@ -35,6 +36,8 @@ import {
   logCryptoEvent,
   paperFreeSol,
   recentCryptoEvents,
+  recentLaunchMint,
+  recordConnectionTest,
   scannerStats,
   sellPosition,
 } from "../services/crypto/cryptoRunner.js";
@@ -515,6 +518,28 @@ router.post("/close-all", async (_req: Request, res: Response) => {
   }
   await logCryptoEvent("halt", `Close all: bot off, ${open.length - failed.length}/${open.length} positions sold`);
   res.status(failed.length ? 502 : 200).json({ closed: open.length - failed.length, failed });
+});
+
+// POST /api/admin/cryptobot/connection/test — checks pump.fun (PumpPortal stream + trade
+// building), the Solana RPC, the wallet, Jupiter and Coinbase. Signs and spends nothing.
+let lastConnTestAt = 0;
+router.post("/connection/test", async (_req: Request, res: Response) => {
+  // PumpPortal drops clients that open many sockets: one test every 20 s at most.
+  if (Date.now() - lastConnTestAt < 20_000) {
+    res.status(429).json({ error: "A connection test just ran; try again in a few seconds." });
+    return;
+  }
+  lastConnTestAt = Date.now();
+  try {
+    const settings = await loadCryptoSettings();
+    const mode = (await getBotMode().catch(() => "demo")) === "live" ? "live" : "paper";
+    const result = await checkCryptoConnection({ settings, feed: feedStatus(), sampleMint: recentLaunchMint(), mode });
+    recordConnectionTest(result.ok);
+    await logCryptoEvent("settings", `Connection test: ${result.ok ? "all required checks passed" : "problems found"} (${result.checks.map((c) => `${c.key} ${c.ok ? "ok" : c.optional ? "optional" : "FAIL"}`).join(", ")})`);
+    res.json({ ...result, at: new Date().toISOString() });
+  } catch (err) {
+    res.status(500).json({ error: errMsg(err) });
+  }
 });
 
 // POST /api/admin/cryptobot/clear-halt

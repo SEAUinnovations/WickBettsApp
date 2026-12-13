@@ -12,20 +12,27 @@ import { Btn, GREEN, ORANGE, s as ui, type Api, type Run } from './shared';
 import { openSection } from './sectionBus';
 
 type StepStatus = 'done' | 'todo' | 'blocked' | 'optional';
-type StepAction = 'terms' | 'oauth' | 'pick' | 'connect-futures' | 'accounts' | 'prop' | 'copy' | 'crypto' | 'link' | 'none';
+type StepAction = 'terms' | 'oauth' | 'pick' | 'connect-futures' | 'accounts' | 'prop' | 'copy' | 'crypto' | 'test-crypto' | 'link' | 'none';
+interface ConnCheck { key: string; label: string; ok: boolean; optional?: boolean; detail: string }
+interface ConnResult { ok: boolean; checks: ConnCheck[]; at: string }
 interface Step { key: string; title: string; status: StepStatus; how: string; state?: string; action: StepAction; actionLabel?: string; url?: string }
 interface Guide { bot: 'prop' | 'futures' | 'crypto'; name: string; summary: string; steps: Step[]; next: number | null; ready: boolean }
 export interface SetupState { termsAccepted: boolean; guides: Guide[] }
 
 const ICON: Record<Guide['bot'], keyof typeof Ionicons.glyphMap> = { prop: 'trophy-outline', futures: 'trending-up-outline', crypto: 'flash-outline' };
 
-export function SetupGuide({ api, run, busy, refreshKey, onTerms, onState }: {
-  api: Api; run: Run; busy: string | null; refreshKey: number; onTerms: () => void; onState?: (s: SetupState) => void;
+export function SetupGuide({ api, adminApi, run, busy, refreshKey, onTerms, onState }: {
+  /** Calls under /api/admin/autotrade. */
+  api: Api;
+  /** Calls under /api/admin (the Crypto bot's connection test lives at /cryptobot). */
+  adminApi?: Api;
+  run: Run; busy: string | null; refreshKey: number; onTerms: () => void; onState?: (s: SetupState) => void;
 }) {
   const colors = useColors();
   const [state, setState] = useState<SetupState | null>(null);
   const [tab, setTab] = useState<Guide['bot']>('prop');
   const [open, setOpen] = useState<string | null>(null);
+  const [conn, setConn] = useState<ConnResult | null>(null);
 
   const report = useRef(onState);
   report.current = onState;
@@ -65,6 +72,13 @@ export function SetupGuide({ api, run, busy, refreshKey, onTerms, onState }: {
         return openSection('copy');
       case 'crypto':
         return openSection('crypto');
+      case 'test-crypto':
+        if (!adminApi) return undefined;
+        return void run('setup-conn', async () => {
+          setConn(null);
+          // run() refreshes the screen afterwards, so the guide re-checks the step.
+          setConn(await adminApi<ConnResult>('/cryptobot/connection/test', 'POST'));
+        });
       case 'link':
         return st.url ? void Linking.openURL(st.url) : undefined;
       default:
@@ -112,8 +126,24 @@ export function SetupGuide({ api, run, busy, refreshKey, onTerms, onState }: {
                 {st.state ? <Text style={[ui.small, { color, marginTop: 4 }]}>{st.state}</Text> : null}
                 {st.action !== 'none' ? (
                   <View style={[ui.btnRow, { marginTop: 8 }]}>
-                    <Btn label={busy === 'setup-oauth' && st.action === 'oauth' ? 'Opening Tradovate…' : st.actionLabel ?? 'Go'} icon={st.action === 'link' ? 'open-outline' : 'arrow-forward'}
+                    <Btn label={busy === 'setup-oauth' && st.action === 'oauth' ? 'Opening Tradovate…' : busy === 'setup-conn' && st.action === 'test-crypto' ? 'Testing…' : st.actionLabel ?? 'Go'} icon={st.action === 'link' ? 'open-outline' : st.action === 'test-crypto' ? 'pulse-outline' : 'arrow-forward'}
                       tone={isNext ? 'go' : 'default'} disabled={busy !== null || (st.status === 'blocked' && st.action === 'oauth')} onPress={() => act(st)} />
+                  </View>
+                ) : null}
+                {st.action === 'test-crypto' && conn ? (
+                  <View style={{ marginTop: 8, gap: 4 }} accessibilityLabel="Connection test results">
+                    <Text style={[ui.small, { color: conn.ok ? GREEN : ORANGE, fontFamily: 'Inter_700Bold' }]}>
+                      {conn.ok ? 'Connected: every required check passed.' : 'Something needs fixing (details below).'}
+                    </Text>
+                    {conn.checks.map((c) => (
+                      <View key={c.key} style={{ flexDirection: 'row', gap: 6, alignItems: 'flex-start' }}>
+                        <Ionicons name={c.ok ? 'checkmark-circle' : c.optional ? 'ellipse-outline' : 'close-circle'} size={15} color={c.ok ? GREEN : c.optional ? colors.mutedForeground : ORANGE} style={{ marginTop: 1 }} />
+                        <Text style={[ui.small, { flex: 1, color: colors.foreground }]}>
+                          <Text style={{ fontFamily: 'Inter_600SemiBold' }}>{c.label}: </Text>
+                          <Text style={{ color: colors.mutedForeground }}>{c.detail}</Text>
+                        </Text>
+                      </View>
+                    ))}
                   </View>
                 ) : null}
               </View>

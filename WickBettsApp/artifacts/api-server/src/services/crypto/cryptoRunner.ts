@@ -188,6 +188,22 @@ function pruneWatch(now: number) {
   if (drop.length) feed.unwatch(drop);
 }
 
+/** Last "Test connection" result, so the setup guide can tick the pump.fun step while the bot is off. */
+let lastConnectionTest: { at: number; ok: boolean } | null = null;
+export function recordConnectionTest(ok: boolean): void {
+  lastConnectionTest = { at: Date.now(), ok };
+}
+export function connectionTestStatus(): { at: number; ok: boolean } | null {
+  return lastConnectionTest;
+}
+
+/** Newest launch seen on the stream (for the connection test), or null. */
+export function recentLaunchMint(): string | null {
+  let best: NewToken | null = null;
+  for (const t of launches.values()) if (!best || t.at > best.at) best = t;
+  return best?.mint ?? null;
+}
+
 export function feedStatus() {
   return { connected: feed.connected, connectedAt: feed.connectedAt, lastMessageAt: feed.lastMessageAt, lastError: feed.lastError, watching: feed.watching(), tradesSeen: feed.tradesSeen };
 }

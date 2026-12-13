@@ -143,6 +143,9 @@ test("setup guides start at the terms and walk forward with the real state", () 
   const c = emptyInput();
   c.termsAccepted = true;
   const cg = () => buildGuides(c).guides[2]!;
+  // First the pump.fun connection test, then turning it on.
+  assert.equal(cg().steps[cg().next!]!.key, "pumpfun");
+  c.crypto = { ...c.crypto!, lastTest: { at: Date.now(), ok: true } };
   assert.equal(cg().steps[cg().next!]!.key, "on");
   c.mode = "live";
   assert.equal(cg().steps[cg().next!]!.key, "wallet");
