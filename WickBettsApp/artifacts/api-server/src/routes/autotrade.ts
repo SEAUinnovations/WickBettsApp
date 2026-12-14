@@ -887,22 +887,18 @@ router.post("/accounts/:id/copy-from-demo", async (req: Request, res: Response) 
   res.json({ ok: true, copiedFrom: demo.label, account: row && publicAccount(row) });
 });
 
-// POST /api/admin/autotrade/accounts/:id/sync-lanes — Sync button: a LIVE account
-// takes the demo's current lanes (new lanes tried on the demo). Risk settings
-// and the demo's on/off are left as they are.
+// POST /api/admin/autotrade/accounts/:id/sync-lanes — Regrade button: the account
+// grades its own lanes now, with the latest real results pooled across the bots.
+// (Live no longer copies the demo's lanes.)
 router.post("/accounts/:id/sync-lanes", async (req: Request, res: Response) => {
   const acct = await loadAccount(String(req.params.id));
-  if (!acct || acct.environment !== "live") {
-    res.status(400).json({ error: "Pick a LIVE account" });
+  if (!acct) {
+    res.status(404).json({ error: "Account not found" });
     return;
   }
   const r = await syncLanesFromDemo(acct);
-  if (!r) {
-    res.status(400).json({ error: "No demo account on this broker to sync from." });
-    return;
-  }
   const row = await loadAccount(acct.id);
-  res.json({ ok: true, syncedFrom: r.demo.label, changed: r.changed, account: row && publicAccount(row) });
+  res.json({ ok: true, changed: r?.changed ?? 0, account: row && publicAccount(row) });
 });
 
 // POST /api/admin/autotrade/pause-all — turn the bot off on every account.
