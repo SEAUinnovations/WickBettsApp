@@ -154,6 +154,8 @@ export {
   cryptoResearchTable,
   type CryptoTrackedWallet,
   type CryptoResearch,
+  postqNodeTable,
+  type PostqNode,
   botControlTable,
   type CryptoBotSettings,
   type CryptoPosition,

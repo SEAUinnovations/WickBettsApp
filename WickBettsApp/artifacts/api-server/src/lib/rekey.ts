@@ -18,6 +18,7 @@ export const SECRET_COLUMNS: Array<{ table: string; id: string; columns: string[
   { table: "autotrade_accounts", id: "id", columns: ["password_ciphertext", "session_ciphertext", "api_secret_ciphertext"] },
   { table: "crypto_bot_settings", id: "id", columns: ["wallet_secret_ciphertext", "wallet_pending_ciphertext", "mfa_secret_ciphertext", "mfa_pending_ciphertext"] },
   { table: "broker_connections", id: "id", columns: ["token_ciphertext"] },
+  { table: "postq_node", id: "id", columns: ["secret_key_ciphertext"] },
 ];
 
 import { rekeyValue } from "./rekeyCore.js";

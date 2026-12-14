@@ -569,9 +569,19 @@ export class TradeLockerClient {
     return { orderId: orderId === null ? null : String(orderId), response: json };
   }
 
-  /** Move a position's stop loss and/or take profit (PATCH /trade/positions/{id}). */
+  /**
+   * Move a position's stop loss and/or take profit (PATCH /trade/positions/{id}).
+   * TradeLocker rejects a move to the level the position already has with
+   * "Nothing to change": the broker already holds that stop, so that's a
+   * success ({ unchanged: true }), not a failed protection.
+   */
   async modifyPosition(accNum: string, positionId: string, levels: { stopLoss?: number; takeProfit?: number }): Promise<unknown> {
-    return this.call("PATCH", `/trade/positions/${positionId}`, { accNum, body: levels });
+    try {
+      return await this.call("PATCH", `/trade/positions/${positionId}`, { accNum, body: levels });
+    } catch (err) {
+      if (isNothingToChange(err)) return { unchanged: true };
+      throw err;
+    }
   }
 
   /** Close one position at market (DELETE /trade/positions/{id}; qty 0 = all of it). */
@@ -707,4 +717,10 @@ function pick(r: Record<string, unknown>, keys: string[]): unknown {
 function toNum(v: unknown): number | null {
   const n = typeof v === "number" ? v : typeof v === "string" ? Number(v) : NaN;
   return Number.isFinite(n) ? n : null;
+}
+
+/** TradeLocker's reply when a modify asks for the levels the position already has. */
+export function isNothingToChange(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /nothing to change/i.test(msg);
 }

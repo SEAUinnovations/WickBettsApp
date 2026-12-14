@@ -29,6 +29,7 @@ import { OptionsLocks } from '@/components/autotrade/LiveReadinessView';
 import { BrokerRow } from '@/components/autotrade/BrokerRow';
 import { TradesDashboardCard } from '@/components/autotrade/TradesDashboardCard';
 import { CryptoBotCard, walletInfo, type CryptoOverview } from '@/components/autotrade/CryptoBotCard';
+import { postqFetch } from '@/lib/postqFetch';
 import { ModeSwitch, modeSummary, type ModeStatus } from '@/components/autotrade/ModeSwitch';
 import { WalletPanel } from '@/components/autotrade/WalletPanel';
 import { BotWorld } from '@/components/autotrade/world3d/BotWorld';
@@ -99,15 +100,9 @@ export default function AdminAutotradeScreen() {
   const adminApi: Api = useCallback(
     async <T,>(path: string, method = 'GET', body?: unknown): Promise<T> => {
       const token = await getToken();
-      const res = await fetch(`${API_BASE}/admin${path}`, {
-        method,
-        headers: {
-          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: body === undefined ? undefined : JSON.stringify(body),
-      });
-      const json = (await res.json().catch(() => ({}))) as T & { error?: string };
+      // PostQ sealed transport: the session token and body travel inside a post-quantum envelope.
+      const res = await postqFetch<T & { error?: string }>(`${API_BASE}/admin${path}`, { method, token, body });
+      const json = res.json ?? ({} as T & { error?: string });
       if (!res.ok) throw Object.assign(new Error(json.error ?? `Request failed (${res.status})`), { status: res.status, json });
       return json;
     },

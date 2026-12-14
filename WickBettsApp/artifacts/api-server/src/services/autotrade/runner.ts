@@ -760,6 +760,9 @@ async function protectPosition(
         message: `Price ${roundPrice(price)} is through the stop ${st.stop} and the position was still open (no broker stop fired): closed at market`,
       });
     } catch (err) {
+      // The broker's own stop beat us to it: the position is already closed. Nothing to alarm about;
+      // the next pass sees it gone and journals the close.
+      if (alreadyClosed(err)) return;
       st.enforcing = false;
       await logEvent({
         accountId: acct.id,
@@ -808,6 +811,9 @@ async function protectPosition(
   const next = trailStop(side, st.entry, st.risk, st.best, st.stop, st.target !== null ? Math.abs(st.target - st.entry) : null);
   if (next === null) return;
   const stopLoss = roundPrice(next);
+  // After rounding to the price step the "new" stop can equal the current one:
+  // nothing to send (TradeLocker would reject it with "Nothing to change").
+  if (stopLoss === roundPrice(st.stop)) return;
   const lockedR = ((side === "buy" ? 1 : -1) * (stopLoss - st.entry)) / st.risk;
   // The bot enforces the new stop even if the broker refuses the move.
   st.stop = stopLoss;
@@ -823,6 +829,8 @@ async function protectPosition(
       message: `Trailing stop moved to ${stopLoss} (${lockedR >= 0 ? `locks +${lockedR.toFixed(2)}R` : `risk cut to ${(-lockedR).toFixed(2)}R`}; best ${roundPrice(st.best)})`,
     });
   } catch (err) {
+    // "Nothing to change": the broker already holds this stop. "No such position": it just closed.
+    if (nothingToChange(err) || alreadyClosed(err)) return;
     await logEvent({
       accountId: acct.id,
       kind: "protect_failed",
@@ -832,6 +840,16 @@ async function protectPosition(
       message: `The broker refused the stop move to ${stopLoss} (${err instanceof Error ? err.message : String(err)}); the bot is enforcing ${stopLoss} itself and will close at market if price reaches it`,
     });
   }
+}
+
+/** TradeLocker's answer when a position closed before our request arrived (its stop or target fired). */
+export function alreadyClosed(err: unknown): boolean {
+  return /no such position or order|position (?:not found|does not exist)|already closed/i.test(err instanceof Error ? err.message : String(err));
+}
+
+/** TradeLocker's answer when a stop/target change asks for what it already has. */
+export function nothingToChange(err: unknown): boolean {
+  return /nothing to change/i.test(err instanceof Error ? err.message : String(err));
 }
 
 /**

@@ -46,6 +46,8 @@ const testEntries = {
   "crypto-tick-error.test": path.resolve(artifactDir, "src/services/crypto/tickError.test.ts"),
   "rekey.test": path.resolve(artifactDir, "src/lib/rekeyValue.test.ts"),
   "schema-drift.test": path.resolve(artifactDir, "src/lib/schemaDrift.test.ts"),
+  "tl-nothing-to-change.test": path.resolve(artifactDir, "src/services/autotrade/nothingToChange.test.ts"),
+  "postq-transport.test": path.resolve(artifactDir, "src/lib/postq/postqTransport.test.ts"),
   "trades-summary.test": path.resolve(artifactDir, "src/services/tradesSummary.test.ts"),
   "bot-mode.test": path.resolve(artifactDir, "src/services/botMode.test.ts"),
   "market-data-parse.test": path.resolve(artifactDir, "src/services/marketDataParse.test.ts"),

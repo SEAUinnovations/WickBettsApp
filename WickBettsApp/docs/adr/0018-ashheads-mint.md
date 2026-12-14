@@ -5,7 +5,7 @@ filled in and `ASHHEAD_SALES_OPEN=true`. Plan: Claude Doc "ASHHEAD mint and
 bot looks plan". Code: `artifacts/api-server/src/services/ashheads/`,
 `routes/ashheads.ts`, app `app/ashheads/`, `components/ashheads/`, layer art
 in `artifacts/api-server/assets/ashheads/` (built by
-`scripts/ashheads/prepare-layers.py`). Migration `0046_ashheads`.
+`scripts/ashheads/prepare-layers.py`). Migration `0048_ashheads`.
 
 ## Decisions
 

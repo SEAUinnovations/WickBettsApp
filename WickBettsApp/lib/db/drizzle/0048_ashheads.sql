@@ -1,4 +1,4 @@
--- 0046: ASHHEADS season one (docs/adr/0018-ashheads-mint.md).
+-- 0048: ASHHEADS season one (docs/adr/0018-ashheads-mint.md).
 -- ashheads: every purchase attempt; a layer combination is taken while its row
 -- isn't expired. member_wallets: wallets a member proved they own by signing.
 -- member_profiles gains the free plain bot's two colors.

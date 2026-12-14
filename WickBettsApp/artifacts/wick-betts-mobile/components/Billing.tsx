@@ -11,7 +11,7 @@ import { useAuth, type Plan } from '@/context/AuthContext';
  * lapsed-recovery behaviour (see wick-betts/src/App.tsx).
  */
 
-type BillingAction = 'signals' | 'mentorship' | 'membership' | 'portal' | 'cancel' | 'resume';
+type BillingAction = 'signals' | 'mentorship' | 'membership' | 'autotrader' | 'portal' | 'cancel' | 'resume';
 
 function useBillingActions() {
   const { startCheckout, openBillingPortal, cancelSubscription, resumeSubscription } = useAuth();

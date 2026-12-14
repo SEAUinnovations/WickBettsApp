@@ -16,7 +16,7 @@ import Constants from 'expo-constants';
 import { configureNotifications } from '@/lib/pushSetup';
 import { API_BASE } from '@/lib/apiUrl';
 
-export type Plan = 'signals' | 'mentorship' | 'membership';
+export type Plan = 'signals' | 'mentorship' | 'membership' | 'autotrader';
 
 export interface AuthUser {
   id: string;

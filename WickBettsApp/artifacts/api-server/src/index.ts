@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { securityEvent, startPostqNode } from "./services/postqNode.js";
 import { notifyAdmins } from "./utils/adminAlerts.js";
 import { rekeySecrets } from "./lib/rekey.js";
 import path from "node:path";
@@ -54,10 +55,13 @@ const migrationsFolder = path.join(__dirname, "migrations");
 try {
   await migrate(db, { migrationsFolder });
   logger.info("Database migrations applied");
+  // SEAU PostQ: register this server as a post-quantum node, handshake, heartbeat (needs POSTQ_API_KEY).
+  void startPostqNode();
   // Move secrets off the Clerk-derived key once AUTOTRADE_ENCRYPTION_KEY is set (no-op otherwise).
   void rekeySecrets()
     .then((r) => {
       if (!r.ran || (!r.moved && !r.failed.length)) return;
+      securityEvent(r.failed.length ? "warn" : "info", `Stored secrets moved to AUTOTRADE_ENCRYPTION_KEY: ${r.moved} moved, ${r.failed.length} failed`);
       logger.info({ moved: r.moved, failed: r.failed }, `[rekey] moved ${r.moved} secret(s) to AUTOTRADE_ENCRYPTION_KEY; ${r.failed.length} failed`);
       notifyAdmins({
         level: r.failed.length ? "warning" : "info",

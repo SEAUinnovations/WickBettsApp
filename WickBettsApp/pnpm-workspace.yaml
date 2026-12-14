@@ -167,3 +167,4 @@ allowBuilds:
   keccak: false
   secp256k1: false
   sharp: false # prebuilt @img/sharp-* binaries; no source build needed
+
