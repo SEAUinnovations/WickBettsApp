@@ -79,6 +79,7 @@ import { OFF_SESSION_MIN_WINRATE, activeSession, lossPeriodKey } from "../servic
 import { currentGoal, effectiveMultiplier, refreshMultiplier } from "../services/autotrade/goalsRunner.js";
 import { GOAL_RULES, GOAL_WINDOWS, WINDOW_LABEL, maxAllowedMultiplier, weekStartNY, windowEnd, type GoalWindow } from "../services/autotrade/goals.js";
 import { RISK_PROFILES, RISK_PROFILE_KEYS, profileOf } from "../services/autotrade/riskProfile.js";
+import { riskStateOf } from "../services/autotrade/autoRisk.js";
 import { autotradeGoalsTable, autotradeAnalystReportsTable, cryptoEventsTable, optionProposalsTable } from "../lib/db.js";
 import { ANALYST_SLOTS } from "../services/autotrade/analyst.js";
 import {
@@ -987,9 +988,13 @@ router.post("/accounts/:id/flatten", async (req: Request, res: Response) => {
 // POST /api/admin/autotrade/accounts/:id/resume — clear a halt. Does not turn
 // the bot on; that's a separate, deliberate toggle.
 router.post("/accounts/:id/resume", async (req: Request, res: Response) => {
+  const before = await loadAccount(String(req.params.id));
+  // Resuming starts a new peak for the auto risk engine, so its drawdown cut starts fresh.
+  const rs = riskStateOf((before as { riskState?: unknown } | null)?.riskState);
+  const riskState = before?.lastEquity && before.lastEquity > 0 ? { ...rs, peakCash: before.lastEquity, peakAt: new Date().toISOString() } : rs;
   const result = await db
     .update(autotradeAccountsTable)
-    .set({ haltedReason: null, haltedAt: null, updatedAt: new Date() })
+    .set({ haltedReason: null, haltedAt: null, updatedAt: new Date(), riskState } as any)
     .where(eq(autotradeAccountsTable.id, String(req.params.id)))
     .returning({ id: autotradeAccountsTable.id });
   if (!result.length) {
@@ -1616,6 +1621,21 @@ router.post("/capital/reset", async (req: Request, res: Response) => {
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }
+});
+
+// POST /api/admin/autotrade/accounts/:id/auto-risk { on: boolean } — the auto
+// risk engine (services/autotrade/autoRisk.ts) on or off for this account. On by default.
+router.post("/accounts/:id/auto-risk", async (req: Request, res: Response) => {
+  const acct = await loadAccount(String(req.params.id));
+  if (!acct) {
+    res.status(404).json({ error: "Account not found" });
+    return;
+  }
+  const on = req.body?.on !== false;
+  const rs = riskStateOf((acct as { riskState?: unknown }).riskState);
+  await db.update(autotradeAccountsTable).set({ riskState: { ...rs, auto: on }, updatedAt: new Date() } as any).where(eq(autotradeAccountsTable.id, acct.id));
+  await logEvent({ accountId: acct.id, kind: "settings", message: on ? "Auto risk on: risk, open trades and the session loss limit follow the cash" : "Auto risk off: the account's own risk settings apply" });
+  res.json({ ok: true, auto: on });
 });
 
 // GET /api/admin/autotrade/desk — what the bots are telling each other:

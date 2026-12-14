@@ -20,13 +20,15 @@
 import { accountDayStart, accountTradingEquity, clearResetHalts } from "../capital.js";
 import { accountFunds, applyMarginCap, blownReason, creditChanged, DEFAULT_LEVERAGE, isCreditHalt, marginCapLots, openPnlOf, stateHasOpenPnl } from "./accountFunds.js";
 import { alpacaStreamStatus, startAlpacaStream } from "../alpaca/stream.js";
-import { trackCashFlows } from "./cashFlows.js";
+import { insertUnmatched, trackCashFlows } from "./cashFlows.js";
+import { contractMismatch, fillPnl, fillsForPosition } from "./fills.js";
 import { onBreakout, setLive, type Breakout } from "./livePrices.js";
 import { startOandaStream } from "./oandaStream.js";
 import { deskCheck, dirOf, report, syncAccount } from "../deskBus.js";
 import { confluenceGate, volumeTags, type Tags } from "./confluence.js";
 import { candleTag } from "./candles.js";
 import { RISK_PROFILES, floorRisk, profileOf } from "./riskProfile.js";
+import { AUTO_LIMITS, marketMinCheck, autoOn, autoRiskPlan, costedStop, lossesInARow, nextPeak, riskStateOf, spreadCheck, type AutoRiskPlan } from "./autoRisk.js";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte, sql } from "drizzle-orm";
 import {
@@ -37,6 +39,7 @@ import {
   autotradeTradesTable,
   type AutotradeAccount,
   type AutotradeStrategy,
+  type AutotradeTrade,
 } from "../../lib/db.js";
 import { logger } from "../../lib/logger.js";
 import { tradeLockerStreamStatus } from "./streams.js";
@@ -248,6 +251,36 @@ function checkDataHealth() {
   }
 }
 
+/**
+ * The auto risk plan for this pass (autoRisk.ts), or null when the engine is off.
+ * Tracks the peak cash and keeps the latest plan on the account for the app.
+ */
+async function autoPlanFor(acct: AutotradeAccount, cash: number, rules: RiskRules): Promise<AutoRiskPlan | null> {
+  const st = riskStateOf((acct as { riskState?: unknown }).riskState);
+  if (!autoOn(st) || !(cash > 0)) return null;
+  const recent = await db
+    .select({ pnl: autotradeTradesTable.pnl })
+    .from(autotradeTradesTable)
+    // Unmatched cash lines aren't trades: they don't count toward a losing streak.
+    .where(and(eq(autotradeTradesTable.accountId, acct.id), sql`${autotradeTradesTable.side} <> 'adjust'`))
+    .orderBy(desc(autotradeTradesTable.closedAt))
+    .limit(10);
+  const peak = nextPeak(st.peakCash, cash);
+  const plan = autoRiskPlan({
+    cash,
+    peakCash: peak,
+    lossesInARow: lossesInARow(recent.map((r: { pnl: number | null }) => r.pnl).reverse()),
+    settingPct: floorRisk(effectiveRiskPct(acct, null, cash), (acct as { riskProfile?: string }).riskProfile, RISK_LIMITS.maxRiskPerTradePct),
+    settingSessionLossPct: rules.maxDailyLossPct,
+    settingMaxOpen: rules.maxOpenPositions,
+  });
+  const last = { riskPct: plan.riskPct, tierRiskPct: plan.tierRiskPct, maxOpen: plan.maxOpen, sessionLossPct: plan.sessionLossPct, drawdownPct: plan.drawdownPct, lossesInARow: plan.lossesInARow, cash, note: plan.note, block: plan.block };
+  const next = { ...st, peakCash: peak, peakAt: peak !== st.peakCash ? new Date().toISOString() : st.peakAt, last };
+  await db.update(autotradeAccountsTable).set({ riskState: next } as any).where(eq(autotradeAccountsTable.id, acct.id));
+  (acct as { riskState?: unknown }).riskState = next;
+  return plan;
+}
+
 export function rulesOf(a: AutotradeAccount): RiskRules {
   return {
     riskPerTradePct: a.riskPerTradePct,
@@ -456,7 +489,7 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
     throw new Error("Live account skipped: set AUTOTRADE_ALLOW_LIVE=true to trade live");
   }
   const client = clientFor(acct);
-  const rules = rulesOf(acct);
+  let rules = rulesOf(acct);
 
   const state = await client.getAccountState(acct.brokerAccountId, acct.brokerAccNum);
   if (state.equity === null) throw new Error("Could not read account equity from TradeLocker");
@@ -513,6 +546,19 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
   if (blown && !acct.haltedReason) {
     await haltAndFlatten(acct, blown);
     return;
+  }
+
+  // Auto risk engine: risk %, open trades and the session loss limit follow the cash (autoRisk.ts).
+  const auto = await autoPlanFor(acct, equity, rules).catch((err) => {
+    logger.warn(`[autotrade] auto risk for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  });
+  if (auto) rules = { ...rules, maxDailyLossPct: auto.sessionLossPct, maxOpenPositions: Math.max(1, auto.maxOpen) };
+  // Down 30% from the peak cash: halt (open trades stay protected) until you clear it, which starts a new peak.
+  if (auto?.block && !acct.haltedReason) {
+    await db.update(autotradeAccountsTable).set({ haltedReason: auto.block, haltedAt: now, updatedAt: now } as any).where(eq(autotradeAccountsTable.id, acct.id));
+    await logEvent({ accountId: acct.id, kind: "halt", message: auto.block });
+    acct.haltedReason = auto.block;
   }
 
   if (!acct.haltedReason && dailyLossBreached(rules, equity, dayStartEquity)) {
@@ -582,6 +628,7 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
         placed: placedThisPass,
         freeMargin: funds.freeMargin,
         leverage: funds.leverage,
+        auto,
       });
     } catch (err) {
       // One lane's trouble (a symbol with no data, a bad instrument) skips that lane only; the others still trade.
@@ -690,6 +737,8 @@ function roundPrice(p: number): number {
  * Each step is guarded on its own, so one failure never skips the others.
  */
 async function trailOpenPositions(acct: AutotradeAccount, client: TradeLockerClient): Promise<void> {
+  // Estimated closes get their real fills from TradeLocker's order history.
+  await reconcileFills(acct, client).catch((err) => logger.warn(`[autotrade] fills for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`));
   let positions = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum);
   const liveKeys = new Set(positions.map((p) => `${acct.id}:${p.id}`));
   for (const [k, st] of trailState) {
@@ -934,6 +983,89 @@ async function protectPosition(
   }
 }
 
+const fillCheckAt = new Map<string, number>();
+const FILL_CHECK_MS = 60_000;
+
+/**
+ * Replaces estimated closes with TradeLocker's real fills (ordersHistory): real
+ * entry and exit, P&L from them, and the gap to the bot's estimate (slippage).
+ * Trades whose P&L an old cash correction had padded get their real result and
+ * the padding moves to its own "unmatched" line, so totals still match the cash.
+ * Also flags a contract size that doesn't match the broker's P&L.
+ */
+async function reconcileFills(acct: AutotradeAccount, client: TradeLockerClient): Promise<void> {
+  const nowMs = Date.now();
+  if (nowMs - (fillCheckAt.get(acct.id) ?? 0) < FILL_CHECK_MS) return;
+  fillCheckAt.set(acct.id, nowMs);
+  const rows = (await db
+    .select()
+    .from(autotradeTradesTable)
+    .where(and(eq(autotradeTradesTable.accountId, acct.id), gte(autotradeTradesTable.closedAt, new Date(nowMs - 48 * 3_600_000)), sql`(${autotradeTradesTable.meta}->>'fill') is null`, sql`coalesce(${autotradeTradesTable.meta}->>'unmatched', 'false') <> 'true'`))
+    .orderBy(autotradeTradesTable.closedAt)
+    .limit(20)) as AutotradeTrade[];
+  if (!rows.length) return;
+  const from = Math.min(...rows.map((r) => new Date(r.openedAt).getTime())) - 5 * 60_000;
+  const history = await client.getOrdersHistory(acct.brokerAccountId, acct.brokerAccNum, { from, to: nowMs });
+  let padding = 0;
+  const padded: string[] = [];
+  for (const t of rows) {
+    const meta = (t.meta ?? {}) as Record<string, unknown>;
+    const fills = fillsForPosition(history, t.positionId);
+    if (!fills) {
+      // Nothing in the history 30 minutes after the close: keep the estimate, stop asking.
+      if (nowMs - new Date(t.closedAt).getTime() > 30 * 60_000) {
+        await db.update(autotradeTradesTable).set({ meta: { ...meta, fill: "none" } } as any).where(eq(autotradeTradesTable.id, t.id));
+      }
+      continue;
+    }
+    if (!t.symbol) continue;
+    const inst = await resolveInstrument(client, acct, t.symbol).catch(() => null);
+    if (!inst) continue;
+    const pnl = Number(fillPnl({ side: t.side, entry: fills.entry, exit: fills.exit, qty: fills.qty, contractSize: inst.contractSize, quoteToAccount: inst.quoteToAccount }).toFixed(2));
+    const old = t.pnl;
+    // An old cash correction padded this trade (estimated=false without real fills): the padding becomes its own line.
+    if (!t.estimated && old !== null) {
+      padding += old - pnl;
+      padded.push(t.symbol);
+    }
+    const slip = t.exitPrice !== null ? fills.exit - t.exitPrice : null;
+    const perUnit = typeof meta.brokerPerUnit === "number" ? meta.brokerPerUnit : null;
+    const brokerScaled = perUnit !== null ? perUnit * (fills.exit - fills.entry) : null;
+    const mismatch = contractMismatch(pnl, brokerScaled);
+    await db
+      .update(autotradeTradesTable)
+      .set({
+        entryPrice: fills.entry,
+        exitPrice: fills.exit,
+        pnl,
+        estimated: false,
+        meta: { ...meta, fill: { entry: fills.entry, exit: fills.exit, qty: fills.qty, botPnl: old, botExit: t.exitPrice, contractSize: inst.contractSize, brokerScaled } },
+      } as any)
+      .where(eq(autotradeTradesTable.id, t.id));
+    const dir = /sell|short/i.test(t.side) ? -1 : 1;
+    const slipNote = slip !== null && Math.abs(slip) > 0 ? `; exit ${dir * slip < 0 ? "worse" : "better"} than the bot assumed by ${Math.abs(slip).toPrecision(3)}` : "";
+    await logEvent({
+      accountId: acct.id,
+      kind: "fill",
+      symbol: t.symbol,
+      side: t.side,
+      message: `Real fills: entry ${fills.entry}, exit ${fills.exit}, ${fills.qty} lots: ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} (bot had ${old === null ? "no figure" : `${old >= 0 ? "+" : ""}${old.toFixed(2)}`})${slipNote}`,
+    });
+    if (mismatch && brokerScaled !== null) {
+      const implied = Math.abs(perUnit!) / (fills.qty * inst.quoteToAccount);
+      await logEvent({
+        accountId: acct.id,
+        kind: "contract_check",
+        symbol: t.symbol,
+        message: `Contract size check: the bot sizes ${t.symbol} at ${inst.contractSize} per lot (${inst.contractSizeSource}), but the broker's P&L on this trade implies about ${implied.toPrecision(3)}. Sizing for ${t.symbol} may be off; check before it trades live.`,
+      });
+    }
+  }
+  if (padded.length && Math.abs(padding) >= 0.01) {
+    await insertUnmatched(acct, Number(padding.toFixed(2)), `Cash moved this much more than the real fills of ${padded.join(", ")} explain (moved off those trades after real fills came in): fees, swaps, or trades the bot didn't record.`);
+  }
+}
+
 /** TradeLocker's answer when a position closed before our request arrived (its stop or target fired). */
 export function alreadyClosed(err: unknown): boolean {
   return /no such position or order|position (?:not found|does not exist)|already closed/i.test(err instanceof Error ? err.message : String(err));
@@ -985,8 +1117,15 @@ async function journalClosedTrade(acct: AutotradeAccount, positionId: string, st
       currency: acct.currency,
       exitReason: reason,
       estimated: true,
-      why: st.why.slice(0, 2000),
-      meta: { mfeR: (dir * (st.best - st.entry)) / st.risk, finalStop: st.stop, trailed: st.trailed },
+      why: (st.adopted ? `Opened by hand (not a bot order); the bot only added a stop. ${st.why}` : st.why).slice(0, 2000),
+      meta: {
+        mfeR: (dir * (st.best - st.entry)) / st.risk,
+        finalStop: st.stop,
+        trailed: st.trailed,
+        manual: !!st.adopted,
+        // Account money per 1.00 price move for this position, from the broker's own open P&L (checks the contract size later).
+        brokerPerUnit: st.lastPl !== null && st.lastPrice !== null && Math.abs(st.lastPrice - st.entry) > st.risk * 0.02 ? st.lastPl / (st.lastPrice - st.entry) : null,
+      },
       openedAt: st.openedAt,
       closedAt: new Date(),
     })
@@ -1007,7 +1146,7 @@ async function tickStrategy(
   strat: AutotradeStrategy,
   rules: RiskRules,
   client: TradeLockerClient,
-  ctx: { now: Date; equity: number; dayStartEquity: number; positions: TlPosition[]; tradesToday: number; sessionTrades?: number; session?: SessionName | null; placed?: Set<number>; freeMargin?: number | null; leverage?: number },
+  ctx: { now: Date; equity: number; dayStartEquity: number; positions: TlPosition[]; tradesToday: number; sessionTrades?: number; session?: SessionName | null; placed?: Set<number>; freeMargin?: number | null; leverage?: number; auto?: AutoRiskPlan | null },
 ): Promise<boolean> {
   const tfMs = timeframeMs(strat.timeframe);
   if (!tfMs) throw new Error(`Unknown timeframe "${strat.timeframe}" on ${strat.symbol}`);
@@ -1175,10 +1314,33 @@ async function tickStrategy(
   const entry = idea.side === "buy" ? quote.ask : quote.bid;
   const targetDistance = idea.targetDistance ?? idea.stopDistance * strat.rewardRiskRatio;
   const { stopLoss, takeProfit } = bracketPrices(idea.side, entry, idea.stopDistance, targetDistance / idea.stopDistance);
+  const auto = ctx.auto ?? null;
+  const spread = Math.max(0, quote.ask - quote.bid);
+  // Gold and NAS100 need a minimum cash balance, engine on or off.
+  const minCash = marketMinCheck(inst.symbol, ctx.equity);
+  if (!minCash.ok) {
+    await logEvent({ ...base, kind: "risk_block", message: minCash.reason, entryPrice: entry, stopLoss, takeProfit });
+    return false;
+  }
+  if (auto) {
+    if (auto.block) {
+      await logEvent({ ...base, kind: "risk_block", message: auto.block, entryPrice: entry, stopLoss, takeProfit });
+      return false;
+    }
+    const sc = spreadCheck(spread, idea.stopDistance);
+    if (!sc.ok) {
+      await logEvent({ ...base, kind: "risk_block", message: sc.reason, entryPrice: entry, stopLoss, takeProfit });
+      return false;
+    }
+  }
+  const floored = floorRisk(riskPct * sizeMultiplier, (acct as { riskProfile?: string }).riskProfile, RISK_LIMITS.maxRiskPerTradePct);
+  // Auto risk: never above the engine's %, still scaled down by the market context (never up by goals or profile floors).
+  const finalRiskPct = auto ? Math.min(floored, auto.riskPct * Math.min(1, sizeMultiplier)) : floored;
   const riskSized = sizePosition({
     equity: ctx.equity,
-    riskPerTradePct: floorRisk(riskPct * sizeMultiplier, (acct as { riskProfile?: string }).riskProfile, RISK_LIMITS.maxRiskPerTradePct),
-    stopDistance: idea.stopDistance,
+    riskPerTradePct: finalRiskPct,
+    // Auto risk counts spread and expected slippage as part of the loss, so a stop-out costs what was planned.
+    stopDistance: auto ? costedStop(idea.stopDistance, spread) : idea.stopDistance,
     contractSize: inst.contractSize,
     quoteToAccount: inst.quoteToAccount,
     maxLotsPerOrder: rules.maxLotsPerOrder,
@@ -1190,13 +1352,14 @@ async function tickStrategy(
     return false;
   }
   // Risk comes from cash; free margin (trade credit included, 1:500 by default) only caps the size.
-  const marginCap = marginCapLots({ freeMargin: ctx.freeMargin ?? null, price: entry, contractSize: inst.contractSize, quoteToAccount: inst.quoteToAccount, leverage: ctx.leverage ?? DEFAULT_LEVERAGE, lotStep: inst.lotStep });
+  const marginCap = marginCapLots({ freeMargin: ctx.freeMargin ?? null, price: entry, contractSize: inst.contractSize, quoteToAccount: inst.quoteToAccount, leverage: ctx.leverage ?? DEFAULT_LEVERAGE, lotStep: inst.lotStep, use: auto ? AUTO_LIMITS.marginUse : undefined });
   const sizing = applyMarginCap(riskSized, marginCap, inst.minLot);
   if (!sizing.ok) {
     await logEvent({ ...base, kind: "risk_block", message: sizing.reason, entryPrice: entry, stopLoss, takeProfit });
     return false;
   }
   if (sizing.note) contextNote += ` (${sizing.note})`;
+  if (auto) contextNote += ` (${auto.note})`;
 
   const digits = priceDigits(entry);
   const sl = Number(stopLoss.toFixed(digits));

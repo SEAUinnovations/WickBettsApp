@@ -1,0 +1,92 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  AUTO_LIMITS,
+  autoRiskPlan,
+  autoUnlockBalance,
+  costedStop,
+  drawdownFactor,
+  lossesInARow,
+  marketMinCheck,
+  nextPeak,
+  spreadCheck,
+  tierFor,
+} from "./autoRisk.js";
+import { sizePosition } from "./risk.js";
+
+const plan = (cash: number, extra: Partial<Parameters<typeof autoRiskPlan>[0]> = {}) =>
+  autoRiskPlan({ cash, peakCash: cash, lossesInARow: 0, settingPct: 10, settingSessionLossPct: 30, settingMaxOpen: 3, ...extra });
+
+test("tiers follow the cash", () => {
+  assert.equal(tierFor(78.79).riskPct, 2);
+  assert.equal(tierFor(500).riskPct, 1.5);
+  assert.equal(tierFor(2_500).riskPct, 1);
+  assert.equal(tierFor(50_000).riskPct, 0.75);
+});
+
+test("a 10% setting on a $190 account trades at 2%, 1 open, 6% session stop", () => {
+  const p = plan(190);
+  assert.equal(p.riskPct, 2);
+  assert.equal(p.maxOpen, 1);
+  assert.equal(p.sessionLossPct, 6);
+  assert.equal(p.block, null);
+});
+
+test("never above the account's own setting", () => {
+  assert.equal(plan(190, { settingPct: 1 }).riskPct, 1);
+  assert.equal(plan(190, { settingSessionLossPct: 4 }).sessionLossPct, 4);
+});
+
+test("drawdown from peak cuts risk, then blocks", () => {
+  assert.equal(drawdownFactor(5), 1);
+  assert.equal(plan(170, { peakCash: 190 }).riskPct, 1); // −10.5% → half
+  assert.equal(plan(150, { peakCash: 190 }).riskPct, 0.5); // −21% → quarter
+  const p = plan(78.79, { peakCash: 190 }); // −58.5%
+  assert.equal(p.riskPct, 0);
+  assert.match(p.block ?? "", /no new trades/);
+});
+
+test("three losses in a row halve the risk", () => {
+  assert.equal(lossesInARow([5, -1, -2, -3]), 3);
+  assert.equal(lossesInARow([-1, -2, 4]), 0);
+  assert.equal(plan(190, { lossesInARow: 3 }).riskPct, 1);
+});
+
+test("open trades stay inside the 4% open-risk budget", () => {
+  const p = plan(5_000, { settingMaxOpen: 10 }); // 1% tier → 3 open (tier), budget allows 4
+  assert.equal(p.maxOpen, 3);
+  const q = plan(1_000, { settingMaxOpen: 10, lossesInARow: 0 }); // 1.5% → tier 2, budget 2
+  assert.equal(q.maxOpen, 2);
+});
+
+test("spread over 15% of the stop is skipped", () => {
+  assert.equal(spreadCheck(0.1, 1).ok, true);
+  assert.equal(spreadCheck(0.2, 1).ok, false);
+});
+
+test("sizing counts spread and slippage, and skips gold on a small account", () => {
+  // Gold, $11.86 stop, $0.30 spread, 0.01 lots = 1 oz.
+  const stop = costedStop(11.86, 0.3);
+  assert.ok(Math.abs(stop - (11.86 + 0.3 + 11.86 * AUTO_LIMITS.slippageOfStop)) < 1e-9);
+  const s = sizePosition({ equity: 190, riskPerTradePct: 2, stopDistance: stop, contractSize: 100, maxLotsPerOrder: 1 });
+  assert.equal(s.ok, false); // 0.01 lots would lose ~$13.3, budget $3.80
+});
+
+test("unlock balance walks the tiers", () => {
+  assert.equal(autoUnlockBalance(2), 100); // $2 at 2% → $100
+  assert.equal(autoUnlockBalance(13.34), 890); // above $500 → 1.5%
+  assert.equal(autoUnlockBalance(53), 5_300); // gold with a $53 stop → 1% tier
+});
+
+test("peak only rises", () => {
+  assert.equal(nextPeak(null, 100), 100);
+  assert.equal(nextPeak(190, 120), 190);
+  assert.equal(nextPeak(190, 200), 200);
+});
+
+test("gold and NAS100 need $500 cash", () => {
+  assert.equal(marketMinCheck("XAUUSD", 78.79).ok, false);
+  assert.equal(marketMinCheck("NAS100", 499).ok, false);
+  assert.equal(marketMinCheck("NAS100", 500).ok, true);
+  assert.equal(marketMinCheck("GBPJPY", 78.79).ok, true);
+});

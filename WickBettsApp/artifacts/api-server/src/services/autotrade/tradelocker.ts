@@ -17,6 +17,7 @@
 // back as positional arrays whose column order is defined by /trade/config,
 // so this client maps them by column id rather than by index.
 
+import { DEFAULT_ORDER_HISTORY_COLUMNS, parseHistoryRow, type HistoryOrder } from "./fills.js";
 import type { Bar, Side } from "./strategy.js";
 import { ALLOWED_SYMBOLS, canonicalSymbol, matchBrokerName, type CanonSymbol } from "./symbols.js";
 import { oandaBars } from "./oanda.js";
@@ -426,6 +427,21 @@ export class TradeLockerClient {
         raw: r,
       };
     });
+  }
+
+  /**
+   * Final orders (filled, cancelled, rejected) between from and to (ms UTC):
+   * GET /trade/accounts/{id}/ordersHistory. Columns from ordersHistoryConfig
+   * (docs' order when the config doesn't list them). Used for real fills.
+   */
+  async getOrdersHistory(accountId: string, accNum: string, range: { from: number; to: number }): Promise<HistoryOrder[]> {
+    const [json, cfgCols] = await Promise.all([
+      this.call("GET", `/trade/accounts/${accountId}/ordersHistory`, { accNum, query: { from: Math.floor(range.from), to: Math.ceil(range.to) } }),
+      this.columns(accNum, "ordersHistoryConfig").catch(() => [] as string[]),
+    ]);
+    const cols = cfgCols.length ? cfgCols : DEFAULT_ORDER_HISTORY_COLUMNS;
+    const rows: unknown[][] = json?.d?.ordersHistory ?? [];
+    return rows.filter(Array.isArray).map((row) => parseHistoryRow(cols, row));
   }
 
   /** Positions from the stream, mapped to instrument ids; null → use REST. */

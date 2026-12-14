@@ -136,6 +136,12 @@ export const autotradeAccountsTable = pgTable("autotrade_accounts", {
   flowsAtBaselineUsd: real("flows_at_baseline_usd"),
   /** An unexplained cash change seen once, waiting for a second read before it's recorded. */
   pendingCashFlow: jsonb("pending_cash_flow"),
+  /**
+   * Auto risk engine (0053, services/autotrade/autoRisk.ts): { auto?, peakCash?,
+   * peakAt?, last? }. auto defaults on; peakCash is the high-water mark of the
+   * cash the bot trades from; last is the latest plan, for the app.
+   */
+  riskState: jsonb("risk_state"),
   /** Push / email alerts for this account (0049). Critical LIVE alerts still send when off. */
   notificationsEnabled: boolean("notifications_enabled").notNull().default(true),
   createdAt: timestamp("created_at").notNull().defaultNow(),

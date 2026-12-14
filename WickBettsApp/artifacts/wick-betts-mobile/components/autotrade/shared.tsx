@@ -42,6 +42,12 @@ export interface Account {
   /** e.g. 500 for 1:500. */
   leverage?: number;
   lastCashBalance?: number | null;
+  /** Auto risk engine state (0053): on/off, peak cash, latest plan. */
+  riskState?: {
+    auto?: boolean;
+    peakCash?: number;
+    last?: { riskPct: number; tierRiskPct: number; maxOpen: number; sessionLossPct: number; drawdownPct: number; lossesInARow: number; cash: number; note: string; block: string | null };
+  } | null;
   lastCredit?: number | null;
   lastMarginAvailable?: number | null;
   /** When this LIVE account last copied its demo's lanes. */

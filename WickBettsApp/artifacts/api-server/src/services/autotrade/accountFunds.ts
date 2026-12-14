@@ -96,11 +96,12 @@ export function marginPerLot(price: number, contractSize: number, quoteToAccount
  * land right at a margin call), rounded down to the lot step. null when free
  * margin isn't known (then only risk sizing applies).
  */
-export function marginCapLots(x: { freeMargin: number | null; price: number; contractSize: number; quoteToAccount: number; leverage: number; lotStep: number }): number | null {
+export function marginCapLots(x: { freeMargin: number | null; price: number; contractSize: number; quoteToAccount: number; leverage: number; lotStep: number; use?: number }): number | null {
   if (x.freeMargin === null) return null;
   const per = marginPerLot(x.price, x.contractSize, x.quoteToAccount, x.leverage);
   if (!(per > 0)) return null;
-  const raw = (x.freeMargin * 0.9) / per;
+  // Default 90% of free margin; the auto risk engine passes 50% to keep a buffer.
+  const raw = (x.freeMargin * (x.use ?? 0.9)) / per;
   const step = x.lotStep > 0 ? x.lotStep : 0.01;
   return Math.floor(raw / step + 1e-9) * step;
 }

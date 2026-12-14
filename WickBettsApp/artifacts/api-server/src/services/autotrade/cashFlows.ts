@@ -9,6 +9,7 @@
 // written a moment late isn't mistaken for a deposit. The first cash seen is
 // the first deposit.
 
+import { randomUUID } from "node:crypto";
 import { and, eq, gte, sql } from "drizzle-orm";
 import { db, autotradeAccountsTable, autotradeTradesTable, type AutotradeAccount } from "../../lib/db.js";
 import { logEvent } from "./runner.js";
@@ -67,21 +68,22 @@ export async function trackCashFlows(acct: AutotradeAccount, cash: number | null
   else if (step.kind === "none") {
     if (step.clearPending) await set({ pendingCashFlow: null });
   } else {
-    // Trades closed since the baseline with estimated P&L: the gap is their real result
-    // (fills, slippage, fees), not money moved in or out. Correct those trades and rebase.
     const signed = step.kind === "deposit" ? step.amount : -step.amount;
-    const est = a.cashBaselineAt
+    const since = a.cashBaselineAt;
+    const closedSince = since
       ? ((await db
-          .select({ id: autotradeTradesTable.id, pnl: autotradeTradesTable.pnl })
+          .select({ id: autotradeTradesTable.id, estimated: autotradeTradesTable.estimated, closedAt: autotradeTradesTable.closedAt })
           .from(autotradeTradesTable)
-          .where(and(eq(autotradeTradesTable.accountId, acct.id), gte(autotradeTradesTable.closedAt, a.cashBaselineAt), eq(autotradeTradesTable.estimated, true)))) as Array<{ id: string; pnl: number | null }>)
+          .where(and(eq(autotradeTradesTable.accountId, acct.id), gte(autotradeTradesTable.closedAt, since)))) as Array<{ id: string; estimated: boolean; closedAt: Date }>)
       : [];
-    if (est.length) {
-      const fixes = spreadCorrection(est, signed);
-      for (const f of fixes) await db.update(autotradeTradesTable).set({ pnl: f.pnl, estimated: false } as any).where(eq(autotradeTradesTable.id, f.id));
+    // A close still waiting for its real fills (they usually arrive within a minute or two): wait for them.
+    if (closedSince.some((t) => t.estimated && now.getTime() - new Date(t.closedAt).getTime() < 15 * 60_000)) return;
+    if (closedSince.length) {
+      // The bot traded since the last check: a gap its trades' real fills don't explain is fees, swaps or
+      // trades it didn't record, not a deposit or withdrawal. Shown as its own line; trades keep their real results.
+      await insertUnmatched(acct, signed, "Cash moved this much more than the recorded trades explain: fees, swaps, or trades the bot didn't record.", now);
       const flows = (a.depositsUsd ?? 0) - (a.withdrawalsUsd ?? 0);
-      await set({ cashBaselineUsd: cash, cashBaselineAt: now, flowsAtBaselineUsd: flows, pendingCashFlow: null });
-      await logEvent({ accountId: acct.id, kind: "settings", message: `Trade P&L corrected from the cash balance: ${signed >= 0 ? "+" : "−"}$${Math.abs(signed).toFixed(2)} across ${est.length} trade${est.length === 1 ? "" : "s"} (estimates replaced with the real result)` });
+      await set({ cashBaselineUsd: cash, cashBaselineAt: new Date(now.getTime() + 1), flowsAtBaselineUsd: flows, pendingCashFlow: null });
       return;
     }
     await set({ depositsUsd: step.depositsUsd, withdrawalsUsd: step.withdrawalsUsd, pendingCashFlow: null });
@@ -102,4 +104,31 @@ export function spreadCorrection(trades: Array<{ id: string; pnl: number | null 
     left -= share;
     return { id: t.id, pnl: Math.round(((t.pnl ?? 0) * 100 + share)) / 100 };
   });
+}
+
+/**
+ * A cash change no recorded trade explains, as its own journal line (it counts in
+ * the day's P&L and totals; no trade's result is changed to absorb it).
+ */
+export async function insertUnmatched(acct: AutotradeAccount, amount: number, why: string, now = new Date()): Promise<void> {
+  await db.insert(autotradeTradesTable).values({
+    id: randomUUID(),
+    accountId: acct.id,
+    strategyId: null,
+    positionId: `unmatched:${randomUUID()}`,
+    symbol: null,
+    side: "adjust",
+    lots: null,
+    entryPrice: 0,
+    exitPrice: null,
+    pnl: Number(amount.toFixed(2)),
+    currency: acct.currency,
+    exitReason: "unmatched",
+    estimated: false,
+    why,
+    meta: { unmatched: true },
+    openedAt: now,
+    closedAt: now,
+  } as any);
+  await logEvent({ accountId: acct.id, kind: "settings", message: `Unmatched cash change ${amount >= 0 ? "+" : "−"}$${Math.abs(amount).toFixed(2)}: ${why}` });
 }
