@@ -58,3 +58,11 @@ test("closed positions from history: only ones with both sides", async () => {
   assert.equal(c[0]!.side, "sell");
   assert.equal(c[0]!.exit, 208.702);
 });
+
+test("a zero avgPrice is unknown, not a fill at 0", () => {
+  const h = [
+    row({ id: "1", side: "sell", qty: "0.1", price: "0", isOpen: true, pos: "S" }),
+    row({ id: "2", side: "buy", qty: "0.1", price: "57.0", isOpen: false, pos: "S" }),
+  ];
+  assert.equal(fillsForPosition(h, "S"), null);
+});

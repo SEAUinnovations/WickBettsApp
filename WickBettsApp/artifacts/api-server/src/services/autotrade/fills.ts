@@ -57,7 +57,8 @@ function vwap(orders: HistoryOrder[]): { price: number; qty: number } | null {
   let q = 0;
   let pq = 0;
   for (const o of orders) {
-    if (!(o.filledQty > 0) || o.avgPrice === null) continue;
+    // TradeLocker sometimes reports a filled order's avgPrice as 0: that's "unknown", not a price.
+    if (!(o.filledQty > 0) || o.avgPrice === null || !(o.avgPrice > 0)) continue;
     q += o.filledQty;
     pq += o.filledQty * o.avgPrice;
   }
