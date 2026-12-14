@@ -174,7 +174,7 @@ export function GoalOverlay({ api, hidden, maxWidth = 268 }: { api: Api; hidden?
             Bot asks: {g.request.multiplier}x risk ({g.request.riskPct}% per trade)
           </Text>
           <Text style={{ color: '#CBD5E1', fontSize: 10, marginTop: 2 }}>
-            For the rest of this week. Daily loss limit and position limits don't change.{acct?.environment === 'live' ? ' This is a LIVE account: real money.' : ''}
+            For the rest of this week. Session loss limit and position limits don't change.{acct?.environment === 'live' ? ' This is a LIVE account: real money.' : ''}
           </Text>
           <View style={{ flexDirection: 'row', gap: 6, marginTop: 6 }}>
             <Pressable disabled={busy} onPress={() => act(() => api(`/autotrade/goals/${acct!.accountId}/decision`, 'POST', { approve: true }))} style={{ flex: 1, paddingVertical: 6, borderRadius: 8, backgroundColor: A, alignItems: 'center' }}>
@@ -235,7 +235,7 @@ export function GoalOverlay({ api, hidden, maxWidth = 268 }: { api: Api; hidden?
       {error ? <Text style={{ color: R, fontSize: 10, marginTop: 4 }}>{error}</Text> : null}
       {note && !error ? <Text style={{ color: '#FACC15', fontSize: 10, marginTop: 4 }}>{note}</Text> : null}
       <Text style={{ color: '#64748B', fontSize: 9, marginTop: 6 }}>
-        Max boost {acct?.maxMultiplier.toFixed(2)}x (2x, 5% per trade, or a third of the daily loss limit, whichever is lower). Risk halves once the goal is met.
+        Max boost {acct?.maxMultiplier.toFixed(2)}x (2x, 5% per trade, or a third of the session loss limit, whichever is lower). Risk halves once the goal is met.
       </Text>
     </View>
   );

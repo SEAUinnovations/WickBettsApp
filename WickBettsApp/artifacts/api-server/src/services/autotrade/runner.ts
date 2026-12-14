@@ -52,7 +52,7 @@ import { databentoStatus } from "./databento.js";
 
 /** TradeLocker (GenesisFX) vs Tradovate accounts share the table. */
 export const isTradovate = (a: Pick<AutotradeAccount, "provider">) => a.provider === "tradovate";
-import { LIVE_TRADES_PER_SESSION, OFF_SESSION_MIN_WINRATE, SESSION_LABEL, activeSession, sessionWindowStart, type SessionName } from "./sessions.js";
+import { LIVE_TRADES_PER_SESSION, LOSS_LIMIT_HALT, OFF_SESSION_MIN_WINRATE, SESSION_LABEL, activeSession, lossPeriodKey, lossPeriodLabel, sessionWindowStart, type SessionName } from "./sessions.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { accountTradesInMode, getBotMode } from "../botMode.js";
 import { alertFor } from "./alerts.js";
@@ -445,7 +445,7 @@ export async function refreshBalance(acct: AutotradeAccount): Promise<void> {
       lastCredit: funds.credit,
       lastMarginAvailable: funds.freeMargin,
       // Credit moved: today's start follows, so it's never read as a loss.
-      ...(creditChanged(acct.lastCredit, funds.credit) ? { dayStartEquity: equity, dayStartDate: new Date().toISOString().slice(0, 10) } : {}),
+      ...(creditChanged(acct.lastCredit, funds.credit) ? { dayStartEquity: equity, dayStartDate: lossPeriodKey(new Date()) } : {}),
     } as any)
     .where(eq(autotradeAccountsTable.id, acct.id));
   await trackCashFlows(acct, funds.cashBalance);
@@ -472,17 +472,23 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
   // equity never counts as a trading loss (and a halt it caused is lifted).
   if (creditChanged(acct.lastCredit, funds.credit)) {
     acct.dayStartEquity = equity;
-    acct.dayStartDate = utcDate(now);
-    if (acct.haltedReason && /^Daily loss limit hit/.test(acct.haltedReason)) {
+    acct.dayStartDate = lossPeriodKey(now);
+    if (acct.haltedReason && LOSS_LIMIT_HALT.test(acct.haltedReason)) {
       await db.update(autotradeAccountsTable).set({ haltedReason: null, haltedAt: null } as any).where(eq(autotradeAccountsTable.id, acct.id));
       await logEvent({ accountId: acct.id, kind: "resume", message: "Halt lifted: it came from trade credit leaving the equity, not from trading" });
       acct.haltedReason = null;
     }
   }
 
-  // Roll the day at 00:00 UTC. A halt from the daily loss limit carries over
-  // until you resume it by hand; the new day doesn't clear it.
-  const today = utcDate(now);
+  // The loss limit belongs to the trading session (New York, Asia, or the gap between):
+  // a new session starts it fresh from the cash at that moment, and a halt the loss
+  // limit caused in the last session lifts on its own. Other halts still wait for you.
+  const today = lossPeriodKey(now);
+  if (acct.dayStartDate !== today && acct.haltedReason && LOSS_LIMIT_HALT.test(acct.haltedReason)) {
+    await db.update(autotradeAccountsTable).set({ haltedReason: null, haltedAt: null } as any).where(eq(autotradeAccountsTable.id, acct.id));
+    await logEvent({ accountId: acct.id, kind: "resume", message: `New ${lossPeriodLabel(now)}: the loss limit starts fresh, halt lifted` });
+    acct.haltedReason = null;
+  }
   // Same-day capital resets start the day at the reset amount (capitalMath.dayStartFor).
   const dayStartEquity = await accountDayStart(acct, today, equity);
   await db
@@ -511,7 +517,7 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
 
   if (!acct.haltedReason && dailyLossBreached(rules, equity, dayStartEquity)) {
     const dd = dailyDrawdownPct(equity, dayStartEquity).toFixed(2);
-    await haltAndFlatten(acct, `Daily loss limit hit: down ${dd}% (limit ${rules.maxDailyLossPct}%)`);
+    await haltAndFlatten(acct, `Session loss limit hit: down ${dd}% this ${lossPeriodLabel(now)} (limit ${rules.maxDailyLossPct}%)`);
     return;
   }
   // Protect every open position (stop at the broker, stop enforced, trail) even while halted:
@@ -1513,7 +1519,7 @@ export async function clearCreditHalts(): Promise<string[]> {
   for (const a of all.filter((x) => isCreditHalt(x as any))) {
     await db
       .update(autotradeAccountsTable)
-      .set({ haltedReason: null, haltedAt: null, dayStartEquity: a.lastEquity, dayStartDate: new Date().toISOString().slice(0, 10), updatedAt: new Date() } as any)
+      .set({ haltedReason: null, haltedAt: null, dayStartEquity: a.lastEquity, dayStartDate: lossPeriodKey(new Date()), updatedAt: new Date() } as any)
       .where(eq(autotradeAccountsTable.id, a.id));
     await logEvent({ accountId: a.id, kind: "resume", message: `Halt lifted: the ${(a as { lastCredit?: number }).lastCredit?.toFixed(2)} "loss" was trade credit leaving the equity, not trading. Today starts at the cash equity.` });
     cleared.push(a.label);

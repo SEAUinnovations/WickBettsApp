@@ -48,7 +48,7 @@ export const RISK_PROFILES: Record<RiskProfile, ProfileSpec> = {
     confluenceMinEdgeR: 0.1,
     alwaysRequire: ["sma"],
     goalAutoMax: 1,
-    summary: "0.5% a trade, stop the day at −2%. Only proven lanes, with the trend (SMA stack) and every confluence that has shown an edge. Fewer, cleaner trades.",
+    summary: "0.5% a trade, stop the session at −2%. Only proven lanes, with the trend (SMA stack) and every confluence that has shown an edge. Fewer, cleaner trades.",
   },
   moderate: {
     label: "Moderate",
@@ -59,7 +59,7 @@ export const RISK_PROFILES: Record<RiskProfile, ProfileSpec> = {
     confluenceMinEdgeR: 0.15,
     alwaysRequire: [],
     goalAutoMax: 1.5,
-    summary: "1% a trade, stop the day at −4%. Proven lanes plus promising ones at half size; confluences that proved an edge are required.",
+    summary: "1% a trade, stop the session at −4%. Proven lanes plus promising ones at half size; confluences that proved an edge are required.",
   },
   high: {
     label: "High",
@@ -70,7 +70,7 @@ export const RISK_PROFILES: Record<RiskProfile, ProfileSpec> = {
     confluenceMinEdgeR: 0.3,
     alwaysRequire: [],
     goalAutoMax: 2,
-    summary: "2% a trade, stop the day at −6%. Promising lanes at full size; only strongly proven confluences block. More trades, bigger swings.",
+    summary: "2% a trade, stop the session at −6%. Promising lanes at full size; only strongly proven confluences block. More trades, bigger swings.",
   },
   aggressive: {
     label: "Aggressive",
@@ -83,7 +83,7 @@ export const RISK_PROFILES: Record<RiskProfile, ProfileSpec> = {
     alwaysRequire: [],
     goalAutoMax: 1,
     minRiskPct: 10,
-    summary: "10% a trade minimum (the hard cap), stop the day at −30% (three straight losers), 3 open at most. Proven confluences required. Three losses in a row cost about 27% of the account.",
+    summary: "10% a trade minimum (the hard cap), stop the session at −30% (three straight losers), 3 open at most. Proven confluences required. Three losses in a row cost about 27% of the account.",
   },
 };
 

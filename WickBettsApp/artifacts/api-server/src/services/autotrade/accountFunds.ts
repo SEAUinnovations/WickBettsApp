@@ -147,7 +147,7 @@ export const stateHasOpenPnl = (raw: Record<string, unknown>) => find(raw, OPEN_
  * trading: the "loss" (day start − equity now) is about the credit. Pure.
  */
 export function isCreditHalt(a: { haltedReason: string | null; dayStartEquity: number | null; lastEquity: number | null; lastCredit: number | null }): boolean {
-  if (!a.haltedReason || !/^Daily loss limit hit/.test(a.haltedReason)) return false;
+  if (!a.haltedReason || !/^(Session|Daily) loss limit hit/.test(a.haltedReason)) return false;
   if (a.dayStartEquity === null || a.lastEquity === null || !a.lastCredit || a.lastCredit < 1) return false;
   const drop = a.dayStartEquity - a.lastEquity;
   return drop > 0 && Math.abs(drop - a.lastCredit) <= Math.max(5, a.lastCredit * 0.1);

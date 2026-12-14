@@ -18,6 +18,7 @@ import { trades247, type CanonSymbol } from "../symbols.js";
 import { termsAcceptedByOwner } from "../terms.js";
 import { closeLink, copyIndex, openLinks, recordLink } from "./groups.js";
 import { COPY_LIMITS, copyCheck, near, withTimeout, type LeaderTrade } from "./plan.js";
+import { lossPeriodKey } from "../sessions.js";
 
 const sideOf = (s: string) => (/sell|short/i.test(s) ? "sell" : "buy") as "buy" | "sell";
 /** Leader order ids already copied in this process (a second call never double-places). */
@@ -82,7 +83,7 @@ async function copyOne(leader: AutotradeAccount, acct: AutotradeAccount, multipl
     rules,
     {
       equity,
-      dayStartEquity: acct.dayStartDate === today && acct.dayStartEquity ? acct.dayStartEquity : equity,
+      dayStartEquity: acct.dayStartDate === lossPeriodKey(new Date()) && acct.dayStartEquity ? acct.dayStartEquity : equity,
       openPositions: positions.length,
       openPositionsOnSymbol: onSymbol.length,
       tradesToday: await countTradesSince(acct.id, new Date(`${today}T00:00:00.000Z`)),

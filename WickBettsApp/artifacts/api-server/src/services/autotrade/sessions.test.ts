@@ -29,3 +29,23 @@ test("session window start: NY session opened at 08:00 New York; gap starts at 1
   assert.equal(sessionWindowStart(new Date("2026-12-09T02:00:00Z")).toISOString(), "2026-12-09T00:00:00.000Z");
   assert.equal(LIVE_TRADES_PER_SESSION, 5);
 });
+
+test("loss limit period: one key per session window; a new session (or the gap after it) starts a new one", async () => {
+  const { lossPeriodKey, lossPeriodLabel, LOSS_LIMIT_HALT } = await import("./sessions.js");
+  const spec = "ny=08:00-17:00,asia=19:00-04:00";
+  // Mon Dec 14 2026, New York time (EST = UTC−5).
+  const ny10 = new Date("2026-12-14T15:00:00Z"); // 10:00 NY
+  const ny16 = new Date("2026-12-14T21:30:00Z"); // 16:30 NY
+  const gap18 = new Date("2026-12-14T23:00:00Z"); // 18:00 NY (between sessions)
+  const asia20 = new Date("2026-12-15T01:00:00Z"); // 20:00 NY
+  const asia02 = new Date("2026-12-15T07:00:00Z"); // 02:00 NY, same Asia session across midnight
+  assert.equal(lossPeriodKey(ny10, spec), lossPeriodKey(ny16, spec));
+  assert.notEqual(lossPeriodKey(ny16, spec), lossPeriodKey(gap18, spec));
+  assert.notEqual(lossPeriodKey(gap18, spec), lossPeriodKey(asia20, spec));
+  assert.equal(lossPeriodKey(asia20, spec), lossPeriodKey(asia02, spec), "Asia spans midnight as one period");
+  assert.equal(lossPeriodLabel(ny10, spec), "New York session");
+  assert.equal(lossPeriodLabel(gap18, spec), "off-session window");
+  assert.ok(LOSS_LIMIT_HALT.test("Session loss limit hit: down 31% this Asia session (limit 30%)"));
+  assert.ok(LOSS_LIMIT_HALT.test("Daily loss limit hit: down 31% (limit 30%)"));
+  assert.ok(!LOSS_LIMIT_HALT.test("Account blown: cash is gone"));
+});

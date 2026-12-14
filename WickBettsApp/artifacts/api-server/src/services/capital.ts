@@ -29,6 +29,7 @@ import {
   type PaperCapital,
 } from "../lib/db.js";
 import { logger } from "../lib/logger.js";
+import { lossPeriodKey } from "./autotrade/sessions.js";
 
 export const DEFAULT_START_USD = 500;
 
@@ -84,7 +85,7 @@ export async function accountTradingEquity(
 /** The day's starting equity for a demo account, safe across a same-day capital reset. */
 export async function accountDayStart(acct: Pick<AutotradeAccount, "id" | "environment" | "dayStartEquity" | "dayStartDate">, today: string, equity: number): Promise<number> {
   const row = acct.environment === "live" ? null : await capitalRow(accountKey(acct.id));
-  return dayStartFor({ today, equity, accountDayStart: acct.dayStartEquity, accountDayStartDate: acct.dayStartDate, capital: row ? { startUsd: row.startUsd, resetDate: row.resetAt.toISOString().slice(0, 10) } : null });
+  return dayStartFor({ today, equity, accountDayStart: acct.dayStartEquity, accountDayStartDate: acct.dayStartDate, capital: row ? { startUsd: row.startUsd, resetDate: lossPeriodKey(row.resetAt) } : null });
 }
 
 /**
@@ -97,7 +98,7 @@ export async function clearResetHalts(): Promise<string[]> {
   const accounts = ((await db.select().from(autotradeAccountsTable)) as AutotradeAccount[]).filter((a) => a.environment !== "live" && a.haltedReason);
   const cleared: string[] = [];
   for (const a of accounts) {
-    const m = /Daily loss limit hit: down ([\d.]+)%/.exec(a.haltedReason ?? "");
+    const m = /(?:Session|Daily) loss limit hit: down ([\d.]+)%/.exec(a.haltedReason ?? "");
     const row = await capitalRow(accountKey(a.id));
     const haltedAt = (a as { haltedAt?: Date | null }).haltedAt ?? null;
     if (!m || Number(m[1]) < 80 || !row || !haltedAt || haltedAt.getTime() - row.resetAt.getTime() > 10 * 60_000 || haltedAt.getTime() < row.resetAt.getTime()) continue;
@@ -149,7 +150,7 @@ export async function resetCapital(startUsd: number, solUsd: number | null): Pro
       .onConflictDoUpdate({ target: paperCapitalTable.id, set: { startUsd, resetAt: now, lastEquity: startUsd, meta: meta as any, updatedAt: now } });
     cache.delete(key);
   }
-  const today = now.toISOString().slice(0, 10);
+  const today = lossPeriodKey(now);
   for (const a of accounts) {
     await db.update(autotradeAccountsTable).set({ dayStartDate: today, dayStartEquity: startUsd, lastEquity: startUsd }).where(eq(autotradeAccountsTable.id, a.id));
     // Keep the goal's % of the account: a $1,000 goal on $12,800 becomes ~$39 on $500.

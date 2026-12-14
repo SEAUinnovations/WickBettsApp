@@ -532,7 +532,7 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
       ) : null}
       <Text style={[ui.small, { color: colors.mutedForeground }]}>
         Risk per trade: {a.riskPerTradeAmount ? `${fmtMoney(a.riskPerTradeAmount, a.currency)} fixed` : `${a.riskPerTradePct}%`}
-        {a.lastEquity ? ` ≈ ${fmtMoney(a.riskPerTradeAmount ?? (a.lastEquity * a.riskPerTradePct) / 100, a.currency)} now` : ''} · daily loss limit {a.maxDailyLossPct}%
+        {a.lastEquity ? ` ≈ ${fmtMoney(a.riskPerTradeAmount ?? (a.lastEquity * a.riskPerTradePct) / 100, a.currency)} now` : ''} · session loss limit {a.maxDailyLossPct}%
         {a.lastEquity ? ` (${fmtMoney((a.lastEquity * a.maxDailyLossPct) / 100, a.currency)})` : ''}
       </Text>
 
@@ -550,7 +550,7 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
 
       <View style={[ui.btnRow, { marginTop: 12 }]}>
         <Metric label={isLive && a.liveCapitalUsd ? 'Bot equity' : 'Equity'} value={fmtMoney(a.lastEquity, a.currency)} />
-        <Metric label="Today" value={dd === null ? '—' : `${dd >= 0 ? '+' : ''}${dd.toFixed(2)}%`} tone={dd === null ? undefined : dd >= 0 ? 'good' : 'bad'} />
+        <Metric label="This session" value={dd === null ? '—' : `${dd >= 0 ? '+' : ''}${dd.toFixed(2)}%`} tone={dd === null ? undefined : dd >= 0 ? 'good' : 'bad'} />
         <Metric label="Last check" value={fmtTime(a.lastTickAt)} />
       </View>
 
