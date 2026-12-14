@@ -405,3 +405,38 @@ export function buildDrawList(shapes: Shape[], cam: Camera, fog?: { color: strin
   // Ground first, then objects back-to-front, then labels on top.
   return out.sort((a, b) => a.layer - b.layer || b.z - a.z);
 }
+
+/**
+ * Where something is in the world: the middle of the box around every shape
+ * tagged with this id, and how big that box is. Null if nothing has the id.
+ * Used to fly the camera to whatever was tapped.
+ */
+export function focusOf(shapes: Shape[], id: string): { c: V3; size: number } | null {
+  let lo: V3 | null = null;
+  let hi: V3 | null = null;
+  const add = (p: V3, r = 0) => {
+    if (!lo || !hi) {
+      lo = [p[0] - r, p[1] - r, p[2] - r];
+      hi = [p[0] + r, p[1] + r, p[2] + r];
+      return;
+    }
+    for (let k = 0; k < 3; k++) {
+      lo[k] = Math.min(lo[k]!, p[k]! - r);
+      hi[k] = Math.max(hi[k]!, p[k]! + r);
+    }
+  };
+  for (const sh of shapes) {
+    if (!("id" in sh) || sh.id !== id) continue;
+    if (sh.kind === "face") for (const p of sh.pts) add(p);
+    else if (sh.kind === "sphere") add(sh.c, sh.r);
+    else if (sh.kind === "icon") add(sh.p, sh.r);
+    else if (sh.kind === "label") add(sh.p);
+  }
+  if (!lo || !hi) return null;
+  const a = lo as V3;
+  const b = hi as V3;
+  return {
+    c: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2],
+    size: Math.max(b[0] - a[0], b[1] - a[1], b[2] - a[2]),
+  };
+}

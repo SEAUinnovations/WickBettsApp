@@ -17,7 +17,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { GREEN, s, type Api } from '../shared';
-import { buildDrawList, type Camera, type DrawItem } from './engine';
+import { buildDrawList, focusOf, type Camera, type DrawItem, type Shape } from './engine';
 import type { Board } from './heatmap';
 import { NEIGHBORHOOD_CAMERA, NEIGHBORHOOD_TARGET, buildNeighborhood, neighborhoodStatic, skyAt } from './neighborhood';
 import { MODE_COLOR, buildScene, idleBots, type Info, type WorldData, type WorldOptions, type WorldProp, type WorldTrade, type WorldWatchlist } from './scene';
@@ -89,13 +89,22 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
     AsyncStorage.getItem('botworld.style').then((v) => { if (v === 'town' || v === 'island') setStyleState(v); }).catch(() => undefined);
   }, []);
   // pan: how far the view has been slid across the map from its usual center (x, z).
-  const camFor = (st: 'town' | 'island') => (st === 'town' ? { ...NEIGHBORHOOD_CAMERA, pan: [0, 0] as [number, number] } : { yaw: 0.35, pitch: 0.66, dist: 41, pan: [0, 0] as [number, number] });
-  const cam = useRef<{ yaw: number; pitch: number; dist: number; pan: [number, number] }>(camFor('town'));
+  // lift: how far the look-at point is raised (a tapped bot is looked at from its middle, not its feet).
+  const camFor = (st: 'town' | 'island') => (st === 'town' ? { ...NEIGHBORHOOD_CAMERA, pan: [0, 0] as [number, number], lift: 0 } : { yaw: 0.35, pitch: 0.66, dist: 41, pan: [0, 0] as [number, number], lift: 0 });
+  const cam = useRef<{ yaw: number; pitch: number; dist: number; pan: [number, number]; lift: number }>(camFor('town'));
+  /**
+   * Tapped a bot: the camera flies to it and follows it while it walks.
+   * dist is the close-up distance (null once you zoom by hand); sliding the map lets go.
+   */
+  const focus = useRef<{ id: string; dist: number | null } | null>(null);
+  const shapesRef = useRef<Shape[]>([]);
+  const baseRef = useRef<readonly [number, number, number]>([0, 0.6, 0]);
   /** Spin left over after letting go of the navigation ball (radians per second). */
   const glide = useRef(0);
   const setStyle = (st: 'town' | 'island') => {
     setStyleState(st);
     cam.current = camFor(st);
+    focus.current = null;
     void AsyncStorage.setItem('botworld.style', st).catch(() => undefined);
   };
   const lastTouch = useRef(0);
@@ -260,7 +269,25 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
         lastTouch.current = Date.now();
       }
       // A slow drift only after a long rest, so it never fights you while you look around.
-      else if (Date.now() - lastTouch.current > 20_000) cam.current.yaw += dt * 0.08;
+      else if (!focus.current && Date.now() - lastTouch.current > 20_000) cam.current.yaw += dt * 0.08;
+      // Fly to the tapped bot and keep it in view while it walks (eased, about half a second).
+      const f = focus.current;
+      if (f) {
+        const at = focusOf(shapesRef.current, f.id);
+        if (at) {
+          const b = baseRef.current;
+          const lim = styleRef.current === 'town' ? 30 : 14;
+          const want: [number, number] = [Math.max(-lim, Math.min(lim, at.c[0] - b[0])), Math.max(-lim, Math.min(lim, at.c[2] - b[2]))];
+          const k = 1 - Math.exp(-dt * 5);
+          const c = cam.current;
+          c.pan = [c.pan[0] + (want[0] - c.pan[0]) * k, c.pan[1] + (want[1] - c.pan[1]) * k];
+          c.lift += (Math.max(0, Math.min(4, at.c[1] - b[1])) - c.lift) * k;
+          if (f.dist !== null) {
+            c.dist += (f.dist - c.dist) * k;
+            if (Math.abs(f.dist - c.dist) < 0.05) c.dist = f.dist;
+          }
+        }
+      } else if (cam.current.lift > 0.01) cam.current.lift *= Math.exp(-dt * 4);
     },
   });
 
@@ -277,6 +304,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
   /** Slide in screen directions: x right, y forward (into the screen), in world units. */
   const slideBy = useCallback((x: number, y: number) => {
     lastTouch.current = Date.now();
+    focus.current = null;
     const { yaw, pan: p } = cam.current;
     const right: [number, number] = [Math.cos(yaw), -Math.sin(yaw)];
     const fwd: [number, number] = [Math.sin(yaw), Math.cos(yaw)];
@@ -289,6 +317,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
   }, []);
   const zoomBy = useCallback((k: number) => {
     lastTouch.current = Date.now();
+    if (focus.current) focus.current.dist = null;
     cam.current.dist = Math.max(14, Math.min(90, cam.current.dist * k));
     force((n) => n + 1);
   }, []);
@@ -373,7 +402,9 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
   const scene = world ? (town ? buildNeighborhood(world, t, selected, night) : buildScene(world, t, cam.current.yaw)) : null;
   const HEIGHT = HEIGHT_FOR(width);
   const base = style === 'town' ? NEIGHBORHOOD_TARGET : ([0, 0.6, 0] as const);
-  const camera: Camera = { yaw: cam.current.yaw, pitch: cam.current.pitch, dist: cam.current.dist, cx: width / 2, cy: HEIGHT * 0.5, f: Math.min(width, 620) * 1.25, target: [base[0] + cam.current.pan[0], base[1], base[2] + cam.current.pan[1]] };
+  baseRef.current = base;
+  shapesRef.current = scene?.shapes ?? [];
+  const camera: Camera = { yaw: cam.current.yaw, pitch: cam.current.pitch, dist: cam.current.dist, cx: width / 2, cy: HEIGHT * 0.5, f: Math.min(width, 620) * 1.25, target: [base[0] + cam.current.pan[0], base[1] + cam.current.lift, base[2] + cam.current.pan[1]] };
   const items = scene ? buildDrawList(scene.shapes, camera, { color: town ? sky.fog : '#070B14', near: cam.current.dist - 8, far: cam.current.dist + (town ? 34 : 24) }, night) : [];
   const info: Info | null = selected && scene ? scene.info[selected] ?? null : null;
 
@@ -401,7 +432,20 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
       if (!reader || tNow.current - reader.start > 26) sendReader();
       return;
     }
-    if (id) setSelected((cur) => (cur === id ? null : id));
+    if (!id) return;
+    if (selected === id) {
+      // Tapping the same bot again lets it go (the camera stays where it is).
+      setSelected(null);
+      focus.current = null;
+      return;
+    }
+    setSelected(id);
+    // Fly in: close enough that the bot fills a good part of the view.
+    const at = focusOf(shapesRef.current, id);
+    if (at) {
+      glide.current = 0;
+      focus.current = { id, dist: Math.max(14, Math.min(36, at.size * 3.4)) };
+    }
   };
   // One SVG element per draw item (used for the still town and for what moves).
   const drawItem = (it: DrawItem, i: number | string): React.ReactNode => {
@@ -483,6 +527,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
   const zoom = zoomBy;
   const resetView = () => {
     cam.current = camFor(style);
+    focus.current = null;
     glide.current = 0;
     lastTouch.current = Date.now();
     setSelected(null);
@@ -516,7 +561,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
                 ).map(([o, c]) => <Stop key={o} offset={o} stopColor={c} />)}
               </LinearGradient>
             </Defs>
-            <Rect x={0} y={0} width={width} height={HEIGHT} fill="url(#sky)" onPress={() => setSelected(null)} />
+            <Rect x={0} y={0} width={width} height={HEIGHT} fill="url(#sky)" onPress={() => { setSelected(null); focus.current = null; }} />
             {town ? (
               <>
                 {sky.sun ? (
@@ -633,7 +678,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
                 <View style={{ flex: 1 }}>
                   <View style={[s.rowBetween, { marginBottom: 4 }]}>
                     <Text style={{ color: '#F8FAFC', fontFamily: 'Inter_700Bold', fontSize: 13, flex: 1 }} numberOfLines={1}>{info.title}</Text>
-                    <Pressable onPress={() => setSelected(null)} accessibilityRole="button" accessibilityLabel="Close">
+                    <Pressable onPress={() => { setSelected(null); focus.current = null; }} accessibilityRole="button" accessibilityLabel="Close">
                       <Ionicons name="close" size={16} color="#94A3B8" />
                     </Pressable>
                   </View>
