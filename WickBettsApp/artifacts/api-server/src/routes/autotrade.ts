@@ -4,7 +4,7 @@
 // are encrypted, and are never sent back.
 
 import { marketBoard } from "../services/marketBoard.js";
-import { accountTradingEquity, balances, DEFAULT_START_USD, parseLiveCapital, resetCapital } from "../services/capital.js";
+import { accountTradingEquity, balances, DEFAULT_START_USD, liveBalances, parseLiveCapital, resetCapital } from "../services/capital.js";
 import { accountFunds } from "../services/autotrade/accountFunds.js";
 import { currentCryptoContext } from "../services/crypto/cryptoRunner.js";
 import * as alpaca from "../services/alpaca/client.js";
@@ -1551,7 +1551,12 @@ router.get("/market-board", async (_req: Request, res: Response) => {
 // GET /api/admin/autotrade/capital — every demo / paper bot's own account
 // (starting capital, equity now, P&L, trades, setups skipped for size) next to
 // the broker's own balance.
-router.get("/capital", async (_req: Request, res: Response) => {
+router.get("/capital", async (req: Request, res: Response) => {
+  // ?view=live: real-money accounts (cash, credit, margin, P&L), kept apart from demo capital.
+  if (req.query.view === "live") {
+    res.json({ view: "live", ...(await liveBalances()) });
+    return;
+  }
   const b = await balances();
   const alpacaEquity = alpaca.alpacaConfigured() ? await alpaca.account().then((a) => a.equity).catch(() => null) : null;
   for (const r of b.rows) if (r.bot === "optionslab") r.brokerEquityUsd = alpacaEquity;

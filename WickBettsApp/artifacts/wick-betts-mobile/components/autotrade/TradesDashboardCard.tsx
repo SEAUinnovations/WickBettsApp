@@ -45,7 +45,7 @@ interface Dashboard {
     byCategory: Record<'futures' | 'crypto', { open: number; unrealizedUsd: number }> & { options?: { open: number; unrealizedUsd: number } };
   };
   today: {
-    genesisfx: Array<{ account: string; live: boolean; equity: number | null; todayPnl: number | null; currency: string | null }>;
+    genesisfx: Array<{ account: string; live: boolean; equity: number | null; todayPnl: number | null; currency: string | null; cashBalance?: number | null; credit?: number | null; freeMargin?: number | null }>;
     pumpfun: { mode: string; realizedSol: number; realizedUsd: number | null; closedTrades: number };
     optionslab?: { realizedUsd: number; closedTrades: number; openPnlUsd: number; balanceUsd: number | null; startUsd: number | null; alpacaEquityUsd: number | null };
   };
@@ -61,6 +61,8 @@ export function TradesDashboardCard({ api }: { api: Api }) {
   const colors = useColors();
   const router = useRouter();
   const [filter, setFilter] = useState<Filter>('all');
+  // LIVE = real-money accounts and the live crypto wallet; DEMO = demo accounts, paper wallet, options lab.
+  const [view, setView] = useState<'demo' | 'live'>('demo');
   const [data, setData] = useState<Dashboard | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -74,14 +76,14 @@ export function TradesDashboardCard({ api }: { api: Api }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      setData(await api<Dashboard>(`/trades?filter=${filter}`));
+      setData(await api<Dashboard>(`/trades?filter=${filter}&view=${view}`));
       setError('');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load trades.');
     } finally {
       setLoading(false);
     }
-  }, [api, filter]);
+  }, [api, filter, view]);
 
   // With the TradeLocker stream on, positions come from memory: refresh every 3s.
   const streaming = (data as { streaming?: boolean } | null)?.streaming === true;
@@ -113,6 +115,8 @@ export function TradesDashboardCard({ api }: { api: Api }) {
         </Pressable>
       </View>
 
+      <Chips options={['demo', 'live'] as const} value={view} onChange={(v) => { setData(null); setView(v); }}
+        labels={{ demo: 'DEMO', live: 'LIVE · real money' }} />
       <Chips options={['all', 'futures', 'crypto', 'options'] as const} value={filter} onChange={setFilter}
         labels={{
           all: `All${data ? ` · ${data.totals.byCategory.futures.open + data.totals.byCategory.crypto.open + (data.totals.byCategory.options?.open ?? 0)}` : ''}`,
@@ -134,7 +138,7 @@ export function TradesDashboardCard({ api }: { api: Api }) {
             <View style={{ flex: 1 }}>
               <Text style={[s.small, { color: colors.mutedForeground }]}>Today</Text>
               {filter === 'all' || filter === 'futures' ? (
-                <Text style={[s.small, { color: tone(fxToday), fontFamily: 'Inter_700Bold' }]}>Futures {money(fxToday)}</Text>
+                <Text style={[s.small, { color: tone(fxToday), fontFamily: 'Inter_700Bold' }]}>Futures{view === 'live' ? ' (live)' : ''} {money(fxToday)}</Text>
               ) : null}
               {(filter === 'all' || filter === 'options') && ox ? (
                 <Text style={[s.small, { color: tone(ox.realizedUsd), fontFamily: 'Inter_700Bold' }]}>Options (paper) {money(ox.realizedUsd)} · {ox.closedTrades} closed</Text>
@@ -161,7 +165,24 @@ export function TradesDashboardCard({ api }: { api: Api }) {
               })}
             </View>
           ) : null}
-          {(filter === 'all' || filter === 'options') && ox && ox.balanceUsd !== null ? (
+          {view === 'live' && (filter === 'all' || filter === 'futures')
+            ? data.today.genesisfx.map((a) => (
+                <View key={a.account} style={{ marginTop: 6, borderWidth: 1, borderColor: ORANGE, borderRadius: 10, padding: 8 }}>
+                  <Text style={[s.small, { color: colors.mutedForeground }]}>{a.account} · live balance (cash, trade credit out)</Text>
+                  <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 16 }}>
+                    {a.equity !== null ? `$${a.equity.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}
+                    <Text style={{ color: tone(a.todayPnl), fontSize: 12 }}> {money(a.todayPnl)} today</Text>
+                  </Text>
+                  <Text style={[s.small, { color: colors.mutedForeground }]}>
+                    Cash {a.cashBalance !== null && a.cashBalance !== undefined ? `$${a.cashBalance.toFixed(2)}` : '—'} · credit {a.credit ? `$${a.credit.toFixed(2)}` : '—'} · free margin {a.freeMargin !== null && a.freeMargin !== undefined ? `$${a.freeMargin.toFixed(2)}` : '—'}
+                  </Text>
+                </View>
+              ))
+            : null}
+          {view === 'live' && data.today.genesisfx.length === 0 ? (
+            <Text style={[s.small, { color: colors.mutedForeground, marginTop: 6 }]}>No live accounts connected.</Text>
+          ) : null}
+          {(filter === 'all' || filter === 'options') && ox && ox.balanceUsd !== null && view === 'demo' ? (
             <View style={{ marginTop: 6, borderWidth: 1, borderColor: colors.border, borderRadius: 10, padding: 8 }}>
               <Text style={[s.small, { color: colors.mutedForeground }]}>Options balance (paper)</Text>
               <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 16 }}>

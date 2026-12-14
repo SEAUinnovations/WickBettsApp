@@ -222,3 +222,58 @@ export async function balances(): Promise<{ startUsd: number | null; rows: Balan
   rows.sort((a, b) => order[a.bot] - order[b.bot]);
   return { startUsd: caps[0]!.startUsd, rows };
 }
+
+
+export interface LiveBalanceRow {
+  accountId: string;
+  label: string;
+  bot: "genesisfx" | "tradovate";
+  /** What the bot trades with: cash (credit out), or its bot balance when set. */
+  equityUsd: number | null;
+  cashUsd: number | null;
+  creditUsd: number | null;
+  freeMarginUsd: number | null;
+  botBalanceUsd: number | null;
+  todayPnlUsd: number | null;
+  todayPnlPct: number | null;
+  tradesToday: number;
+  tradesTotal: number;
+  realizedUsd: number;
+  enabled: boolean;
+  halted: string | null;
+  updatedAt: string | null;
+}
+
+/** Live (real money) accounts for the Balances panel's LIVE view. Never mixed with demo capital. */
+export async function liveBalances(): Promise<{ rows: LiveBalanceRow[] }> {
+  const accounts = ((await db.select().from(autotradeAccountsTable)) as AutotradeAccount[]).filter((a) => a.environment === "live" && !(a as { propFirm?: string | null }).propFirm);
+  const d = new Date();
+  const dayStart = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const rows: LiveBalanceRow[] = [];
+  for (const a of accounts) {
+    const trades = (await db
+      .select({ pnl: autotradeTradesTable.pnl, closedAt: autotradeTradesTable.closedAt, openedAt: autotradeTradesTable.openedAt })
+      .from(autotradeTradesTable)
+      .where(eq(autotradeTradesTable.accountId, a.id))) as Array<{ pnl: number | null; closedAt: Date | null; openedAt: Date }>;
+    const today = a.lastEquity !== null && a.dayStartEquity ? a.lastEquity - a.dayStartEquity : null;
+    rows.push({
+      accountId: a.id,
+      label: a.label,
+      bot: a.provider === "tradovate" ? "tradovate" : "genesisfx",
+      equityUsd: a.lastEquity,
+      cashUsd: a.lastCashBalance ?? null,
+      creditUsd: a.lastCredit ?? null,
+      freeMarginUsd: a.lastMarginAvailable ?? null,
+      botBalanceUsd: a.liveCapitalUsd ?? null,
+      todayPnlUsd: today,
+      todayPnlPct: today !== null && a.dayStartEquity ? (today / a.dayStartEquity) * 100 : null,
+      tradesToday: trades.filter((t) => t.openedAt >= dayStart).length,
+      tradesTotal: trades.length,
+      realizedUsd: trades.reduce((x, t) => x + (t.pnl ?? 0), 0),
+      enabled: a.enabled,
+      halted: a.haltedReason,
+      updatedAt: a.updatedAt ? new Date(a.updatedAt).toISOString() : null,
+    });
+  }
+  return { rows };
+}
