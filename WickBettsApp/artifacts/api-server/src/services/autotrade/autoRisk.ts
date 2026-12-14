@@ -52,8 +52,60 @@ export const AUTO_LIMITS = {
   streakLosses: 3,
 } as const;
 
-export function tierFor(cash: number): AutoTier {
-  return AUTO_TIERS.find((t) => cash < t.upTo) ?? AUTO_TIERS[AUTO_TIERS.length - 1]!;
+/**
+ * Aggressive profile under the engine: keeps 10% while the account is small,
+ * steps down as it grows so a big run isn't given back. One trade at a time
+ * under $1,000, so open risk never passes one trade's worth.
+ */
+export const AGGRESSIVE_TIERS: AutoTier[] = [
+  { upTo: 1_000, riskPct: 10, maxOpen: 1 },
+  { upTo: 5_000, riskPct: 7.5, maxOpen: 2 },
+  { upTo: 20_000, riskPct: 5, maxOpen: 2 },
+  { upTo: Infinity, riskPct: 3, maxOpen: 3 },
+];
+
+export type AutoMode = "standard" | "aggressive";
+
+export interface ModeSpec {
+  tiers: AutoTier[];
+  maxRiskPct: number;
+  /** Session loss limit in full losses at the tier's risk. */
+  sessionLosses: number;
+  /** Drawdown from peak (%) → risk scale; at or past the last step, halt. */
+  drawdownSteps: Array<{ atPct: number; factor: number }>;
+  haltAtPct: number;
+  /** Losses in a row that halve the risk. */
+  streakLosses: number;
+  /** Open risk budget as a multiple of one trade at the tier's risk (standard: fixed 4% of cash). */
+  openRiskPct: (tierRiskPct: number, maxOpen: number) => number;
+}
+
+export const MODES: Record<AutoMode, ModeSpec> = {
+  standard: {
+    tiers: AUTO_TIERS,
+    maxRiskPct: AUTO_LIMITS.maxRiskPct,
+    sessionLosses: AUTO_LIMITS.sessionLosses,
+    drawdownSteps: [{ atPct: 10, factor: 0.5 }, { atPct: 20, factor: 0.25 }],
+    haltAtPct: 30,
+    streakLosses: AUTO_LIMITS.streakLosses,
+    openRiskPct: () => AUTO_LIMITS.maxOpenRiskPct,
+  },
+  aggressive: {
+    tiers: AGGRESSIVE_TIERS,
+    maxRiskPct: 10,
+    // Two full losers end the session (20% at 10%), not three (30%).
+    sessionLosses: 2,
+    drawdownSteps: [{ atPct: 20, factor: 0.5 }, { atPct: 35, factor: 0.25 }],
+    haltAtPct: 50,
+    // Two losses in a row halve the size until a win.
+    streakLosses: 2,
+    openRiskPct: (r, n) => r * n,
+  },
+};
+
+export function tierFor(cash: number, mode: AutoMode = "standard"): AutoTier {
+  const tiers = MODES[mode].tiers;
+  return tiers.find((t) => cash < t.upTo) ?? tiers[tiers.length - 1]!;
 }
 
 /** Drawdown from the peak cash, as a % (0 at or above the peak). */
@@ -63,15 +115,16 @@ export function drawdownPct(cash: number, peak: number | null | undefined): numb
 }
 
 /** Risk scale for a drawdown: 1, ½, ¼, or 0 (no new trades). */
-export function drawdownFactor(ddPct: number): number {
-  if (ddPct >= 30) return 0;
-  if (ddPct >= 20) return 0.25;
-  if (ddPct >= 10) return 0.5;
-  return 1;
+export function drawdownFactor(ddPct: number, mode: AutoMode = "standard"): number {
+  const m = MODES[mode];
+  if (ddPct >= m.haltAtPct) return 0;
+  let f = 1;
+  for (const st of m.drawdownSteps) if (ddPct >= st.atPct) f = st.factor;
+  return f;
 }
 
-export function streakFactor(lossesInARow: number): number {
-  return lossesInARow >= AUTO_LIMITS.streakLosses ? 0.5 : 1;
+export function streakFactor(lossesInARow: number, mode: AutoMode = "standard"): number {
+  return lossesInARow >= MODES[mode].streakLosses ? 0.5 : 1;
 }
 
 /** Losses in a row at the end of a list of closed-trade P&Ls (oldest first). */
@@ -111,18 +164,23 @@ export function autoRiskPlan(x: {
   settingSessionLossPct: number;
   /** The account's own max open positions. */
   settingMaxOpen: number;
+  /** "aggressive" for the Aggressive risk profile; standard otherwise. */
+  mode?: AutoMode;
 }): AutoRiskPlan {
-  const tier = tierFor(x.cash);
-  const base = Math.min(tier.riskPct, x.settingPct > 0 ? x.settingPct : tier.riskPct, AUTO_LIMITS.maxRiskPct);
+  const mode = x.mode ?? "standard";
+  const m = MODES[mode];
+  const tier = tierFor(x.cash, mode);
+  const base = Math.min(tier.riskPct, x.settingPct > 0 ? x.settingPct : tier.riskPct, m.maxRiskPct);
   const dd = drawdownPct(x.cash, x.peakCash);
-  const ddF = drawdownFactor(dd);
-  const stF = streakFactor(x.lossesInARow);
+  const ddF = drawdownFactor(dd, mode);
+  const stF = streakFactor(x.lossesInARow, mode);
   const riskPct = round2(base * ddF * stF);
-  const sessionLossPct = round2(Math.min(x.settingSessionLossPct, base * AUTO_LIMITS.sessionLosses));
+  const sessionLossPct = round2(Math.min(x.settingSessionLossPct, base * m.sessionLosses));
   // Open trades: the tier's count, the setting, and what the open-risk budget allows at this risk.
-  const byBudget = riskPct > 0 ? Math.max(1, Math.floor(AUTO_LIMITS.maxOpenRiskPct / riskPct + 1e-9)) : 0;
+  const budget = m.openRiskPct(base, tier.maxOpen);
+  const byBudget = riskPct > 0 ? Math.max(1, Math.floor(budget / riskPct + 1e-9)) : 0;
   const maxOpen = Math.max(0, Math.min(tier.maxOpen, x.settingMaxOpen, byBudget));
-  const parts = [`cash ${x.cash.toFixed(2)} → ${tier.riskPct}% tier`];
+  const parts = [`${mode === "aggressive" ? "aggressive, " : ""}cash ${x.cash.toFixed(2)} → ${tier.riskPct}% tier`];
   if (base < tier.riskPct) parts.push(`setting ${base}%`);
   if (ddF < 1) parts.push(`down ${dd.toFixed(1)}% from peak ×${ddF}`);
   if (stF < 1) parts.push(`${x.lossesInARow} losses in a row ×${stF}`);

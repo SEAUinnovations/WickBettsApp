@@ -76,14 +76,15 @@ export const RISK_PROFILES: Record<RiskProfile, ProfileSpec> = {
     label: "Aggressive",
     riskPerTradePct: 10,
     maxDailyLossPct: 30,
-    // 3 × 10% open at once = the daily stop: open risk never exceeds it.
+    // With auto risk on (default), the engine narrows this: one trade at a time under $1,000 (autoRisk.ts AGGRESSIVE_TIERS).
     maxOpenPositions: 3,
-    probation: { demo: 1, live: 1 },
+    // Live money only goes to proven (active) lanes; promising lanes keep trading full size on demo.
+    probation: { demo: 1, live: 0 },
     confluenceMinEdgeR: 0.15,
     alwaysRequire: [],
     goalAutoMax: 1,
     minRiskPct: 10,
-    summary: "10% a trade minimum (the hard cap), stop the session at −30% (three straight losers), 3 open at most. Proven confluences required. Three losses in a row cost about 27% of the account.",
+    summary: "10% a trade while the account is under $1,000, one trade at a time; steps down to 7.5%, 5% and 3% as it grows (with auto risk on). Session stops after two full losses (−20%), size halves after two losses in a row, and the bot halts 50% below its peak. Live trades only proven lanes.",
   },
 };
 

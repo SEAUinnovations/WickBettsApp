@@ -273,6 +273,7 @@ async function autoPlanFor(acct: AutotradeAccount, cash: number, rules: RiskRule
     settingPct: floorRisk(effectiveRiskPct(acct, null, cash), (acct as { riskProfile?: string }).riskProfile, RISK_LIMITS.maxRiskPerTradePct),
     settingSessionLossPct: rules.maxDailyLossPct,
     settingMaxOpen: rules.maxOpenPositions,
+    mode: profileOf((acct as { riskProfile?: string }).riskProfile) === "aggressive" ? "aggressive" : "standard",
   });
   const last = { riskPct: plan.riskPct, tierRiskPct: plan.tierRiskPct, maxOpen: plan.maxOpen, sessionLossPct: plan.sessionLossPct, drawdownPct: plan.drawdownPct, lossesInARow: plan.lossesInARow, cash, note: plan.note, block: plan.block };
   const next = { ...st, peakCash: peak, peakAt: peak !== st.peakCash ? new Date().toISOString() : st.peakAt, last };

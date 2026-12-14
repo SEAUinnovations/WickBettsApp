@@ -90,3 +90,30 @@ test("gold and NAS100 need $500 cash", () => {
   assert.equal(marketMinCheck("NAS100", 500).ok, true);
   assert.equal(marketMinCheck("GBPJPY", 78.79).ok, true);
 });
+
+test("aggressive: 10% on a small account, one trade at a time, session stop after two losses", () => {
+  const p = plan(190, { mode: "aggressive" });
+  assert.equal(p.riskPct, 10);
+  assert.equal(p.maxOpen, 1);
+  assert.equal(p.sessionLossPct, 20);
+});
+
+test("aggressive steps down as the account grows", () => {
+  assert.equal(plan(2_500, { mode: "aggressive" }).riskPct, 7.5);
+  assert.equal(plan(2_500, { mode: "aggressive" }).maxOpen, 2);
+  assert.equal(plan(8_000, { mode: "aggressive" }).riskPct, 5);
+  assert.equal(plan(50_000, { mode: "aggressive" }).riskPct, 3);
+});
+
+test("aggressive: two losses halve it, drawdown cuts at 20/35%, halts at 50%", () => {
+  assert.equal(plan(190, { mode: "aggressive", lossesInARow: 2 }).riskPct, 5);
+  assert.equal(plan(150, { mode: "aggressive", peakCash: 190 }).riskPct, 5); // −21%
+  assert.equal(plan(120, { mode: "aggressive", peakCash: 190 }).riskPct, 2.5); // −37%
+  const h = plan(90, { mode: "aggressive", peakCash: 190 }); // −53%
+  assert.equal(h.riskPct, 0);
+  assert.ok(h.block);
+});
+
+test("aggressive still never goes above the account's own setting", () => {
+  assert.equal(plan(190, { mode: "aggressive", settingPct: 5 }).riskPct, 5);
+});
