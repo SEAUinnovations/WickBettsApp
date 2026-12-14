@@ -24,6 +24,38 @@ export interface BalanceRow {
 }
 export interface Capital { startUsd: number | null; defaultStartUsd: number; rows: BalanceRow[] }
 
+/** A real-money account (LIVE view): cash with trade credit out, never demo capital. */
+export interface LiveBalanceRow {
+  accountId: string;
+  label: string;
+  bot: 'genesisfx' | 'tradovate';
+  equityUsd: number | null;
+  cashUsd: number | null;
+  creditUsd: number | null;
+  freeMarginUsd: number | null;
+  botBalanceUsd: number | null;
+  todayPnlUsd: number | null;
+  todayPnlPct: number | null;
+  tradesToday: number;
+  tradesTotal: number;
+  realizedUsd: number;
+  enabled: boolean;
+  halted: string | null;
+}
+
+function useLiveBalances(api: Api, enabled: boolean) {
+  const [rows, setRows] = useState<LiveBalanceRow[] | null>(null);
+  const [error, setError] = useState('');
+  const load = useCallback(() => api<{ rows: LiveBalanceRow[] }>('/autotrade/capital?view=live').then((r) => { setRows(r.rows); setError(''); }).catch((e) => setError((e as Error).message)), [api]);
+  useEffect(() => {
+    if (!enabled) return;
+    void load();
+    const id = setInterval(() => void load(), 30_000);
+    return () => clearInterval(id);
+  }, [load, enabled]);
+  return { rows, error };
+}
+
 const BOT_COLOR: Record<BalanceRow['bot'], string> = { genesisfx: '#60A5FA', tradovate: '#F59E0B', pumpfun: '#A78BFA', optionslab: '#34D399' };
 const BOT_ICON: Record<BalanceRow['bot'], React.ComponentProps<typeof Ionicons>['name']> = { genesisfx: 'trending-up', tradovate: 'speedometer-outline', pumpfun: 'flame-outline', optionslab: 'layers-outline' };
 const money = (n: number) => `${n < 0 ? '−' : ''}$${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -44,7 +76,9 @@ export function useCapital(api: Api, enabled = true) {
 
 /** Dark panel (Bot World) or app-themed (screen) via `theme`. */
 export function BalancesPanel({ api, theme = 'dark', onClose }: { api: Api; theme?: 'dark' | 'app'; onClose?: () => void }) {
+  const [view, setView] = useState<'demo' | 'live'>('demo');
   const { cap, error, load } = useCapital(api);
+  const live = useLiveBalances(api, view === 'live');
   const [open, setOpen] = useState<string | null>(null);
   const [amount, setAmount] = useState(500);
   const [armed, setArmed] = useState(false);
@@ -78,8 +112,19 @@ export function BalancesPanel({ api, theme = 'dark', onClose }: { api: Api; them
     <View style={{ borderRadius: 14, padding: 12, backgroundColor: theme === 'dark' ? 'rgba(7,11,20,0.94)' : 'transparent', borderWidth: theme === 'dark' ? 1 : 0, borderColor: '#334155' }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
         <Text style={{ color: fg ?? '#E2E8F0', fontFamily: 'Inter_700Bold', fontSize: 14 }}>Balances</Text>
-        {onClose ? <Pressable onPress={onClose} hitSlop={8}><Ionicons name="close" size={18} color={muted} /></Pressable> : null}
+        <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
+          {(['demo', 'live'] as const).map((v) => (
+            <Pressable key={v} onPress={() => setView(v)} accessibilityRole="radio" accessibilityState={{ selected: view === v }}
+              style={{ paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: view === v ? (v === 'live' ? ORANGE : GREEN) : '#334155' }}>
+              <Text style={{ color: view === v ? (v === 'live' ? ORANGE : GREEN) : muted, fontSize: 11, fontFamily: 'Inter_700Bold' }}>{v === 'demo' ? 'DEMO' : 'LIVE'}</Text>
+            </Pressable>
+          ))}
+          {onClose ? <Pressable onPress={onClose} hitSlop={8}><Ionicons name="close" size={18} color={muted} /></Pressable> : null}
+        </View>
       </View>
+      {view === 'live' ? <LiveBalances rows={live.rows} error={live.error} muted={muted} /> : null}
+      {view === 'demo' ? (
+      <>
       {error ? <Text style={{ color: '#F87171', fontSize: 11 }}>{error}</Text> : null}
       {!cap ? <ActivityIndicator color={GREEN} style={{ marginTop: 8 }} /> : null}
       {cap && !cap.rows.length ? (
@@ -136,6 +181,48 @@ export function BalancesPanel({ api, theme = 'dark', onClose }: { api: Api; them
         </Pressable>
       </View>
       {msg ? <Text style={{ color: muted, fontSize: 11, marginTop: 4 }}>{msg}</Text> : null}
+      </>
+      ) : null}
     </View>
+  );
+}
+
+/** LIVE view: each real-money account's own numbers. Demo capital and resets never apply here. */
+function LiveBalances({ rows, error, muted }: { rows: LiveBalanceRow[] | null; error: string; muted: string }) {
+  if (error) return <Text style={{ color: '#F87171', fontSize: 11 }}>{error}</Text>;
+  if (!rows) return <ActivityIndicator color={ORANGE} style={{ marginTop: 8 }} />;
+  if (!rows.length) return <Text style={{ color: muted, fontSize: 11, marginTop: 4 }}>No live accounts connected.</Text>;
+  const total = rows.reduce((a, r) => a + (r.equityUsd ?? 0), 0);
+  const today = rows.reduce((a, r) => a + (r.todayPnlUsd ?? 0), 0);
+  return (
+    <>
+      <Text style={{ color: muted, fontSize: 11, marginTop: 2 }}>
+        Real money. Balances are cash only (trade credit out).{' '}
+        <Text style={{ color: today >= 0 ? GREEN : ORANGE, fontFamily: 'Inter_700Bold' }}>All live {money(total)} ({today >= 0 ? '+' : '−'}{money(Math.abs(today))} today)</Text>
+      </Text>
+      {rows.map((r) => {
+        const up = (r.todayPnlUsd ?? 0) >= 0;
+        return (
+          <View key={r.accountId} style={{ marginTop: 8, borderRadius: 10, borderWidth: 1, borderColor: ORANGE, padding: 8, backgroundColor: 'rgba(15,23,42,0.6)' }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Ionicons name={BOT_ICON[r.bot]} size={14} color={ORANGE} />
+              <Text style={{ color: '#E2E8F0', fontSize: 12, fontFamily: 'Inter_600SemiBold', flex: 1 }} numberOfLines={1}>
+                {r.label} <Text style={{ color: muted, fontFamily: 'Inter_400Regular' }}>{r.halted ? '· halted' : r.enabled ? '· bot on' : '· bot off'}</Text>
+              </Text>
+              <Text style={{ color: '#E2E8F0', fontSize: 13, fontFamily: 'Inter_700Bold' }}>{r.equityUsd !== null ? money(r.equityUsd) : '—'}</Text>
+            </View>
+            <Text style={{ color: up ? GREEN : ORANGE, fontSize: 11, marginTop: 3 }}>
+              {r.todayPnlUsd !== null ? `${up ? '+' : '−'}${money(Math.abs(r.todayPnlUsd))} (${up ? '+' : ''}${(r.todayPnlPct ?? 0).toFixed(1)}%) today` : 'no data yet'}
+              <Text style={{ color: muted }}> · {r.tradesToday} today · {r.tradesTotal} total · realized {r.realizedUsd >= 0 ? '+' : '−'}{money(Math.abs(r.realizedUsd))}</Text>
+            </Text>
+            <Text style={{ color: muted, fontSize: 11 }}>
+              Cash {r.cashUsd !== null ? money(r.cashUsd) : '—'} · trade credit {r.creditUsd ? money(r.creditUsd) : '—'} · free margin {r.freeMarginUsd !== null ? money(r.freeMarginUsd) : '—'}
+              {r.botBalanceUsd ? ` · bot balance ${money(r.botBalanceUsd)}` : ''}
+            </Text>
+            {r.halted ? <Text style={{ color: '#F87171', fontSize: 11 }}>{r.halted}</Text> : null}
+          </View>
+        );
+      })}
+    </>
   );
 }

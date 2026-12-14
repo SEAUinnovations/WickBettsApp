@@ -1,12 +1,12 @@
 /**
  * Auto Trader pricing (docs: claude/auto-trader-addon.md in the project).
  *
- * The price depends on the member's base plan. The discount stops at Signals.
- * Every price includes a $50/mo real-time market data fee (Alpaca's live
- * stream costs about $100/mo):
- *   no base plan (standalone)   $248/mo   $2,480/yr
- *   Membership                  $149/mo   $1,490/yr
- *   Signals or Mentorship       $129/mo   $1,290/yr
+ * The price depends on the member's base plan. The discount stops at Signals:
+ *   no base plan (standalone)   $198/mo   $1,980/yr
+ *   Membership                   $99/mo     $990/yr
+ *   Signals or Mentorship        $79/mo     $790/yr
+ * No market data fee: we don't resell data. Members get real-time prices
+ * through their own broker; otherwise the GenesisFX / OANDA prices are used.
  *
  * In Stripe there is ONE product with six prices, each found by its lookup key
  * autotrader_<tier>_<interval> (scripts/stripe-setup-autotrader.mjs creates
@@ -28,13 +28,10 @@ export const AUTOTRADER_TRIAL_DAYS = 14;
 
 /** Cents, for creating the Stripe prices and as the fallback shown when Stripe can't be read. */
 export const AUTOTRADER_LIST_PRICES: Record<AutotraderTier, Record<BillingInterval, number>> = {
-  standalone: { month: 24800, year: 248000 },
-  membership: { month: 14900, year: 149000 },
-  signals: { month: 12900, year: 129000 },
+  standalone: { month: 19800, year: 198000 },
+  membership: { month: 9900, year: 99000 },
+  signals: { month: 7900, year: 79000 },
 };
-
-/** Real-time market data fee built into every Auto Trader price (cents a month). */
-export const DATA_FEE_CENTS = 5000;
 
 export const lookupKeyFor = (tier: AutotraderTier, interval: BillingInterval) => `autotrader_${tier}_${interval}`;
 

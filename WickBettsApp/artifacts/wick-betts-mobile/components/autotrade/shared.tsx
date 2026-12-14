@@ -453,3 +453,28 @@ export const s = StyleSheet.create({
   error: { fontSize: 12, fontFamily: 'Inter_600SemiBold', marginVertical: 8, lineHeight: 17 },
   warn: { fontSize: 12, fontFamily: 'Inter_600SemiBold', marginVertical: 6, color: ORANGE },
 });
+
+
+/** DEMO / LIVE toggle inside a bot's panel (what the panel shows; the bot's mode is set at the top). */
+export function EnvToggle({ value, onChange, liveLabel = 'LIVE · real money', demoLabel = 'DEMO', note }: {
+  value: 'demo' | 'live'; onChange: (v: 'demo' | 'live') => void; liveLabel?: string; demoLabel?: string; note?: string | null;
+}) {
+  const colors = useColors();
+  return (
+    <View style={{ marginBottom: 8 }}>
+      <View style={{ flexDirection: 'row', gap: 6 }}>
+        {(['demo', 'live'] as const).map((v) => {
+          const on = value === v;
+          const tint = v === 'live' ? ORANGE : GREEN;
+          return (
+            <Pressable key={v} onPress={() => onChange(v)} accessibilityRole="radio" accessibilityState={{ selected: on }}
+              style={{ paddingHorizontal: 12, paddingVertical: 5, borderRadius: 999, borderWidth: 1, borderColor: on ? tint : colors.border, backgroundColor: on ? `${tint}22` : 'transparent' }}>
+              <Text style={{ color: on ? tint : colors.mutedForeground, fontSize: 12, fontFamily: 'Inter_700Bold' }}>{v === 'live' ? liveLabel : demoLabel}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+      {note ? <Text style={{ color: colors.mutedForeground, fontSize: 11, marginTop: 4 }}>{note}</Text> : null}
+    </View>
+  );
+}

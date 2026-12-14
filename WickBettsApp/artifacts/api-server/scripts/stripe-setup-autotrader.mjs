@@ -14,10 +14,9 @@
  * the variable just lets dashboard-made subscriptions map to the Auto Trader).
  *
  * Prices (keep in step with src/lib/autotraderPricing.ts):
- * (each includes the $50/mo real-time data fee)
- *   autotrader_standalone_month  $248   autotrader_standalone_year  $2,480
- *   autotrader_membership_month  $149   autotrader_membership_year  $1,490
- *   autotrader_signals_month     $129   autotrader_signals_year     $1,290
+ *   autotrader_standalone_month  $198   autotrader_standalone_year  $1,980
+ *   autotrader_membership_month   $99   autotrader_membership_year    $990
+ *   autotrader_signals_month      $79   autotrader_signals_year       $790
  *
  * If a price already exists at an old amount, a new price is created, the
  * lookup key moves to it and the old one is archived (existing subscribers
@@ -34,12 +33,12 @@ const stripe = new Stripe(key);
 const mode = key.startsWith("sk_live_") || key.startsWith("rk_live_") ? "LIVE" : "TEST";
 
 const PRICES = [
-  ["standalone", "month", 24800, "Auto Trader (no plan), monthly"],
-  ["standalone", "year", 248000, "Auto Trader (no plan), yearly"],
-  ["membership", "month", 14900, "Auto Trader with Membership, monthly"],
-  ["membership", "year", 149000, "Auto Trader with Membership, yearly"],
-  ["signals", "month", 12900, "Auto Trader with Signals or Mentorship, monthly"],
-  ["signals", "year", 129000, "Auto Trader with Signals or Mentorship, yearly"],
+  ["standalone", "month", 19800, "Auto Trader (no plan), monthly"],
+  ["standalone", "year", 198000, "Auto Trader (no plan), yearly"],
+  ["membership", "month", 9900, "Auto Trader with Membership, monthly"],
+  ["membership", "year", 99000, "Auto Trader with Membership, yearly"],
+  ["signals", "month", 7900, "Auto Trader with Signals or Mentorship, monthly"],
+  ["signals", "year", 79000, "Auto Trader with Signals or Mentorship, yearly"],
 ];
 const lookup = (tier, interval) => `autotrader_${tier}_${interval}`;
 

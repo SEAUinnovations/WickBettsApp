@@ -13,7 +13,7 @@ import { clientFor, logEvent } from "../services/autotrade/runner.js";
 import { SYMBOL_SPECS, canonicalSymbol } from "../services/autotrade/symbols.js";
 import { currentCryptoContext, loadCryptoSettings } from "../services/crypto/cryptoRunner.js";
 import { closeOne, positionView } from "./cryptobot.js";
-import { cryptoPaperOrLive, getBotMode } from "../services/botMode.js";
+import { getBotMode } from "../services/botMode.js";
 import { streamsHub } from "../services/autotrade/streams.js";
 import { tradovateClientFor } from "../services/autotrade/tradovateRunner.js";
 import { FUTURES_ROOT, lastFuturesPrice } from "../services/autotrade/databento.js";
@@ -26,28 +26,36 @@ import { optionPaperTradesTable, type OptionPaperTrade } from "../lib/db.js";
 const router = Router();
 router.use(requireAuth, requireAdmin);
 
-// GET /api/admin/trades?filter=all|futures|crypto
+// GET /api/admin/trades?filter=all|futures|crypto&view=live|demo
+// view: LIVE = live accounts and the live crypto wallet (real money); DEMO =
+// demo accounts, the crypto paper wallet and the options lab. Default: the
+// Futures switch's current mode.
 router.get("/", async (req: Request, res: Response) => {
   const filter = req.query.filter === "futures" || req.query.filter === "crypto" || req.query.filter === "options" ? req.query.filter : "all";
+  const view: "live" | "demo" = req.query.view === "live" || req.query.view === "demo" ? req.query.view : await getBotMode("futures");
   const trades: DashboardTrade[] = [];
   const errors: string[] = [];
-  const accountsToday: Array<{ account: string; live: boolean; equity: number | null; todayPnl: number | null; currency: string | null }> = [];
+  const accountsToday: Array<{ account: string; live: boolean; equity: number | null; todayPnl: number | null; currency: string | null; cashBalance?: number | null; credit?: number | null; freeMargin?: number | null }> = [];
 
   // GenesisFX accounts: live positions from TradeLocker.
-  const accounts = await db.select().from(autotradeAccountsTable);
+  const accounts = ((await db.select().from(autotradeAccountsTable)) as AutotradeAccount[]).filter((a) => (a.environment === "live") === (view === "live"));
   await Promise.all(
     (accounts as AutotradeAccount[]).map(async (a) => {
       // Equity straight from the stream when it's on (real time), else the last runner tick.
       // Demo accounts with starting capital show their own account, not the broker's demo balance.
       const capped = a.environment !== "live" && (await capitalRow(accountKey(a.id)).catch(() => null)) !== null;
-      const eq = capped ? a.lastEquity : streamsHub.account(a.brokerAccountId)?.status?.equity ?? a.lastEquity;
+      // Live: the bot's cash-based equity (trade credit out), not the broker's credit-inflated figure.
+      const eq = capped || a.environment === "live" ? a.lastEquity : streamsHub.account(a.brokerAccountId)?.status?.equity ?? a.lastEquity;
       accountsToday.push({
         account: a.label,
         live: a.environment === "live",
         equity: eq,
         todayPnl: eq !== null && a.dayStartEquity !== null ? eq - a.dayStartEquity : null,
         currency: a.currency,
-      });
+        cashBalance: a.lastCashBalance ?? null,
+        credit: a.lastCredit ?? null,
+        freeMargin: a.lastMarginAvailable ?? null,
+      } as (typeof accountsToday)[number]);
       if (a.provider === "tradovate") {
         // Tradovate micro futures: P&L from the last Databento price × $/point.
         try {
@@ -116,8 +124,8 @@ router.get("/", async (req: Request, res: Response) => {
     }),
   );
 
-  // pump.fun positions (current mode: paper or live).
-  const settings = { ...(await loadCryptoSettings()), mode: await cryptoPaperOrLive() };
+  // pump.fun positions: the live wallet in LIVE view, the paper wallet in DEMO view.
+  const settings = { ...(await loadCryptoSettings()), mode: view === "live" ? ("live" as const) : ("paper" as const) };
   const { solUsd } = await currentCryptoContext().catch(() => ({ solUsd: null as number | null }));
   const open = await db
     .select()
@@ -146,7 +154,8 @@ router.get("/", async (req: Request, res: Response) => {
   }
 
   // Options bot: open lab paper trades (Alpaca), valued at the bid (what a sale would get).
-  const labOpen = await openLabTrades().catch(() => []);
+  // Paper only: shown in the DEMO view.
+  const labOpen = view === "demo" ? await openLabTrades().catch(() => []) : [];
   for (const { t, bid, mid } of labOpen) {
     const entry = t.entryPrice ?? 0;
     const pnl = bid !== null ? (bid - entry) * 100 * t.qty : null;
@@ -179,8 +188,7 @@ router.get("/", async (req: Request, res: Response) => {
   const pumpRealizedSol = closedToday.reduce((s: number, p: CryptoPosition) => s + p.solOut - p.entrySol, 0);
 
   // Today's closed trades, so Bot World shows settled bubbles (not only open ones).
-  const mode = await getBotMode("futures");
-  const modeAccounts = (accounts as AutotradeAccount[]).filter((a) => (mode === "live" ? a.environment === "live" : a.environment === "demo"));
+  const modeAccounts = accounts;
   const fxClosed = modeAccounts.length
     ? await db
         .select()
@@ -235,7 +243,7 @@ router.get("/", async (req: Request, res: Response) => {
   ];
 
   // Options bot today (paper) and its balance: its own capital account and Alpaca's paper equity.
-  const labClosed = (await db.select().from(optionPaperTradesTable).where(and(eq(optionPaperTradesTable.status, "closed"), gte(optionPaperTradesTable.closedAt, since)))) as OptionPaperTrade[];
+  const labClosed = view === "demo" ? ((await db.select().from(optionPaperTradesTable).where(and(eq(optionPaperTradesTable.status, "closed"), gte(optionPaperTradesTable.closedAt, since)))) as OptionPaperTrade[]) : [];
   const optRealized = labClosed.reduce((a, t) => a + (t.pnlUsd ?? 0), 0);
   const cap = await optionsCapital().catch(() => null);
   const alpacaEquity = alpaca.alpacaConfigured() ? await alpaca.account().then((a) => a.equity).catch(() => null) : null;
@@ -261,6 +269,7 @@ router.get("/", async (req: Request, res: Response) => {
   const summary = summarize(trades, filter);
   res.json({
     filter,
+    view,
     ...summary,
     today: {
       genesisfx: accountsToday,

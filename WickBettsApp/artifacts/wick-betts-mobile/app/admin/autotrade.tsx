@@ -15,7 +15,7 @@ import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { API_BASE } from '@/lib/apiUrl';
 import {
-  Btn, Chips, Field, GREEN, Metric, ORANGE, fmtMoney, fmtTime, s as ui,
+  Btn, Chips, EnvToggle, Field, GREEN, Metric, ORANGE, fmtMoney, fmtTime, s as ui,
   type Account, type Api, type ConfirmTap, type Overview, type Run, type Strategy,
 } from '@/components/autotrade/shared';
 import { ContextCard } from '@/components/autotrade/ContextCard';
@@ -70,6 +70,10 @@ function eventTone(kind: string): 'purple' | 'green' | 'orange' | 'muted' {
 }
 
 export default function AdminAutotradeScreen() {
+  // What the Futures / Options / Crypto panels show (null = follow that bot's mode).
+  const [futuresView, setFuturesView] = useState<'demo' | 'live' | null>(null);
+  const [optionsView, setOptionsView] = useState<'demo' | 'live' | null>(null);
+  const [cryptoView, setCryptoView] = useState<'demo' | 'live' | null>(null);
   const router = useRouter();
   const colors = useColors();
   const { getToken, user } = useAuth();
@@ -343,9 +347,11 @@ export default function AdminAutotradeScreen() {
               <TradesDashboardCard api={adminApi} />
             </Collapsible>
             <Collapsible id="crypto" title="Crypto bot"
-              summary={crypto ? `${crypto.settings.enabled ? 'on' : 'off'} · today ${crypto.today.pnlSol >= 0 ? '+' : '−'}${Math.abs(crypto.today.pnlSol).toFixed(3)} SOL` : null}
+              summary={crypto ? `${crypto.settings.enabled ? 'on' : 'off'} · ${crypto.settings.mode === 'live' ? 'LIVE' : 'paper'} · today ${crypto.today.pnlSol >= 0 ? '+' : '−'}${Math.abs(crypto.today.pnlSol).toFixed(3)} SOL` : null}
               summaryColor={crypto ? (crypto.today.pnlSol >= 0 ? GREEN : colors.destructive) : undefined}>
-              <CryptoBotCard data={crypto} api={adminApi} run={run} busy={busy} armed={armed} confirmTap={confirmTap} />
+              <EnvToggle value={cryptoView ?? (crypto?.settings.mode === 'live' ? 'live' : 'demo')} onChange={setCryptoView} demoLabel="DEMO · paper" liveLabel="LIVE · real SOL" />
+              <CryptoBotCard data={crypto} api={adminApi} run={run} busy={busy} armed={armed} confirmTap={confirmTap}
+                view={cryptoView ?? (crypto?.settings.mode === 'live' ? 'live' : 'demo')} />
             </Collapsible>
             {/* Step one of starting the options bots: which tickers they search (shown in Bot World as logos). */}
             <Collapsible id="affordability" title="Options that fit your balance">
@@ -355,13 +361,54 @@ export default function AdminAutotradeScreen() {
               <BotWatchlistPicker adminApi={adminApi} run={run} busy={busy} />
             </Collapsible>
             {/* One options bot: the lab learns on Alpaca paper; the desk trades Robinhood once the lab's record unlocks live. */}
-            <Collapsible id="options" title="Options · lab (paper) & desk (Robinhood)" defaultOpen={false}>
-              <OptionsLabCard adminApi={adminApi} run={run} busy={busy} />
-              <View style={{ height: 14 }} />
-              <OptionsDeskCard adminApi={adminApi} run={run} busy={busy} confirmTap={confirmTap} />
+            <Collapsible id="options" title="Options bot" defaultOpen={false}
+              summary={(modeStatus?.bots?.options?.mode ?? 'demo') === 'live' ? 'LIVE · Robinhood' : 'demo · Alpaca paper lab'}>
+              {/* DEMO: the lab learns on Alpaca paper. LIVE: the desk trades Robinhood once the lab's record unlocks it. */}
+              <EnvToggle value={optionsView ?? (modeStatus?.bots?.options?.mode ?? 'demo')} onChange={setOptionsView}
+                demoLabel="DEMO · lab (paper)" liveLabel="LIVE · Robinhood desk" />
+              {(optionsView ?? (modeStatus?.bots?.options?.mode ?? 'demo')) === 'demo' ? (
+                <OptionsLabCard adminApi={adminApi} run={run} busy={busy} />
+              ) : (
+                <OptionsDeskCard adminApi={adminApi} run={run} busy={busy} confirmTap={confirmTap} />
+              )}
             </Collapsible>
 
-            {data.accounts.map((a) => (
+            {/* Futures: demo and live accounts in one section; the toggle picks which to show. */}
+            {(() => {
+              const fut = data.accounts.filter((a) => !(a as { propFirm?: string | null }).propFirm);
+              const shown = futuresView ?? modeStatus?.mode ?? 'demo';
+              const sum = (env: 'demo' | 'live') => {
+                const list = fut.filter((a) => a.environment === env && a.lastEquity !== null);
+                return list.length ? fmtMoney(list.reduce((x, a) => x + (a.lastEquity ?? 0), 0), list[0]!.currency) : '—';
+              };
+              const list = fut.filter((a) => a.environment === shown);
+              return fut.length ? (
+                <Collapsible id="futures-accounts" title="Futures · GenesisFX accounts" summary={`demo ${sum('demo')} · live ${sum('live')}`}>
+                  <EnvToggle value={shown} onChange={setFuturesView}
+                    note={`The Futures bot is trading ${(modeStatus?.mode ?? 'demo').toUpperCase()} right now (switch at Mode).`} />
+                  {list.length === 0 ? (
+                    <Text style={[ui.small, { color: colors.mutedForeground }]}>No {shown} account connected. Add one in Connect brokers.</Text>
+                  ) : null}
+                  {list.map((a) => (
+                    <AccountCard
+                      key={a.id}
+                      account={a}
+                      overview={data}
+                      mode={modeStatus?.mode ?? 'demo'}
+                      propMode={modeStatus?.bots?.prop.mode ?? 'demo'}
+                      strategies={data.strategies.filter((st) => st.accountId === a.id)}
+                      busy={busy}
+                      armed={armed}
+                      run={run}
+                      confirmTap={confirmTap}
+                      api={api}
+                    />
+                  ))}
+                </Collapsible>
+              ) : null;
+            })()}
+
+            {data.accounts.filter((a) => (a as { propFirm?: string | null }).propFirm).map((a) => (
               <Collapsible key={a.id} id={`acct-${a.id}`} title={`${a.label} · ${a.environment === 'live' ? 'LIVE' : 'demo'}`}
                 summary={a.lastEquity !== null ? fmtMoney(a.lastEquity, a.currency) : null}>
               <AccountCard

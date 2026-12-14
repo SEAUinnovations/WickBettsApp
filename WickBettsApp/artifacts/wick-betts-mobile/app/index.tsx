@@ -261,10 +261,10 @@ export default function LandingScreen() {
                 <Text style={[styles.eyebrow, { color: '#A78BFA' }]}>Add-on · or on its own</Text>
                 <Text style={[styles.addonTitle, { color: colors.foreground }]}>WickBetts Auto Trader</Text>
               </View>
-              <Text style={styles.addonPrice}>from {atMonthly('signals', '$129/mo')}</Text>
+              <Text style={styles.addonPrice}>from {atMonthly('signals', '$79/mo')}</Text>
             </View>
             <Text style={[styles.compareFootnote, { color: colors.mutedForeground, marginTop: 4, textAlign: 'left' }]}>
-              {atMonthly('standalone', '$248/mo')} on its own · {atMonthly('membership', '$149/mo')} with Membership · {atMonthly('signals', '$129/mo')} with Signals or Mentorship. Includes real-time market data. Yearly gets 2 months free.{atPrices?.trialDays ? ` First ${atPrices.trialDays} days free.` : ''} Start it from the Auto Trader tab.
+              {atMonthly('standalone', '$198/mo')} on its own · {atMonthly('membership', '$99/mo')} with Membership · {atMonthly('signals', '$79/mo')} with Signals or Mentorship. Yearly gets 2 months free.{atPrices?.trialDays ? ` First ${atPrices.trialDays} days free.` : ''} Start it from the Auto Trader tab.
             </Text>
             {ADDON_POINTS.map((pt) => (
               <View key={pt} style={styles.addonPoint}>
