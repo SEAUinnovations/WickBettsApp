@@ -102,3 +102,12 @@ test("settled and profitable lanes are promoted to active; unprofitable or bench
   assert.equal(promoteSettled(prob, base, true, { taken: 10, closed: 10, wins: 3, pnl: -50, avgR: -0.2 }).stage, "probation", "real trades losing");
   assert.equal(promoteSettled({ stage: "benched", why: "x" }, base, true, null).stage, "benched");
 });
+
+test("demo proof: needs 20 real demo trades, +0.1R, 40% wins and profit", async () => {
+  const { demoProof } = await import("./pipeline.js");
+  assert.equal(demoProof(null).ok, false);
+  assert.equal(demoProof({ taken: 10, closed: 10, wins: 6, pnl: 20, avgR: 0.4 }).ok, false);
+  assert.equal(demoProof({ taken: 25, closed: 25, wins: 12, pnl: 30, avgR: 0.2 }).ok, true);
+  assert.equal(demoProof({ taken: 25, closed: 25, wins: 8, pnl: 30, avgR: 0.2 }).ok, false); // 32% wins
+  assert.equal(demoProof({ taken: 25, closed: 25, wins: 12, pnl: -5, avgR: 0.2 }).ok, false); // losing money
+});

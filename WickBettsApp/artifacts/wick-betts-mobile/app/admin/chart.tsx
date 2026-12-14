@@ -17,7 +17,7 @@ import { CHART_COLORS, LEVEL_COLOR, fmtChartPrice, type ChartData, type ChartTf 
 import type { Mood } from '@/components/autotrade/world3d/ashhead';
 import { useAppActive } from '@/hooks/useActive';
 
-const SYMBOLS = ['XAUUSD', 'XAGUSD', 'NAS100', 'US30', 'SPX500', 'GBPJPY', 'BTCUSD', 'ETHUSD', 'SOLUSD'] as const;
+const SYMBOLS = ['XAUUSD', 'XAGUSD', 'NAS100', 'US30', 'SPX500', 'GBPJPY', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCAD', 'USDCHF', 'NZDUSD', 'BTCUSD', 'ETHUSD', 'SOLUSD'] as const;
 const ZOOMS = [40, 80, 140, 220] as const;
 
 export default function AdminChartScreen() {

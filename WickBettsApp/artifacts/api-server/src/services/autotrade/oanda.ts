@@ -18,6 +18,13 @@ export const OANDA_INSTRUMENT: Partial<Record<CanonSymbol, string>> = {
   XAUUSD: "XAU_USD",
   XAGUSD: "XAG_USD",
   GBPJPY: "GBP_JPY",
+  EURUSD: "EUR_USD",
+  GBPUSD: "GBP_USD",
+  USDJPY: "USD_JPY",
+  AUDUSD: "AUD_USD",
+  USDCAD: "USD_CAD",
+  USDCHF: "USD_CHF",
+  NZDUSD: "NZD_USD",
   BTCUSD: "BTC_USD",
   ETHUSD: "ETH_USD",
 };

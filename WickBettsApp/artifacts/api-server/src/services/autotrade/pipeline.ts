@@ -431,6 +431,24 @@ export function realStats(trades: Array<{ pnl: number | null; r: number | null }
 export const REAL_RULES = { minClosed: 8, benchAvgR: -0.25 } as const;
 
 /**
+ * Proof a demo must show before a LIVE account may trade a lane on a market that
+ * needs it (symbols.DEMO_PROOF_SYMBOLS, e.g. the FX majors): real demo trades on
+ * the same playbook and market, enough of them, and making money.
+ */
+export const DEMO_PROOF = { minClosed: 20, minAvgR: 0.1, minWinRate: 0.4 } as const;
+
+export function demoProof(demo: RealStats | null): { ok: true } | { ok: false; why: string } {
+  if (!demo || demo.closed < DEMO_PROOF.minClosed) {
+    return { ok: false, why: `demo-only until proven: ${demo?.closed ?? 0}/${DEMO_PROOF.minClosed} real demo trades` };
+  }
+  const wr = demo.wins / demo.closed;
+  if (demo.avgR === null || demo.avgR < DEMO_PROOF.minAvgR || wr < DEMO_PROOF.minWinRate || demo.pnl <= 0) {
+    return { ok: false, why: `demo-only until proven: demo ${demo.closed} trades, ${Math.round(wr * 100)}% wins, ${demo.avgR === null ? "no R" : `${demo.avgR >= 0 ? "+" : ""}${demo.avgR.toFixed(2)}R avg`} (needs +${DEMO_PROOF.minAvgR}R, ${DEMO_PROOF.minWinRate * 100}% wins, profit)` };
+  }
+  return { ok: true };
+}
+
+/**
  * A settled lane (backtest done: ≥ 40% wins over 90–365 days) that is also
  * profitable goes straight to active: positive average R, profit factor ≥ 1,
  * not losing over the last 30 days, and real trades (once there are enough)

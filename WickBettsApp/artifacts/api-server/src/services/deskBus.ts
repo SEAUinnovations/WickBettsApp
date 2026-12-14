@@ -23,8 +23,9 @@ const MARKET_OF: Record<string, string> = {
   XAUUSD: "gold", MGC: "gold", GC: "gold", GLD: "gold",
   XAGUSD: "silver", SIL: "silver", SLV: "silver",
   BTCUSD: "bitcoin", ETHUSD: "ether", SOLUSD: "solana", GBPJPY: "gbpjpy",
+  EURUSD: "eurusd", GBPUSD: "gbpusd", USDJPY: "usdjpy", AUDUSD: "audusd", USDCAD: "usdcad", USDCHF: "usdchf", NZDUSD: "nzdusd",
 };
-export const MARKET_LABEL: Record<string, string> = { nasdaq: "Nasdaq", sp500: "S&P 500", dow: "Dow", gold: "gold", silver: "silver", bitcoin: "bitcoin", ether: "ether", solana: "solana", gbpjpy: "GBP/JPY" };
+export const MARKET_LABEL: Record<string, string> = { nasdaq: "Nasdaq", sp500: "S&P 500", dow: "Dow", gold: "gold", silver: "silver", bitcoin: "bitcoin", ether: "ether", solana: "solana", gbpjpy: "GBP/JPY", eurusd: "EUR/USD", gbpusd: "GBP/USD", usdjpy: "USD/JPY", audusd: "AUD/USD", usdcad: "USD/CAD", usdchf: "USD/CHF", nzdusd: "NZD/USD" };
 /** Options-desk ETF for each futures market. */
 export const ETF_OF: Record<string, string> = { nasdaq: "QQQ", sp500: "SPY", dow: "DIA", gold: "GLD", silver: "SLV" };
 export const MAX_PER_MARKET = 2;
