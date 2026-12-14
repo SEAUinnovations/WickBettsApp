@@ -100,3 +100,15 @@ export function applyMarginCap(
   const lots = Number(cap.toFixed(6));
   return { ok: true, lots, riskAmount: (sizing.riskAmount * lots) / sizing.lots, note: `size cut from ${sizing.lots} to ${lots} lots by free margin` };
 }
+
+/**
+ * Blown: the real cash is gone. Whatever balance is left is trade credit,
+ * which isn't money to trade with, so the account halts and takes no more
+ * trades. Null when the account is fine.
+ */
+export function blownReason(f: Pick<AccountFunds, "cashEquity" | "credit">): string | null {
+  if (f.cashEquity > 0) return null;
+  return f.credit > 0
+    ? `Account blown: the cash is gone; the ${f.credit.toFixed(2)} left in the balance is trade credit only, so no more trades`
+    : "Account blown: no cash left, so no more trades";
+}

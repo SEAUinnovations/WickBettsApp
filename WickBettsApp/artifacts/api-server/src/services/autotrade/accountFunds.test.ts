@@ -60,3 +60,13 @@ test("margin cap trims size or skips; never raises it", async () => {
   assert.ok(cut.ok && cut.lots === 0.5 && cut.riskAmount === 10);
   assert.equal(applyMarginCap({ ok: true, lots: 2, riskAmount: 40 }, 0.005, 0.01).ok, false);
 });
+
+test("cash gone = blown, even with credit left in the balance", async () => {
+  const { accountFunds: af, blownReason } = await import("./accountFunds.js");
+  // $500 cash + $100 credit, then $520 lost: balance shows $80, all of it credit.
+  const f = af({ balance: 80, equity: 80, raw: {}, manualCredit: 100, leverage: 500 });
+  assert.equal(f.cashEquity, 0);
+  assert.match(blownReason(f) ?? "", /trade credit only/);
+  assert.equal(blownReason(af({ balance: 600, equity: 590, raw: {}, manualCredit: 100, leverage: 500 })), null);
+  assert.ok(blownReason({ cashEquity: 0, credit: 0 }));
+});

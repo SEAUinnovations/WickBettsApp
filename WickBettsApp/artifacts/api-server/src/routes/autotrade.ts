@@ -4,7 +4,8 @@
 // are encrypted, and are never sent back.
 
 import { marketBoard } from "../services/marketBoard.js";
-import { balances, DEFAULT_START_USD, parseLiveCapital, resetCapital } from "../services/capital.js";
+import { accountTradingEquity, balances, DEFAULT_START_USD, parseLiveCapital, resetCapital } from "../services/capital.js";
+import { accountFunds } from "../services/autotrade/accountFunds.js";
 import { currentCryptoContext } from "../services/crypto/cryptoRunner.js";
 import * as alpaca from "../services/alpaca/client.js";
 import { streamsHub } from "../services/autotrade/streams.js";
@@ -998,7 +999,9 @@ router.get("/accounts/:id/risk-preview", async (req: Request, res: Response) => 
   try {
     const client = clientFor(acct);
     const state = await client.getAccountState(acct.brokerAccountId, acct.brokerAccNum);
-    const equity = state.equity ?? acct.lastEquity ?? 0;
+    // Same money the bot risks: cash only (trade credit out), the live bot balance / demo capital applied.
+    const funds = state.equity !== null ? accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, manualCredit: acct.tradeCreditUsd, leverage: acct.leverage }) : null;
+    const equity = funds ? await accountTradingEquity(acct, funds.cashEquity, state.balance !== null ? state.equity! - state.balance : 0) : acct.lastEquity ?? 0;
     const strategies = await db.select().from(autotradeStrategiesTable).where(eq(autotradeStrategiesTable.accountId, acct.id));
     const now = Date.now();
 
