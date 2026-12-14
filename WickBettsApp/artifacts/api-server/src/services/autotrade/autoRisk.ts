@@ -128,7 +128,7 @@ export function autoRiskPlan(x: {
   if (stF < 1) parts.push(`${x.lossesInARow} losses in a row ×${stF}`);
   const block =
     ddF === 0
-      ? `Auto risk: down ${dd.toFixed(1)}% from the peak cash (${(x.peakCash ?? 0).toFixed(2)}); no new trades. Resume the bot to start a new peak.`
+      ? `Auto risk: down ${dd.toFixed(1)}% from the peak cash (${(x.peakCash ?? 0).toFixed(2)}); no new trades. Clear the halt to start a new peak.`
       : null;
   return { riskPct, tierRiskPct: tier.riskPct, maxOpen, sessionLossPct, drawdownPct: round2(dd), lossesInARow: x.lossesInARow, note: `auto risk ${riskPct}% (${parts.join(", ")})`, block };
 }

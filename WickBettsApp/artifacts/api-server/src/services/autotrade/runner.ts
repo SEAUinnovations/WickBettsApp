@@ -551,6 +551,12 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
     return null;
   });
   if (auto) rules = { ...rules, maxDailyLossPct: auto.sessionLossPct, maxOpenPositions: Math.max(1, auto.maxOpen) };
+  // Down 30% from the peak cash: halt (open trades stay protected) until you clear it, which starts a new peak.
+  if (auto?.block && !acct.haltedReason) {
+    await db.update(autotradeAccountsTable).set({ haltedReason: auto.block, haltedAt: now, updatedAt: now } as any).where(eq(autotradeAccountsTable.id, acct.id));
+    await logEvent({ accountId: acct.id, kind: "halt", message: auto.block });
+    acct.haltedReason = auto.block;
+  }
 
   if (!acct.haltedReason && dailyLossBreached(rules, equity, dayStartEquity)) {
     const dd = dailyDrawdownPct(equity, dayStartEquity).toFixed(2);
