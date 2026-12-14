@@ -209,7 +209,7 @@ export function spreadCheck(spread: number, stopDistance: number): { ok: true } 
   if (!(stopDistance > 0) || !(spread >= 0)) return { ok: true };
   const share = spread / stopDistance;
   if (share > AUTO_LIMITS.maxSpreadOfStop) {
-    return { ok: false, reason: `Auto risk: spread is ${(share * 100).toFixed(0)}% of the stop (max ${AUTO_LIMITS.maxSpreadOfStop * 100}%), skipped` };
+    return { ok: false, reason: `Spread is ${(share * 100).toFixed(0)}% of the stop (max ${AUTO_LIMITS.maxSpreadOfStop * 100}%), skipped` };
   }
   return { ok: true };
 }
