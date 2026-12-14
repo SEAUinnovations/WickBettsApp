@@ -4,15 +4,15 @@ import { isEntitled } from "./subscriptionUtils.js";
 /**
  * Who gets the Auto Trader. Pure (autotraderAccess.test.ts).
  *
- * The Auto Trader is an add-on: a member needs a base plan (Membership $50,
- * Signals or Mentorship, so at least $50 a month) AND the Auto Trader
- * subscription on top. AI-builder credits are bought separately.
+ * The Auto Trader is its own subscription. It can be bought alone or on top of
+ * a base plan (Membership, Signals, Mentorship); the base plan only changes
+ * its price (lib/autotraderPricing.ts). It never unlocks base-plan content.
+ * AI-builder credits are bought separately.
  *   - admins: always (the owner's own console)
- *   - base plan + Auto Trader both entitling (active, trialing, or past_due
- *     inside the 5-day grace): yes
+ *   - an entitling Auto Trader subscription (active, trialing, or past_due
+ *     inside the 5-day grace): yes, with or without a base plan
  *   - otherwise no, with the reason the app shows:
- *       no_base   no entitling base plan (start one first; the add-on can't be bought alone)
- *       no_addon  base plan is fine, the Auto Trader was never bought
+ *       no_addon  never bought (or only ever had a base plan)
  *       lapsed    the Auto Trader subscription ended or payment failed
  */
 export const BASE_PLANS = ["membership", "signals", "mentorship"] as const;
@@ -22,7 +22,7 @@ type SubView = { plan: string; status: string; renewsAt: string | null; cancelAt
 
 export type AutotraderAccess =
   | { access: true; via: "admin" | "subscription"; plan: string | null; status: string | null; renewsAt: string | null; cancelAtPeriodEnd: boolean; base: SubView | null; addon: SubView | null }
-  | { access: false; reason: "no_base" | "no_addon" | "lapsed"; plan: string | null; status: string | null; base: SubView | null; addon: SubView | null };
+  | { access: false; reason: "no_addon" | "lapsed"; plan: string | null; status: string | null; base: SubView | null; addon: SubView | null };
 
 const newest = (list: Subscription[]) => [...list].sort((a, b) => new Date(b.updatedAt ?? 0).getTime() - new Date(a.updatedAt ?? 0).getTime())[0] ?? null;
 const view = (s: Subscription | null): SubView | null =>
@@ -39,7 +39,6 @@ export function autotraderAccess(user: { role: string }, subs: Subscription[], n
   const liveAddon = newest(addons.filter((s) => isEntitled(s, now)));
   const addonShown = liveAddon ?? newest(addons);
   if (user.role === "admin") return { access: true, via: "admin", plan: null, status: null, renewsAt: null, cancelAtPeriodEnd: false, base: view(base), addon: view(addonShown) };
-  if (!base) return { access: false, reason: "no_base", plan: addonShown?.plan ?? null, status: addonShown?.status ?? null, base: null, addon: view(addonShown) };
   if (liveAddon) {
     const v = view(liveAddon)!;
     return { access: true, via: "subscription", plan: v.plan, status: v.status, renewsAt: v.renewsAt, cancelAtPeriodEnd: v.cancelAtPeriodEnd, base: view(base), addon: v };

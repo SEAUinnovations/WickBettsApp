@@ -8,7 +8,7 @@
 // The server enforces all of it (lib/autotraderAccess.ts); this screen explains it.
 // Paper trading only; every order waits for the member. The admin console is separate.
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -21,6 +21,11 @@ import { ManageBillingButton } from '@/components/Billing';
 import {
   ApiError,
   formatAddonPrice,
+  tierForBasePlan,
+  TIER_LABEL,
+  type AddonPrices,
+  type AutotraderTier,
+  type BillingInterval,
   openCheckout,
   SIMULATED_NOTE,
   usd,
@@ -46,10 +51,10 @@ const FEATURES: { icon: React.ComponentProps<typeof Ionicons>['name']; title: st
   { icon: 'planet-outline', title: 'Your bot in Bot World', body: 'Watch it work in town. Hold an ASHHEAD and it walks in as your bot.' },
 ];
 
-const BASE_PLANS: { plan: Plan; label: string; price: string }[] = [
-  { plan: 'membership', label: 'Membership', price: '$50/mo' },
-  { plan: 'signals', label: 'Signals', price: '$250/mo' },
-  { plan: 'mentorship', label: 'Mentorship', price: '$500/mo' },
+const BASE_PLANS: { plan: Plan; label: string; price: string; tier: AutotraderTier }[] = [
+  { plan: 'membership', label: 'Membership', price: '$50/mo', tier: 'membership' },
+  { plan: 'signals', label: 'Signals', price: '$250/mo', tier: 'signals' },
+  { plan: 'mentorship', label: 'Mentorship', price: '$500/mo', tier: 'signals' },
 ];
 
 export default function AutoTraderHub() {
@@ -64,7 +69,7 @@ export default function AutoTraderHub() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [checkoutReady, setCheckoutReady] = useState(true);
-  const [addonPrice, setAddonPrice] = useState<string | null>(null);
+  const [prices, setPrices] = useState<AddonPrices | null>(null);
   const isAdmin = user?.role === 'admin';
   const world = useMemberWorld(api, me);
 
@@ -87,8 +92,8 @@ export default function AutoTraderHub() {
         .then((r) => setCheckoutReady(r.checkoutReady))
         .catch(() => undefined)
         .finally(() => void loadMe());
-      void api<{ autotrader: { unitAmount: number; currency: string; interval: string | null } | null }>('/stripe/addon-price')
-        .then((r) => setAddonPrice(formatAddonPrice(r.autotrader)))
+      void api<AddonPrices>('/stripe/addon-price')
+        .then(setPrices)
         .catch(() => undefined);
     }, [api, user, loadMe]),
   );
@@ -132,7 +137,7 @@ export default function AutoTraderHub() {
             ) : null}
 
             {!unlocked && access && !access.access ? (
-              <Paywall access={access} checkoutReady={checkoutReady} addonPrice={addonPrice} justPaid={params.checkout === 'success'} onRefresh={loadMe} />
+              <Paywall access={access} checkoutReady={checkoutReady && prices?.ready !== false} prices={prices} justPaid={params.checkout === 'success'} onRefresh={loadMe} />
             ) : null}
 
             {unlocked ? (
@@ -161,6 +166,7 @@ export default function AutoTraderHub() {
                 {access?.access && access.via === 'subscription' ? <AddonBilling access={access} onChange={loadMe} /> : null}
               </>
             ) : null}
+            {me.broker && !isAdmin ? <BrokerSignup broker={me.broker} /> : null}
             <Text style={[styles.fine, { color: colors.mutedForeground, textAlign: 'center', marginTop: 16 }]}>
               Trading involves risk of loss. The Auto Trader is software that follows the rules you adopt; it is not financial advice and returns aren't guaranteed.
             </Text>
@@ -171,24 +177,34 @@ export default function AutoTraderHub() {
   );
 }
 
-// ── Paywall: base plan, then the add-on ────────────────────────────────────
+// ── Paywall: the Auto Trader, priced by the member's plan ─────────────────
 
-function Paywall({ access, checkoutReady, addonPrice, justPaid, onRefresh }: {
-  access: Extract<MemberAccess, { access: false }>; checkoutReady: boolean; addonPrice: string | null; justPaid: boolean; onRefresh: () => void;
+/** "$99/mo" for a tier and interval, or null when prices aren't loaded. */
+function tierPrice(prices: AddonPrices | null, tier: AutotraderTier, interval: BillingInterval): string | null {
+  const p = prices?.tiers?.[tier]?.[interval];
+  return p ? formatAddonPrice(p) : null;
+}
+
+function Paywall({ access, checkoutReady, prices, justPaid, onRefresh }: {
+  access: Extract<MemberAccess, { access: false }>; checkoutReady: boolean; prices: AddonPrices | null; justPaid: boolean; onRefresh: () => void;
 }) {
   const colors = useColors();
   const { startCheckout } = useAuth();
   const [busy, setBusy] = useState<Plan | null>(null);
   const [msg, setMsg] = useState('');
-  const hasBase = access.reason !== 'no_base';
+  const [billing, setBilling] = useState<BillingInterval>('month');
+  const tier = tierForBasePlan(access.base?.plan);
   const paymentProblem = access.reason === 'lapsed' && (access.status === 'past_due' || access.status === 'unpaid');
+  const firstTime = access.reason === 'no_addon' && !access.addon;
+  const trialDays = firstTime ? prices?.trialDays ?? 0 : 0;
+  const myPrice = tierPrice(prices, tier, billing);
 
   const buy = async (plan: Plan) => {
     setMsg('');
     setBusy(plan);
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     try {
-      await startCheckout(plan);
+      await startCheckout(plan, plan === 'autotrader' ? { interval: billing } : undefined);
       onRefresh();
     } catch (e) {
       setMsg(e instanceof Error ? e.message : 'Could not start checkout. Please try again.');
@@ -197,16 +213,15 @@ function Paywall({ access, checkoutReady, addonPrice, justPaid, onRefresh }: {
     }
   };
 
-  const headline =
-    access.reason === 'no_base' ? 'Put your bot to work.' : access.reason === 'no_addon' ? 'Add the Auto Trader to your plan.' : paymentProblem ? 'Your Auto Trader payment didn\'t go through.' : 'Your Auto Trader has paused.';
+  const headline = access.reason === 'no_addon' ? 'Put your bot to work.' : paymentProblem ? 'Your Auto Trader payment didn\'t go through.' : 'Your Auto Trader has paused.';
   const sub =
-    access.reason === 'no_base'
-      ? 'The Auto Trader is an add-on to a WickBetts plan. Start with Membership ($50/mo) or higher, then add the Auto Trader.'
-      : access.reason === 'no_addon'
-        ? 'Your plan is active. Add the Auto Trader and your bot starts proposing paper trades from the strategies you pick.'
-        : paymentProblem
-          ? 'Update your card and your bot picks back up where it left off.'
-          : 'Restart it any time; your strategies and settings are kept.';
+    access.reason === 'no_addon'
+      ? access.base
+        ? `Your ${access.base.plan} plan gets the Auto Trader at the ${tier === 'signals' ? 'Signals' : 'Membership'} price.`
+        : 'Start the Auto Trader on its own, or pay less with a WickBetts plan.'
+      : paymentProblem
+        ? 'Update your card and your bot picks back up where it left off.'
+        : 'Restart it any time; your strategies and settings are kept.';
 
   return (
     <Card style={{ marginBottom: 12 }}>
@@ -214,11 +229,27 @@ function Paywall({ access, checkoutReady, addonPrice, justPaid, onRefresh }: {
       <Text style={[ui.small, { color: colors.mutedForeground, fontSize: 13, lineHeight: 19 }]}>{sub}</Text>
       {justPaid ? <Text style={[ui.small, { color: GREEN, marginTop: 6 }]}>Thanks! If you just paid, this unlocks as soon as Stripe confirms (usually a few seconds).</Text> : null}
 
-      <Text style={[ui.section, { color: colors.mutedForeground }]}>HOW IT WORKS</Text>
-      <Step n="1" done={hasBase} title="A WickBetts plan" body="Membership $50/mo, Signals or Mentorship." />
-      <Step n="2" done={false} title={`The Auto Trader add-on${addonPrice ? ` · ${addonPrice}` : ''}`} body="Its own monthly price. Cancel any time." />
-      <Step n="3" done={false} title="Sign the member agreement" body="A few questions about you, then the agreement. Then pick a strategy." />
-      <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>Credits for the AI strategy builder are bought separately, when you need them.</Text>
+      <Text style={[ui.section, { color: colors.mutedForeground }]}>AUTO TRADER PRICE</Text>
+      <Chips options={['month', 'year'] as const} value={billing} onChange={setBilling} labels={{ month: 'Monthly', year: 'Yearly (2 months free)' }} />
+      {(['standalone', 'membership', 'signals'] as const).map((t) => {
+        const mine = t === tier;
+        return (
+          <View key={t} style={[styles.priceRow, { borderColor: mine ? colors.primary : colors.border }]}>
+            <Text style={[styles.featureTitle, { color: mine ? colors.foreground : colors.mutedForeground, flex: 1 }]}>
+              {TIER_LABEL[t]}{mine ? ' · your price' : ''}
+            </Text>
+            <Text style={[styles.featureTitle, { color: mine ? colors.primary : colors.mutedForeground }]}>{tierPrice(prices, t, billing) ?? '—'}</Text>
+          </View>
+        );
+      })}
+      {trialDays ? (
+        <Text style={[ui.small, { color: GREEN, marginTop: 6 }]}>
+          First {trialDays} days free. Test your bot on paper before you pay; cancel before day {trialDays} and you're not charged.
+        </Text>
+      ) : null}
+      <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>
+        Bots trade paper money first and only qualify for live trading after they pass their test. Credits for the AI strategy builder are bought separately.
+      </Text>
 
       <Text style={[ui.section, { color: colors.mutedForeground }]}>WHAT'S INCLUDED</Text>
       {FEATURES.map((f) => (
@@ -232,28 +263,49 @@ function Paywall({ access, checkoutReady, addonPrice, justPaid, onRefresh }: {
       ))}
 
       <View style={{ marginTop: 12, gap: 8 }}>
-        {access.reason === 'no_base' ? (
-          <>
-            <Text style={[ui.fieldLabel, { color: colors.mutedForeground }]}>Step 1: choose your plan</Text>
-            <View style={ui.btnRow}>
-              {BASE_PLANS.map((p) => (
-                <Btn key={p.plan} label={busy === p.plan ? 'Opening…' : `${p.label} · ${p.price}`} icon="card-outline" onPress={() => void buy(p.plan)} disabled={busy !== null} tone={p.plan === 'membership' ? 'go' : undefined} />
-              ))}
-            </View>
-            <Text style={[ui.small, { color: colors.mutedForeground }]}>Come back here after checkout to add the Auto Trader.</Text>
-          </>
-        ) : paymentProblem ? (
+        {paymentProblem ? (
           <ManageBillingButton />
         ) : checkoutReady ? (
-          <View style={ui.btnRow}>
-            <Btn label={busy === 'autotrader' ? 'Opening checkout…' : `${access.reason === 'lapsed' ? 'Restart' : 'Add'} the Auto Trader${addonPrice ? ` · ${addonPrice}` : ''}`} icon="flash-outline" tone="go" onPress={() => void buy('autotrader')} disabled={busy !== null} />
-          </View>
+          <>
+            <View style={ui.btnRow}>
+              <Btn
+                label={busy === 'autotrader' ? 'Opening checkout…' : `${access.reason === 'lapsed' ? 'Restart' : trialDays ? `Start ${trialDays}-day free trial` : 'Start'} the Auto Trader${myPrice ? ` · ${myPrice}` : ''}`}
+                icon="flash-outline" tone="go" onPress={() => void buy('autotrader')} disabled={busy !== null} />
+            </View>
+            {!access.base ? (
+              <>
+                <Text style={[ui.fieldLabel, { color: colors.mutedForeground, marginTop: 4 }]}>Or save with a plan first</Text>
+                <View style={ui.btnRow}>
+                  {BASE_PLANS.map((p) => (
+                    <Btn key={p.plan} label={busy === p.plan ? 'Opening…' : `${p.label} ${p.price} → Auto Trader ${tierPrice(prices, p.tier, billing) ?? ''}`.trim()} icon="card-outline" onPress={() => void buy(p.plan)} disabled={busy !== null} />
+                  ))}
+                </View>
+                <Text style={[ui.small, { color: colors.mutedForeground }]}>Come back here after that checkout to start the Auto Trader at the lower price.</Text>
+              </>
+            ) : null}
+          </>
         ) : (
           <Text style={[ui.small, { color: colors.mutedForeground }]}>Auto Trader checkout isn't switched on in this environment yet.</Text>
         )}
         {msg ? <Text style={[ui.error, { color: colors.destructive }]}>{msg}</Text> : null}
-        <Text style={[styles.fine, { color: colors.mutedForeground }]}>Secure checkout by Stripe. The price is shown before you pay.</Text>
+        <Text style={[styles.fine, { color: colors.mutedForeground }]}>Secure checkout by Stripe. The price is shown before you pay. Cancel any time.</Text>
       </View>
+    </Card>
+  );
+}
+
+/** Where to open a GenesisFX account (WickBetts affiliate link), for when a bot qualifies for live. */
+function BrokerSignup({ broker }: { broker: NonNullable<MemberMe['broker']> }) {
+  const colors = useColors();
+  return (
+    <Card style={{ marginTop: 12 }} onPress={() => void Linking.openURL(broker.signupUrl)}>
+      <View style={ui.rowBetween}>
+        <Text style={[ui.cardTitle, { color: colors.foreground }]}>Need a broker account?</Text>
+        <Ionicons name="open-outline" size={16} color={colors.mutedForeground} />
+      </View>
+      <Text style={[ui.small, { color: colors.mutedForeground }]}>
+        Open a {broker.name} account ({broker.platform}, server {broker.server}) for when your bot passes its test and qualifies for live. {broker.affiliateDisclosure}
+      </Text>
     </Card>
   );
 }
@@ -729,6 +781,7 @@ function Credits({ me, justBought, onChange }: { me: MemberMe; justBought: boole
 }
 
 const styles = StyleSheet.create({
+  priceRow: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9, marginTop: 6 },
   root: { flex: 1 },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 8 },
   back: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },

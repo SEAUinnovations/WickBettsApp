@@ -34,6 +34,8 @@ export function resolvePlanForSubscription(sub: Stripe.Subscription): ProductPla
   }
 
   const price = sub.items.data[0]?.price;
+  // Auto Trader prices carry lookup keys autotrader_<tier>_<interval> (lib/autotraderPricing.ts).
+  if (price?.lookup_key?.startsWith("autotrader_")) return "autotrader";
   if (price) {
     const productId = typeof price.product === "string" ? price.product : price.product?.id;
     const candidates: Array<[string | undefined, ProductPlan]> = [

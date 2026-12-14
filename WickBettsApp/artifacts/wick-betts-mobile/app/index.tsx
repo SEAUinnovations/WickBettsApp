@@ -6,7 +6,7 @@ import { useRouter } from 'expo-router';
 import { useAuth, type Plan } from '@/context/AuthContext';
 import { useColors } from '@/hooks/useColors';
 import { API_BASE } from '@/lib/apiUrl';
-import { formatAddonPrice } from '@/components/members/api';
+import { formatAddonPrice, type AddonPrices } from '@/components/members/api';
 
 const WB_LOGO = require('@/assets/images/wb-logo.png') as number;
 
@@ -39,7 +39,7 @@ const ADDON_POINTS = [
   'Your own bot: pick a WickBetts strategy or build your own',
   'Every order has a stop, and nothing is placed until you approve it',
   'Watch it work in Bot World (hold an ASHHEAD and it walks in as your bot)',
-  'Paper trading. Credits for the AI strategy builder are sold separately',
+  'Paper trading until your bot passes its test. AI builder credits are sold separately',
 ];
 
 export default function LandingScreen() {
@@ -48,14 +48,18 @@ export default function LandingScreen() {
   const { user, isLoading, subscription, startCheckout } = useAuth();
   const [checkoutLoading, setCheckoutLoading] = useState<Plan | null>(null);
   const [checkoutError, setCheckoutError] = useState('');
-  // The add-on's price comes from Stripe (null until it's set up there).
-  const [addonPrice, setAddonPrice] = useState<string | null>(null);
+  // The Auto Trader's prices come from Stripe; list prices show until they're set up there.
+  const [atPrices, setAtPrices] = useState<AddonPrices | null>(null);
   useEffect(() => {
     fetch(`${API_BASE}/stripe/addon-price`)
       .then((r) => (r.ok ? r.json() : null))
-      .then((j: { autotrader: { unitAmount: number; currency: string; interval: string | null } | null } | null) => setAddonPrice(formatAddonPrice(j?.autotrader ?? null)))
+      .then((j: AddonPrices | null) => setAtPrices(j))
       .catch(() => undefined);
   }, []);
+  const atMonthly = (t: 'standalone' | 'membership' | 'signals', fallback: string) => {
+    const p = atPrices?.tiers?.[t]?.month;
+    return p ? formatAddonPrice(p) ?? fallback : fallback;
+  };
 
   const handlePlan = async (plan: Plan) => {
     if (!user) {
@@ -254,13 +258,13 @@ export default function LandingScreen() {
           <View style={[styles.addonCard, { borderColor: '#7C3AED' }]}>
             <View style={styles.addonHead}>
               <View style={{ flex: 1 }}>
-                <Text style={[styles.eyebrow, { color: '#A78BFA' }]}>Add-on · any plan</Text>
+                <Text style={[styles.eyebrow, { color: '#A78BFA' }]}>Add-on · or on its own</Text>
                 <Text style={[styles.addonTitle, { color: colors.foreground }]}>WickBetts Auto Trader</Text>
               </View>
-              <Text style={styles.addonPrice}>{addonPrice ? `+${addonPrice}` : 'Add-on'}</Text>
+              <Text style={styles.addonPrice}>from {atMonthly('signals', '$79/mo')}</Text>
             </View>
             <Text style={[styles.compareFootnote, { color: colors.mutedForeground, marginTop: 4, textAlign: 'left' }]}>
-              Needs a Membership ($50/mo) or higher. Add it any time from the Auto Trader tab.
+              {atMonthly('standalone', '$198/mo')} on its own · {atMonthly('membership', '$99/mo')} with Membership · {atMonthly('signals', '$79/mo')} with Signals or Mentorship. Yearly gets 2 months free.{atPrices?.trialDays ? ` First ${atPrices.trialDays} days free.` : ''} Start it from the Auto Trader tab.
             </Text>
             {ADDON_POINTS.map((pt) => (
               <View key={pt} style={styles.addonPoint}>
