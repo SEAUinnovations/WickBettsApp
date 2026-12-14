@@ -536,8 +536,8 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
 
       {tradelocker ? (
         <View style={[ui.btnRow, { marginTop: 6 }]}>
-          <Metric label="Cash (no credit)" value={fmtMoney(a.lastCashBalance ?? null, a.currency)} />
-          <Metric label="Trade credit" value={a.lastCredit ? fmtMoney(a.lastCredit, a.currency) : '—'} />
+          <Metric label="Balance (cash)" value={fmtMoney(a.lastCashBalance ?? null, a.currency)} />
+          <Metric label={a.tradeCreditUsd === null || a.tradeCreditUsd === undefined ? 'Trade credit (auto)' : 'Trade credit (set)'} value={fmtMoney(a.lastCredit ?? 0, a.currency)} />
           <Metric label="Free margin" value={fmtMoney(a.lastMarginAvailable ?? null, a.currency)} />
           <Metric label="Leverage" value={`1:${a.leverage ?? 500}`} />
         </View>
@@ -645,9 +645,9 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
                   onChange={(v) => setFunds((f) => ({ ...f, liveCapitalUsd: v }))}
                   help="How much of this live account's cash the bot sizes from. Separate from demo: the demo Starting capital never changes it." />
               ) : null}
-              <Field label="Trade credit redeemed ($)" hint="0 if none" value={funds.tradeCreditUsd} numeric
+              <Field label="Trade credit ($)" hint={`blank = auto${a.lastCredit ? ` (now ${fmtMoney(a.lastCredit, a.currency)})` : ''}`} value={funds.tradeCreditUsd} numeric
                 onChange={(v) => setFunds((f) => ({ ...f, tradeCreditUsd: v }))}
-                help="GenesisFX adds credit into the balance, so enter what you redeemed. The bot never risks it: risk % and the daily loss limit use your cash (balance minus credit). Free margin already includes it, so it still adds size." />
+                help="Auto = equity − balance − open P&L, since GenesisFX shows credit inside equity (its Credit field reads 0). Type an amount to override, or clear it to go back to auto. The bot never risks credit: risk % and the daily loss limit use your cash. Free margin includes it, so it still adds size." />
               <Field label="Leverage (1:x)" hint="GenesisFX default 500" value={funds.leverage} numeric
                 onChange={(v) => setFunds((f) => ({ ...f, leverage: v }))}
                 help="Free margin (credit included) caps order size; risk still comes from cash." />
