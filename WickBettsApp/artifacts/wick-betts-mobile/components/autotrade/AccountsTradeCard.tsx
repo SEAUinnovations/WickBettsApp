@@ -43,7 +43,7 @@ export function AccountsTradeCard({ accounts, api, run, busy, armed, confirmTap,
             <View style={{ flex: 1 }}>
               <Text style={{ color: colors.foreground, fontSize: 13, fontFamily: 'Inter_600SemiBold' }} numberOfLines={1}>{a.label}</Text>
               <View style={{ flexDirection: 'row', gap: 6, marginTop: 3, flexWrap: 'wrap' }}>
-                <Tag tone={live ? 'orange' : 'green'}>{live ? 'LIVE' : 'DEMO'}</Tag>
+                <Tag tone={live ? 'red' : 'green'}>{live ? 'LIVE' : 'DEMO'}</Tag>
                 <Tag tone="muted">{botName(a)}</Tag>
                 {roles[a.id] ? <Tag tone="purple">{roles[a.id]}</Tag> : null}
                 {a.haltedReason ? <Tag tone="orange">HALTED</Tag> : null}

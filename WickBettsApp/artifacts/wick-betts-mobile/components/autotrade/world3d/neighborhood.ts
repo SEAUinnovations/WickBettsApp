@@ -29,6 +29,7 @@
 import { box, frustum, mix, prism, rotY, transform, type Face, type Shape, type V3 } from './engine';
 import { mailTruck, shuttle } from './mailTruck';
 import { flightShapes, flights } from './desk';
+import { champagneShapes, POP_MS } from './champagne';
 import { OPTIONS_TRAITS, PROP_TRAITS, TRAITS, ashhead, faceToward, moodPose, type Pose, type Traits } from './ashhead';
 import { botName, type Info, type WorldData, type WorldTrade } from './scene';
 import { heatColor, squarify, type Board } from './heatmap';
@@ -46,9 +47,9 @@ export const TIER_FONT: Record<Tier, string> = {
   hills: 'PlayfairDisplay_700Bold_Italic',
 };
 
-export const NEIGHBORHOOD_CAMERA = { yaw: -0.3, pitch: 0.58, dist: 70 } as const;
+export const NEIGHBORHOOD_CAMERA = { yaw: -0.3, pitch: 0.58, dist: 86 } as const;
 /** The point the town camera orbits: the middle of the spread-out plan. */
-export const NEIGHBORHOOD_TARGET: V3 = [3, 0.6, -4];
+export const NEIGHBORHOOD_TARGET: V3 = [3 * 1.3, 0.6, -4 * 1.3];
 export const NEIGHBORHOOD_FOG = '#E8DCC4';
 
 export type BotState = 'trading' | 'winning' | 'losing' | 'off' | 'halted';
@@ -134,7 +135,7 @@ const STREET: V3[] = [[-4, 0, -35], [-4, 0, -8], [-1.6, 0, 0], [3.2, 0, 5.0], [8
 const CITY_FACE = -7.0;
 const RIM: V3 = [4.4, 2.8, -13.15];
 
-type Act = 'stoop' | 'bike' | 'hangout' | 'mow' | 'hoops' | 'toast' | 'stroll';
+type Act = 'stoop' | 'bike' | 'hangout' | 'mow' | 'hoops' | 'toast' | 'stroll' | 'phone' | 'dice' | 'jog' | 'grill' | 'dog' | 'bench' | 'golf' | 'lounge';
 interface Home {
   at: V3;
   act: Act;
@@ -151,24 +152,40 @@ const HOMES: Record<Tier, Home[]> = {
     { at: [CITY_FACE + 0.45, STEP_TOP, -6.2], act: 'stoop', look: [0, 0, -6.2] },
     { at: [-6.3, 0.34, -20.0], act: 'stoop', look: [0, 0, -20.0] },
     { at: [-6.3, 0.34, 2.6], act: 'stoop', look: [0, 0, 2.6] },
+    { at: [-9.5, 0, -14.0], act: 'dice', look: [-9.5, 0, -12] },
+    { at: [-6.2, 0, -11.0], act: 'phone', look: [-2, 0, -11.0] },
+    { at: [-6.2, 0, -0.6], act: 'phone', look: [-2, 0, -0.6] },
+    { at: [-20, 0, -14.0], act: 'dice', look: [-20, 0, -12] },
   ],
   downtown: [
     { at: [-3.2, 0, -28], act: 'bike', path: [[-3.2, 0, -29], [-3.2, 0, -15]] },
     { at: [-6.4, 0, -15.4], act: 'hangout', look: [-2, 0, -15.4] },
     { at: [-4.8, 0, -14], act: 'bike', path: [[-4.8, 0, -15], [-4.8, 0, -28]] },
     { at: [-6.4, 0, -17.8], act: 'hangout', look: [-2, 0, -17.8] },
+    { at: [-28, 0, -9.9], act: 'jog', path: [[-28, 0, -9.9], [-9, 0, -9.9]] },
+    { at: [-6.4, 0, -31.8], act: 'hangout', look: [-2, 0, -31.8] },
+    { at: [-1.8, 0, -33.0], act: 'phone', look: [-4, 0, -33.0] },
+    { at: [-1.8, 0, -29.5], act: 'jog', path: [[-1.8, 0, -29.5], [-1.8, 0, -16]] },
   ],
   suburbs: [
     { at: [1.6, 0, -27.6], act: 'mow', path: [[1.6, 0, -28.4], [1.6, 0, -23.8]] },
     { at: [4.4, 0, -15.4], act: 'hoops', look: [4.4, 0, -13.2] },
     { at: [1.6, 0, -9.6], act: 'mow', path: [[1.6, 0, -10.4], [1.6, 0, -6.2]] },
     { at: [2.8, 0, -19.4], act: 'mow', path: [[2.8, 0, -20.0], [2.8, 0, -16.4]] },
+    { at: [4.6, 0, -22.0], act: 'grill', look: [4.6, 0, -24.0] },
+    { at: [13.4, 0, -10.0], act: 'dog', path: [[13.4, 0, -10.0], [13.4, 0, -10.0]] },
+    { at: [14.0, 0, -26.6], act: 'grill', look: [14.0, 0, -28.0] },
+    { at: [4.6, 0, -4.6], act: 'bench', look: [0, 0, -4.6] },
   ],
   hills: [
-    { at: [15.2, 2.6, 16.5], act: 'toast', look: [22.6, 2.6, 16.6] },
+    { at: [15.2, 1.2, 16.0], act: 'toast', look: [22.6, 1.2, 16.0] },
     { at: [18.2, 1.2, 12.8], act: 'toast', look: [20.6, 1.2, 12.0] },
     { at: [8.0, 1.2, 15.0], act: 'stroll', path: [[8.0, 1.2, 15.0], [8.0, 1.2, 15.0]] },
-    { at: [22.6, 2.6, 16.6], act: 'toast', look: [15.2, 2.6, 16.5] },
+    { at: [22.6, 1.2, 16.0], act: 'toast', look: [15.2, 1.2, 16.0] },
+    { at: [6.0, 1.2, 12.6], act: 'golf', look: [9.2, 1.2, 12.6] },
+    { at: [25.5, 1.2, 18.0], act: 'lounge', look: [20, 1.2, 18.0] },
+    { at: [9.6, 1.2, 18.0], act: 'golf', look: [6.4, 1.2, 18.0] },
+    { at: [14.0, 1.2, 23.0], act: 'grill', look: [14.0, 1.2, 21.0] },
   ],
 };
 
@@ -184,6 +201,8 @@ interface Bot {
   todayUsd: number | null;
   /** Trades shown over its head when selected. */
   trades: WorldTrade[];
+  /** Accounts whose take profits this bot celebrates (labels, or '*pumpfun' / '*member'). */
+  accounts?: string[];
   info: Info;
   seed: number;
 }
@@ -219,7 +238,7 @@ function memberBots(d: WorldData): Bot[] {
       : [b.kind, 'One of your ASHHEADs. Pick which one trades in Bot look.'];
     return {
       id: b.id, name: b.name, traits: b.traits, tier: main ? tier : 'suburbs', state, wealthPct: main ? wealth : null, todayUsd: main ? today : null,
-      trades: main ? trades : [], seed: i * 3 + 1,
+      trades: main ? trades : [], seed: i * 3 + 1, accounts: main ? ['*member'] : [],
       info: { title: `${b.name} · ${main ? TIER_LABEL[tier] : 'off duty'}`, lines, tone: state === 'winning' ? 'good' : state === 'losing' ? 'bad' : 'neutral' },
     };
   });
@@ -242,7 +261,7 @@ function botsOf(d: WorldData): Bot[] {
     const state = stateOf(active, !!a.haltedReason, today);
     out.push({
       id: `acct:${a.id}`, name: botName(a.label, a.environment), traits: TRAITS[i % TRAITS.length]!, tier, state, wealthPct: wealth, todayUsd: today,
-      trades: fxTrades.filter((tr) => tr.account === a.label), seed: i,
+      trades: fxTrades.filter((tr) => tr.account === a.label), seed: i, accounts: [a.label],
       info: {
         title: `Futures · ${a.label} · ${TIER_LABEL[tier]}`,
         lines: [
@@ -285,7 +304,7 @@ function botsOf(d: WorldData): Bot[] {
     const state = stateOf(activeAccts.length > 0, allStopped, today);
     out.push({
       id: 'prop', name: 'Prop bot', traits: PROP_TRAITS, tier, state, wealthPct: progress * 100, todayUsd: today,
-      trades: fxTrades.filter((tr) => props.some((a) => a.label === tr.account)), seed: 13,
+      trades: fxTrades.filter((tr) => props.some((a) => a.label === tr.account)), seed: 13, accounts: props.map((a) => a.label),
       info: {
         title: `Prop bot · ${TIER_LABEL[tier]}`,
         lines: [
@@ -308,7 +327,7 @@ function botsOf(d: WorldData): Bot[] {
     const pump = d.trades.filter((tr) => tr.source === 'pumpfun');
     const state = stateOf(!!c?.enabled, !!c?.halted, c ? c.todayPnlSol : null);
     out.push({
-      id: 'pumpfun', name: 'Crypto bot', traits: TRAITS[1]!, tier, state, wealthPct: wealth, todayUsd: null, trades: pump, seed: 7,
+      id: 'pumpfun', name: 'Crypto bot', traits: TRAITS[1]!, tier, state, wealthPct: wealth, todayUsd: null, trades: pump, seed: 7, accounts: ['*pumpfun'],
       info: {
         title: `Crypto bot · ${TIER_LABEL[tier]}`,
         lines: c
@@ -406,6 +425,71 @@ function alongRoute(r: V3[], dist: number): { p: V3; dir: V3 } {
     left -= seg;
   }
   return { p: r.at(-1)!, dir: [0, 0, 1] };
+}
+
+// ── Spread ──────────────────────────────────────────────────────────────────
+// The town is drawn 1.3× wider than its layout coordinates: buildings bigger and
+// further apart, while the bots keep their size (they're moved, not stretched).
+export const SPREAD = 1.3;
+const sv = (v: V3): V3 => [v[0] * SPREAD, v[1], v[2] * SPREAD];
+function mapPts(sh: Shape, f: (v: V3) => V3): Shape {
+  switch (sh.kind) {
+    case 'face': return { ...sh, pts: sh.pts.map(f) };
+    case 'sphere': return { ...sh, c: f(sh.c) };
+    case 'beam': return { ...sh, a: f(sh.a), b: f(sh.b) };
+    default: return { ...sh, p: f(sh.p) };
+  }
+}
+export const spreadShape = (sh: Shape): Shape => mapPts(sh, sv);
+const shiftShape = (sh: Shape, d: V3): Shape => mapPts(sh, (v) => [v[0] + d[0], v[1] + d[1], v[2] + d[2]]);
+/**
+ * Large ground pieces cut into tiles of at most `max` units: the engine skips a face
+ * with a corner behind the camera, so one big lawn would vanish when zoomed in.
+ */
+export function tileGround(sh: Shape, max = 5): Shape[] {
+  if (sh.kind !== 'face' || sh.layer === undefined || sh.pts.length !== 4) return [sh];
+  const [a, b, c, d] = sh.pts as [V3, V3, V3, V3];
+  const L = (p: V3, q: V3) => Math.hypot(q[0] - p[0], q[2] - p[2]);
+  const nu = Math.ceil(Math.max(L(a, b), L(d, c)) / max), nv = Math.ceil(Math.max(L(a, d), L(b, c)) / max);
+  if (nu <= 1 && nv <= 1) return [sh];
+  const at = (u: number, v: number): V3 => {
+    const ab = [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u];
+    const dc = [d[0] + (c[0] - d[0]) * u, d[1] + (c[1] - d[1]) * u, d[2] + (c[2] - d[2]) * u];
+    return [ab[0]! + (dc[0]! - ab[0]!) * v, ab[1]! + (dc[1]! - ab[1]!) * v, ab[2]! + (dc[2]! - ab[2]!) * v];
+  };
+  const out: Shape[] = [];
+  for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) {
+    out.push({ ...sh, pts: [at(i / nu, j / nv), at((i + 1) / nu, j / nv), at((i + 1) / nu, (j + 1) / nv), at(i / nu, (j + 1) / nv)] });
+  }
+  return out;
+}
+
+/** Bots never stand closer than this (world units, after spreading). */
+export const BOT_GAP = 1.5;
+
+/**
+ * Pushes bots apart so none stand in (or walk through) another: pairs closer
+ * than BOT_GAP on the ground move away from each other. Pure; returns new points.
+ */
+export function separate(points: V3[], gap = BOT_GAP, rounds = 6): V3[] {
+  const out = points.map((p) => [...p] as V3);
+  for (let r = 0; r < rounds; r++) {
+    let moved = false;
+    for (let i = 0; i < out.length; i++) for (let j = i + 1; j < out.length; j++) {
+      const a = out[i]!, b = out[j]!;
+      if (Math.abs(a[1] - b[1]) > 1) continue; // different terrace
+      let dx = b[0] - a[0], dz = b[2] - a[2];
+      let d = Math.hypot(dx, dz);
+      if (d >= gap) continue;
+      if (d < 1e-6) { dx = Math.cos(i * 2.4 + j); dz = Math.sin(i * 2.4 + j); d = 1; } // same spot: split along a fixed angle
+      const push = (gap - Math.hypot(b[0] - a[0], b[2] - a[2])) / 2;
+      a[0] -= (dx / d) * push; a[2] -= (dz / d) * push;
+      b[0] += (dx / d) * push; b[2] += (dz / d) * push;
+      moved = true;
+    }
+    if (!moved) break;
+  }
+  return out;
 }
 
 // ── Static town (built once) ────────────────────────────────────────────────
@@ -839,11 +923,11 @@ export function neighborhoodStatic(board: Board | null, level: 0 | 1 | 2 = 0): S
   if (!town) {
     LIT = level === 0 ? 0 : level === 1 ? 0.3 : 0.62;
     LAMP_HEADS = [];
-    town = { shapes: buildTown(), lamps: LAMP_HEADS };
+    town = { shapes: buildTown().map(spreadShape).flatMap((sh) => tileGround(sh)), lamps: LAMP_HEADS };
     TOWNS.set(level, town);
   }
   LAMP_HEADS = town.lamps;
-  STATIC = { key, shapes: [...town.shapes, ...lampGlow(level), ...billboards(board)] };
+  STATIC = { key, shapes: [...town.shapes, ...lampGlow(level).map(spreadShape), ...billboards(board).map(spreadShape)] };
   return STATIC.shapes;
 }
 
@@ -963,13 +1047,15 @@ function buildTown(): Shape[] {
   for (const z of [-26.0, -17.2, -8.4]) s.push(...prism([0.0, 0, z + 1.6], 0.04, 0.9, 5, '#4B5563'), ...box([0.0, 0.9, z + 1.6], 0.28, 0.24, 0.45, '#1F2937'));
 
   // ── The Hills: two wide terraces; each mansion sits wholly on its own level ──
-  s.push(...group([...box([15, 0, 19], 22, 1.2, 18, '#A29C8E'), ...box([15, 1.2, 19], 22, 0.04, 18, '#6FA35A')], 't1'));
-  s.push(...group([...box([19, 1.2, 22], 14, 1.4, 12, '#B5AE9E'), ...box([19, 2.6, 22], 14, 0.04, 12, '#78AE60')], 't2'));
-  s.push(...mansion('m1', [20.0, 2.6, 24.2], 7.0, 3.8, 4.0, '#ECE2CF', '#3E4A5A', -1));
-  s.push(...mansion('m2', [7.4, 1.2, 22.4], 5.4, 3.6, 3.4, '#A2513E', '#2F3743', 1));
-  // Pool deck and water on the upper terrace.
-  s.push(...ground([quad([15.6, 2.65, 17.0], [22.4, 2.65, 17.0], [22.4, 2.65, 19.2], [15.6, 2.65, 19.2], '#EDE7DA')], 0.3));
-  s.push(...ground([quad([16.0, 2.67, 17.3], [22.0, 2.67, 17.3], [22.0, 2.67, 18.9], [16.0, 2.67, 18.9], '#38BDF8', { flat: true })], 0.31));
+  // One level lawn for the whole estate (drawn as ground, so the houses always sit on top of it).
+  s.push(...ground(box([16, 0, 20], 28, 1.2, 20, '#A29C8E'), 0.2));
+  s.push(...ground([quad([2, 1.21, 10], [30, 1.21, 10], [30, 1.21, 30], [2, 1.21, 30], '#6FA35A')], 0.25));
+  // Mansions well apart, each with its own grounds.
+  s.push(...mansion('m1', [24.0, 1.2, 24.5], 7.0, 3.8, 4.0, '#ECE2CF', '#3E4A5A', -1));
+  s.push(...mansion('m2', [6.4, 1.2, 22.4], 5.4, 3.6, 3.4, '#A2513E', '#2F3743', 1));
+  // Pool deck and water between them.
+  s.push(...ground([quad([15.6, 1.25, 17.0], [22.4, 1.25, 17.0], [22.4, 1.25, 19.2], [15.6, 1.25, 19.2], '#EDE7DA')], 0.3));
+  s.push(...ground([quad([16.0, 1.27, 17.3], [22.0, 1.27, 17.3], [22.0, 1.27, 18.9], [16.0, 1.27, 18.9], '#38BDF8', { flat: true })], 0.31));
   // Gate posts and an iron arch over the drive; hedges along the terrace edge.
   for (const x of [10.6, 14.2]) s.push(...box([x, 1.2, 10.2], 0.6, 2.0, 0.6, '#D6CFC0'));
   for (let k = 0; k < 8; k++) {
@@ -977,14 +1063,14 @@ function buildTown(): Shape[] {
     const a1 = ((k + 1) / 8) * Math.PI;
     s.push({ kind: 'beam', a: [12.4 - Math.cos(a0) * 1.8, 3.2 + Math.sin(a0) * 0.6, 10.2], b: [12.4 - Math.cos(a1) * 1.8, 3.2 + Math.sin(a1) * 0.6, 10.2], color: '#1C1F24', width: 0.7, opacity: 1 });
   }
-  for (const [x0, x1] of [[4.4, 10.0], [14.8, 25.6]] as const) s.push(...box([(x0 + x1) / 2, 1.2, 10.4], x1 - x0, 0.7, 0.6, '#3E7A3A'));
-  for (let x = 13; x < 25.5; x += 2) s.push(...cypress([x, 2.6, 27.4]));
+  for (const [x0, x1] of [[2.4, 10.0], [14.8, 29.6]] as const) s.push(...box([(x0 + x1) / 2, 1.2, 10.4], x1 - x0, 0.7, 0.6, '#3E7A3A'));
+  for (let x = 13; x < 29.5; x += 2) s.push(...cypress([x, 1.2, 28.6]));
   for (const [x, z] of [[4.8, 12.0], [25.2, 12.0], [4.8, 27.0]] as const) s.push(...cypress([x, 1.2, z], 2.6));
   for (const [x, z] of [[10.2, 25.8], [3.8, 18.0]] as const) s.push(...tree([x, 1.2, z], 1.8, 1.1, '#4A7A3A'));
   s.push(...car([14.6, 1.2, 12.6], -0.4, '#7F1D1D'));
   // Fancy cars: a black-and-gold luxury sedan in the drive, a red sports car by the pool.
   s.push(...luxuryCar([21.2, 1.2, 12.4], Math.PI / 2 + 0.15, '#111111'));
-  s.push(...sportsCar([13.8, 2.6, 18.6], -0.5, '#DC2626'));
+  s.push(...sportsCar([13.8, 1.2, 18.6], -0.5, '#DC2626'));
   // The drive up through the gate.
   s.push(...ground(strip([[12.4, 0, 8.4], [12.4, 1.2, 12.4], [16.0, 1.2, 13.0]], 3.2, '#3E4247', 0.03), 0.4));
   return s;
@@ -1156,7 +1242,148 @@ function animate(bot: Bot, home: Home, t: number): Placed {
   const up = bot.state === 'winning';
   const base: Pose = { armL: 0.08, armR: 0.08, spreadL: 0.12, spreadR: 0.12, legL: 0, legR: 0, nod: 0, turn: 0, hop: 0, lean: 0, screen: false };
   const yawTo = (from: V3, to: V3) => faceToward(from, to);
+  // In a trade: everything else stops; the bot sits at its trading desk and works the position.
+  const open = bot.trades.filter((tr) => !tr.closed);
+  if (open.length && !halted) return trading(bot, home, t, open);
+  const hush: Pose = { ...base, armL: 2.55, armR: 2.55, spreadL: -0.45, spreadR: -0.45, nod: 0.3 };
   switch (home.act) {
+    case 'phone': {
+      // Pacing a couple of steps on the phone, free hand talking.
+      if (halted) return { pos: home.at, yaw: yawTo(home.at, home.look!), pose: hush, props: [] };
+      const side = rotY(yawTo(home.at, home.look!))([1, 0, 0]);
+      const f = Math.sin(t * 0.6 + ph);
+      const pos: V3 = [home.at[0] + side[0] * f * 0.8, home.at[1], home.at[2] + side[2] * f * 0.8];
+      const yaw = yawTo(home.at, home.look!) + (Math.cos(t * 0.6 + ph) > 0 ? -1.2 : 1.2);
+      const st = s(t * 3.2 + ph) * Math.min(1, Math.abs(Math.cos(t * 0.6 + ph)) * 2);
+      const talk = 0.9 + 0.35 * s(t * 2.3 + ph);
+      const ear = handAtSpread(pos, yaw, 1, 2.35, -0.55);
+      return { pos, yaw, pose: { ...base, armR: 2.35, spreadR: -0.55, armL: talk, spreadL: 0.25, legL: -0.35 * st, legR: 0.35 * st, nod: down ? 0.3 : 0.05, turn: 0.2 * s(t + ph) },
+        props: [...box([ear[0], ear[1] - 0.08, ear[2]], 0.06, 0.16, 0.03, '#111827')] };
+    }
+    case 'dice': {
+      // Shooting dice against the wall: shake, throw, watch them roll.
+      const pos = home.at;
+      const yaw = yawTo(pos, home.look!);
+      if (halted) return { pos, yaw, pose: hush, props: [] };
+      const cyc = (t + ph) % 3.2;
+      const fwd = rotY(yaw)([0, 0, -1]);
+      const props: Shape[] = [];
+      let pose: Pose = { ...base, legL: 0.8, legR: 0.8, lean: 0.35, nod: 0.3, hop: -0.18 };
+      if (cyc < 1.2) {
+        const shake = 1.0 + 0.25 * s(t * 18);
+        pose = { ...pose, armR: shake };
+        const h = handAt(pos, yaw, 1, shake);
+        props.push(...box(h, 0.09, 0.09, 0.09, '#F8FAFC'), ...box([h[0] + 0.06, h[1] + 0.04, h[2]], 0.09, 0.09, 0.09, '#F8FAFC'));
+      } else {
+        const f = Math.min(1, (cyc - 1.2) / 0.9);
+        pose = { ...pose, armR: 1.4 - 0.6 * f, armL: up ? 2.4 * Math.max(0, (cyc - 2.3) / 0.9) : 0.2 };
+        for (const k of [0, 1]) {
+          const d = 0.5 + 0.9 * f + k * 0.15;
+          const spin = f < 1 ? t * 12 : 0;
+          props.push(...transform(box([0, 0, 0], 0.09, 0.09, 0.09, '#F8FAFC'), (q: V3): V3 => { const r = rotY(spin + k)(q); return [r[0] + pos[0] + fwd[0] * d + k * 0.12, r[1] + 0.05 + Math.abs(s(f * Math.PI * 2)) * 0.25 * (1 - f), r[2] + pos[2] + fwd[2] * d]; }));
+        }
+      }
+      return { pos, yaw, pose, props };
+    }
+    case 'jog': {
+      const [a, b] = home.path!;
+      if (halted) return { pos: a, yaw: yawTo(a, b), pose: { ...hush, nod: 0.45, lean: 0.2 }, props: [] };
+      const period = (Math.hypot(b[0] - a[0], b[2] - a[2]) / (down ? 1.4 : 2.2)) * 2;
+      const f = pingPong(t + ph, period);
+      const back = ((t + ph) % period) / period >= 0.5;
+      const st = s(t * 9 + ph);
+      const pos: V3 = [a[0] + (b[0] - a[0]) * f, a[1], a[2] + (b[2] - a[2]) * f];
+      return { pos, yaw: back ? yawTo(b, a) : yawTo(a, b), pose: { ...base, armL: 0.6 - 0.7 * st, armR: 0.6 + 0.7 * st, legL: -0.8 * st, legR: 0.8 * st, lean: 0.15, hop: Math.abs(st) * 0.1, nod: -0.05 }, props: [] };
+    }
+    case 'grill': {
+      // Working the grill: flipping, sometimes a sip.
+      const pos = home.at;
+      const yaw = yawTo(pos, home.look!);
+      const fwd = rotY(yaw)([0, 0, -1]);
+      const g: V3 = [pos[0] + fwd[0] * 0.75, pos[1], pos[2] + fwd[2] * 0.75];
+      const grill: Shape[] = [
+        ...frustum([g[0], g[1] + 0.55, g[2]], 0.32, 0.24, 0.22, 10, '#111827'),
+        ...prism(g, 0.03, 0.55, 5, '#374151'),
+        { kind: 'face', pts: Array.from({ length: 10 }, (_, i) => { const a = (i / 10) * Math.PI * 2; return [g[0] + Math.cos(a) * 0.3, g[1] + 0.78, g[2] + Math.sin(a) * 0.3] as V3; }), color: '#7F1D1D', flat: true },
+        { kind: 'sphere', c: [g[0] + 0.1, g[1] + 0.8, g[2]], r: 0.07, color: '#78350F' },
+        { kind: 'sphere', c: [g[0] - 0.1, g[1] + 0.8, g[2] + 0.05], r: 0.07, color: '#92400E' },
+      ];
+      if (halted) return { pos, yaw, pose: hush, props: grill };
+      const flip = (t + ph) % 2.6 < 0.5;
+      const props: Shape[] = [...grill];
+      const h = handAt(pos, yaw, 1, flip ? 1.7 : 1.2);
+      props.push({ kind: 'beam', a: h, b: [h[0] + fwd[0] * 0.35, h[1] - 0.05, h[2] + fwd[2] * 0.35], color: '#9CA3AF', width: 0.6, opacity: 1 });
+      smoke(props, [g[0], g[1] + 0.9, g[2]], t, bot.seed + 3, 0.6, 3);
+      return { pos, yaw, pose: { ...base, armR: flip ? 1.7 : 1.2, armL: 0.3, nod: 0.25, lean: 0.05, hop: flip && up ? 0.06 : 0 }, props };
+    }
+    case 'dog': {
+      // Walking the dog round the green.
+      const r = 1.6;
+      const a = (t * (down ? 0.22 : 0.35) + ph) % (Math.PI * 2);
+      const pos: V3 = [home.at[0] + Math.cos(a) * r, home.at[1], home.at[2] + Math.sin(a) * r];
+      const next: V3 = [home.at[0] + Math.cos(a + 0.1) * r, home.at[1], home.at[2] + Math.sin(a + 0.1) * r];
+      const yaw = yawTo(pos, next);
+      const da = a + 0.55;
+      const dog: V3 = [home.at[0] + Math.cos(da) * (r + 0.3), home.at[1], home.at[2] + Math.sin(da) * (r + 0.3)];
+      const hop = Math.abs(s(t * 8)) * 0.06;
+      const dogShapes: Shape[] = [
+        ...box([dog[0], dog[1] + 0.18 + hop, dog[2]], 0.22, 0.18, 0.22, '#A16207'),
+        { kind: 'sphere', c: [dog[0], dog[1] + 0.38 + hop, dog[2]], r: 0.11, color: '#854D0E' },
+        { kind: 'beam', a: handAt(pos, yaw, -1, 0.5), b: [dog[0], dog[1] + 0.3, dog[2]], color: '#DC2626', width: 0.35, opacity: 1 },
+      ];
+      if (halted) return { pos: home.at, yaw: 0, pose: hush, props: dogShapes };
+      const st = s(t * 3 + ph);
+      return { pos, yaw, pose: { ...base, armL: 0.5, spreadL: 0.2, armR: 0.2 * st, legL: -0.3 * st, legR: 0.3 * st, nod: up ? -0.1 : 0.1 }, props: dogShapes };
+    }
+    case 'bench': {
+      // On a bench with the paper.
+      const yaw = yawTo(home.at, home.look!);
+      const back = rotY(yaw)([0, 0, 1]);
+      const seat: V3 = [home.at[0] + back[0] * 0.15, home.at[1], home.at[2] + back[2] * 0.15];
+      const bench: Shape[] = transform([...box([0, 0.45, 0], 1.4, 0.08, 0.45, '#92400E'), ...box([0, 0.75, 0.22], 1.4, 0.4, 0.06, '#92400E'), ...box([-0.6, 0, 0], 0.06, 0.45, 0.4, '#1F2937'), ...box([0.6, 0, 0], 0.06, 0.45, 0.4, '#1F2937')], (q: V3): V3 => { const r = rotY(yaw)(q); return [r[0] + seat[0], r[1] + seat[1], r[2] + seat[2]]; });
+      const pos: V3 = [home.at[0], home.at[1] + 0.5 - 0.55 * K, home.at[2]];
+      if (halted) return { pos, yaw, pose: { ...hush, legL: 1.45, legR: 1.45 }, props: bench };
+      const turn = (t + ph) % 7 < 0.3;
+      const hl = handAt(pos, yaw, -1, 1.2), hr = handAt(pos, yaw, 1, 1.2);
+      const paper: Shape = { kind: 'face', pts: [[hl[0], hl[1] + (turn ? 0.1 : 0), hl[2]], [hr[0], hr[1], hr[2]], [hr[0], hr[1] + 0.45, hr[2]], [hl[0], hl[1] + 0.45, hl[2]]], color: '#F1EDE4', bias: 0.2 } as Face;
+      return { pos, yaw, pose: { ...base, legL: 1.45, legR: 1.4, armL: 1.2, armR: 1.2, spreadL: 0.25, spreadR: 0.25, nod: 0.25 }, props: [...bench, paper] };
+    }
+    case 'golf': {
+      // Putting on the lawn: line it up, stroke, the ball rolls (drops when the bot is up).
+      const pos = home.at;
+      const yaw = yawTo(pos, home.look!);
+      const fwd = rotY(yaw)([0, 0, -1]);
+      const side = rotY(yaw)([1, 0, 0]);
+      const hole: V3 = [pos[0] + fwd[0] * 2.6, pos[1] + 0.01, pos[2] + fwd[2] * 2.6];
+      const props: Shape[] = [
+        { kind: 'face', pts: Array.from({ length: 8 }, (_, i) => { const a = (i / 8) * Math.PI * 2; return [hole[0] + Math.cos(a) * 0.12, hole[1] + 0.01, hole[2] + Math.sin(a) * 0.12] as V3; }), color: '#111827', flat: true },
+        { kind: 'beam', a: hole, b: [hole[0], hole[1] + 1.1, hole[2]], color: '#E5E7EB', width: 0.4, opacity: 1 },
+        ...box([hole[0] + 0.18, hole[1] + 0.95, hole[2]], 0.34, 0.2, 0.02, '#DC2626'),
+      ];
+      if (halted) return { pos, yaw, pose: hush, props };
+      const cyc = (t + ph) % 5;
+      const swing = cyc < 1.5 ? 0.1 * s(cyc * 4) : cyc < 2.0 ? -0.5 + (cyc - 1.5) * 2.4 : 0.6;
+      const grip = handAt(pos, yaw, 1, 0.55);
+      const head: V3 = [pos[0] + side[0] * 0.35 + fwd[0] * swing * 0.5, pos[1] + 0.04, pos[2] + side[2] * 0.35 + fwd[2] * swing * 0.5];
+      props.push({ kind: 'beam', a: grip, b: head, color: '#9CA3AF', width: 0.4, opacity: 1 });
+      const roll = cyc < 2.0 ? 0 : Math.min(1, (cyc - 2.0) / 1.8);
+      const miss = !up && down ? 0.35 : 0;
+      const ballFrom: V3 = [pos[0] + side[0] * 0.35 + fwd[0] * 0.35, pos[1] + 0.05, pos[2] + side[2] * 0.35 + fwd[2] * 0.35];
+      const ease = 1 - (1 - roll) * (1 - roll);
+      const end: V3 = [hole[0] + side[0] * miss, hole[1], hole[2] + side[2] * miss];
+      if (!(roll >= 1 && !miss)) props.push({ kind: 'sphere', c: [ballFrom[0] + (end[0] - ballFrom[0]) * ease, ballFrom[1], ballFrom[2] + (end[2] - ballFrom[2]) * ease], r: 0.05, color: '#FFFFFF' });
+      return { pos, yaw, pose: { ...base, armL: 0.55, armR: 0.55, spreadL: -0.15, spreadR: 0.2, nod: 0.45, lean: 0.2, hop: roll >= 1 && up ? Math.abs(s(t * 6)) * 0.15 : 0 }, props };
+    }
+    case 'lounge': {
+      // Poolside on a lounger, drink in hand.
+      const yaw = yawTo(home.at, home.look!);
+      const lounger: Shape[] = transform([...box([0, 0.3, 0], 0.6, 0.06, 1.6, '#F8FAFC'), ...box([0, 0.5, 0.65], 0.6, 0.06, 0.5, '#F8FAFC')], (q: V3): V3 => { const r = rotY(yaw)(q); return [r[0] + home.at[0], r[1] + home.at[1], r[2] + home.at[2]]; });
+      const pos: V3 = [home.at[0], home.at[1] + 0.36 - 0.55 * K, home.at[2]];
+      if (halted) return { pos, yaw, pose: { ...hush, legL: 1.45, legR: 1.45 }, props: lounger };
+      const sip = (t + ph) % 6 < 1;
+      const h = handAt(pos, yaw, 1, sip ? 2.3 : 1.3);
+      return { pos, yaw, pose: { ...base, legL: 1.5, legR: 1.5, armR: sip ? 2.3 : 1.3, armL: 2.6, spreadL: -0.5, nod: sip ? -0.15 : -0.3, lean: -0.25 }, props: [...lounger, { kind: 'sphere', c: [h[0], h[1] + 0.1, h[2]], r: 0.07, color: '#F472B6', glow: 0.2 }] };
+    }
     case 'stoop': {
       // Sitting on the steps rolling up, lighting it and smoking. Halted: hands on head.
       const pos: V3 = [home.at[0], home.at[1] - 0.55 * K, home.at[2]];
@@ -1226,7 +1453,9 @@ function animate(bot: Bot, home: Home, t: number): Placed {
       // Ball in flight to the rim (it goes in when the bot is up today).
       const f = (cyc - 3.0) / 1.0;
       const from = handAt(pos, yaw, 1, 2.8);
-      const to: V3 = up || !down ? rim : [rim[0] + 0.5, rim[1] + 0.2, rim[2]];
+      // The hoop is spread with the town while the bot is only moved: aim where the hoop is drawn.
+      const drawn: V3 = [rim[0] * SPREAD - pos[0] * (SPREAD - 1), rim[1], rim[2] * SPREAD - pos[2] * (SPREAD - 1)];
+      const to: V3 = up || !down ? drawn : [drawn[0] + 0.5, drawn[1] + 0.2, drawn[2]];
       const ball: V3 = [from[0] + (to[0] - from[0]) * f, from[1] + (to[1] - from[1]) * f + 1.6 * f * (1 - f) * 2, from[2] + (to[2] - from[2]) * f];
       return { pos, yaw, pose: { ...base, armR: 2.2 - f * 1.5, armL: 1.6 - f * 1.2, nod: -0.2 }, props: [{ kind: 'sphere', c: ball, r: 0.15 * KF, color: '#EA580C' }] };
     }
@@ -1266,6 +1495,96 @@ function animate(bot: Bot, home: Home, t: number): Placed {
   }
 }
 
+// ── Trading ─────────────────────────────────────────────────────────────────
+/** Facing away from the default camera, so you look over the bot's shoulder at its screens. */
+const TRADE_YAW = faceToward([0, 0, 0], [Math.sin(-0.3), 0, Math.cos(-0.3)]);
+const hsh = (n: number) => { const x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x); };
+
+/** Where a bot sets up its desk: on the ground by its usual spot. */
+function stationOf(home: Home): V3 {
+  if (home.act === 'stoop') return [home.at[0] + 0.7, 0, home.at[2]];
+  if (home.path) return home.path[0];
+  return home.at;
+}
+
+/** Candles for a screen: a scrolling walk that trends with the position's P&L; the last bar is live. */
+export function screenCandles(seed: number, t: number, trend: number, n = 8): Array<{ o: number; c: number; hi: number; lo: number }> {
+  const step = Math.floor(t / 1.4);
+  const out: Array<{ o: number; c: number; hi: number; lo: number }> = [];
+  let p = 0;
+  for (let k = 0; k < n; k++) {
+    const r = hsh(seed * 97 + step + k);
+    const o = p;
+    p += (r - 0.5) * 0.9 + trend * 0.3 + (k === n - 1 ? 0.25 * Math.sin(t * 3 + seed) : 0);
+    out.push({ o, c: p, hi: Math.max(o, p) + hsh(seed + step + k * 3) * 0.25, lo: Math.min(o, p) - hsh(seed * 5 + step + k) * 0.25 });
+  }
+  return out;
+}
+
+/** In a trade: seated at a desk with two screens of live candles, typing; P&L floats above. */
+function trading(bot: Bot, home: Home, t: number, open: WorldTrade[]): Placed {
+  const at = stationOf(home);
+  const yaw = TRADE_YAW;
+  const ph = bot.seed * 1.7;
+  const hasUsd = open.some((tr) => tr.pnlUsd !== null);
+  const v = hasUsd ? open.reduce((a, tr) => a + (tr.pnlUsd ?? 0), 0) : open.reduce((a, tr) => a + (tr.pnlPct ?? 0), 0);
+  const win = v >= 0;
+  const col = win ? '#22C55E' : '#EF4444';
+  const g = `desk:${bot.id}`;
+  const place = (parts: Shape[], off: V3 = [0, 0, 0]) =>
+    transform(parts, (q: V3): V3 => { const r = rotY(yaw)([q[0] + off[0], q[1] + off[1], q[2] + off[2]]); return [r[0] + at[0], r[1] + at[1], r[2] + at[2]]; }).map((sh) => ({ ...sh, group: g }) as Shape);
+  const props: Shape[] = [];
+  // Chair, desk, keyboard, mug.
+  props.push(...place([...box([0, 0.42, 0], 0.5, 0.08, 0.5, '#1F2937'), ...box([0, 0.72, 0.24], 0.5, 0.55, 0.06, '#111827'), ...prism([0, 0, 0], 0.04, 0.42, 6, '#6B7280')], [0, 0, 0.05]));
+  props.push(...place([...box([0, 0.66, 0], 2.0, 0.06, 0.6, '#3F3F46'), ...box([-0.94, 0, 0], 0.06, 0.66, 0.55, '#27272A'), ...box([0.94, 0, 0], 0.06, 0.66, 0.55, '#27272A'), ...box([0, 0.72, 0.12], 0.5, 0.025, 0.16, '#18181B'), ...frustum([0.5, 0.72, 0.08], 0.05, 0.05, 0.1, 8, '#F8FAFC')], [0, 0, -0.72]));
+  // Two screens; the main one trends with the P&L, the side one is the market.
+  const screen = (cx: number, seed: number, trend: number) => {
+    const z = -0.98;
+    const x0 = cx - 0.38, x1 = cx + 0.38, y0 = 0.95, y1 = 1.5;
+    const parts: Shape[] = [
+      ...box([cx, 0.69, z - 0.02], 0.06, 0.28, 0.06, '#18181B'),
+      { kind: 'face', pts: [[x0 - 0.03, y0 - 0.03, z - 0.01], [x1 + 0.03, y0 - 0.03, z - 0.01], [x1 + 0.03, y1 + 0.03, z - 0.01], [x0 - 0.03, y1 + 0.03, z - 0.01]], color: '#18181B' } as Face,
+      { kind: 'face', pts: [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]], color: '#0B1220', flat: true, bias: 0.2 } as Face,
+    ];
+    const cs = screenCandles(seed, t, trend);
+    const lo = Math.min(...cs.map((c) => c.lo)), hi = Math.max(...cs.map((c) => c.hi));
+    const Y = (v2: number) => y0 + 0.03 + ((v2 - lo) / Math.max(1e-6, hi - lo)) * (y1 - y0 - 0.06);
+    const w = (x1 - x0) / cs.length;
+    cs.forEach((c, k) => {
+      const xa = x0 + k * w + w * 0.2, xb = x0 + (k + 1) * w - w * 0.2, xm = (xa + xb) / 2;
+      const cc = c.c >= c.o ? '#22C55E' : '#EF4444';
+      const top = Y(Math.max(c.o, c.c)), bot2 = Math.max(Y(Math.min(c.o, c.c)), top - 0.004) ;
+      parts.push({ kind: 'face', pts: [[xm - 0.004, Y(c.lo), z + 0.006], [xm + 0.004, Y(c.lo), z + 0.006], [xm + 0.004, Y(c.hi), z + 0.006], [xm - 0.004, Y(c.hi), z + 0.006]], color: cc, flat: true, bias: 0.3 } as Face);
+      parts.push({ kind: 'face', pts: [[xa, Math.min(bot2, top - 0.008), z + 0.008], [xb, Math.min(bot2, top - 0.008), z + 0.008], [xb, top, z + 0.008], [xa, top, z + 0.008]], color: cc, flat: true, bias: 0.4 } as Face);
+    });
+    return parts;
+  };
+  // Out to either side of the head, so they read over the bot's shoulder.
+  props.push(...place([...screen(-0.62, bot.seed + 1, win ? 1 : -1), ...screen(0.62, bot.seed + 7, 0.2 * Math.sin(t * 0.1 + ph))], [0, 0, 0]));
+  // The position(s) floating over the desk, colored by P&L.
+  const over = rotY(yaw)([0, 0, -0.85]);
+  open.slice(0, 2).forEach((tr, k) => {
+    const pv = tr.pnlUsd ?? tr.pnlPct;
+    const txt = `${tr.symbol} ${tr.side.toUpperCase()} ${tr.pnlUsd !== null ? money(tr.pnlUsd) : tr.pnlPct !== null ? `${tr.pnlPct >= 0 ? '+' : ''}${tr.pnlPct.toFixed(1)}%` : ''}`.trim();
+    props.push({ kind: 'label', p: [at[0] + over[0], at[1] + 1.95 + k * 0.32, at[2] + over[2]], text: txt, color: pv === null ? '#E2E8F0' : pv >= 0 ? '#4ADE80' : '#F87171', size: 22, maxPx: 12, outline: '#0B1220', minScale: 10 });
+  });
+  // Money rising when it's working, red drips when it isn't.
+  for (let k = 0; k < 3; k++) {
+    const f = ((t * 0.5 + k / 3 + ph) % 1);
+    const side = rotY(yaw)([(k - 1) * 0.35, 0, -0.6]);
+    props.push({ kind: 'label', p: [at[0] + side[0], at[1] + (win ? 1.2 + f * 1.1 : 2.1 - f * 0.9), at[2] + side[2]], text: win ? '$' : '▼', color: col, size: 20 - f * 8, maxPx: 12, minScale: 10 });
+  }
+  // Seated and typing; now and then leans back (winning) or grabs its head (losing).
+  const pos: V3 = [at[0], at[1] + 0.54 - 0.55 * K, at[2]];
+  const beat = (t + ph) % 8;
+  const tap = 0.12 * Math.sin(t * 14 + ph);
+  const pose: Pose =
+    beat > 7.0 && win ? { armL: 2.6, armR: 2.6, spreadL: 0.3, spreadR: 0.3, legL: 1.45, legR: 1.45, nod: -0.25, turn: 0, hop: 0, lean: -0.15, screen: false }
+    : beat > 7.0 ? { armL: 2.55, armR: 2.55, spreadL: -0.45, spreadR: -0.45, legL: 1.45, legR: 1.45, nod: 0.35, turn: 0, hop: 0, lean: 0.1, screen: false }
+    : { armL: 1.15 + tap, armR: 1.15 - tap, spreadL: 0.05, spreadR: 0.05, legL: 1.45, legR: 1.45, nod: 0.15 + 0.05 * Math.sin(t * 2 + ph), turn: 0.15 * Math.sin(t * 0.6 + ph), hop: 0, lean: 0.08, screen: false };
+  return { pos, yaw, pose, props };
+}
+
 // ── Scene ───────────────────────────────────────────────────────────────────
 
 export function buildNeighborhood(d: WorldData, t: number, selected: string | null, night = 0): { shapes: Shape[]; info: Record<string, Info> } {
@@ -1278,7 +1597,7 @@ export function buildNeighborhood(d: WorldData, t: number, selected: string | nu
   };
 
   // Chimney smoke.
-  for (const [i, at] of ([[-8.85, 8.2, -25.0], [9.46, 4.1, -25.0], [9.43, 4.0, -16.25], [18.8, 3.9, -12.5], [17.9, 9.1, 24.9], [22.1, 9.1, 24.9], [5.8, 7.1, 23.1]] as V3[]).entries()) smoke(shapes, at, t, i, 0.9);
+  for (const [i, at] of ([[-8.85, 8.2, -25.0], [9.46, 4.1, -25.0], [9.43, 4.0, -16.25], [18.8, 3.9, -12.5], [21.9, 7.7, 25.2], [26.1, 7.7, 25.2], [4.8, 7.1, 23.1]] as V3[]).entries()) smoke(shapes, at, t, i, 0.9);
 
   // The coordinator as a water tower on building 4's roof; its light is the average bias.
   {
@@ -1360,7 +1679,10 @@ export function buildNeighborhood(d: WorldData, t: number, selected: string | nu
   // Bots: each lives where its wealth puts it, slots filled in order.
   const bots = botsOf(d);
   const used: Record<Tier, number> = { block: 0, downtown: 0, suburbs: 0, hills: 0 };
+  // Everything so far is town furniture: it spreads with the town.
+  const world = shapes.splice(0).map(spreadShape);
   const botAt = new Map<string, V3>();
+  const placedAll: Array<{ bot: Bot; placed: Placed }> = [];
   for (const bot of bots) {
     const slot = used[bot.tier]++ % HOMES[bot.tier].length;
     const home = HOMES[bot.tier][slot]!;
@@ -1381,16 +1703,34 @@ export function buildNeighborhood(d: WorldData, t: number, selected: string | nu
     } else {
       placed = animate(bot, home, t);
     }
+    // Take profit just hit: stand up and pop the champagne.
+    const pop = (d.pops ?? []).find((pp) => (bot.accounts ?? []).includes(pp.account) && Date.now() - pp.at >= 0 && Date.now() - pp.at < POP_MS);
+    if (pop) {
+      const at = (w.route && (t - w.start) * WALK < w.len) ? placed.pos : stationOf(home);
+      const yaw = TRADE_YAW;
+      const el = Date.now() - pop.at;
+      const hop = el > 600 ? Math.abs(Math.sin(t * 6)) * 0.18 : 0;
+      const hand = handAt(at, yaw, 1, 2.6);
+      placed = { pos: at, yaw, pose: { armL: 2.6, armR: 2.6, spreadL: -0.25, spreadR: -0.25, legL: 0, legR: 0, nod: -0.3, turn: 0, hop, lean: -0.1, screen: false }, props: champagneShapes(at, yaw, [(hand[0] + handAt(at, yaw, -1, 2.6)[0]) / 2, hand[1] + 0.1, (hand[2] + handAt(at, yaw, -1, 2.6)[2]) / 2], el, pop, bot.seed) };
+    }
+    placedAll.push({ bot, placed });
+  }
+  // Spread, then push apart any two bots standing (or walking) in each other.
+  const finalAt = separate(placedAll.map((x) => sv(x.placed.pos)));
+  placedAll.forEach(({ bot, placed }, idx) => {
+    const at = finalAt[idx]!;
+    const delta: V3 = [at[0] - placed.pos[0], 0, at[2] - placed.pos[2]];
+    const own: Shape[] = [];
     const isSel = selected === bot.id;
     const pose = isSel && (bot.state === 'trading' || bot.state === 'winning' || bot.state === 'losing') ? { ...placed.pose, screen: true } : placed.pose;
-    shapes.push(...ashhead({ id: bot.id, pos: placed.pos, yaw: placed.yaw, scale: K, traits: bot.traits, pose, t, seed: bot.seed, candles: bot.trades.map((tr) => tr.pnlUsd ?? tr.pnlPct ?? 0) }));
-    botAt.set(bot.id, placed.pos);
-    shapes.push(...placed.props);
+    own.push(...ashhead({ id: bot.id, pos: placed.pos, yaw: placed.yaw, scale: K, traits: bot.traits, pose, t, seed: bot.seed, candles: bot.trades.map((tr) => tr.pnlUsd ?? tr.pnlPct ?? 0) }));
+    botAt.set(bot.id, at);
+    own.push(...placed.props);
     // A little smoke from the ashtray head (ASHHEADs only; free bots don't smoke).
-    if (!bot.traits.plain) smoke(shapes, [placed.pos[0], placed.pos[1] + 2.4 * K, placed.pos[2]], t, bot.seed, 0.45, 2);
+    if (!bot.traits.plain) smoke(own, [placed.pos[0], placed.pos[1] + 2.4 * K, placed.pos[2]], t, bot.seed, 0.45, 2);
     // Only the name, in its part of town's font, tinted by state.
     const ns = nameStyle(bot.tier, bot.state);
-    shapes.push({ kind: 'label', p: [placed.pos[0], placed.pos[1] - 0.25, placed.pos[2]], text: bot.name.slice(0, 18), color: ns.color, size: 34, maxPx: 15, font: ns.font, outline: ns.outline, letterSpacing: ns.letterSpacing, id: bot.id });
+    own.push({ kind: 'label', p: [placed.pos[0], placed.pos[1] - 0.25, placed.pos[2]], text: bot.name.slice(0, 18), color: ns.color, size: 34, maxPx: 15, font: ns.font, outline: ns.outline, letterSpacing: ns.letterSpacing, id: bot.id });
     info[bot.id] = bot.info;
     // Tapped: its open trades float above it, and the options desk shows its watchlist.
     if (isSel) {
@@ -1401,10 +1741,10 @@ export function buildNeighborhood(d: WorldData, t: number, selected: string | nu
         const v = tr.pnlUsd ?? tr.pnlPct ?? 0;
         const col = v >= 0 ? '#22C55E' : '#EF4444';
         const id = `trade:${tr.id}`;
-        shapes.push({ kind: 'sphere', c: p, r: 0.22, color: col, glow: 0.5, id });
+        own.push({ kind: 'sphere', c: p, r: 0.22, color: col, glow: 0.5, id });
         // No live P&L (a member's paper position): show the direction, not a made-up 0%.
         const pnlText = tr.pnlUsd !== null ? money(tr.pnlUsd) : tr.pnlPct !== null ? `${tr.pnlPct >= 0 ? '+' : ''}${tr.pnlPct.toFixed(0)}%` : tr.side;
-        shapes.push({ kind: 'label', p: [p[0], p[1] + 0.42, p[2]], text: `${tr.symbol} ${pnlText}`, color: tr.pnlUsd === null && tr.pnlPct === null ? '#E2E8F0' : col, size: 24, id });
+        own.push({ kind: 'label', p: [p[0], p[1] + 0.42, p[2]], text: `${tr.symbol} ${pnlText}`, color: tr.pnlUsd === null && tr.pnlPct === null ? '#E2E8F0' : col, size: 24, id });
         info[id] = {
           title: `${tr.symbol} ${tr.side ?? ''}`.trim(),
           lines: tr.pnlUsd === null && tr.pnlPct === null ? [`Open · ${tr.size} ${tr.account === 'Paper' ? 'shares (paper)' : ''}`.trim()] : [`Open P&L ${tr.pnlUsd !== null ? money(tr.pnlUsd) : `${(tr.pnlPct ?? 0).toFixed(1)}%`}`],
@@ -1416,13 +1756,14 @@ export function buildNeighborhood(d: WorldData, t: number, selected: string | nu
         all.forEach((tk, k) => {
           const a = t * 0.15 + (k / all.length) * Math.PI * 2;
           const p: V3 = [placed.pos[0] + Math.cos(a) * 1.8, placed.pos[1] + 2.2, placed.pos[2] + Math.sin(a) * 1.8];
-          shapes.push({ kind: 'icon', p, r: 0.32, ticker: tk, ring: d.watchlist!.open.includes(tk) ? '#4ADE80' : d.watchlist!.trading.includes(tk) ? '#60A5FA' : '#64748B', id: `watch:${tk}` });
+          own.push({ kind: 'icon', p, r: 0.32, ticker: tk, ring: d.watchlist!.open.includes(tk) ? '#4ADE80' : d.watchlist!.trading.includes(tk) ? '#60A5FA' : '#64748B', id: `watch:${tk}` });
           info[`watch:${tk}`] = { title: `${tk} · options watchlist`, lines: [d.watchlist!.open.includes(tk) ? 'A trade is open on it' : d.watchlist!.trading.includes(tk) ? 'A lane is trading it' : 'Being watched'], tone: 'neutral' };
         });
       }
     }
-  }
+    shapes.push(...own.map((sh) => shiftShape(sh, delta)));
+  });
   // Bots working together: each desk message flies from the bot that sent it to the others.
   for (const fl of flights(d.desk ?? [], botAt, Date.now())) shapes.push(...flightShapes(fl));
-  return { shapes, info };
+  return { shapes: [...world, ...shapes], info };
 }

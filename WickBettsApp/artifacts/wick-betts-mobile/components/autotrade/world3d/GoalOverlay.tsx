@@ -59,6 +59,8 @@ export function GoalOverlay({ api, hidden, maxWidth = 268 }: { api: Api; hidden?
   const [auto, setAuto] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  /** Heads-up from the server (e.g. a goal bigger than the whole account). */
+  const [note, setNote] = useState('');
 
   const load = useCallback(async () => {
     try {
@@ -217,7 +219,8 @@ export function GoalOverlay({ api, hidden, maxWidth = 268 }: { api: Api; hidden?
         <Pressable
           disabled={busy || !(draft || (g && (win || auto !== null)))}
           onPress={() => act(async () => {
-            await api(`/autotrade/goals/${acct!.accountId}`, 'PUT', { targetUsd: Number(draft || g?.targetUsd), ...(win ? { window: win } : {}), ...(auto !== null ? { autoMax: auto } : {}) });
+            const r = await api<{ note?: string | null }>(`/autotrade/goals/${acct!.accountId}`, 'PUT', { targetUsd: Number(draft || g?.targetUsd), ...(win ? { window: win } : {}), ...(auto !== null ? { autoMax: auto } : {}) });
+            setNote(r?.note ?? '');
             setDraft('');
             setWin(null);
             setAuto(null);
@@ -227,6 +230,7 @@ export function GoalOverlay({ api, hidden, maxWidth = 268 }: { api: Api; hidden?
         </Pressable>
       </View>
       {error ? <Text style={{ color: R, fontSize: 10, marginTop: 4 }}>{error}</Text> : null}
+      {note && !error ? <Text style={{ color: '#FACC15', fontSize: 10, marginTop: 4 }}>{note}</Text> : null}
       <Text style={{ color: '#64748B', fontSize: 9, marginTop: 6 }}>
         Max boost {acct?.maxMultiplier.toFixed(2)}x (2x, 5% per trade, or a third of the daily loss limit, whichever is lower). Risk halves once the goal is met.
       </Text>

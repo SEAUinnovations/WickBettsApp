@@ -57,7 +57,7 @@ export interface ModeStatus {
 }
 
 const DEMO = '#34D399';
-const LIVE = '#FF5A36';
+const LIVE = '#EF4444';
 const HOLD_MS = 1200;
 const ORDER: BotId[] = ['futures', 'prop', 'crypto', 'options'];
 const ICON: Record<BotId, keyof typeof Ionicons.glyphMap> = { futures: 'trending-up-outline', prop: 'trophy-outline', crypto: 'flash-outline', options: 'layers-outline' };

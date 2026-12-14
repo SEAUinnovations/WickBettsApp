@@ -60,6 +60,7 @@ export interface WorldTrade {
   /** Real money (live account or real SOL). */
   live?: boolean;
   exitReason?: string | null;
+  closedAt?: string | null;
 }
 
 export interface WorldData {
@@ -93,6 +94,8 @@ export interface WorldData {
   news?: WorldNews | null;
   /** Recent desk messages between bots (signals, orders, closes), for the flying-message animation. */
   desk?: import('./desk').DeskNote[];
+  /** Take profits just hit: that bot pops champagne. */
+  pops?: import('./champagne').Pop[];
   /**
    * A member's Bot World: only their own bots live in town (a plain bot, or one
    * character per ASHHEAD they hold), trading their paper account. No admin bots.
@@ -255,7 +258,7 @@ const MOOD_TEXT: Record<Mood, string> = {
   halted: 'Halted: hands on head',
 };
 
-export const MODE_COLOR = { demo: '#34D399', live: '#FF5A36' } as const;
+export const MODE_COLOR = { demo: '#34D399', live: '#EF4444' } as const;
 const FUTURES = '#3B82F6';
 const CRYPTO = '#A855F7';
 const AGENT_LABEL: Record<string, string> = {

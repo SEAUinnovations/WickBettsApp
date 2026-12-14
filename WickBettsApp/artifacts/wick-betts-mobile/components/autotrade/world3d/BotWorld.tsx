@@ -12,6 +12,7 @@ import { TradesDashboardCard } from '../TradesDashboardCard';
 import { LivePricesStrip } from '../LivePricesStrip';
 import { BreakingBanner, MailPanel, useMail } from './Mail';
 import type { DeskNote } from './desk';
+import { isTpExit, popAccount, POP_MS, type Pop } from './champagne';
 import { Image, PanResponder, Platform, Pressable, ScrollView, Text, View, type LayoutChangeEvent } from 'react-native';
 import { NavBall } from './NavBall';
 import { useRouter } from 'expo-router';
@@ -159,6 +160,25 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
       clearInterval(h);
     };
   }, [open, paused, member, api]);
+
+  // Take profits: a newly closed trade that hit its target pops champagne at that bot.
+  const tpSeen = useRef<Set<string> | null>(null);
+  const pops = useRef<Pop[]>([]);
+  useEffect(() => {
+    const now = Date.now();
+    const first = tpSeen.current === null;
+    if (first) tpSeen.current = new Set();
+    for (const tr of recent) {
+      if (tpSeen.current!.has(tr.id)) continue;
+      tpSeen.current!.add(tr.id);
+      if (!isTpExit(tr.exitReason)) continue;
+      // On open, only a TP from the last minute still pops.
+      const closed = tr.closedAt ? Date.parse(tr.closedAt) : NaN;
+      if (first && !(now - closed < 60_000)) continue;
+      pops.current.push({ account: popAccount(tr, member), symbol: tr.symbol, pnlUsd: tr.pnlUsd, pnlPct: tr.pnlPct, at: now + pops.current.filter((p) => now - p.at < POP_MS).length * 1500 });
+    }
+    pops.current = pops.current.filter((p) => now - p.at < POP_MS + 10_000);
+  }, [recent, member]);
 
   // Options desk (Robinhood): who's waiting for approval, what's open.
   const [options, setOptions] = useState<WorldOptions | null>(null);
@@ -367,7 +387,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
   const zoomBy = useCallback((k: number) => {
     lastTouch.current = Date.now();
     if (focus.current) focus.current.dist = null;
-    cam.current.dist = Math.max(14, Math.min(90, cam.current.dist * k));
+    cam.current.dist = Math.max(14, Math.min(115, cam.current.dist * k));
     force((n) => n + 1);
   }, []);
   /** One arrow step on the navigation ball: a slice of the view's width, bigger when zoomed out. */
@@ -448,7 +468,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
     reader,
   };
   const capital = cap?.rows.map((r) => ({ key: r.key, pnlPct: r.pnlPct, pnlUsd: r.pnlUsd })) ?? null;
-  const world = data ? { ...data, trades, recent, options, news, watchlist: watch, prop, capital, board, desk: deskNotes.current } : null;
+  const world = data ? { ...data, trades, recent, options, news, watchlist: watch, prop, capital, board, desk: deskNotes.current, pops: pops.current } : null;
   const town = style === 'town';
   // Time of day from this device's clock: sky, sun / moon, lights.
   const sky = skyAt(new Date());
@@ -597,7 +617,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
           <Text style={[s.small, { color: colors.mutedForeground }]}>Drag or use the ball to orbit · scroll or pinch to zoom · arrows slide · tap anything</Text>
         </View>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <Tag tone={mode === 'live' ? 'orange' : 'green'}>{member ? 'PAPER' : mode === 'live' ? 'LIVE' : 'DEMO'}</Tag>
+          <Tag tone={mode === 'live' ? 'red' : 'green'}>{member ? 'PAPER' : mode === 'live' ? 'LIVE' : 'DEMO'}</Tag>
           <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={16} color={colors.mutedForeground} />
         </View>
       </Pressable>

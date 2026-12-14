@@ -15,7 +15,7 @@ import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { API_BASE } from '@/lib/apiUrl';
 import {
-  Btn, Chips, EnvToggle, Field, GREEN, Metric, ORANGE, fmtMoney, fmtTime, s as ui,
+  Btn, Chips, EnvToggle, Field, GREEN, Metric, ORANGE, LIVE_RED, fmtMoney, fmtTime, s as ui,
   type Account, type Api, type ConfirmTap, type Overview, type Run, type Strategy,
 } from '@/components/autotrade/shared';
 import { ContextCard } from '@/components/autotrade/ContextCard';
@@ -120,6 +120,9 @@ export default function AdminAutotradeScreen() {
     <T,>(path: string, method = 'GET', body?: unknown) => adminApi<T>(`/autotrade${path}`, method, body),
     [adminApi],
   );
+  // Once a live connection exists, each panel opens on LIVE (you can still flip it to DEMO).
+  const [rhConnected, setRhConnected] = useState(false);
+  useEffect(() => { adminApi<{ connected: boolean }>('/robinhood').then((r) => setRhConnected(!!r.connected)).catch(() => undefined); }, [adminApi]);
 
   const load = useCallback(async () => {
     try {
@@ -224,7 +227,7 @@ export default function AdminAutotradeScreen() {
         </View>
 
         <Collapsible id="mode" title="Mode · demo / live per bot" summary={modeSummary(modeStatus)?.text ?? null}
-          summaryColor={modeSummary(modeStatus)?.anyLive ? ORANGE : GREEN}>
+          summaryColor={modeSummary(modeStatus)?.anyLive ? LIVE_RED : GREEN}>
         <ModeSwitch
           status={modeStatus}
           api={adminApi}
@@ -346,11 +349,11 @@ export default function AdminAutotradeScreen() {
             <Collapsible id="crypto" title="Crypto bot"
               summary={crypto ? `${crypto.settings.enabled ? 'on' : 'off'} · ${crypto.settings.mode === 'live' ? 'LIVE' : 'paper'} · today ${crypto.today.pnlSol >= 0 ? '+' : '−'}${Math.abs(crypto.today.pnlSol).toFixed(3)} SOL` : null}
               summaryColor={crypto ? (crypto.today.pnlSol >= 0 ? GREEN : colors.destructive) : undefined}>
-              <EnvToggle value={cryptoView ?? (crypto?.settings.mode === 'live' ? 'live' : 'demo')} onChange={setCryptoView} demoLabel="DEMO · paper" liveLabel="LIVE · real SOL"
+              <EnvToggle value={cryptoView ?? (crypto?.settings.walletConnected || crypto?.settings.mode === 'live' ? 'live' : 'demo')} onChange={setCryptoView} demoLabel="DEMO · paper" liveLabel="LIVE · real SOL"
                 active={crypto?.settings.mode === 'live' ? 'live' : 'demo'} />
-              <TradesDashboardCard api={adminApi} only="crypto" view={cryptoView ?? (crypto?.settings.mode === 'live' ? 'live' : 'demo')} />
+              <TradesDashboardCard api={adminApi} only="crypto" view={cryptoView ?? (crypto?.settings.walletConnected || crypto?.settings.mode === 'live' ? 'live' : 'demo')} />
               <CryptoBotCard data={crypto} api={adminApi} run={run} busy={busy} armed={armed} confirmTap={confirmTap}
-                view={cryptoView ?? (crypto?.settings.mode === 'live' ? 'live' : 'demo')} />
+                view={cryptoView ?? (crypto?.settings.walletConnected || crypto?.settings.mode === 'live' ? 'live' : 'demo')} />
             </Collapsible>
             <Collapsible id="watchlist" title="Bot watchlist · tickers the bots search">
               <BotWatchlistPicker adminApi={adminApi} run={run} busy={busy} />
@@ -362,9 +365,9 @@ export default function AdminAutotradeScreen() {
             <Collapsible id="options" title="Options bot" defaultOpen={false}
               summary={(modeStatus?.bots?.options?.mode ?? 'demo') === 'live' ? 'LIVE · Robinhood' : 'demo · Alpaca paper lab'}>
               {/* DEMO: the lab learns on Alpaca paper. LIVE: the desk trades Robinhood once the lab's record unlocks it. */}
-              <EnvToggle value={optionsView ?? (modeStatus?.bots?.options?.mode ?? 'demo')} onChange={setOptionsView}
+              <EnvToggle value={optionsView ?? (rhConnected ? 'live' : modeStatus?.bots?.options?.mode ?? 'demo')} onChange={setOptionsView}
                 demoLabel="DEMO · lab (paper)" liveLabel="LIVE · Robinhood desk" active={modeStatus?.bots?.options?.mode ?? 'demo'} />
-              {(optionsView ?? (modeStatus?.bots?.options?.mode ?? 'demo')) === 'demo' ? (
+              {(optionsView ?? (rhConnected ? 'live' : modeStatus?.bots?.options?.mode ?? 'demo')) === 'demo' ? (
                 <>
                   <TradesDashboardCard api={adminApi} only="options" view="demo" />
                   <OptionsLabCard adminApi={adminApi} run={run} busy={busy} />
@@ -381,7 +384,7 @@ export default function AdminAutotradeScreen() {
             {/* Futures: demo and live accounts in one section; the toggle picks which to show. */}
             {(() => {
               const fut = data.accounts.filter((a) => !(a as { propFirm?: string | null }).propFirm);
-              const shown = futuresView ?? modeStatus?.mode ?? 'demo';
+              const shown = futuresView ?? (data.accounts.some((x) => x.environment === 'live' && !(x as { propFirm?: string | null }).propFirm) ? 'live' : modeStatus?.mode ?? 'demo');
               const sum = (env: 'demo' | 'live') => {
                 const list = fut.filter((a) => a.environment === env && a.lastEquity !== null);
                 return list.length ? fmtMoney(list.reduce((x, a) => x + (a.lastEquity ?? 0), 0), list[0]!.currency) : '—';
@@ -506,7 +509,7 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
       <View style={ui.rowBetween}>
         <Text style={[ui.cardTitle, { color: colors.foreground }]} numberOfLines={1}>{a.label}</Text>
         <View style={{ flexDirection: 'row', gap: 6 }}>
-          <Tag tone={isLive ? 'orange' : 'green'}>{isLive ? 'LIVE · REAL MONEY' : 'DEMO'}</Tag>
+          <Tag tone={isLive ? 'red' : 'green'}>{isLive ? 'LIVE · REAL MONEY' : 'DEMO'}</Tag>
           <Tag tone={status === 'ON' ? 'green' : status === 'HALTED' ? 'orange' : 'muted'}>{status}</Tag>
         </View>
       </View>
@@ -979,8 +982,8 @@ function ConnectCard({ busy, run, api, disabled, connected }: { busy: string | n
       <View style={[ui.btnRow, { marginBottom: 6 }]}>
         {(['demo', 'live'] as const).map((env) => (
           <Pressable key={env} onPress={() => set({ environment: env })} accessibilityRole="radio" accessibilityState={{ selected: form.environment === env }}
-            style={[styles.pill, { borderColor: form.environment === env ? (env === 'live' ? ORANGE : colors.primary) : colors.border }]}>
-            <Text style={[ui.btnText, { color: form.environment === env ? (env === 'live' ? ORANGE : colors.primary) : colors.mutedForeground }]}>
+            style={[styles.pill, { borderColor: form.environment === env ? (env === 'live' ? LIVE_RED : colors.primary) : colors.border }]}>
+            <Text style={[ui.btnText, { color: form.environment === env ? (env === 'live' ? LIVE_RED : colors.primary) : colors.mutedForeground }]}>
               {env === 'demo' ? 'DEMO' : 'LIVE (real money)'}
             </Text>
           </Pressable>
@@ -1131,8 +1134,8 @@ function TradovateConnectCard({ busy, run, api, disabled, connected }: { busy: s
       <View style={[ui.btnRow, { marginBottom: 6 }]}>
         {(['demo', 'live'] as const).map((env) => (
           <Pressable key={env} onPress={() => set({ environment: env })} accessibilityRole="radio" accessibilityState={{ selected: form.environment === env }}
-            style={[styles.pill, { borderColor: form.environment === env ? (env === 'live' ? ORANGE : colors.primary) : colors.border }]}>
-            <Text style={[ui.btnText, { color: form.environment === env ? (env === 'live' ? ORANGE : colors.primary) : colors.mutedForeground }]}>
+            style={[styles.pill, { borderColor: form.environment === env ? (env === 'live' ? LIVE_RED : colors.primary) : colors.border }]}>
+            <Text style={[ui.btnText, { color: form.environment === env ? (env === 'live' ? LIVE_RED : colors.primary) : colors.mutedForeground }]}>
               {env === 'demo' ? 'DEMO (simulated)' : 'LIVE (real money)'}
             </Text>
           </Pressable>

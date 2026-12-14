@@ -1,13 +1,13 @@
 // Active trades and P&L across the Futures bot (GenesisFX) and the Crypto bot (pump.fun), with
 // an All / Futures / Crypto filter. Futures = index, metal and FX CFDs;
 // Crypto = BTC/ETH/SOL CFDs plus pump.fun positions.
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, Pressable, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
-import { Chips, GREEN, ORANGE, fmtPrice, s, type Api } from './shared';
+import { Chips, GREEN, ORANGE, LIVE_RED, fmtPrice, s, type Api } from './shared';
 import { chartHref } from './chart/types';
 import { OptionEstimate } from './OptionEstimate';
 
@@ -84,8 +84,15 @@ export function TradesDashboardCard({ api, only, view: viewProp, active }: { api
   const [filterState, setFilter] = useState<Filter>(only ?? 'all');
   const filter: Filter = only ?? filterState;
   // LIVE = real-money accounts and the live crypto wallet; DEMO = demo accounts, paper wallet, options lab.
-  const [viewState, setView] = useState<'demo' | 'live'>('demo');
+  const [viewState, setViewState] = useState<'demo' | 'live'>(active ?? 'demo');
   const view = viewProp ?? viewState;
+  // Opens on LIVE once a live account is connected, until you pick a side.
+  const picked = useRef(false);
+  const setView = (v: 'demo' | 'live') => { picked.current = true; setViewState(v); };
+  useEffect(() => {
+    if (viewProp) return;
+    api<{ rows: unknown[] }>('/autotrade/capital?view=live').then((r) => { if (!picked.current && r.rows?.length) setViewState('live'); }).catch(() => undefined);
+  }, [api, viewProp]);
   const [data, setData] = useState<Dashboard | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -229,7 +236,7 @@ export function TradesDashboardCard({ api, only, view: viewProp, active }: { api
           ) : (
             data.rows.map((t) => (
               <Pressable key={t.id} onPress={() => (t.category === 'options' ? undefined : router.push(chartHref(t as never) as never))} accessibilityHint="Opens the live chart for this trade"
-                style={[s.subCard, { borderColor: t.live ? ORANGE : colors.border }]}>
+                style={[s.subCard, { borderColor: t.live ? LIVE_RED : colors.border }]}>
                 <View style={s.rowBetween}>
                   <Text style={[s.small, { color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 13, flex: 1 }]} numberOfLines={1}>
                     {t.side === 'long' ? '▲' : '▼'} {t.symbol} <Text style={{ color: colors.mutedForeground, fontFamily: 'Inter_400Regular' }}>{t.name !== t.symbol ? t.name : ''}</Text>
