@@ -16,6 +16,7 @@ import notificationsRouter from "./notifications.js";
 import mcpRouter from "./mcp.js";
 import autotradeRouter from "./autotrade.js"; // admin-only auto-trading; also starts its runner
 import robinhoodRouter from "./robinhood.js"; // admin-only Robinhood Agentic Trading + options desk
+import stocksRouter from "./stocks.js"; // admin-only stock bot (Robinhood Agentic)
 import optionsLabRouter from "./optionsLab.js"; // admin-only Alpaca paper options lab
 import cryptobotRouter from "./cryptobot.js"; // admin-only pump.fun bot; also starts its runner (off until turned on in the app)
 import tradesDashboardRouter from "./tradesDashboard.js"; // admin-only active trades + P&L
@@ -38,6 +39,7 @@ router.use("/news", newsRouter);
 router.use("/market", marketRouter);
 router.use("/admin/autotrade", autotradeRouter); // before /admin so it isn't shadowed
 router.use("/admin/robinhood", robinhoodRouter); // before /admin so its OAuth callback stays public
+router.use("/admin/stocks", stocksRouter);
 router.use("/admin/options-lab", optionsLabRouter);
 router.use("/admin/cryptobot", cryptobotRouter);
 router.use("/admin/trades", tradesDashboardRouter);
