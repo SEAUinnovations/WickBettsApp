@@ -10,7 +10,7 @@ import { Card } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { s as ui } from '@/components/autotrade/shared';
 import { useMemberApi } from '@/components/members/api';
-import type { Look, PaletteColor } from './api';
+import { lookBus, type Look, type PaletteColor } from './api';
 
 export function PlainBot({ head, top, size = 140 }: { head: string; top: string; size?: number }) {
   return (
@@ -70,6 +70,7 @@ export function BotLookCard() {
     setLook({ ...look, plain: next });
     try {
       await api('/ashheads/look', 'PUT', next);
+      lookBus.emit();
       setMsg('');
     } catch (e) {
       setMsg(e instanceof Error ? e.message : 'Could not save');

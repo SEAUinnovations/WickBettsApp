@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useAuth, type Plan } from '@/context/AuthContext';
 import { useColors } from '@/hooks/useColors';
+import { API_BASE } from '@/lib/apiUrl';
+import { formatAddonPrice } from '@/components/members/api';
 
 const WB_LOGO = require('@/assets/images/wb-logo.png') as number;
 
@@ -20,7 +22,8 @@ const PLAN_COLUMNS: { plan: Plan; label: string; price: string }[] = [
   { plan: 'mentorship', label: 'Mentorship', price: '$500/mo' },
 ];
 
-const COMPARE_ROWS: { feature: string; included: [boolean, boolean, boolean] }[] = [
+type Cell = boolean | 'addon';
+const COMPARE_ROWS: { feature: string; included: [Cell, Cell, Cell] }[] = [
   { feature: 'Community access', included: [true, true, true] },
   { feature: 'Full Learning Academy', included: [true, true, true] },
   { feature: 'Trade review credits', included: [true, true, true] },
@@ -28,6 +31,15 @@ const COMPARE_ROWS: { feature: string; included: [boolean, boolean, boolean] }[]
   { feature: 'Newsroom & market feed', included: [false, true, true] },
   { feature: 'Real-time market quotes', included: [false, true, true] },
   { feature: 'Weekly 1-on-1 mentor session', included: [false, false, true] },
+  // The Auto Trader is an add-on on top of any plan (its own price; AI-builder credits extra).
+  { feature: 'Auto Trader & Bot World', included: ['addon', 'addon', 'addon'] },
+];
+
+const ADDON_POINTS = [
+  'Your own bot: pick a WickBetts strategy or build your own',
+  'Every order has a stop, and nothing is placed until you approve it',
+  'Watch it work in Bot World (hold an ASHHEAD and it walks in as your bot)',
+  'Paper trading. Credits for the AI strategy builder are sold separately',
 ];
 
 export default function LandingScreen() {
@@ -36,6 +48,14 @@ export default function LandingScreen() {
   const { user, isLoading, subscription, startCheckout } = useAuth();
   const [checkoutLoading, setCheckoutLoading] = useState<Plan | null>(null);
   const [checkoutError, setCheckoutError] = useState('');
+  // The add-on's price comes from Stripe (null until it's set up there).
+  const [addonPrice, setAddonPrice] = useState<string | null>(null);
+  useEffect(() => {
+    fetch(`${API_BASE}/stripe/addon-price`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: { autotrader: { unitAmount: number; currency: string; interval: string | null } | null } | null) => setAddonPrice(formatAddonPrice(j?.autotrader ?? null)))
+      .catch(() => undefined);
+  }, []);
 
   const handlePlan = async (plan: Plan) => {
     if (!user) {
@@ -193,11 +213,15 @@ export default function LandingScreen() {
                 </View>
                 {row.included.map((yes, j) => (
                   <View key={j} style={styles.comparePlanCol}>
-                    <Ionicons
-                      name={yes ? 'checkmark-circle' : 'remove-circle-outline'}
-                      size={18}
-                      color={yes ? '#7AE2AA' : '#4A4658'}
-                    />
+                    {yes === 'addon' ? (
+                      <Text style={styles.addonCell}>+ add-on</Text>
+                    ) : (
+                      <Ionicons
+                        name={yes ? 'checkmark-circle' : 'remove-circle-outline'}
+                        size={18}
+                        color={yes ? '#7AE2AA' : '#4A4658'}
+                      />
+                    )}
                   </View>
                 ))}
               </View>
@@ -225,6 +249,32 @@ export default function LandingScreen() {
           <Text style={[styles.compareFootnote, { color: colors.mutedForeground }]}>
             Every tier builds on the one before it. All sales are final — see Legal for the full billing policy.
           </Text>
+
+          {/* ── Auto Trader add-on ── */}
+          <View style={[styles.addonCard, { borderColor: '#7C3AED' }]}>
+            <View style={styles.addonHead}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.eyebrow, { color: '#A78BFA' }]}>Add-on · any plan</Text>
+                <Text style={[styles.addonTitle, { color: colors.foreground }]}>WickBetts Auto Trader</Text>
+              </View>
+              <Text style={styles.addonPrice}>{addonPrice ? `+${addonPrice}` : 'Add-on'}</Text>
+            </View>
+            <Text style={[styles.compareFootnote, { color: colors.mutedForeground, marginTop: 4, textAlign: 'left' }]}>
+              Needs a Membership ($50/mo) or higher. Add it any time from the Auto Trader tab.
+            </Text>
+            {ADDON_POINTS.map((pt) => (
+              <View key={pt} style={styles.addonPoint}>
+                <Ionicons name="checkmark-circle" size={16} color="#A78BFA" />
+                <Text style={[styles.compareFeatureText, { color: colors.mutedForeground, flex: 1 }]}>{pt}</Text>
+              </View>
+            ))}
+            <Pressable
+              onPress={() => (user ? router.push('/autotrader' as never) : router.push('/sign-in' as never))}
+              style={({ pressed }) => [styles.compareChooseButton, { borderColor: '#7C3AED', marginTop: 10, alignSelf: 'flex-start', paddingHorizontal: 16, backgroundColor: pressed ? '#1a1730' : 'transparent' }]}
+            >
+              <Text style={styles.compareChooseText}>{user ? 'Open the Auto Trader' : 'Sign in to add it'}</Text>
+            </Pressable>
+          </View>
         </View>
 
         {/* ── Feature pills ── */}
@@ -244,6 +294,12 @@ export default function LandingScreen() {
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
+  addonCell: { color: '#A78BFA', fontSize: 11, fontFamily: 'Inter_700Bold' },
+  addonCard: { borderWidth: 1, borderRadius: 16, padding: 16, marginTop: 18, backgroundColor: '#120d22' },
+  addonHead: { flexDirection: 'row', alignItems: 'flex-end', gap: 10 },
+  addonTitle: { fontSize: 18, fontFamily: 'Inter_700Bold', marginTop: 2 },
+  addonPrice: { color: '#A78BFA', fontSize: 18, fontFamily: 'Inter_700Bold' },
+  addonPoint: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, marginTop: 8 },
 
   // nav
   navbar: {

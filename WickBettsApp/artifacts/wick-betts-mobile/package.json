@@ -9,9 +9,11 @@
     "build:web": "rm -rf dist && pnpm exec expo export --platform web --output-dir dist",
     "deploy:web": "pnpm run build:web && npx --yes wrangler@4 deploy",
     "serve": "node server/serve.js",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test:unit": "node scripts/test-unit.mjs"
   },
   "devDependencies": {
+    "esbuild": "0.27.3",
     "@babel/core": "^7.25.2",
     "@clerk/expo": "^4.2.3",
     "@expo-google-fonts/inter": "^0.4.0",

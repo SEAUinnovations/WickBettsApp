@@ -22,9 +22,11 @@ import {
   memberPlacementsTable,
   memberProfilesTable,
   memberStrategiesTable,
+  subscriptionsTable,
   usersTable,
   type MemberOrder,
 } from "../../lib/db.js";
+import { autotraderAccess } from "../../lib/autotraderAccess.js";
 import { logger } from "../../lib/logger.js";
 import { sendExpoPush } from "../../utils/pushNotifications.js";
 import { fetchYahooIntervalBars } from "../intradayData.js";
@@ -264,6 +266,16 @@ async function walkOpen(now: number): Promise<void> {
   }
 }
 
+/** Which of these members currently have the Auto Trader (lib/autotraderAccess.ts). */
+export async function usersWithAccess(userIds: string[]): Promise<Set<string>> {
+  if (!userIds.length) return new Set();
+  const [users, subs] = await Promise.all([
+    db.select({ id: usersTable.id, role: usersTable.role }).from(usersTable).where(inArray(usersTable.id, userIds)),
+    db.select().from(subscriptionsTable).where(inArray(subscriptionsTable.userId, userIds)),
+  ]);
+  return new Set(users.filter((u) => autotraderAccess(u, subs.filter((x) => x.userId === u.id)).access).map((u) => u.id));
+}
+
 async function proposeAll(now: number): Promise<void> {
   const rows = await db
     .select({
@@ -280,7 +292,11 @@ async function proposeAll(now: number): Promise<void> {
     .innerJoin(memberStrategiesTable, eq(memberStrategiesTable.id, memberPlacementsTable.strategyId))
     .innerJoin(memberProfilesTable, eq(memberProfilesTable.userId, memberPlacementsTable.userId))
     .where(and(eq(memberPlacementsTable.enabled, true), eq(memberStrategiesTable.status, "adopted")));
+  // Only members with the Auto Trader (base plan + add-on, or admins) get new
+  // proposals. Positions already open keep being managed to their stop/target.
+  const allowed = await usersWithAccess([...new Set(rows.map((r) => r.userId))]);
   for (const r of rows) {
+    if (!allowed.has(r.userId)) continue;
     const v = validateRules(r.rules, { allowPlaybook: true });
     if (!v.ok) continue;
     try {

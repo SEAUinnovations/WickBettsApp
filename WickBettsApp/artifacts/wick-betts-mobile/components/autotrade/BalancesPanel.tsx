@@ -28,15 +28,17 @@ const BOT_COLOR: Record<BalanceRow['bot'], string> = { genesisfx: '#60A5FA', tra
 const BOT_ICON: Record<BalanceRow['bot'], React.ComponentProps<typeof Ionicons>['name']> = { genesisfx: 'trending-up', tradovate: 'speedometer-outline', pumpfun: 'flame-outline', optionslab: 'layers-outline' };
 const money = (n: number) => `${n < 0 ? '−' : ''}$${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-export function useCapital(api: Api) {
+/** enabled = false skips the request entirely (a member's Bot World has no admin capital). */
+export function useCapital(api: Api, enabled = true) {
   const [cap, setCap] = useState<Capital | null>(null);
   const [error, setError] = useState('');
   const load = useCallback(() => api<Capital>('/autotrade/capital').then((c) => { setCap(c); setError(''); }).catch((e) => setError((e as Error).message)), [api]);
   useEffect(() => {
+    if (!enabled) return;
     void load();
     const id = setInterval(() => void load(), 30_000);
     return () => clearInterval(id);
-  }, [load]);
+  }, [load, enabled]);
   return { cap, error, load };
 }
 

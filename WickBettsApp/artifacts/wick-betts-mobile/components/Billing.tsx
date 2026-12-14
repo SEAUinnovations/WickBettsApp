@@ -227,9 +227,11 @@ export function CancelSubscriptionButton({ renewalDate }: { renewalDate?: string
   const busy = loading === 'cancel';
 
   const confirmCancel = () => {
-    const message = renewalDate
+    const base = renewalDate
       ? `You'll keep access until ${renewalDate}, then your subscription will end. You can undo this anytime before then.`
       : "You'll keep access until the end of your current billing period, then your subscription will end.";
+    // The Auto Trader add-on needs a plan, so it ends with it (the server cancels both).
+    const message = `${base} If you have the Auto Trader add-on, it ends at the same time.`;
     // react-native-web's Alert.alert doesn't reliably support multi-button
     // dialogs with onPress callbacks — same issue as the sign-out confirm.
     if (Platform.OS === 'web') {

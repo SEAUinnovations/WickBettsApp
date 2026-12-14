@@ -7,6 +7,7 @@ import { logger } from "../lib/logger.js";
 import { creditPricing, creditPurchase, reverseCreditPurchase } from "../services/members/credits.js";
 import { requireAuth } from "../middlewares/requireAuth.js";
 import { pickPrimarySubscription } from "../lib/subscriptionUtils.js";
+import { autotraderAccess, liveBase } from "../lib/autotraderAccess.js";
 import { getStripe, resolvePriceId, PRICE_SIGNALS, PRICE_AUTOTRADER, PRICE_MENTORSHIP, PRICE_MEMBERSHIP } from "../lib/stripeClient.js";
 import { syncSubscriptionsFromStripe, resolvePlanForSubscription, type ProductPlan } from "../lib/subscriptionSync.js";
 import { maybeRecordReferralConversion, clawBackReferralIfAny, ensureAmbassadorCoupon, applyAmbassadorRewardIfEligible } from "../lib/referrals.js";
@@ -43,6 +44,49 @@ export function priceEnvFor(plan: ProductPlan): string | undefined {
   return plan === "mentorship" ? PRICE_MENTORSHIP : plan === "membership" ? PRICE_MEMBERSHIP : plan === "autotrader" ? PRICE_AUTOTRADER : PRICE_SIGNALS;
 }
 
+/**
+ * Which subscription a cancel / resume acts on: the Auto Trader add-on when the
+ * body says { plan: "autotrader" }, otherwise the member's main plan.
+ */
+export function pickTarget<S extends { plan: string; updatedAt?: Date | string | null }>(subs: S[], body: unknown): S | null {
+  if ((body as { plan?: unknown } | undefined)?.plan === "autotrader") {
+    return [...subs].filter((s) => s.plan === "autotrader").sort((a, b) => new Date(b.updatedAt ?? 0).getTime() - new Date(a.updatedAt ?? 0).getTime())[0] ?? null;
+  }
+  return pickPrimarySubscription(subs as never) as S | null;
+}
+
+// ── GET /api/stripe/addon-price ───────────────────────────────────────────────
+// Public: the Auto Trader add-on's price from Stripe, for the plan table on the
+// front page. null when it isn't set up in this environment (the page then
+// shows "Add-on" without a number). Cached for 10 minutes.
+let addonPriceCache: { at: number; value: { unitAmount: number; currency: string; interval: string | null } | null } | null = null;
+router.get("/addon-price", async (_req: Request, res: Response) => {
+  const stripe = getStripe();
+  if (!stripe || !PRICE_AUTOTRADER) return void res.json({ autotrader: null });
+  if (addonPriceCache && Date.now() - addonPriceCache.at < 600_000) return void res.json({ autotrader: addonPriceCache.value });
+  try {
+    const price = await stripe.prices.retrieve(await resolvePriceId(stripe, PRICE_AUTOTRADER));
+    const value = price.unit_amount === null ? null : { unitAmount: price.unit_amount, currency: price.currency, interval: price.recurring?.interval ?? null };
+    addonPriceCache = { at: Date.now(), value };
+    res.json({ autotrader: value });
+  } catch (err) {
+    logger.warn({ err: err instanceof Error ? err.message : String(err) }, "[stripe] could not read the Auto Trader price");
+    res.json({ autotrader: null });
+  }
+});
+
+/**
+ * Why a member can't buy the Auto Trader right now, or null if they can. It is
+ * an add-on: it needs a live base plan (Membership $50, Signals or Mentorship)
+ * and can't be bought twice.
+ */
+export async function autotraderCheckoutBlock(userId: string): Promise<{ error: string; code: "BASE_PLAN_REQUIRED" | "ALREADY_ACTIVE" } | null> {
+  const subs = await db.select().from(subscriptionsTable).where(eq(subscriptionsTable.userId, userId));
+  if (!liveBase(subs)) return { error: "The Auto Trader is an add-on. Start a Membership ($50/mo), Signals or Mentorship plan first.", code: "BASE_PLAN_REQUIRED" };
+  if (autotraderAccess({ role: "member" }, subs).access) return { error: "Your Auto Trader is already active.", code: "ALREADY_ACTIVE" };
+  return null;
+}
+
 // ── POST /api/stripe/create-checkout ──────────────────────────────────────────
 router.post("/create-checkout", requireAuth, async (req: Request, res: Response) => {
     const stripe = getStripe();
@@ -65,6 +109,14 @@ router.post("/create-checkout", requireAuth, async (req: Request, res: Response)
 
   const user = req.dbUser!;
   const appOrigin = resolveAppOrigin();
+
+  if (plan === "autotrader") {
+    const blocked = await autotraderCheckoutBlock(user.id);
+    if (blocked) {
+      res.status(409).json(blocked);
+      return;
+    }
+  }
 
   try {
     const priceId = await resolvePriceId(stripe, configuredId);
@@ -204,6 +256,13 @@ router.post("/member-credits-checkout", requireAuth, async (req: Request, res: R
     res.status(503).json({ error: "Stripe is not configured. Add STRIPE_SECRET_KEY to proceed." });
     return;
   }
+  {
+    const subs = await db.select().from(subscriptionsTable).where(eq(subscriptionsTable.userId, req.dbUser!.id));
+    if (!autotraderAccess(req.dbUser!, subs).access) {
+      res.status(403).json({ error: "Credits are for Auto Trader members. Add the Auto Trader to your plan first.", code: "AUTOTRADER_REQUIRED" });
+      return;
+    }
+  }
   const packId = (req.body as Record<string, unknown> | undefined)?.packId;
   const pack = creditPricing().packs.find((p) => p.id === packId);
   if (!pack) {
@@ -295,7 +354,7 @@ router.post("/cancel-subscription", requireAuth, async (req: Request, res: Respo
   const user = req.dbUser!;
   try {
     const subs = await db.select().from(subscriptionsTable).where(eq(subscriptionsTable.userId, user.id));
-    const current = pickPrimarySubscription(subs);
+    const current = pickTarget(subs, req.body);
     if (!current || (current.status !== "active" && current.status !== "trialing" && current.status !== "past_due")) {
       res.status(400).json({ error: "No active subscription to cancel." });
       return;
@@ -317,7 +376,22 @@ router.post("/cancel-subscription", requireAuth, async (req: Request, res: Respo
       .where(eq(subscriptionsTable.id, current.id));
 
     logger.info({ userId: user.id, subscriptionId: current.stripeSubscriptionId }, "Subscription cancelled at period end");
-    res.json({ ok: true, cancelAtPeriodEnd: true, currentPeriodEnd: periodEnd });
+
+    // Cancelling the base plan also ends the Auto Trader add-on at period end:
+    // without a base plan the add-on can't be used, so it shouldn't keep billing.
+    let addonAlsoCancelled = false;
+    if (current.plan !== "autotrader") {
+      for (const a of subs.filter((x) => x.plan === "autotrader" && x.cancelAtPeriodEnd !== "true" && ["active", "trialing", "past_due"].includes(x.status))) {
+        try {
+          await stripe.subscriptions.update(a.stripeSubscriptionId, { cancel_at_period_end: true });
+          await db.update(subscriptionsTable).set({ cancelAtPeriodEnd: "true", updatedAt: new Date() } as object).where(eq(subscriptionsTable.id, a.id));
+          addonAlsoCancelled = true;
+        } catch (err) {
+          logger.error({ err, userId: user.id, subscriptionId: a.stripeSubscriptionId }, "Could not cancel the Auto Trader add-on with the base plan");
+        }
+      }
+    }
+    res.json({ ok: true, cancelAtPeriodEnd: true, currentPeriodEnd: periodEnd, addonAlsoCancelled });
   } catch (err) {
     logger.error(err, "Stripe subscription cancellation failed");
     res.status(500).json({ error: "Failed to cancel subscription. Please try again." });
@@ -336,7 +410,7 @@ router.post("/resume-subscription", requireAuth, async (req: Request, res: Respo
   const user = req.dbUser!;
   try {
     const subs = await db.select().from(subscriptionsTable).where(eq(subscriptionsTable.userId, user.id));
-    const current = pickPrimarySubscription(subs);
+    const current = pickTarget(subs, req.body);
     if (!current || current.cancelAtPeriodEnd !== "true") {
       res.status(400).json({ error: "No pending cancellation to undo." });
       return;

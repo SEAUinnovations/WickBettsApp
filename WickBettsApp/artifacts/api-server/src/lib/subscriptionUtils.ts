@@ -30,10 +30,16 @@ export function isEntitled(sub: Subscription, now: Date): boolean {
  * recently updated row overall if none are currently entitling, so a lapsed
  * member still sees their most recent plan/status rather than a random one.
  */
+/** Add-on plans (the Auto Trader) ride on top of a base plan; they are never "the" subscription. */
+export const ADDON_PLAN_SET = new Set(["autotrader"]);
+
 export function pickPrimarySubscription(subs: Subscription[]): Subscription | null {
-  if (subs.length === 0) return null;
+  // An add-on is never the member's main plan, so buying the Auto Trader can't
+  // stand in for (or hide) their Membership / Signals / Mentorship.
+  const base = subs.filter((s) => !ADDON_PLAN_SET.has(s.plan));
+  if (base.length === 0) return null;
   const now = new Date();
-  const sorted = [...subs].sort((a, b) => {
+  const sorted = [...base].sort((a, b) => {
     const aEntitled = isEntitled(a, now) ? 1 : 0;
     const bEntitled = isEntitled(b, now) ? 1 : 0;
     if (aEntitled !== bEntitled) return bEntitled - aEntitled;

@@ -47,7 +47,7 @@ interface AuthState {
   getToken: () => Promise<string | null>;
   refresh: () => Promise<void>;
   logout: () => Promise<void>;
-  startCheckout: (plan: 'signals' | 'mentorship' | 'membership') => Promise<void>;
+  startCheckout: (plan: 'signals' | 'mentorship' | 'membership' | 'autotrader') => Promise<void>;
   openBillingPortal: () => Promise<void>;
   /**
    * Upload a new profile picture. `fileDataUri` is a base64 data URI read
@@ -147,7 +147,7 @@ function ClerkAuthProvider({ children }: { children: ReactNode }) {
     setSubscription(null);
   }, [clerkSignOut]);
 
-  const startCheckout = useCallback(async (plan: 'signals' | 'mentorship' | 'membership') => {
+  const startCheckout = useCallback(async (plan: 'signals' | 'mentorship' | 'membership' | 'autotrader') => {
     const headers = await authHeaders(getToken, { 'Content-Type': 'application/json' });
     const r = await fetch(apiPath('/stripe/create-checkout'), {
       method: 'POST',
@@ -290,7 +290,7 @@ function DevAuthProvider({ children }: { children: ReactNode }) {
     setSubscription(null);
   }, []);
 
-  const startCheckout = useCallback(async (plan: 'signals' | 'mentorship' | 'membership') => {
+  const startCheckout = useCallback(async (plan: 'signals' | 'mentorship' | 'membership' | 'autotrader') => {
     const r = await fetch(apiPath('/stripe/create-checkout'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

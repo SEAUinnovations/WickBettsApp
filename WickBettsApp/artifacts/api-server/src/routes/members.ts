@@ -21,13 +21,16 @@ import {
   memberPlacementsTable,
   memberProfilesTable,
   memberStrategiesTable,
+  subscriptionsTable,
   usersTable,
   type MemberStrategy,
 } from "../lib/db.js";
+import { autotraderAccess } from "../lib/autotraderAccess.js";
 import { requireAdmin, requireAuth } from "../middlewares/requireAuth.js";
 import { aiRateLimit, rateLimit } from "../middlewares/rateLimit.js";
 import { logger } from "../lib/logger.js";
 import { hasAnthropicKey } from "../lib/anthropic.js";
+import { marketBoard } from "../services/marketBoard.js";
 import { playbookByKey } from "../services/autotrade/pipeline.js";
 import { AGREEMENT_TEXT, AGREEMENT_VERSION, agreementHash, validTypedName } from "../services/members/agreement.js";
 import { creditBalance, creditHistory, creditPricing, grantCredits } from "../services/members/credits.js";
@@ -46,6 +49,33 @@ import { allConfirmed, backtestRules, ruleChecklist, templatePlaybookAllowed, va
 
 const router = Router();
 router.use(requireAuth);
+
+/**
+ * The Auto Trader is a paid add-on (lib/autotraderAccess.ts): a base plan plus
+ * the Auto Trader subscription, or an admin. Without it a member can still see
+ * their status (/me), read the agreement and see Bot World's market board, so
+ * the app can show what they'd get. Everything else needs access.
+ */
+const OPEN_FOR_EVERYONE = new Set(["/me", "/agreement", "/market-board"]);
+export async function requireAutotrader(req: Request, res: Response, next: (err?: unknown) => void): Promise<void> {
+  if (req.method === "GET" && OPEN_FOR_EVERYONE.has(req.path)) return next();
+  try {
+    const subs = await db.select().from(subscriptionsTable).where(eq(subscriptionsTable.userId, req.dbUser!.id));
+    const a = autotraderAccess(req.dbUser!, subs);
+    if (!a.access) {
+      res.status(403).json({
+        error: a.reason === "no_base" ? "The Auto Trader needs a Membership, Signals or Mentorship plan first." : "Add the Auto Trader to your plan to use your bot.",
+        code: "AUTOTRADER_REQUIRED",
+        reason: a.reason,
+      });
+      return;
+    }
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+router.use(requireAutotrader);
 
 const MARKETS = ["stocks", "options", "futures", "crypto"];
 const EXPERIENCE = ["new", "some", "experienced"];
@@ -95,15 +125,30 @@ async function readiness(userId: string) {
 
 // ── Overview ────────────────────────────────────────────────────────────────
 
+// GET /api/members/market-board: the same public market picture (sector heatmap,
+// indexes) the admin Bot World shows on its billboards. Market data only, no
+// account data (2-minute cache in the service).
+router.get("/market-board", async (_req, res) => {
+  try {
+    // The owner's options watchlist (groups, watch tags) stays out of the member view.
+    const b = await marketBoard();
+    res.json({ ...b, groups: [], sectors: b.sectors.map((sec) => ({ ...sec, stocks: sec.stocks.map((st) => ({ ...st, watch: null })) })) });
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
 router.get("/me", async (req, res) => {
   const userId = uid(req);
-  const [r, credits, pending, open] = await Promise.all([
+  const [r, credits, pending, open, subs] = await Promise.all([
     readiness(userId),
     creditBalance(userId),
     db.select({ id: memberOrdersTable.id }).from(memberOrdersTable).where(and(eq(memberOrdersTable.userId, userId), eq(memberOrdersTable.status, "pending"))),
     db.select({ id: memberOrdersTable.id }).from(memberOrdersTable).where(and(eq(memberOrdersTable.userId, userId), eq(memberOrdersTable.status, "open"))),
+    db.select().from(subscriptionsTable).where(eq(subscriptionsTable.userId, userId)),
   ]);
   res.json({
+    access: autotraderAccess(req.dbUser!, subs),
     enabled: membersEnabled(),
     mode: "paper",
     approvalRequired: true,

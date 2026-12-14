@@ -69,7 +69,15 @@ export interface MemberOrder {
 
 export interface CreditPack { id: string; credits: number; usdCents: number }
 
+type SubView = { plan: string; status: string; renewsAt: string | null; cancelAtPeriodEnd: boolean };
+
+/** Auto Trader access (server: lib/autotraderAccess.ts). A base plan plus the add-on, or admin. */
+export type MemberAccess =
+  | { access: true; via: 'admin' | 'subscription'; plan: string | null; status: string | null; renewsAt: string | null; cancelAtPeriodEnd: boolean; base: SubView | null; addon: SubView | null }
+  | { access: false; reason: 'no_base' | 'no_addon' | 'lapsed'; plan: string | null; status: string | null; base: SubView | null; addon: SubView | null };
+
 export interface MemberMe {
+  access: MemberAccess;
   enabled: boolean;
   mode: 'paper';
   approvalRequired: true;
@@ -128,3 +136,11 @@ export const usd = (n: number | null | undefined, signed = false) => {
 
 export const SIMULATED_NOTE =
   'Simulated (hypothetical) results have inherent limitations: they do not represent actual trading and are designed with the benefit of hindsight. No account will necessarily achieve similar results.';
+
+/** "$29/mo" from Stripe's price, or null when it isn't set up. */
+export function formatAddonPrice(p: { unitAmount: number; currency: string; interval: string | null } | null): string | null {
+  if (!p) return null;
+  const amount = p.unitAmount / 100;
+  const money = p.currency.toLowerCase() === 'usd' ? `$${amount % 1 ? amount.toFixed(2) : amount}` : `${amount} ${p.currency.toUpperCase()}`;
+  return `${money}${p.interval === 'year' ? '/yr' : p.interval === 'month' ? '/mo' : ''}`;
+}

@@ -43,6 +43,16 @@ export interface Traits {
   sparkle?: boolean;
   /** Original 2D art for the info card, when there is one. */
   image?: ArtKey;
+  /**
+   * A free member bot: rounder head, simple white eyes with black pupils and a
+   * plain smile. No lips, nose, beanie, bag or sparkle (those come with an ASHHEAD).
+   */
+  plain?: boolean;
+}
+
+/** A free member bot in the two colors picked in the Bot look card (head, top). */
+export function plainTraits(head: string, top: string): Traits {
+  return { face: head, eyes: 'wide', iris: '#111111', mouth: 'teeth', shirt: top, bag: null, beanie: null, pants: '#1F2937', plain: true };
 }
 
 /** The "P" character (red puffer): the options desk's bot. */
@@ -151,7 +161,28 @@ function head(tr: Traits, id: string, blink: boolean, o_t = 0): Shape[] {
   const out: Shape[] = [];
   const cy = HEAD_CY;
   const hw = tr.headW ?? HEAD_W;
-  out.push(...extrude(roundedRect(0, cy, hw, HEAD_H, 0.2, 3), -HEAD_D / 2, HEAD_D / 2, tr.face, id));
+  out.push(...extrude(roundedRect(0, cy, hw, HEAD_H, tr.plain ? 0.36 : 0.2, 3), -HEAD_D / 2, HEAD_D / 2, tr.face, id));
+
+  // Free bot: two round white eyes, black pupils and a simple smile. Nothing else.
+  if (tr.plain) {
+    const ey = cy + 0.12;
+    for (const ex of [-0.25, 0.25]) {
+      out.push(decal(ellipse2(ex, ey, 0.17, blink ? 0.02 : 0.17, 16), FRONT, '#FFFFFF', id, undefined, 0.35));
+      if (!blink) out.push(decal(ellipse2(ex + 0.02, ey - 0.01, 0.08, 0.08, 12), FRONT - 0.002, '#111111', id, undefined, 0.37));
+    }
+    const my = cy - 0.22;
+    const smile: Array<[number, number]> = [];
+    for (let i = 0; i <= 10; i++) {
+      const x = -0.24 + (0.48 * i) / 10;
+      smile.push([x, my - 0.09 * (1 - (x / 0.24) ** 2)]);
+    }
+    for (let i = 10; i >= 0; i--) {
+      const x = -0.24 + (0.48 * i) / 10;
+      smile.push([x, my - 0.09 * (1 - (x / 0.24) ** 2) + 0.055]);
+    }
+    out.push(decal(smile, FRONT - 0.002, '#111111', id, undefined, 0.36));
+    return out;
+  }
 
   // Beanie: folded cuff (slightly bigger than the head) and a rounded crown.
   if (tr.beanie) {

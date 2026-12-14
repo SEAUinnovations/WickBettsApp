@@ -136,6 +136,7 @@ function RootLayoutNav() {
       <Stack.Screen name="admin/mentorship" options={{ headerShown: false }} />
       <Stack.Screen name="admin/referrals" options={{ headerShown: false }} />
       <Stack.Screen name="admin/lane-templates" options={{ headerShown: false }} />
+      <Stack.Screen name="autotrader" options={{ headerShown: false }} />
       <Stack.Screen name="member-bot/index" options={{ headerShown: false }} />
       <Stack.Screen name="member-bot/strategy" options={{ headerShown: false }} />
       <Stack.Screen name="ashheads/index" options={{ headerShown: false, title: 'ASHHEADS' }} />

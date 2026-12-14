@@ -9,19 +9,21 @@ import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
 import { resolveLogoUrl } from "./market.js";
 import { verifySignalMove, SCOREBOARD_TARGET_PERCENT } from "../services/signalScoreboard.js";
 import { buildBrokerLinks } from "../services/brokerLinks.js";
+import { ADDON_PLAN_SET } from "../lib/subscriptionUtils.js";
 
 export async function requireActiveSubscription(req: Request, res: Response, next: () => void) {
   const user = req.dbUser!;
   const subs = await db
     .select()
     .from(subscriptionsTable)
-    .where(eq(subscriptionsTable.userId, user.id))
-    .limit(1);
+    .where(eq(subscriptionsTable.userId, user.id));
 
   const now = new Date();
   const graceCutoff = new Date(now.getTime() - GRACE_PERIOD_DAYS * 24 * 60 * 60 * 1000);
 
   const hasSub = subs.some((s) => {
+    // The Auto Trader add-on is not a base plan: it never unlocks paid content on its own.
+    if (ADDON_PLAN_SET.has(s.plan)) return false;
     if (s.status === "active" || s.status === "trialing") return true;
     // Grace period applies only to `past_due` — this is the Stripe state where a
     // renewal payment failed but may still be retried, and a delayed webhook can
@@ -80,7 +82,7 @@ export async function signalsPlanStatus(user: { id: string; role: string }): Pro
     return false;
   };
 
-  const hasAnyEntitledSub = subs.some(isEntitled);
+  const hasAnyEntitledSub = subs.some((s) => !ADDON_PLAN_SET.has(s.plan) && isEntitled(s));
   const hasSignalsPlan = subs.some((s) => (SIGNALS_FEED_PLANS as readonly string[]).includes(s.plan) && isEntitled(s));
 
   if (hasSignalsPlan) return "ok";
