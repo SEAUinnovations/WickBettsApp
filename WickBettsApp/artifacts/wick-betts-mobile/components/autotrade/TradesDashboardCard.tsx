@@ -50,6 +50,22 @@ interface Dashboard {
     optionslab?: { realizedUsd: number; closedTrades: number; openPnlUsd: number; balanceUsd: number | null; startUsd: number | null; alpacaEquityUsd: number | null };
   };
   errors: string[];
+  /** Today's closed trades. */
+  recent?: ClosedRow[];
+}
+
+interface ClosedRow {
+  id: string;
+  category: 'futures' | 'crypto' | 'options';
+  account: string;
+  symbol: string;
+  name: string;
+  side: 'long' | 'short';
+  size: string;
+  pnlUsd: number | null;
+  pnlSol?: number;
+  closedAt: string | null;
+  exitReason: string | null;
 }
 
 const money = (n: number | null | undefined) =>
@@ -57,12 +73,19 @@ const money = (n: number | null | undefined) =>
 
 const smallPrice = (n: number | null) => (n === null ? '—' : n < 0.001 ? n.toExponential(3) : fmtPrice(n));
 
-export function TradesDashboardCard({ api }: { api: Api }) {
+/**
+ * only: lock to one bot's trades (its own panel); the filter chips go away.
+ * view: controlled DEMO / LIVE (the bot panel's toggle); without it the card shows its own toggle.
+ * active: which side is trading now, for the label.
+ */
+export function TradesDashboardCard({ api, only, view: viewProp, active }: { api: Api; only?: 'futures' | 'crypto' | 'options'; view?: 'demo' | 'live'; active?: 'demo' | 'live' }) {
   const colors = useColors();
   const router = useRouter();
-  const [filter, setFilter] = useState<Filter>('all');
+  const [filterState, setFilter] = useState<Filter>(only ?? 'all');
+  const filter: Filter = only ?? filterState;
   // LIVE = real-money accounts and the live crypto wallet; DEMO = demo accounts, paper wallet, options lab.
-  const [view, setView] = useState<'demo' | 'live'>('demo');
+  const [viewState, setView] = useState<'demo' | 'live'>('demo');
+  const view = viewProp ?? viewState;
   const [data, setData] = useState<Dashboard | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -101,7 +124,7 @@ export function TradesDashboardCard({ api }: { api: Api }) {
   return (
     <Card style={{ marginBottom: 14 }}>
       <View style={s.rowBetween}>
-        <Text style={[s.cardTitle, { color: colors.foreground }]}>Trades & P&L</Text>
+        <Text style={[s.cardTitle, { color: colors.foreground }]}>Trades & P&L{only ? ` · ${view === 'live' ? 'LIVE' : 'DEMO'}` : ''}</Text>
         {loading ? <ActivityIndicator size="small" color={colors.primary} /> : null}
         <Pressable onPress={() => router.push('/admin/journal' as never)} accessibilityRole="button" hitSlop={6}
           style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderColor: colors.primary, borderRadius: 10, paddingHorizontal: 8, paddingVertical: 4, opacity: pressed ? 0.6 : 1 })}>
@@ -115,8 +138,11 @@ export function TradesDashboardCard({ api }: { api: Api }) {
         </Pressable>
       </View>
 
-      <Chips options={['demo', 'live'] as const} value={view} onChange={(v) => { setData(null); setView(v); }}
-        labels={{ demo: 'DEMO', live: 'LIVE · real money' }} />
+      {viewProp ? null : (
+        <Chips options={['demo', 'live'] as const} value={view} onChange={(v) => { setData(null); setView(v); }}
+          labels={{ demo: `DEMO${active === 'demo' ? ' · trading' : ''}`, live: `LIVE · real money${active === 'live' ? ' · trading' : ''}` }} />
+      )}
+      {only ? null : (
       <Chips options={['all', 'futures', 'crypto', 'options'] as const} value={filter} onChange={setFilter}
         labels={{
           all: `All${data ? ` · ${data.totals.byCategory.futures.open + data.totals.byCategory.crypto.open + (data.totals.byCategory.options?.open ?? 0)}` : ''}`,
@@ -124,6 +150,7 @@ export function TradesDashboardCard({ api }: { api: Api }) {
           crypto: `Crypto${data ? ` · ${data.totals.byCategory.crypto.open}` : ''}`,
           options: `Options${data ? ` · ${data.totals.byCategory.options?.open ?? 0}` : ''}`,
         }} />
+      )}
 
       {error ? <Text style={[s.error, { color: colors.destructive }]}>{error}</Text> : null}
 
@@ -281,6 +308,7 @@ export function TradesDashboardCard({ api }: { api: Api }) {
               </Pressable>
             ))
           )}
+          <ClosedToday rows={(data.recent ?? []).filter((r) => filter === 'all' || r.category === filter)} />
           {closeMsg ? <Text style={[s.small, { color: /fail|didn't|not found/i.test(closeMsg) ? colors.destructive : GREEN, marginTop: 6 }]}>{closeMsg}</Text> : null}
           {data.errors.length ? <Text style={[s.small, { color: ORANGE, marginTop: 6 }]}>Couldn't read: {data.errors.join('; ')}</Text> : null}
         </>
@@ -296,4 +324,28 @@ function optType(t: Trade): 'call' | 'put' {
   if (t.optionType) return t.optionType;
   const m = /\d{6}([CP])\d{8}$/.exec(t.symbol);
   return m?.[1] === 'P' || / put$/i.test(t.name) ? 'put' : 'call';
+}
+
+/** Today's closed trades, newest first. */
+function ClosedToday({ rows }: { rows: ClosedRow[] }) {
+  const colors = useColors();
+  if (!rows.length) return <Text style={[s.small, { color: colors.mutedForeground, marginTop: 8 }]}>No trades closed today.</Text>;
+  const total = rows.reduce((a, r) => a + (r.pnlUsd ?? 0), 0);
+  return (
+    <View style={{ marginTop: 10 }}>
+      <Text style={[s.section, { color: colors.mutedForeground, marginTop: 0 }]}>
+        CLOSED TODAY ({rows.length}) <Text style={{ color: total >= 0 ? GREEN : colors.destructive }}>{money(total)}</Text>
+      </Text>
+      {rows.map((r) => (
+        <View key={r.id} style={[s.rowBetween, { paddingVertical: 4, borderBottomWidth: 1, borderBottomColor: colors.border }]}>
+          <Text style={[s.small, { color: colors.foreground, flex: 1 }]} numberOfLines={1}>
+            {r.side === 'long' ? '▲' : '▼'} {r.symbol} <Text style={{ color: colors.mutedForeground }}>· {r.account} · {r.size}{r.exitReason ? ` · ${r.exitReason}` : ''}{r.closedAt ? ` · ${new Date(r.closedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}</Text>
+          </Text>
+          <Text style={{ color: (r.pnlUsd ?? r.pnlSol ?? 0) >= 0 ? GREEN : colors.destructive, fontFamily: 'Inter_700Bold', fontSize: 12 }}>
+            {r.pnlUsd !== null ? money(r.pnlUsd) : r.pnlSol !== undefined ? `${r.pnlSol >= 0 ? '+' : '−'}${Math.abs(r.pnlSol).toFixed(4)} SOL` : '—'}
+          </Text>
+        </View>
+      ))}
+    </View>
+  );
 }

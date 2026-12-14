@@ -456,8 +456,10 @@ export const s = StyleSheet.create({
 
 
 /** DEMO / LIVE toggle inside a bot's panel (what the panel shows; the bot's mode is set at the top). */
-export function EnvToggle({ value, onChange, liveLabel = 'LIVE · real money', demoLabel = 'DEMO', note }: {
+export function EnvToggle({ value, onChange, liveLabel = 'LIVE · real money', demoLabel = 'DEMO', note, active }: {
   value: 'demo' | 'live'; onChange: (v: 'demo' | 'live') => void; liveLabel?: string; demoLabel?: string; note?: string | null;
+  /** The side the bot is actually trading on now: marked "● TRADING", the other "idle". */
+  active?: 'demo' | 'live';
 }) {
   const colors = useColors();
   return (
@@ -469,11 +471,22 @@ export function EnvToggle({ value, onChange, liveLabel = 'LIVE · real money', d
           return (
             <Pressable key={v} onPress={() => onChange(v)} accessibilityRole="radio" accessibilityState={{ selected: on }}
               style={{ paddingHorizontal: 12, paddingVertical: 5, borderRadius: 999, borderWidth: 1, borderColor: on ? tint : colors.border, backgroundColor: on ? `${tint}22` : 'transparent' }}>
-              <Text style={{ color: on ? tint : colors.mutedForeground, fontSize: 12, fontFamily: 'Inter_700Bold' }}>{v === 'live' ? liveLabel : demoLabel}</Text>
+              <Text style={{ color: on ? tint : colors.mutedForeground, fontSize: 12, fontFamily: 'Inter_700Bold' }}>
+                {v === 'live' ? liveLabel : demoLabel}
+                {active ? <Text style={{ color: active === v ? tint : colors.mutedForeground, fontFamily: active === v ? 'Inter_700Bold' : 'Inter_400Regular' }}>{active === v ? '  ● TRADING' : '  idle'}</Text> : null}
+              </Text>
             </Pressable>
           );
         })}
       </View>
+      {active ? (
+        <Text style={{ color: active === 'live' ? ORANGE : GREEN, fontSize: 12, fontFamily: 'Inter_700Bold', marginTop: 6 }}>
+          {active === 'live' ? '● LIVE is active: taking real-money trades.' : '● DEMO is active: taking paper trades.'}
+          <Text style={{ color: colors.mutedForeground, fontFamily: 'Inter_400Regular' }}>
+            {value === active ? ' You are viewing it.' : ` You are viewing ${value.toUpperCase()}, which is idle.`} Change which side trades at Mode.
+          </Text>
+        </Text>
+      ) : null}
       {note ? <Text style={{ color: colors.mutedForeground, fontSize: 11, marginTop: 4 }}>{note}</Text> : null}
     </View>
   );
