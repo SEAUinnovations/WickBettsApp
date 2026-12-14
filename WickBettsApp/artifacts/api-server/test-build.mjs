@@ -92,6 +92,7 @@ const testEntries = {
   "autotrader-access.test": path.resolve(artifactDir, "src/lib/autotraderAccess.test.ts"),
   "autotrader-plan.test": path.resolve(artifactDir, "src/lib/autotraderPlan.test.ts"),
   "stock-rules.test": path.resolve(artifactDir, "src/services/stocks/stockRules.test.ts"),
+  "trade-stats.test": path.resolve(artifactDir, "src/services/tradeStats.test.ts"),
   "autotrader-pricing.test": path.resolve(artifactDir, "src/lib/autotraderPricing.test.ts"),
   "broker-presets.test": path.resolve(artifactDir, "src/services/autotrade/brokerPresets.test.ts"),
   "account-funds.test": path.resolve(artifactDir, "src/services/autotrade/accountFunds.test.ts"),

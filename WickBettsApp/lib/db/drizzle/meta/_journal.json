@@ -358,6 +358,13 @@
       "when": 1797500000000,
       "tag": "0050_stock_bot",
       "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1797600000000,
+      "tag": "0051_cash_flows",
+      "breakpoints": true
     }
   ]
 }

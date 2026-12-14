@@ -9,7 +9,7 @@ import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { API_BASE } from '@/lib/apiUrl';
-import { Chips, s as ui } from '@/components/autotrade/shared';
+import { Btn, Chips, Field, s as ui } from '@/components/autotrade/shared';
 
 type Grade = 'A' | 'B' | 'C' | 'D' | 'F';
 interface Entry {
@@ -44,6 +44,24 @@ interface Journal {
   entries: Entry[];
   days: Record<string, { pnlUsd: number; trades: number; wins: number }>;
   totals: { trades: number; wins: number; pnlUsd: number; grades: Record<Grade, number> };
+  /** This month's statistics (broker-dashboard style). */
+  stats?: Stats;
+  /** All-time statistics per broker account, with deposits / withdrawals. */
+  accountStats?: Array<{ accountId: string; account: string; live: boolean; stats: Stats; depositsUsd: number | null; withdrawalsUsd: number | null; cashUsd: number | null; creditUsd: number | null }>;
+}
+interface Stats {
+  totalTrades: number;
+  winRate: number;
+  profitFactor: number | null;
+  totalVolume: number;
+  consecutiveWins: number;
+  consecutiveLosses: number;
+  netProfit: number;
+  averageWin: number;
+  averageLoss: number;
+  riskReward: number | null;
+  bestTrade: number;
+  worstTrade: number;
 }
 
 const GREEN = '#22C55E';
@@ -153,6 +171,23 @@ export default function AdminJournalScreen() {
         </View>
 
         <Chips options={['all', 'genesisfx', 'pumpfun'] as const} value={source} onChange={setSource} labels={{ all: 'Both bots', genesisfx: 'GenesisFX', pumpfun: 'pump.fun' }} />
+
+        {data?.accountStats?.length ? (
+          <AccountStatsCard
+            rows={data.accountStats}
+            onSave={async (accountId, body) => {
+              const token = await getToken();
+              const res = await fetch(`${API_BASE}/admin/autotrade/accounts/${accountId}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+                body: JSON.stringify(body),
+              });
+              const j = (await res.json().catch(() => ({}))) as { error?: string };
+              if (!res.ok) throw new Error(j.error ?? 'Could not save');
+              await load();
+            }}
+          />
+        ) : null}
 
         <Card style={{ marginTop: 10 }}>
           <View style={ui.rowBetween}>
@@ -302,3 +337,66 @@ const styles = StyleSheet.create({
   grade: { width: 32, height: 32, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   label: { fontSize: 10, fontFamily: 'Inter_700Bold', letterSpacing: 1, marginTop: 8, marginBottom: 2 },
 });
+
+/** Trading statistics per account (all time), like the broker's dashboard, with deposits / withdrawals. */
+function AccountStatsCard({ rows, onSave }: {
+  rows: NonNullable<Journal['accountStats']>;
+  onSave: (accountId: string, body: { depositsUsd?: number; withdrawalsUsd?: number }) => Promise<void>;
+}) {
+  const colors = useColors();
+  const [pick, setPick] = useState(rows.find((r) => r.live)?.accountId ?? rows[0]!.accountId);
+  const [edit, setEdit] = useState<{ d: string; w: string } | null>(null);
+  const [msg, setMsg] = useState('');
+  const r = rows.find((x) => x.accountId === pick) ?? rows[0]!;
+  const s = r.stats;
+  const plain = (n: number | null) => (n === null ? '—' : `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+  const cells: Array<[string, string, string?]> = [
+    ['Total trades', String(s.totalTrades)],
+    ['Profit factor', s.profitFactor === null ? '∞' : s.profitFactor.toFixed(2)],
+    ['Total volume', s.totalVolume.toFixed(2)],
+    ['Consecutive wins', String(s.consecutiveWins)],
+    ['Consecutive losses', String(s.consecutiveLosses)],
+    ['Net profit', usd(s.netProfit), s.netProfit >= 0 ? GREEN : RED],
+    ['Total deposits', plain(r.depositsUsd)],
+    ['Win rate', `${(s.winRate * 100).toFixed(2)}%`],
+    ['Risk-reward ratio', s.riskReward === null ? '—' : s.riskReward.toFixed(2)],
+    ['Average loss', usd(s.averageLoss), s.averageLoss < 0 ? RED : undefined],
+    ['Average win', usd(s.averageWin), s.averageWin > 0 ? GREEN : undefined],
+    ['Best trade', usd(s.bestTrade), s.bestTrade > 0 ? GREEN : undefined],
+    ['Worst trade', usd(s.worstTrade), s.worstTrade < 0 ? RED : undefined],
+    ['Total withdrawals', plain(r.withdrawalsUsd)],
+  ];
+  return (
+    <Card style={{ marginTop: 10 }}>
+      <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 15 }}>Trading statistics</Text>
+      <Chips options={rows.map((x) => x.accountId) as readonly string[]} value={pick} onChange={(v) => { setPick(v); setEdit(null); }}
+        labels={Object.fromEntries(rows.map((x) => [x.accountId, `${x.account}${x.live ? ' · LIVE' : ''}`]))} />
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginTop: 6 }}>
+        {cells.map(([label, value, color]) => (
+          <View key={label} style={{ width: '50%', paddingVertical: 5, borderBottomWidth: 1, borderBottomColor: colors.border }}>
+            <Text style={{ color: colors.mutedForeground, fontSize: 11 }}>{label}</Text>
+            <Text style={{ color: color ?? colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 14 }}>{value}</Text>
+          </View>
+        ))}
+      </View>
+      <Text style={{ color: colors.mutedForeground, fontSize: 11, marginTop: 6 }}>
+        All time, from the bot's closed trades. Cash {plain(r.cashUsd)}{r.creditUsd ? ` · trade credit ${plain(r.creditUsd)}` : ''}. Deposits and withdrawals are found from cash changes the trades don't explain; fix them here if they're off.
+      </Text>
+      {!edit ? (
+        <Pressable onPress={() => setEdit({ d: r.depositsUsd !== null ? String(r.depositsUsd) : '', w: r.withdrawalsUsd !== null ? String(r.withdrawalsUsd) : '0' })} style={{ marginTop: 6 }}>
+          <Text style={{ color: colors.primary, fontSize: 12, fontFamily: 'Inter_600SemiBold' }}>Edit deposits / withdrawals</Text>
+        </Pressable>
+      ) : (
+        <View style={{ marginTop: 6, gap: 6 }}>
+          <Field label="Total deposits ($)" value={edit.d} numeric onChange={(v) => setEdit({ ...edit, d: v })} />
+          <Field label="Total withdrawals ($)" value={edit.w} numeric onChange={(v) => setEdit({ ...edit, w: v })} />
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <Btn label="Save" icon="save-outline" tone="go" onPress={() => void onSave(r.accountId, { depositsUsd: Number(edit.d) || 0, withdrawalsUsd: Number(edit.w) || 0 }).then(() => { setEdit(null); setMsg('Saved.'); }).catch((e) => setMsg((e as Error).message))} />
+            <Btn label="Cancel" icon="close" onPress={() => setEdit(null)} />
+          </View>
+        </View>
+      )}
+      {msg ? <Text style={{ color: colors.mutedForeground, fontSize: 11, marginTop: 4 }}>{msg}</Text> : null}
+    </Card>
+  );
+}

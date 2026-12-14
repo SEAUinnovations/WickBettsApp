@@ -748,6 +748,14 @@ router.patch("/accounts/:id", async (req: Request, res: Response) => {
     tradeCreditUsd = Number(b.tradeCreditUsd);
     if (!(Number.isFinite(tradeCreditUsd) && tradeCreditUsd >= 0 && tradeCreditUsd <= 10_000_000)) problems.push("Trade credit must be 0 or more (empty = read it from the broker)");
   }
+  // Deposits / withdrawals (journal): editable when the automatic figure is off.
+  const flows: Record<string, number> = {};
+  for (const k of ["depositsUsd", "withdrawalsUsd"] as const) {
+    if (b[k] === undefined) continue;
+    const v = Number(b[k]);
+    if (!(Number.isFinite(v) && v >= 0 && v <= 100_000_000)) problems.push(`${k === "depositsUsd" ? "Deposits" : "Withdrawals"} must be 0 or more`);
+    else flows[k] = Math.round(v * 100) / 100;
+  }
   // LIVE: which demo account's lanes to copy (null = automatic).
   let laneSourceAccountId = acct.laneSourceAccountId ?? null;
   if (b.laneSourceAccountId !== undefined) {
@@ -796,7 +804,15 @@ router.patch("/accounts/:id", async (req: Request, res: Response) => {
   const riskPatch = copiedFrom ? {} : { ...next, riskPerTradeAmount, riskProfile };
   await db
     .update(autotradeAccountsTable)
-    .set({ ...riskPatch, enabled, label, notificationsEnabled, tradeCreditUsd, leverage, laneSourceAccountId, ...(liveCapital ?? {}), updatedAt: new Date() } as any)
+    .set({ ...riskPatch, enabled, label, notificationsEnabled, tradeCreditUsd, leverage, laneSourceAccountId, ...flows,
+        ...(Object.keys(flows).length
+          ? {
+              pendingCashFlow: null,
+              cashBaselineUsd: acct.lastCashBalance ?? null,
+              cashBaselineAt: new Date(),
+              flowsAtBaselineUsd: (flows.depositsUsd ?? acct.depositsUsd ?? 0) - (flows.withdrawalsUsd ?? acct.withdrawalsUsd ?? 0),
+            }
+          : {}), ...(liveCapital ?? {}), updatedAt: new Date() } as any)
     .where(eq(autotradeAccountsTable.id, acct.id));
   if (notificationsEnabled !== acct.notificationsEnabled) {
     forgetMutedAccounts();

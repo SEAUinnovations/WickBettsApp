@@ -11,6 +11,7 @@ import { EXITS } from "../services/crypto/strategy.js";
 import { playbookByKey } from "../services/autotrade/pipeline.js";
 import { dayTotals, gradeTrade, money, reviewTrade, type JournalEntry } from "../services/journal.js";
 import { rollUp, type ClosedPnl } from "../services/pnlPeriods.js";
+import { tradeStats } from "../services/tradeStats.js";
 
 const router = Router();
 router.use(requireAuth, requireAdmin);
@@ -172,6 +173,23 @@ router.get("/", async (req: Request, res: Response) => {
   }
 
   entries.sort((a, b) => b.closedAt.localeCompare(a.closedAt));
+
+  // Statistics like the broker's dashboard: this range, and all time per account with deposits / withdrawals.
+  const lotsById = new Map((trades as any[]).map((t) => [t.id, Number(t.lots) || 0]));
+  const rangeStats = tradeStats(entries.map((e) => ({ pnl: e.pnlUsd, volume: lotsById.get(e.id) ?? null, closedAt: e.closedAt })));
+  const allFx = (await db
+    .select({ accountId: autotradeTradesTable.accountId, pnl: autotradeTradesTable.pnl, lots: autotradeTradesTable.lots, closedAt: autotradeTradesTable.closedAt })
+    .from(autotradeTradesTable)) as Array<{ accountId: string; pnl: number | null; lots: number | null; closedAt: Date | null }>;
+  const accountStats = (accounts as any[]).map((a) => ({
+    accountId: a.id,
+    account: a.label,
+    live: a.environment === "live",
+    stats: tradeStats(allFx.filter((t) => t.accountId === a.id && t.closedAt).map((t) => ({ pnl: t.pnl, volume: t.lots, closedAt: t.closedAt! }))),
+    depositsUsd: a.depositsUsd ?? null,
+    withdrawalsUsd: a.withdrawalsUsd ?? null,
+    cashUsd: a.lastCashBalance ?? null,
+    creditUsd: a.lastCredit ?? null,
+  }));
   const days = dayTotals(entries, tz);
   const wins = entries.filter((e) => (e.pnlUsd ?? e.r ?? 0) > 0).length;
   const grades = Object.fromEntries((["A", "B", "C", "D", "F"] as const).map((g) => [g, entries.filter((e) => e.grade === g).length]));
@@ -181,6 +199,8 @@ router.get("/", async (req: Request, res: Response) => {
     to: to.toISOString(),
     entries,
     days,
+    stats: rangeStats,
+    accountStats,
     totals: {
       trades: entries.length,
       wins,
