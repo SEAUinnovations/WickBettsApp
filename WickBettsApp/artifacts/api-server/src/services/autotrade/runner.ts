@@ -30,7 +30,7 @@ import { candleTag } from "./candles.js";
 import { RISK_PROFILES, floorRisk, profileOf } from "./riskProfile.js";
 import { AUTO_LIMITS, marketMinCheck, autoOn, autoRiskPlan, costedStop, lossesInARow, nextPeak, riskStateOf, spreadCheck, type AutoRiskPlan } from "./autoRisk.js";
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, gte, lte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import {
   db,
   autotradeAccountsTable,
@@ -1078,11 +1078,11 @@ async function removeZeroPriceRows(acct: AutotradeAccount): Promise<void> {
   const old = (await db
     .select({ id: autotradeTradesTable.id })
     .from(autotradeTradesTable)
-    .where(and(eq(autotradeTradesTable.accountId, acct.id), sql`(${autotradeTradesTable.meta}->>'notRecorded') = 'true'`, sql`coalesce(${autotradeTradesTable.meta}->>'v', '0') <> '3'`))) as Array<{ id: string }>;
+    .where(and(eq(autotradeTradesTable.accountId, acct.id), sql`(${autotradeTradesTable.meta}->>'notRecorded') = 'true'`, sql`coalesce(${autotradeTradesTable.meta}->>'v', '0') <> '4'`))) as Array<{ id: string }>;
   const offsets = (await db
     .select({ id: autotradeTradesTable.id })
     .from(autotradeTradesTable)
-    .where(and(eq(autotradeTradesTable.accountId, acct.id), eq(autotradeTradesTable.side, "adjust"), sql`${autotradeTradesTable.why} like 'Moved to %'`, sql`coalesce(${autotradeTradesTable.meta}->>'v', '0') <> '3'`))) as Array<{ id: string }>;
+    .where(and(eq(autotradeTradesTable.accountId, acct.id), eq(autotradeTradesTable.side, "adjust"), sql`${autotradeTradesTable.why} like 'Moved to %'`, sql`coalesce(${autotradeTradesTable.meta}->>'v', '0') <> '4'`))) as Array<{ id: string }>;
   if (!old.length && !offsets.length) return;
   for (const r of [...old, ...offsets]) await db.delete(autotradeTradesTable).where(eq(autotradeTradesTable.id, r.id));
   await logEvent({ accountId: acct.id, kind: "settings", message: `Removed ${old.length} row${old.length === 1 ? "" : "s"} from the first history scan (some used fills reported at price 0); rebuilding them` });
@@ -1126,6 +1126,15 @@ async function findUnrecordedTrades(acct: AutotradeAccount, client: TradeLockerC
     if (!inst) continue;
     const pnl = Number(fillPnl({ side: c.side, entry: c.entry, exit: c.exit, qty: c.qty, contractSize: inst.contractSize, quoteToAccount: inst.quoteToAccount }).toFixed(2));
     const side = /sell|short/i.test(c.side) ? "sell" : "buy";
+    // Was it the bot's own order? (Opened and stopped out before the bot's next look, e.g. a stop inside the spread.)
+    const openIds = history.filter((o) => o.positionId === c.positionId && o.isOpen === true).map((o) => o.id);
+    const [botOrder] = openIds.length
+      ? ((await db
+          .select({ strategyId: autotradeEventsTable.strategyId, message: autotradeEventsTable.message })
+          .from(autotradeEventsTable)
+          .where(and(eq(autotradeEventsTable.accountId, acct.id), eq(autotradeEventsTable.kind, "order_placed"), inArray(autotradeEventsTable.brokerOrderId, openIds)))
+          .limit(1)) as Array<{ strategyId: string | null; message: string }>)
+      : [];
     // Diagnostics: the raw orders behind this position, so a strange result can be traced.
     const raw = history
       .filter((o) => o.positionId === c.positionId)
@@ -1142,7 +1151,7 @@ async function findUnrecordedTrades(acct: AutotradeAccount, client: TradeLockerC
       .values({
         id: randomUUID(),
         accountId: acct.id,
-        strategyId: null,
+        strategyId: botOrder?.strategyId ?? null,
         positionId: c.positionId,
         symbol: sym,
         side,
@@ -1154,16 +1163,18 @@ async function findUnrecordedTrades(acct: AutotradeAccount, client: TradeLockerC
         risk: null,
         pnl,
         currency: acct.currency,
-        exitReason: "not recorded by the bot",
+        exitReason: botOrder ? "closed before the bot saw it" : "not recorded by the bot",
         estimated: false,
-        why: "Found in TradeLocker's order history; the bot has no record of opening or closing it (opened by hand, or lost track of it).",
-        meta: { fill: { entry: c.entry, exit: c.exit, qty: c.qty, contractSize: inst.contractSize }, notRecorded: true, manual: true, v: 3 },
+        why: botOrder
+          ? `The bot's own order (${botOrder.message.slice(0, 300)}), opened and closed between the bot's checks, so it was never tracked. Found in TradeLocker's order history.`
+          : "Found in TradeLocker's order history; the bot has no record of opening or closing it (opened by hand, or lost track of it).",
+        meta: { fill: { entry: c.entry, exit: c.exit, qty: c.qty, contractSize: inst.contractSize }, notRecorded: true, manual: !botOrder, fastClose: !!botOrder, v: 4 },
         openedAt: new Date(c.openedAt ?? c.closedAt!),
         closedAt: new Date(c.closedAt!),
       } as any)
       .onConflictDoNothing();
     total += pnl;
-    names.push(`${side === "sell" ? "short" : "long"} ${c.qty} ${sym} ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)}`);
+    names.push(`${side === "sell" ? "short" : "long"} ${c.qty} ${sym} ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)}${botOrder ? " (bot order, closed before it was tracked)" : ""}`);
   }
   if (!names.length) return;
   await logEvent({ accountId: acct.id, kind: "settings", message: `Found ${names.length} trade${names.length === 1 ? "" : "s"} in TradeLocker's history the bot never recorded: ${names.join("; ")}` });
@@ -1175,7 +1186,7 @@ async function findUnrecordedTrades(acct: AutotradeAccount, client: TradeLockerC
     .where(and(eq(autotradeTradesTable.accountId, acct.id), eq(autotradeTradesTable.side, "adjust"), gte(autotradeTradesTable.closedAt, new Date(nowMs - 72 * 3_600_000))))) as Array<{ sum: number }>;
   const open = Number(u?.sum ?? 0);
   const offset = Math.sign(open) === Math.sign(total) ? Math.sign(total) * Math.min(Math.abs(total), Math.abs(open)) : 0;
-  if (Math.abs(offset) >= 0.01) await insertUnmatched(acct, -offset, `Moved to ${names.length} trade${names.length === 1 ? "" : "s"} found in TradeLocker's history`, new Date(), { v: 3 });
+  if (Math.abs(offset) >= 0.01) await insertUnmatched(acct, -offset, `Moved to ${names.length} trade${names.length === 1 ? "" : "s"} found in TradeLocker's history`, new Date(), { v: 4 });
 }
 
 /** TradeLocker's answer when a position closed before our request arrived (its stop or target fired). */
@@ -1434,16 +1445,16 @@ async function tickStrategy(
     await logEvent({ ...base, kind: "risk_block", message: minCash.reason, entryPrice: entry, stopLoss, takeProfit });
     return false;
   }
-  if (auto) {
-    if (auto.block) {
-      await logEvent({ ...base, kind: "risk_block", message: auto.block, entryPrice: entry, stopLoss, takeProfit });
-      return false;
-    }
-    const sc = spreadCheck(spread, idea.stopDistance);
-    if (!sc.ok) {
-      await logEvent({ ...base, kind: "risk_block", message: sc.reason, entryPrice: entry, stopLoss, takeProfit });
-      return false;
-    }
+  if (auto?.block) {
+    await logEvent({ ...base, kind: "risk_block", message: auto.block, entryPrice: entry, stopLoss, takeProfit });
+    return false;
+  }
+  // A stop inside (or near) the spread gets hit on entry (Dec 14: two SOLUSD shorts with a 0.16 stop
+  // and a ~0.4 spread each lost 0.57). Checked with auto risk on or off.
+  const sc = spreadCheck(spread, idea.stopDistance);
+  if (!sc.ok) {
+    await logEvent({ ...base, kind: "risk_block", message: sc.reason, entryPrice: entry, stopLoss, takeProfit });
+    return false;
   }
   const floored = floorRisk(riskPct * sizeMultiplier, (acct as { riskProfile?: string }).riskProfile, RISK_LIMITS.maxRiskPerTradePct);
   // Auto risk: never above the engine's %, still scaled down by the market context (never up by goals or profile floors).
