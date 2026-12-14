@@ -30,7 +30,7 @@ import { candleTag } from "./candles.js";
 import { RISK_PROFILES, floorRisk, profileOf } from "./riskProfile.js";
 import { AUTO_LIMITS, marketMinCheck, autoOn, autoRiskPlan, costedStop, lossesInARow, nextPeak, riskStateOf, spreadCheck, type AutoRiskPlan } from "./autoRisk.js";
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, gte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, lte, sql } from "drizzle-orm";
 import {
   db,
   autotradeAccountsTable,
@@ -1068,6 +1068,32 @@ async function reconcileFills(acct: AutotradeAccount, client: TradeLockerClient)
   }
 }
 
+/**
+ * Clean-up (Dec 14): rows the first history scan journaled from a fill TradeLocker
+ * reported at price 0 (a SOLUSD short showed −57.00 on 0.1 lots). Removes them and
+ * the "Moved to …" offset written in the same pass, so the scan can redo them right.
+ */
+async function removeZeroPriceRows(acct: AutotradeAccount): Promise<void> {
+  const bad = (await db
+    .select({ id: autotradeTradesTable.id, createdAt: autotradeTradesTable.createdAt })
+    .from(autotradeTradesTable)
+    .where(and(eq(autotradeTradesTable.accountId, acct.id), sql`(${autotradeTradesTable.meta}->>'notRecorded') = 'true'`, sql`(${autotradeTradesTable.entryPrice} <= 0 or coalesce(${autotradeTradesTable.exitPrice}, 0) <= 0)`))) as Array<{ id: string; createdAt: Date }>;
+  if (!bad.length) return;
+  for (const b of bad) await db.delete(autotradeTradesTable).where(eq(autotradeTradesTable.id, b.id));
+  // The offset line from the same pass (written within a few seconds of the rows).
+  const times = bad.map((b) => new Date(b.createdAt).getTime());
+  const lo = new Date(Math.min(...times) - 60_000);
+  const hi = new Date(Math.max(...times) + 60_000);
+  await db
+    .delete(autotradeTradesTable)
+    .where(and(eq(autotradeTradesTable.accountId, acct.id), eq(autotradeTradesTable.side, "adjust"), sql`${autotradeTradesTable.why} like 'Moved to %'`, gte(autotradeTradesTable.createdAt, lo), lte(autotradeTradesTable.createdAt, hi)));
+  // Rows from that pass with good prices are removed too, so the next scan rebuilds the pass as a whole.
+  await db
+    .delete(autotradeTradesTable)
+    .where(and(eq(autotradeTradesTable.accountId, acct.id), sql`(${autotradeTradesTable.meta}->>'notRecorded') = 'true'`, gte(autotradeTradesTable.createdAt, lo), lte(autotradeTradesTable.createdAt, hi)));
+  await logEvent({ accountId: acct.id, kind: "settings", message: `Removed ${bad.length} journal row${bad.length === 1 ? "" : "s"} built from a fill reported at price 0; the history scan redoes them` });
+}
+
 const orphanCheckAt = new Map<string, number>();
 const ORPHAN_CHECK_MS = 5 * 60_000;
 
@@ -1082,6 +1108,7 @@ async function findUnrecordedTrades(acct: AutotradeAccount, client: TradeLockerC
   const nowMs = Date.now();
   if (nowMs - (orphanCheckAt.get(acct.id) ?? 0) < ORPHAN_CHECK_MS) return;
   orphanCheckAt.set(acct.id, nowMs);
+  await removeZeroPriceRows(acct);
   const history = await client.getOrdersHistory(acct.brokerAccountId, acct.brokerAccNum, { from: nowMs - 48 * 3_600_000, to: nowMs });
   // Closed at least 3 minutes ago (the bot journals its own closes first) and not open in the bot's tracking.
   const closed = closedPositions(history).filter((c) => c.closedAt !== null && nowMs - c.closedAt > 3 * 60_000 && !trailState.has(`${acct.id}:${c.positionId}`));
