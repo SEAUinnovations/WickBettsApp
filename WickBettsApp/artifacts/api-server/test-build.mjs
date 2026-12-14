@@ -87,6 +87,11 @@ const testEntries = {
   "member-builder.test": path.resolve(artifactDir, "src/services/members/laneBuilder.test.ts"),
   "ashheads-catalog.test": path.resolve(artifactDir, "src/services/ashheads/catalog.test.ts"),
   "ashheads-solana-tx.test": path.resolve(artifactDir, "src/services/ashheads/solanaTx.test.ts"),
+  "ashheads-bot-look.test": path.resolve(artifactDir, "src/services/ashheads/botLook.test.ts"),
+  // Auto Trader add-on: access rules, plan mapping, and (DB-backed) the gates
+  "autotrader-access.test": path.resolve(artifactDir, "src/lib/autotraderAccess.test.ts"),
+  "autotrader-plan.test": path.resolve(artifactDir, "src/lib/autotraderPlan.test.ts"),
+  "autotrader-addon.test": path.resolve(artifactDir, "src/routes/autotraderAddon.test.ts"),
 };
 
 await esbuild({

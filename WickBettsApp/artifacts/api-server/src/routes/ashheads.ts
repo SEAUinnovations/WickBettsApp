@@ -40,6 +40,7 @@ import {
 } from "../services/ashheads/mint.js";
 import { DEFAULT_LOOK, PLAIN_PALETTE, isPaletteColor } from "../services/ashheads/plainLook.js";
 import { readLocal } from "../services/ashheads/storage.js";
+import { botTraitsFor } from "../services/ashheads/botLook.js";
 
 const router = Router();
 startSweeper();
@@ -149,10 +150,16 @@ router.get("/look", wrap(async (req) => {
   const [p] = await db.select({ head: memberProfilesTable.botHeadColor, top: memberProfilesTable.botTopColor }).from(memberProfilesTable).where(eq(memberProfilesTable.userId, uid(req))).limit(1);
   const h = await holdings(uid(req)).catch(() => null);
   const shown = h?.ashheads.find((a) => a.asset === h.display) ?? null;
+  // Every ASHHEAD the member holds, as a Bot World character (displayed one first).
+  const held = [...(h?.ashheads ?? [])].sort((a, b) => Number(b.asset === h?.display) - Number(a.asset === h?.display));
+  const bots = await Promise.all(
+    held.map(async (a) => ({ asset: a.asset, name: a.name, image: a.media?.preview ?? null, displayed: a.asset === h?.display, bot: await botTraitsFor(a.traits) })),
+  );
   return {
     palette: PLAIN_PALETTE,
     plain: { head: p?.head ?? DEFAULT_LOOK.head, top: p?.top ?? DEFAULT_LOOK.top },
     ashhead: shown ? { asset: shown.asset, name: shown.name, traits: shown.traits, image: shown.media?.preview ?? null } : null,
+    bots,
   };
 }));
 

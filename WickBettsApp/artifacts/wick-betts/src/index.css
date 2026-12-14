@@ -264,6 +264,7 @@ a { color: inherit; text-decoration: none; }
 .plan-detail { margin: 24px 0 19px; color:var(--muted-foreground); font-size:13px; line-height:1.5; max-width:350px; }
 .plan-list { padding-left:18px; margin:0 0 28px; flex:1; color:var(--muted-foreground); font-size:12px; line-height:2; }
 .plan-card .button { align-self:flex-start; }
+.addon-card { margin-top:14px; border-color: var(--primary); }
 .landing-footer { width:min(1180px, calc(100% - 48px)); margin:auto; padding:26px 0 34px; display:flex; justify-content:space-between; color:var(--muted-foreground); font:10px var(--font-inter); letter-spacing:.05em; text-transform:uppercase; }
 
 .member-shell { min-height:100dvh; display:grid; grid-template-columns: 248px 1fr; background:var(--background); }

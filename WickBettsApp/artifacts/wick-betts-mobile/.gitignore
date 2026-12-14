@@ -43,3 +43,4 @@ yarn-error.*
 
 # Google Play service account credential (used by `eas submit --platform android`)
 google-play-service-account.json
+.test-dist/

@@ -107,20 +107,31 @@ Use Stripe test card:
 4. Verify browser returns to site with checkout success.
 5. Verify app grants access.
 
-### Run D: Auto Trader (unpaid path first)
+### Run D: Auto Trader add-on (unpaid path first)
 
-1. Sign in as a fresh account with no subscription (autotrader-tester@yourdomain).
-2. Home shows the "Auto Trader" card. Open it: the paywall says "Let the bots trade your plan" with a "Start Auto Trader" button.
-   - If the page says "sign-ups open soon", STRIPE_SECRET_KEY or STRIPE_PRICE_AUTOTRADER is missing in this environment.
-3. Confirm `GET /api/auth/autotrader-access` returns `{"access":false,"reason":"no_subscription","checkoutReady":true}`.
-4. Sign in as signals-tester@yourdomain (Run A): the page says "Add the Auto Trader to your plan" (reason `other_plan`).
-5. Back on the fresh account, tap "Start Auto Trader", pay with the test card, return to the site.
-6. Open Auto Trader again: "You're in", status ACTIVE and a renewal date. The endpoint returns `access:true, via:"subscription", plan:"autotrader"`.
-7. Sign in as membership-tester@yourdomain (Run C): access is granted (membership includes Auto Trader).
-8. Lapse check: in the Stripe test dashboard, cancel the tester's subscription immediately. Reload: the page says "Your Auto Trader access has paused" with "Restart Auto Trader" (reason `lapsed`).
-9. Admin account: the page shows "Open auto-trader console" and links to /admin/autotrade (no checkout).
+The Auto Trader is an add-on: it needs a base plan (Membership $50, Signals or
+Mentorship) plus its own subscription (STRIPE_PRICE_AUTOTRADER). AI-builder
+credits are separate one-time purchases. The server enforces all of it
+(lib/autotraderAccess.ts); the app explains it at /autotrader.
 
-Repeat Run D in live mode only as a configuration check: the paywall shows "Start Auto Trader" and the Stripe checkout page opens with the live Auto Trader price. Close checkout without paying.
+1. Fresh account, no subscription (autotrader-tester@yourdomain). Home shows one "Auto Trader" card. Open it:
+   - Bot World shows the member's plain bot (guest view) and the tag says LOCKED.
+   - The paywall says "Put your bot to work" with the three plan buttons (step 1 not ticked).
+   - `GET /api/members/me` → `access.reason: "no_base"`; `GET /api/members/strategies` → 403 `AUTOTRADER_REQUIRED`.
+   - `POST /api/stripe/create-checkout {"plan":"autotrader"}` → 409 `BASE_PLAN_REQUIRED`.
+2. Buy Membership with the test card. Back on /autotrader: step 1 is ticked, the button reads "Add the Auto Trader · $X/mo" (price from Stripe), reason `no_addon`.
+   - If the page says checkout "isn't switched on in this environment", STRIPE_SECRET_KEY or STRIPE_PRICE_AUTOTRADER is missing.
+3. Add the Auto Trader with the test card. Back on /autotrader: tag SETUP, then answer the questions and sign the agreement → tag ON, Orders / Strategies / Credits, Bot look, and the "Auto Trader add-on" billing card.
+   - Profile still shows Membership as the plan (the add-on is never the main subscription).
+4. Credits: buy a pack from the Credits tab (test card). Credits appear after the webhook.
+5. Cancel just the add-on from its card ("Cancel the add-on", tap twice): it shows "Ends <date>. Your plan stays active." "Keep the Auto Trader" undoes it.
+6. Cancel the base plan from Profile: the add-on is set to end at the same time (response `addonAlsoCancelled: true`).
+7. Lapse check: in the Stripe test dashboard cancel the add-on immediately → /autotrader shows "Your Auto Trader has paused" with "Restart the Auto Trader"; the bot stops proposing (open paper positions still run to their stop/target).
+8. ASHHEAD holder: link a wallet holding an ASHHEAD → Bot World shows one character per ASHHEAD (displayed one trades); changing the displayed ASHHEAD or the plain colors updates Bot World.
+9. Admin account: /autotrader shows the admin console card; admins always have access.
+10. Front page: the plan table has the "Auto Trader & Bot World · + add-on" row and the add-on card; the website plans section has the Auto Trader card with the Stripe price.
+
+Repeat in live mode only as a configuration check: the add-on button opens Stripe checkout with the live Auto Trader price. Close checkout without paying.
 
 ## Verification checklist
 

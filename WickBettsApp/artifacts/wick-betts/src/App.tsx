@@ -141,7 +141,39 @@ function Landing() {
   const { isAuthenticated, isLoading, startCheckout, subscription } = useAuth();
   const [, setLocation] = useLocation();
   const [checkoutError, setCheckoutError] = useState('');
-  const [checkoutLoading, setCheckoutLoading] = useState<Plan | null>(null);
+  const [checkoutLoading, setCheckoutLoading] = useState<Plan | 'autotrader' | null>(null);
+  // The Auto Trader add-on's price comes from Stripe (null until it's set up there).
+  const [addonPrice, setAddonPrice] = useState<string | null>(null);
+  useEffect(() => {
+    fetch(apiPath('/stripe/addon-price'))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: { autotrader: { unitAmount: number; currency: string; interval: string | null } | null } | null) => {
+        const p = j?.autotrader;
+        if (!p) return;
+        const amount = p.unitAmount / 100;
+        const money = p.currency.toLowerCase() === 'usd' ? `$${amount % 1 ? amount.toFixed(2) : amount}` : `${amount} ${p.currency.toUpperCase()}`;
+        setAddonPrice(`${money}${p.interval === 'year' ? ' / year' : p.interval === 'month' ? ' / month' : ''}`);
+      })
+      .catch(() => undefined);
+  }, []);
+
+  // The add-on needs a base plan; the server says so if there isn't one, and that message shows here.
+  const [addonError, setAddonError] = useState('');
+  const handleAddon = async () => {
+    if (!isAuthenticated) {
+      const base = (import.meta.env.BASE_URL as string).replace(/\/$/, '');
+      window.location.href = `${base}/sign-in`;
+      return;
+    }
+    setAddonError('');
+    setCheckoutLoading('autotrader');
+    try {
+      await startCheckout('autotrader');
+    } catch (err) {
+      setAddonError((err as Error).message);
+      setCheckoutLoading(null);
+    }
+  };
 
   // Post-checkout redirect
   useEffect(() => {
@@ -243,7 +275,7 @@ function Landing() {
             </article>
             <article className="plan-card animate-in delay-3">
               <span className="eyebrow">The full membership</span><h3>Membership</h3>
-              <div className="price">Premium <small>/ month</small></div>
+              <div className="price">$50 <small>/ month</small></div>
               <p className="plan-detail">A complete member path for desks that want broad platform access in one subscription.</p>
               <ul className="plan-list"><li>Community access — private threads with the desk and other members</li><li>Full Learning tab — beginner-to-expert lessons and arcade games</li><li>Trade reviews with the desk</li><li>Signal alert emails and market news — upgrade to Signals for the full feed with exact entries and exits</li><li>Manage or upgrade anytime from your billing portal</li></ul>
               <button className="button button-dark" data-testid="button-plan-membership" onClick={() => void handlePlan('membership')} disabled={checkoutLoading !== null}>
@@ -251,6 +283,16 @@ function Landing() {
               </button>
             </article>
           </div>
+          <article className="plan-card addon-card animate-in delay-3" data-testid="card-addon-autotrader">
+            <span className="plan-tag">Add-on · any plan</span><span className="eyebrow">Put a bot on your plan</span><h3>Auto Trader</h3>
+            <div className="price">{addonPrice ? <>+{addonPrice.replace(/ \/ (month|year)$/, '')} <small>/ {addonPrice.endsWith('year') ? 'year' : 'month'}</small></> : <>Add-on</>}</div>
+            <p className="plan-detail">Needs Membership ($50 / month) or higher. Your own WickBetts bot, Bot World, and approvals on every order. Credits for the AI strategy builder are sold separately.</p>
+            <ul className="plan-list"><li>Pick a WickBetts strategy or build your own from blocks or plain words</li><li>Every order has a stop; nothing is placed until you approve it</li><li>Watch your bot in Bot World (hold an ASHHEAD and it walks in as your bot)</li><li>Paper trading · cancel the add-on any time, your plan stays</li></ul>
+            <button className="button button-primary" data-testid="button-plan-autotrader" onClick={() => void handleAddon()} disabled={checkoutLoading !== null}>
+              {checkoutLoading === 'autotrader' ? 'Redirecting…' : 'Add the Auto Trader'} <ArrowRight size={14} />
+            </button>
+          </article>
+          {addonError ? <p className="checkout-error" data-testid="text-addon-error">{addonError}</p> : null}
           <div className="payment-badges">
             <span className="payment-badge">
               <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><rect x="1" y="3" width="12" height="9" rx="2" stroke="currentColor" strokeWidth="1.2"/><path d="M1 6h12" stroke="currentColor" strokeWidth="1.2"/></svg>
@@ -445,7 +487,7 @@ function NoSubscriptionGate({ title, description }: { title: string; description
           {loadingPlan === 'mentorship' ? 'Redirecting…' : 'Mentorship · $500/mo'}
         </button>
         <button className="button button-outline" onClick={() => void choose('membership')} disabled={loadingPlan !== null}>
-          {loadingPlan === 'membership' ? 'Redirecting…' : 'Membership'}
+          {loadingPlan === 'membership' ? 'Redirecting…' : 'Membership · $50/mo'}
         </button>
       </div>
       {error && <p className="checkout-error" style={{ marginTop: 10 }}>{error}</p>}

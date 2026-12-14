@@ -8,6 +8,7 @@ import { aiRateLimit } from "../middlewares/rateLimit.js";
 import { checkProfanity } from "../lib/profanityFilter.js";
 import { reviewTradeChart, TradeReviewAIError } from "../services/tradeReviewAI.js";
 import { resolveLogoUrl } from "./market.js";
+import { ADDON_PLAN_SET } from "../lib/subscriptionUtils.js";
 
 const GRACE_PERIOD_DAYS = 5;
 
@@ -46,13 +47,14 @@ async function requireActiveSubscription(req: Request, res: Response, next: () =
   const subs = await db
     .select()
     .from(subscriptionsTable)
-    .where(eq(subscriptionsTable.userId, user.id))
-    .limit(1);
+    .where(eq(subscriptionsTable.userId, user.id));
 
   const now = new Date();
   const graceCutoff = new Date(now.getTime() - GRACE_PERIOD_DAYS * 24 * 60 * 60 * 1000);
 
   const hasSub = subs.some((s) => {
+    // The Auto Trader add-on is not a base plan: it never unlocks paid content on its own.
+    if (ADDON_PLAN_SET.has(s.plan)) return false;
     if (s.status === "active" || s.status === "trialing") return true;
     if (s.status === "past_due" && s.currentPeriodEnd && new Date(s.currentPeriodEnd) >= graceCutoff) {
       return true;

@@ -66,11 +66,38 @@ export interface Holdings { wallets: { address: string; linkedAt: string }[]; as
 
 export interface PaletteColor { key: string; hex: string }
 
+/** An ASHHEAD as a Bot World character (server: services/ashheads/botLook.ts). */
+export interface LookBot {
+  asset: string;
+  name: string;
+  image: string | null;
+  displayed: boolean;
+  bot: {
+    face: string; eyes: 'wide' | 'pool' | 'bloodshot'; iris: string; mouth: 'zipper' | 'teeth' | 'gold'; shirt: string;
+    bag: string | null; beanie: string | null; pants: string; headW?: number; puffer?: { yoke: string; patch: string }; sparkle?: boolean;
+  };
+}
+
 export interface Look {
   palette: PaletteColor[];
   plain: { head: string; top: string };
   ashhead: { asset: string; name: string; traits: Traits; image: string | null } | null;
+  /** Every ASHHEAD the member holds, displayed one first (empty for free bots). */
+  bots?: LookBot[];
 }
+
+/** Tells Bot World to reload the member's look after colors or the displayed ASHHEAD change. */
+type LookListener = () => void;
+const lookListeners = new Set<LookListener>();
+export const lookBus = {
+  emit: () => lookListeners.forEach((l) => l()),
+  on: (l: LookListener) => {
+    lookListeners.add(l);
+    return () => {
+      lookListeners.delete(l);
+    };
+  },
+};
 
 export const SLOT_ORDER: SlotKey[] = ['background', 'body', 'outfit', 'scarf', 'chain', 'head', 'eyes', 'lids', 'nose', 'lips', 'bandana'];
 

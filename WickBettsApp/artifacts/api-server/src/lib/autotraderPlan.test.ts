@@ -1,4 +1,4 @@
-// Checkout and the Stripe webhook both have to know the Auto Trader plan.
+// Checkout, cancel/resume and the Stripe webhook all have to know the Auto Trader plan.
 // Env is set before the modules load (they read STRIPE_PRICE_* at import).
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -10,11 +10,8 @@ process.env.STRIPE_PRICE_AUTOTRADER = "prod_autotrader_test";
 test("a Stripe subscription maps to the Auto Trader plan by metadata or by its product/price", async () => {
   const { resolvePlanForSubscription } = await import("./subscriptionSync.js");
   const mk = (meta: Record<string, string>, price: { id: string; product: string }) => ({ metadata: meta, items: { data: [{ price }] } }) as never;
-  // Our own checkout writes plan metadata.
   assert.equal(resolvePlanForSubscription(mk({ plan: "autotrader" }, { id: "price_x", product: "prod_x" })), "autotrader");
-  // Made in the Stripe dashboard (no metadata): matched by the configured product.
   assert.equal(resolvePlanForSubscription(mk({}, { id: "price_y", product: "prod_autotrader_test" })), "autotrader");
-  // Other plans are unchanged.
   assert.equal(resolvePlanForSubscription(mk({}, { id: "price_signals_test", product: "prod_s" })), "signals");
   assert.equal(resolvePlanForSubscription(mk({}, { id: "price_z", product: "prod_membership_test" })), "membership");
 });
@@ -24,4 +21,17 @@ test("checkout knows each plan's configured Stripe price", async () => {
   assert.equal(priceEnvFor("autotrader"), "prod_autotrader_test");
   assert.equal(priceEnvFor("signals"), "price_signals_test");
   assert.equal(priceEnvFor("membership"), "prod_membership_test");
+});
+
+test("cancel / resume act on the add-on only when asked, otherwise on the main plan", async () => {
+  const { pickTarget } = await import("../routes/stripe.js");
+  const now = Date.now();
+  const subs = [
+    { plan: "membership", status: "active", updatedAt: new Date(now - 86_400_000), currentPeriodEnd: new Date(now + 9e8) },
+    { plan: "autotrader", status: "active", updatedAt: new Date(now), currentPeriodEnd: new Date(now + 9e8) },
+  ];
+  assert.equal(pickTarget(subs, { plan: "autotrader" })?.plan, "autotrader");
+  assert.equal(pickTarget(subs, {})?.plan, "membership");
+  assert.equal(pickTarget(subs, undefined)?.plan, "membership");
+  assert.equal(pickTarget([subs[0]!], { plan: "autotrader" }), null);
 });

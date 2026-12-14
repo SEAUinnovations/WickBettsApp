@@ -180,17 +180,20 @@ export default function HomeScreen() {
       <SectionLabel>Sector heat</SectionLabel>
       <SectorHeatmap quotes={market?.quotes ?? []} loading={marketLoading} />
 
-      {!isAdmin ? (
-        <Card style={styles.adminCard} onPress={() => router.push('/autotrader')}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-            <Ionicons name="flash-outline" size={22} color={colors.primary} />
-            <View style={{ flex: 1 }}>
-              <Text style={{ color: colors.foreground, fontSize: 15, fontFamily: 'Inter_700Bold' }}>Auto Trader</Text>
-              <Text style={[styles.watchlistIntro, { color: colors.mutedForeground, marginBottom: 0 }]}>Bots that follow the GenesisFX playbook, with a stop on every trade.</Text>
+      {user ? (
+        <>
+          <SectionLabel>Auto Trader</SectionLabel>
+          <Card style={styles.adminCard} onPress={() => router.push('/autotrader')}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+              <Ionicons name="planet-outline" size={22} color={colors.primary} />
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: colors.foreground, fontSize: 15, fontFamily: 'Inter_700Bold' }}>Your bot & Bot World</Text>
+                <Text style={[styles.watchlistIntro, { color: colors.mutedForeground, marginBottom: 0 }]}>Pick a WickBetts strategy or build your own, approve every order, and watch your bot work in Bot World. Paper trading.</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={colors.mutedForeground} />
             </View>
-            <Ionicons name="chevron-forward" size={18} color={colors.mutedForeground} />
-          </View>
-        </Card>
+          </Card>
+        </>
       ) : null}
 
       {isAdmin ? (
@@ -203,18 +206,6 @@ export default function HomeScreen() {
               <PrimaryButton onPress={() => router.push('/admin/users')} icon="people-outline">Manage users</PrimaryButton>
               <PrimaryButton onPress={() => router.push('/admin/autotrade')} icon="pulse-outline">Auto-trader</PrimaryButton>
               <PrimaryButton onPress={() => router.push('/admin/lane-templates')} icon="layers-outline">Lane templates</PrimaryButton>
-            </View>
-          </Card>
-        </>
-      ) : null}
-
-      {user ? (
-        <>
-          <SectionLabel>My bot</SectionLabel>
-          <Card style={styles.adminCard} onPress={() => router.push('/member-bot')}>
-            <Text style={[styles.watchlistIntro, { color: colors.mutedForeground }]}>Build your own strategies from blocks, copy a template and make it yours, or describe your rules to the AI builder. Paper trading: you approve every order.</Text>
-            <View style={styles.adminActions}>
-              <PrimaryButton onPress={() => router.push('/member-bot')} icon="hardware-chip-outline">Open my bot</PrimaryButton>
             </View>
           </Card>
         </>

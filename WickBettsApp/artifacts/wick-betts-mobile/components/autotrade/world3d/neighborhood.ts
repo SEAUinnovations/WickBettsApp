@@ -197,7 +197,34 @@ function stateOf(active: boolean, halted: boolean, today: number | null): BotSta
 }
 const STATE_TEXT: Record<BotState, string> = { trading: 'Trading', winning: 'Up today', losing: 'Down today', off: 'Bot off', halted: 'Halted' };
 
+/** A member's town: their own bots only. The first one trades the paper account; the rest are their other ASHHEADs. */
+function memberBots(d: WorldData): Bot[] {
+  const m = d.member!;
+  const trades = d.trades;
+  const today = (d.recent ?? []).reduce((s, tr) => s + (tr.pnlUsd ?? 0), 0) + trades.reduce((s, tr) => s + (tr.pnlUsd ?? 0), 0);
+  const wealth = m.paperBalance !== null && m.paperStart ? ((m.paperBalance - m.paperStart) / m.paperStart) * 100 : null;
+  const tier = tierFor(wealth);
+  return m.bots.slice(0, 6).map((b, i) => {
+    const main = i === 0;
+    const state: BotState = !m.ready || !m.enabled ? 'off' : main && trades.length ? 'trading' : main && (d.recent ?? []).length ? (today >= 0 ? 'winning' : 'losing') : 'off';
+    const lines = main
+      ? [
+          !m.ready ? 'Finish setup and sign the agreement to start' : !m.enabled ? 'Member bots are paused right now' : trades.length ? `${trades.length} open paper position${trades.length === 1 ? '' : 's'}` : 'Waiting for one of your strategies to fire',
+          `Paper balance ${m.paperBalance === null ? '—' : `$${m.paperBalance.toLocaleString('en-US', { maximumFractionDigits: 2 })}`} · since start ${pct(wealth)}`,
+          m.pendingOrders ? `${m.pendingOrders} order${m.pendingOrders === 1 ? '' : 's'} waiting for your approval` : 'Every order waits for your approval',
+          b.kind,
+        ]
+      : [b.kind, 'One of your ASHHEADs. Pick which one trades in Bot look.'];
+    return {
+      id: b.id, name: b.name, traits: b.traits, tier: main ? tier : 'suburbs', state, wealthPct: main ? wealth : null, todayUsd: main ? today : null,
+      trades: main ? trades : [], seed: i * 3 + 1,
+      info: { title: `${b.name} · ${main ? TIER_LABEL[tier] : 'off duty'}`, lines, tone: state === 'winning' ? 'good' : state === 'losing' ? 'bad' : 'neutral' },
+    };
+  });
+}
+
 function botsOf(d: WorldData): Bot[] {
+  if (d.member) return memberBots(d);
   const live = d.mode === 'live';
   const cap = new Map((d.capital ?? []).map((r) => [r.key, r]));
   const out: Bot[] = [];
@@ -1333,8 +1360,8 @@ export function buildNeighborhood(d: WorldData, t: number, selected: string | nu
     const pose = isSel && (bot.state === 'trading' || bot.state === 'winning' || bot.state === 'losing') ? { ...placed.pose, screen: true } : placed.pose;
     shapes.push(...ashhead({ id: bot.id, pos: placed.pos, yaw: placed.yaw, scale: K, traits: bot.traits, pose, t, seed: bot.seed, candles: bot.trades.map((tr) => tr.pnlUsd ?? tr.pnlPct ?? 0) }));
     shapes.push(...placed.props);
-    // A little smoke from the ashtray head.
-    smoke(shapes, [placed.pos[0], placed.pos[1] + 2.4 * K, placed.pos[2]], t, bot.seed, 0.45, 2);
+    // A little smoke from the ashtray head (ASHHEADs only; free bots don't smoke).
+    if (!bot.traits.plain) smoke(shapes, [placed.pos[0], placed.pos[1] + 2.4 * K, placed.pos[2]], t, bot.seed, 0.45, 2);
     // Only the name, in its part of town's font, tinted by state.
     const ns = nameStyle(bot.tier, bot.state);
     shapes.push({ kind: 'label', p: [placed.pos[0], placed.pos[1] - 0.25, placed.pos[2]], text: bot.name.slice(0, 18), color: ns.color, size: 34, maxPx: 15, font: ns.font, outline: ns.outline, letterSpacing: ns.letterSpacing, id: bot.id });
@@ -1349,8 +1376,14 @@ export function buildNeighborhood(d: WorldData, t: number, selected: string | nu
         const col = v >= 0 ? '#22C55E' : '#EF4444';
         const id = `trade:${tr.id}`;
         shapes.push({ kind: 'sphere', c: p, r: 0.22, color: col, glow: 0.5, id });
-        shapes.push({ kind: 'label', p: [p[0], p[1] + 0.42, p[2]], text: `${tr.symbol} ${tr.pnlUsd !== null ? money(tr.pnlUsd) : `${(tr.pnlPct ?? 0) >= 0 ? '+' : ''}${(tr.pnlPct ?? 0).toFixed(0)}%`}`, color: col, size: 24, id });
-        info[id] = { title: `${tr.symbol} ${tr.side ?? ''}`.trim(), lines: [`Open P&L ${tr.pnlUsd !== null ? money(tr.pnlUsd) : `${(tr.pnlPct ?? 0).toFixed(1)}%`}`], tone: v >= 0 ? 'good' : 'bad' };
+        // No live P&L (a member's paper position): show the direction, not a made-up 0%.
+        const pnlText = tr.pnlUsd !== null ? money(tr.pnlUsd) : tr.pnlPct !== null ? `${tr.pnlPct >= 0 ? '+' : ''}${tr.pnlPct.toFixed(0)}%` : tr.side;
+        shapes.push({ kind: 'label', p: [p[0], p[1] + 0.42, p[2]], text: `${tr.symbol} ${pnlText}`, color: tr.pnlUsd === null && tr.pnlPct === null ? '#E2E8F0' : col, size: 24, id });
+        info[id] = {
+          title: `${tr.symbol} ${tr.side ?? ''}`.trim(),
+          lines: tr.pnlUsd === null && tr.pnlPct === null ? [`Open · ${tr.size} ${tr.account === 'Paper' ? 'shares (paper)' : ''}`.trim()] : [`Open P&L ${tr.pnlUsd !== null ? money(tr.pnlUsd) : `${(tr.pnlPct ?? 0).toFixed(1)}%`}`],
+          tone: tr.pnlUsd === null && tr.pnlPct === null ? 'neutral' : v >= 0 ? 'good' : 'bad',
+        };
       });
       if (bot.id === 'options' && d.watchlist?.tickers.length) {
         const all = ['SPX', ...d.watchlist.tickers.filter((x) => x !== 'SPX')].slice(0, 12);

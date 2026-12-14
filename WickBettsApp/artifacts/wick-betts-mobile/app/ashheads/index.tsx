@@ -20,6 +20,7 @@ import {
   RARITY_COLOR,
   SLOT_ORDER,
   layerUrl,
+  lookBus,
   shortAddr,
   slotAllowed,
   sol,
@@ -191,7 +192,7 @@ export default function AshheadsScreen() {
   };
 
   const showOnBot = async (asset: string) => {
-    await api('/ashheads/display', 'PUT', { asset }).catch((e) => setMsg(e instanceof Error ? e.message : 'Could not update'));
+    await api('/ashheads/display', 'PUT', { asset }).then(() => lookBus.emit()).catch((e) => setMsg(e instanceof Error ? e.message : 'Could not update'));
     void loadHoldings();
   };
 

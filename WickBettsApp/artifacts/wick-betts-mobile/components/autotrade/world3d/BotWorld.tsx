@@ -35,9 +35,16 @@ const ART = {
 /** `paused`: stop animating (e.g. scrolled off screen) so the rest of the screen stays responsive. */
 /** `controls`: the bot control panel, opened from the power button (no separate card under the world). */
 /** `newspaper`: market context + AI analyst, opened by tapping the paper on the platform; `edition` changes when a new brief is out. */
-export function BotWorld({ data, api, paused, controls, controlTone, newspaper, edition }: {
+export function BotWorld({ data, api, paused, controls, controlTone, newspaper, edition, member = false }: {
   data: Omit<WorldData, 'trades'> | null; api: Api; paused?: boolean; controls?: React.ReactNode; controlTone?: 'on' | 'off' | 'idle';
   newspaper?: React.ReactNode; edition?: { id: string; headline: string } | null;
+  /**
+   * A member's Bot World: their own bots only (data.member), paper trading, the
+   * town look only. Admin panels (balances, goals, P&L, options desk, prop firm,
+   * force close, charts) are hidden and their endpoints never called; `api` is
+   * the member adapter (components/members/memberWorld.ts).
+   */
+  member?: boolean;
 }) {
   const colors = useColors();
   const router = useRouter();
@@ -80,14 +87,15 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
     setReadEdition(edition.id);
     void AsyncStorage.setItem('botworld.news.read', edition.id).catch(() => undefined);
   };
-  const { cap } = useCapital(api);
+  const { cap } = useCapital(api, !member);
   const capTotal = cap?.rows.reduce((a, r) => a + (r.equityUsd ?? r.startUsd), 0) ?? 0;
   const capStart = cap?.rows.reduce((a, r) => a + r.startUsd, 0) ?? 0;
   // Two looks: the neighborhood (default: bots live where their P&L puts them) or the island.
   const [style, setStyleState] = useState<'town' | 'island'>('town');
   useEffect(() => {
+    if (member) return; // members always see the town
     AsyncStorage.getItem('botworld.style').then((v) => { if (v === 'town' || v === 'island') setStyleState(v); }).catch(() => undefined);
-  }, []);
+  }, [member]);
   // pan: how far the view has been slid across the map from its usual center (x, z).
   // lift: how far the look-at point is raised (a tapped bot is looked at from its middle, not its feet).
   const camFor = (st: 'town' | 'island') => (st === 'town' ? { ...NEIGHBORHOOD_CAMERA, pan: [0, 0] as [number, number], lift: 0 } : { yaw: 0.35, pitch: 0.66, dist: 41, pan: [0, 0] as [number, number], lift: 0 });
@@ -147,11 +155,11 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
     }
   }, [api]);
   useEffect(() => {
-    if (!open || paused) return;
+    if (!open || paused || member) return;
     void loadOptions();
     const h = setInterval(() => void loadOptions(), 30_000);
     return () => clearInterval(h);
-  }, [open, paused, loadOptions]);
+  }, [open, paused, loadOptions, member]);
 
   // The market board (S&P heatmap, indexes, watchlist groups) for the neighborhood billboards.
   const [board, setBoard] = useState<Board | null>(null);
@@ -167,7 +175,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
   // Prop firm accounts' rule status for the PROP FIRMS district (every minute while open).
   const [prop, setProp] = useState<WorldProp | null>(null);
   useEffect(() => {
-    if (!open || paused) return;
+    if (!open || paused || member) return;
     let stop = false;
     const load = async () => {
       try {
@@ -187,7 +195,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
     void load();
     const h = setInterval(() => void load(), 60_000);
     return () => { stop = true; clearInterval(h); };
-  }, [api, open, paused]);
+  }, [api, open, paused, member]);
 
   // The options bots' watchlist: logos around the options desk (refreshes when the picker saves).
   const [watch, setWatch] = useState<WorldWatchlist | null>(null);
@@ -208,7 +216,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
     }
   }, [watch, logoOk]);
   useEffect(() => {
-    if (!open || paused) return;
+    if (!open || paused || member) return;
     void loadWatch();
     const h = setInterval(() => void loadWatch(), 60_000);
     const off = watchlistBus.on(() => void loadWatch());
@@ -216,7 +224,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
       clearInterval(h);
       off();
     };
-  }, [open, paused, loadWatch]);
+  }, [open, paused, loadWatch, member]);
 
   // Live trades for the orbs and coins.
   const loadTrades = useCallback(async () => {
@@ -240,7 +248,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
   /** Send an idle bot over to pick the paper up and read it (no one if everyone is busy). */
   const sendReader = useCallback((prefer?: string) => {
     if (!data) return;
-    const free = idleBots({ mode: data.mode, accounts: data.accounts, crypto: data.crypto, options: options ?? null });
+    const free = idleBots({ mode: data.mode, accounts: data.accounts, crypto: data.crypto, options: options ?? null, member: data.member ?? null });
     if (!free.length) return;
     const bot = prefer && free.includes(prefer) ? prefer : free[Math.floor(Math.random() * free.length)]!;
     setReader({ bot, start: tNow.current });
@@ -542,7 +550,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
           <Text style={[s.small, { color: colors.mutedForeground }]}>Drag or use the ball to orbit · scroll or pinch to zoom · arrows slide · tap anything</Text>
         </View>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <Tag tone={mode === 'live' ? 'orange' : 'green'}>{mode === 'live' ? 'LIVE' : 'DEMO'}</Tag>
+          <Tag tone={mode === 'live' ? 'orange' : 'green'}>{member ? 'PAPER' : mode === 'live' ? 'LIVE' : 'DEMO'}</Tag>
           <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={16} color={colors.mutedForeground} />
         </View>
       </Pressable>
@@ -600,9 +608,9 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
           </View>
           {/* Panels stack top-left; collapsed by default on phones. */}
           <View style={{ position: 'absolute', left: 10, top: 10, bottom: 10, gap: 8, maxWidth: width - 70 }} pointerEvents="box-none">
-            <PnlOverlay api={api} rows={trades} today={today} mode={data?.mode ?? 'demo'} defaultOpen={width >= 560} maxWidth={Math.min(236, width - 70)} maxHeight={Math.round(HEIGHT * 0.55)} />
-            <GoalOverlay api={api} hidden={!!info} maxWidth={Math.min(268, width - 70)} />
-            {cap?.rows.length && !info ? (
+            {member ? null : <PnlOverlay api={api} rows={trades} today={today} mode={data?.mode ?? 'demo'} defaultOpen={width >= 560} maxWidth={Math.min(236, width - 70)} maxHeight={Math.round(HEIGHT * 0.55)} />}
+            {member ? null : <GoalOverlay api={api} hidden={!!info} maxWidth={Math.min(268, width - 70)} />}
+            {!member && cap?.rows.length && !info ? (
               <Pressable onPress={() => setShowBalances(true)} style={{ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: 'rgba(7,11,20,0.85)', borderWidth: 1, borderColor: '#334155' }}>
                 <Ionicons name="wallet-outline" size={13} color="#E2E8F0" />
                 <Text style={{ color: '#E2E8F0', fontSize: 11, fontFamily: 'Inter_700Bold' }}>${capTotal.toLocaleString('en-US', { maximumFractionDigits: 0 })}</Text>
@@ -619,11 +627,11 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
                 <Ionicons name="power" size={16} color={controlTone === 'on' ? GREEN : controlTone === 'off' ? '#F87171' : '#E2E8F0'} />
               </Pressable>
             ) : null}
-            <RoundBtn icon="wallet-outline" onPress={() => { setShowBalances((v) => !v); setShowBoard(false); setShowControls(false); }} />
+            {member ? null : <RoundBtn icon="wallet-outline" onPress={() => { setShowBalances((v) => !v); setShowBoard(false); setShowControls(false); }} />}
             <RoundBtn icon="grid-outline" onPress={() => { setShowBoard((v) => !v); setShowBalances(false); setShowControls(false); }} />
             <RoundBtn icon="add" onPress={() => zoom(0.85)} />
             <RoundBtn icon="remove" onPress={() => zoom(1.18)} />
-            <RoundBtn icon={town ? 'planet-outline' : 'home-outline'} onPress={() => { setStyle(town ? 'island' : 'town'); setSelected(null); }} />
+            {member ? null : <RoundBtn icon={town ? 'planet-outline' : 'home-outline'} onPress={() => { setStyle(town ? 'island' : 'town'); setSelected(null); }} />}
             <RoundBtn icon="refresh" onPress={resetView} />
           </View>
 
@@ -660,7 +668,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
               {controls}
             </ScrollView>
           ) : null}
-          {showBalances ? (
+          {showBalances && !member ? (
             <ScrollView style={{ position: 'absolute', left: 8, right: 56, top: 8, bottom: 8 }} contentContainerStyle={{ paddingBottom: 8 }}>
               <BalancesPanel api={api} onClose={() => setShowBalances(false)} />
             </ScrollView>
@@ -686,13 +694,13 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
                     <Text key={i} style={{ color: '#CBD5E1', fontSize: 11, lineHeight: 15 }} numberOfLines={2}>{l}</Text>
                   ))}
                   <View style={{ flexDirection: 'row', gap: 14, alignItems: 'center', marginTop: 6 }}>
-                    {info.chart ? (
+                    {info.chart && !member ? (
                       <Pressable onPress={() => router.push(info.chart as never)} accessibilityRole="button" style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                         <Ionicons name="stats-chart" size={13} color="#FACC15" />
                         <Text style={{ color: '#FACC15', fontSize: 12, fontFamily: 'Inter_700Bold' }}>Watch on chart</Text>
                       </Pressable>
                     ) : null}
-                    {info.tradeId ? (
+                    {info.tradeId && !member ? (
                       <Pressable
                         disabled={closing}
                         accessibilityRole="button"
@@ -734,11 +742,11 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
         </View>
         {/* Legend under the scene, so nothing overlaps it. */}
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 12, rowGap: 4, paddingHorizontal: 12, paddingVertical: 10, borderTopWidth: 1, borderTopColor: '#1E293B' }}>
-          <Legend color="#FF7A00" text="bot (tap it)" />
-          <Legend color="#22D3EE" text="agent online" />
+          <Legend color="#FF7A00" text={member ? 'your bot (tap it)' : 'bot (tap it)'} />
+          {member ? null : <Legend color="#22D3EE" text="agent online" />}
           <Legend color="#4ADE80" text="trade up / win" />
           <Legend color="#F87171" text="trade down / loss" />
-          <Legend color="#FACC15" text="Crypto coin" />
+          {member ? null : <Legend color="#FACC15" text="Crypto coin" />}
         </View>
         </>
       ) : null}

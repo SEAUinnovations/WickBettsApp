@@ -15,7 +15,7 @@
 //   glow        DEMO green / LIVE red ring around the island
 
 import { biasColor, box, compose, crystal, frustum, groundDisk, mix, prism, rotX, rotY, rotZ, transform, type Shape, type V3 } from './engine';
-import { OPTIONS_TRAITS, PROP_TRAITS, TRAITS, ashhead, faceToward, moodPose, type ArtKey, type Mood, type Pose } from './ashhead';
+import { OPTIONS_TRAITS, PROP_TRAITS, TRAITS, ashhead, faceToward, moodPose, type ArtKey, type Mood, type Pose, type Traits } from './ashhead';
 import { chartHref } from '../chart/types';
 import type { Board } from './heatmap';
 
@@ -82,6 +82,30 @@ export interface WorldData {
   capital?: Array<{ key: string; pnlPct: number | null; pnlUsd: number | null }> | null;
   /** The newspaper (market context + AI analyst) on the platform. */
   news?: WorldNews | null;
+  /**
+   * A member's Bot World: only their own bots live in town (a plain bot, or one
+   * character per ASHHEAD they hold), trading their paper account. No admin bots.
+   */
+  member?: WorldMember | null;
+}
+
+export interface WorldMemberBot {
+  id: string;
+  name: string;
+  traits: Traits;
+  /** "ASHHEAD #0042" or "Free bot". */
+  kind: string;
+}
+
+export interface WorldMember {
+  bots: WorldMemberBot[];
+  paperBalance: number | null;
+  paperStart: number | null;
+  /** Setup done and agreement signed. */
+  ready: boolean;
+  /** Member bots switched on by WickBetts. */
+  enabled: boolean;
+  pendingOrders: number;
 }
 
 export interface WorldPropAccount {
@@ -148,7 +172,9 @@ export interface WorldWatchlist {
 /** Most logos drawn around the desk; the rest are counted on a "+N" tag. */
 export const WATCH_RING_MAX = 18;
 
-export function idleBots(d: Pick<WorldData, 'mode' | 'accounts' | 'crypto' | 'options'>): string[] {
+export function idleBots(d: Pick<WorldData, 'mode' | 'accounts' | 'crypto' | 'options' | 'member'>): string[] {
+  // A member's town: any of their bots that isn't busy with an open trade.
+  if (d.member) return d.member.bots.map((b) => b.id);
   const live = d.mode === 'live';
   const out: string[] = [];
   const active = (a: WorldAccount) => a.enabled && (live ? a.environment === 'live' : a.environment === 'demo') && !a.haltedReason;
