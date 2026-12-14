@@ -67,7 +67,39 @@ export async function trackCashFlows(acct: AutotradeAccount, cash: number | null
   else if (step.kind === "none") {
     if (step.clearPending) await set({ pendingCashFlow: null });
   } else {
+    // Trades closed since the baseline with estimated P&L: the gap is their real result
+    // (fills, slippage, fees), not money moved in or out. Correct those trades and rebase.
+    const signed = step.kind === "deposit" ? step.amount : -step.amount;
+    const est = a.cashBaselineAt
+      ? ((await db
+          .select({ id: autotradeTradesTable.id, pnl: autotradeTradesTable.pnl })
+          .from(autotradeTradesTable)
+          .where(and(eq(autotradeTradesTable.accountId, acct.id), gte(autotradeTradesTable.closedAt, a.cashBaselineAt), eq(autotradeTradesTable.estimated, true)))) as Array<{ id: string; pnl: number | null }>)
+      : [];
+    if (est.length) {
+      const fixes = spreadCorrection(est, signed);
+      for (const f of fixes) await db.update(autotradeTradesTable).set({ pnl: f.pnl, estimated: false } as any).where(eq(autotradeTradesTable.id, f.id));
+      const flows = (a.depositsUsd ?? 0) - (a.withdrawalsUsd ?? 0);
+      await set({ cashBaselineUsd: cash, cashBaselineAt: now, flowsAtBaselineUsd: flows, pendingCashFlow: null });
+      await logEvent({ accountId: acct.id, kind: "settings", message: `Trade P&L corrected from the cash balance: ${signed >= 0 ? "+" : "−"}$${Math.abs(signed).toFixed(2)} across ${est.length} trade${est.length === 1 ? "" : "s"} (estimates replaced with the real result)` });
+      return;
+    }
     await set({ depositsUsd: step.depositsUsd, withdrawalsUsd: step.withdrawalsUsd, pendingCashFlow: null });
     await logEvent({ accountId: acct.id, kind: "settings", message: `${step.kind === "deposit" ? "Deposit" : "Withdrawal"} of $${step.amount.toFixed(2)} seen in the cash balance` });
   }
+}
+
+/**
+ * Spreads a cash gap across trades whose P&L was estimated, weighted by the size
+ * of each estimate (equal shares when the estimates are all ~0). Pure; tested.
+ */
+export function spreadCorrection(trades: Array<{ id: string; pnl: number | null }>, gap: number): Array<{ id: string; pnl: number }> {
+  const w = trades.map((t) => Math.abs(t.pnl ?? 0) + 1);
+  const total = w.reduce((s, x) => s + x, 0);
+  let left = Math.round(gap * 100);
+  return trades.map((t, i) => {
+    const share = i === trades.length - 1 ? left : Math.round((gap * 100 * w[i]!) / total);
+    left -= share;
+    return { id: t.id, pnl: Math.round(((t.pnl ?? 0) * 100 + share)) / 100 };
+  });
 }

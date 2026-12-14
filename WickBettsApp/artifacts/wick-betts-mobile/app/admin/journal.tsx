@@ -9,7 +9,7 @@ import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { API_BASE } from '@/lib/apiUrl';
-import { Btn, Chips, Field, s as ui } from '@/components/autotrade/shared';
+import { Btn, Chips, EnvToggle, Field, s as ui } from '@/components/autotrade/shared';
 import { useActive } from '@/hooks/useActive';
 
 type Grade = 'A' | 'B' | 'C' | 'D' | 'F';
@@ -91,6 +91,8 @@ export default function AdminJournalScreen() {
   const [loading, setLoading] = useState(false);
   const [day, setDay] = useState<string>(() => ymd(new Date()));
   const [source, setSource] = useState<'all' | 'genesisfx' | 'pumpfun'>('all');
+  // DEMO / LIVE calendars kept apart; opens on LIVE once a live account exists (until you pick).
+  const [envPick, setEnvPick] = useState<'demo' | 'live' | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -121,7 +123,9 @@ export default function AdminJournalScreen() {
   }, [isAdmin, load, active]);
 
   // Filter by bot, and recompute day totals for the filter.
-  const entries = (data?.entries ?? []).filter((e) => source === 'all' || e.source === source);
+  const hasLive = (data?.accountStats ?? []).some((a) => a.live) || (data?.entries ?? []).some((e) => e.live);
+  const env: 'demo' | 'live' = envPick ?? (hasLive ? 'live' : 'demo');
+  const entries = (data?.entries ?? []).filter((e) => (source === 'all' || e.source === source) && (env === 'live' ? e.live : !e.live));
   const days = useMemo(() => {
     const f = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' });
     const out: Record<string, { pnl: number; trades: number; wins: number }> = {};
@@ -173,6 +177,7 @@ export default function AdminJournalScreen() {
           {loading ? <ActivityIndicator color={colors.primary} /> : null}
         </View>
 
+        <EnvToggle value={env} onChange={setEnvPick} demoLabel="DEMO · paper" liveLabel="LIVE · real money" />
         <Chips options={['all', 'genesisfx', 'pumpfun'] as const} value={source} onChange={setSource} labels={{ all: 'Both bots', genesisfx: 'GenesisFX', pumpfun: 'pump.fun' }} />
 
         {data?.accountStats?.length ? (
@@ -320,7 +325,7 @@ function TradeCard({ e }: { e: Entry }) {
           </>
         ) : null}
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 6 }}>
-          {e.live ? <Tag tone="orange">LIVE</Tag> : <Tag tone="muted">DEMO</Tag>}
+          {e.live ? <Tag tone="red">LIVE</Tag> : <Tag tone="muted">DEMO</Tag>}
           <Text style={{ color: colors.primary, fontSize: 12, fontFamily: 'Inter_600SemiBold' }}>{open ? 'Less' : 'Full review'}</Text>
         </View>
       </Pressable>
