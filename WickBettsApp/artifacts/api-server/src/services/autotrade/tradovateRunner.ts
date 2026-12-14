@@ -26,7 +26,7 @@ import { blackoutAt, contextVerdict, intermarketVeto, symbolView } from "./conte
 import { inputsAt, latestContext } from "./contextAgents.js";
 import { effectiveRiskPct, evaluatorFor } from "./execution.js";
 import { checkEntry, dailyDrawdownPct, dailyLossBreached, utcDate } from "./risk.js";
-import { LIVE_TRADES_PER_SESSION, LOSS_LIMIT_HALT, OFF_SESSION_MIN_WINRATE, SESSION_LABEL, lossPeriodKey, lossPeriodLabel, sessionWindowStart, type SessionName } from "./sessions.js";
+import { LIVE_TRADES_PER_SESSION, LOSS_LIMIT_HALT, lossHaltExpired, OFF_SESSION_MIN_WINRATE, SESSION_LABEL, lossPeriodKey, lossPeriodLabel, sessionWindowStart, type SessionName } from "./sessions.js";
 import { goalMultiplier, updateGoal } from "./goalsRunner.js";
 import { RISK_LIMITS } from "./risk.js";
 import type { CanonSymbol } from "./symbols.js";
@@ -165,7 +165,7 @@ export async function tickTradovateAccount(acct: AutotradeAccount, now: Date, se
   const equity = await accountTradingEquity(acct, broker.equity, broker.openPnl);
   // Loss limit per trading session (see runner.ts): a new session starts it fresh.
   const today = lossPeriodKey(now);
-  if (acct.dayStartDate !== today && acct.haltedReason && LOSS_LIMIT_HALT.test(acct.haltedReason)) {
+  if (lossHaltExpired(acct.haltedReason, (acct as { haltedAt?: Date | null }).haltedAt, now)) {
     await db.update(autotradeAccountsTable).set({ haltedReason: null, haltedAt: null } as any).where(eq(autotradeAccountsTable.id, acct.id));
     await logEvent({ accountId: acct.id, kind: "resume", message: `New ${lossPeriodLabel(now)}: the loss limit starts fresh, halt lifted` });
     acct.haltedReason = null;

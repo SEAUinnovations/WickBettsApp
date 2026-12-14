@@ -49,3 +49,13 @@ test("loss limit period: one key per session window; a new session (or the gap a
   assert.ok(LOSS_LIMIT_HALT.test("Daily loss limit hit: down 31% (limit 30%)"));
   assert.ok(!LOSS_LIMIT_HALT.test("Account blown: cash is gone"));
 });
+
+test("a loss-limit halt holds for the rest of its session and lifts when the next one opens", async () => {
+  const { lossHaltExpired } = await import("./sessions.js");
+  const spec = "ny=08:00-17:00,asia=19:00-04:00";
+  const haltedAt = new Date("2026-12-14T06:51:00Z"); // 01:51 NY, Asia session
+  const r = "Daily loss limit hit: down 33.17% (limit 30%)";
+  assert.equal(lossHaltExpired(r, haltedAt, new Date("2026-12-14T07:00:00Z"), spec), false, "same Asia session: stays halted");
+  assert.equal(lossHaltExpired(r, haltedAt, new Date("2026-12-14T09:30:00Z"), spec), true, "after Asia ends (off-session gap): lifts");
+  assert.equal(lossHaltExpired("Account blown: cash is gone", haltedAt, new Date("2026-12-15T00:00:00Z"), spec), false, "other halts wait for you");
+});
