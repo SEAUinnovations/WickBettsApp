@@ -475,6 +475,7 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
   const [rules, setRules] = useState<Record<string, string>>({});
   const [showFunds, setShowFunds] = useState(false);
   const [funds, setFunds] = useState({ liveCapitalUsd: '', tradeCreditUsd: '', leverage: '500' });
+  const [fundsMsg, setFundsMsg] = useState('');
   const tradelocker = (a as { provider?: string }).provider !== 'tradovate';
   const notificationsOn = a.notificationsEnabled !== false;
 
@@ -655,18 +656,28 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
               <Field label="Leverage (1:x)" hint="GenesisFX default 500" value={funds.leverage} numeric
                 onChange={(v) => setFunds((f) => ({ ...f, leverage: v }))}
                 help="Free margin (credit included) caps order size; risk still comes from cash." />
+              {fundsMsg ? <Text style={[ui.small, { color: /saved/i.test(fundsMsg) ? GREEN : colors.destructive }]}>{fundsMsg}</Text> : null}
               <View style={ui.btnRow}>
                 <Btn
                   label={busy === `funds-${a.id}` ? 'Saving…' : isLive ? 'Save for this LIVE account' : 'Save'}
                   icon="save-outline"
                   tone={isLive ? 'danger' : undefined}
                   disabled={busy !== null}
-                  onPress={() => void run(`funds-${a.id}`, () =>
-                    api(`/accounts/${a.id}`, 'PATCH', {
-                      ...(isLive ? { liveCapitalUsd: funds.liveCapitalUsd.trim() === '' ? null : Number(funds.liveCapitalUsd) } : {}),
-                      tradeCreditUsd: funds.tradeCreditUsd.trim() === '' ? null : Number(funds.tradeCreditUsd),
-                      leverage: Number(funds.leverage) || 500,
-                    }))}
+                  onPress={() => void run(`funds-${a.id}`, async () => {
+                    setFundsMsg('');
+                    try {
+                      const r = await api<{ account: Account | null; note?: string | null }>(`/accounts/${a.id}`, 'PATCH', {
+                        ...(isLive ? { liveCapitalUsd: funds.liveCapitalUsd.trim() === '' ? null : Number(funds.liveCapitalUsd) } : {}),
+                        tradeCreditUsd: funds.tradeCreditUsd.trim() === '' ? null : Number(funds.tradeCreditUsd),
+                        leverage: Number(funds.leverage) || 500,
+                      });
+                      const acc = r?.account;
+                      setFundsMsg(r?.note ?? (acc ? `Saved. Balance (cash) ${fmtMoney(acc.lastCashBalance ?? null, a.currency)} · trade credit ${fmtMoney(acc.lastCredit ?? 0, a.currency)}${acc.tradeCreditUsd === null || acc.tradeCreditUsd === undefined ? ' (auto)' : ''}.` : 'Saved.'));
+                    } catch (e) {
+                      setFundsMsg((e as Error).message);
+                      throw e;
+                    }
+                  })}
                 />
               </View>
             </>
