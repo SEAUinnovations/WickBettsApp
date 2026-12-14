@@ -16,3 +16,4 @@ export * from "./cryptobot";
 export * from "./memberBots";
 export * from "./ashheads";
 export * from "./postq";
+export * from "./stockBot";

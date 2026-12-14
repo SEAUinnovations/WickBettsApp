@@ -20,6 +20,7 @@
 import { accountDayStart, accountTradingEquity, clearResetHalts } from "../capital.js";
 import { accountFunds, applyMarginCap, blownReason, creditChanged, DEFAULT_LEVERAGE, isCreditHalt, marginCapLots, openPnlOf, stateHasOpenPnl } from "./accountFunds.js";
 import { alpacaStreamStatus, startAlpacaStream } from "../alpaca/stream.js";
+import { trackCashFlows } from "./cashFlows.js";
 import { onBreakout, setLive, type Breakout } from "./livePrices.js";
 import { startOandaStream } from "./oandaStream.js";
 import { deskCheck, dirOf, report, syncAccount } from "../deskBus.js";
@@ -447,6 +448,7 @@ export async function refreshBalance(acct: AutotradeAccount): Promise<void> {
       ...(creditChanged(acct.lastCredit, funds.credit) ? { dayStartEquity: equity, dayStartDate: new Date().toISOString().slice(0, 10) } : {}),
     } as any)
     .where(eq(autotradeAccountsTable.id, acct.id));
+  await trackCashFlows(acct, funds.cashBalance);
 }
 
 async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionName | null = activeSession(now)): Promise<void> {
@@ -496,6 +498,9 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
       lastError: null,
     } as any)
     .where(eq(autotradeAccountsTable.id, acct.id));
+
+  // Deposits / withdrawals for the journal (cash changes the trades don't explain).
+  await trackCashFlows(acct, funds.cashBalance, now).catch((err) => logger.warn(`[autotrade] cash flows for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`));
 
   // Cash gone = blown: leftover credit isn't money to trade with.
   const blown = blownReason(funds);

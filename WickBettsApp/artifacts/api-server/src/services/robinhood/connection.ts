@@ -204,7 +204,7 @@ export function isOrderTool(name: string): boolean {
   return /(place|submit|cancel|exercise|replace|modify|transfer|approve|decline|buy|sell|create_order)/i.test(name);
 }
 
-async function rpc(token: string, body: unknown, session: string | null): Promise<{ json: any; session: string | null }> {
+export async function rpc(token: string, body: unknown, session: string | null): Promise<{ json: any; session: string | null }> {
   const res = await fetch(RH_MCP_URL, {
     method: "POST",
     headers: {

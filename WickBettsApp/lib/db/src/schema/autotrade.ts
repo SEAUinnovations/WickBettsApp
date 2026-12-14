@@ -123,6 +123,19 @@ export const autotradeAccountsTable = pgTable("autotrade_accounts", {
   laneSourceAccountId: text("lane_source_account_id"),
   /** When this LIVE account last copied its demo's lanes. Live lanes stay as copied until the next sync. */
   lanesSyncedAt: timestamp("lanes_synced_at"),
+  /**
+   * Deposits and withdrawals (0051), found from cash-balance changes that the
+   * bot's closed trades don't explain (services/autotrade/cashFlows.ts). The
+   * first cash seen counts as the first deposit. Editable in the app.
+   */
+  depositsUsd: real("deposits_usd"),
+  withdrawalsUsd: real("withdrawals_usd"),
+  cashBaselineUsd: real("cash_baseline_usd"),
+  cashBaselineAt: timestamp("cash_baseline_at"),
+  /** Deposits − withdrawals when the baseline was taken (first read, or your last edit). */
+  flowsAtBaselineUsd: real("flows_at_baseline_usd"),
+  /** An unexplained cash change seen once, waiting for a second read before it's recorded. */
+  pendingCashFlow: jsonb("pending_cash_flow"),
   /** Push / email alerts for this account (0049). Critical LIVE alerts still send when off. */
   notificationsEnabled: boolean("notifications_enabled").notNull().default(true),
   createdAt: timestamp("created_at").notNull().defaultNow(),
