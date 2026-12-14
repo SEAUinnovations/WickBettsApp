@@ -3,21 +3,34 @@ import assert from "node:assert/strict";
 import { accountFunds, marginCapLots, marginPerLot } from "./accountFunds.js";
 import { liveTradingEquity, parseLiveCapital } from "../capitalMath.js";
 
-test("credit is taken out: the bot risks only real cash", () => {
-  const f = accountFunds({ balance: 1100, equity: 1150, raw: { credit: 100 }, manualCredit: null, leverage: 500 });
-  assert.equal(f.credit, 100);
-  assert.equal(f.creditSource, "broker");
-  assert.equal(f.cashBalance, 1000);
-  assert.equal(f.cashEquity, 1050);
+test("GenesisFX: credit is in equity, not the balance; found automatically", () => {
+  // WICKBOT: balance 194.11, credit field 0, equity 515.39, nothing open → credit 321.28.
+  const f = accountFunds({ balance: 194.11, equity: 515.39, raw: { credit: 0, openNetPnL: 0 }, manualCredit: null, leverage: 500 });
+  assert.equal(f.credit, 321.28);
+  assert.equal(f.creditSource, "auto");
+  assert.equal(f.cashBalance, 194.11);
+  assert.equal(f.cashEquity, 194.11);
+  // With a trade open (+12): credit unchanged, cash equity includes the open P&L.
+  const open = accountFunds({ balance: 194.11, equity: 527.39, raw: { openNetPnL: 12 }, manualCredit: null, leverage: 500 });
+  assert.equal(open.credit, 321.28);
+  assert.equal(Math.round(open.cashEquity * 100) / 100, 206.11);
+  assert.equal(Math.round((open.cashBalance ?? 0) * 100) / 100, 194.11);
 });
 
-test("manual credit wins over the broker figure; no credit means cash = balance", () => {
-  assert.equal(accountFunds({ balance: 1000, equity: 1000, raw: { Credit: 5 }, manualCredit: 250, leverage: 500 }).cashBalance, 750);
-  const none = accountFunds({ balance: 1000, equity: 990, raw: {}, manualCredit: null, leverage: null });
+test("broker credit field and manual setting; no credit means cash = balance", () => {
+  const b = accountFunds({ balance: 1000, equity: 1150, raw: { credit: 100, openNetPnL: 50 }, manualCredit: null, leverage: 500 });
+  assert.equal(b.creditSource, "broker");
+  assert.equal(b.cashEquity, 1050);
+  assert.equal(accountFunds({ balance: 1000, equity: 1300, raw: { openNetPnL: 0 }, manualCredit: 250, leverage: 500 }).cashEquity, 1050, "manual wins");
+  const none = accountFunds({ balance: 1000, equity: 990, raw: { openNetPnL: -10 }, manualCredit: null, leverage: null });
   assert.equal(none.credit, 0);
   assert.equal(none.creditSource, "none");
   assert.equal(none.cashEquity, 990);
   assert.equal(none.leverage, 500, "GenesisFX default 1:500");
+  // Open P&L unknown: no auto credit, cash = balance.
+  const unknown = accountFunds({ balance: 1000, equity: 1300, raw: {}, manualCredit: null, leverage: 500 });
+  assert.equal(unknown.creditSource, "none");
+  assert.equal(unknown.cashBalance, 1000);
 });
 
 test("free margin: broker figure when given (credit included), else from leverage", () => {
@@ -63,10 +76,10 @@ test("margin cap trims size or skips; never raises it", async () => {
 
 test("cash gone = blown, even with credit left in the balance", async () => {
   const { accountFunds: af, blownReason } = await import("./accountFunds.js");
-  // $500 cash + $100 credit, then $520 lost: balance shows $80, all of it credit.
-  const f = af({ balance: 80, equity: 80, raw: {}, manualCredit: 100, leverage: 500 });
+  // $500 cash + $100 credit, then $520 lost: equity shows $80, all of it credit.
+  const f = af({ balance: 0, equity: 80, raw: { openNetPnL: 0 }, manualCredit: 100, leverage: 500 });
   assert.equal(f.cashEquity, 0);
   assert.match(blownReason(f) ?? "", /trade credit only/);
-  assert.equal(blownReason(af({ balance: 600, equity: 590, raw: {}, manualCredit: 100, leverage: 500 })), null);
+  assert.equal(blownReason(af({ balance: 500, equity: 590, raw: { openNetPnL: -10 }, manualCredit: 100, leverage: 500 })), null);
   assert.ok(blownReason({ cashEquity: 0, credit: 0 }));
 });
