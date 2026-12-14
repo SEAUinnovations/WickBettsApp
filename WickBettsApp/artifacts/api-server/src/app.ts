@@ -194,7 +194,11 @@ app.use("/api", (req: Request, res: Response, next: NextFunction) => {
 // Applied after body parsing (parsing itself is cheap relative to a full
 // request being handled) but before every /api route, so it can't be
 // bypassed by hitting a route directly.
-app.use("/api", apiRateLimit);
+// ASHHEADS layer art and stored files are static, immutable and cached by the
+// browser; the custom builder loads dozens of thumbnails per slot, so they'd
+// exhaust the general limit while someone is just browsing looks.
+const ASHHEAD_STATIC = /^\/ashheads\/(layers|files)\//;
+app.use("/api", (req, res, next) => (ASHHEAD_STATIC.test(req.path) ? next() : apiRateLimit(req, res, next)));
 
 // ── Clerk middleware ───────────────────────────────────────────────────────────
 // Resolves the publishable key from the request host so the same server can

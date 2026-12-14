@@ -41,6 +41,8 @@ async function buildAll() {
     external: [
       "*.node",
       "sharp",
+      "@irys/upload",
+      "@irys/upload-solana",
       "better-sqlite3",
       "sqlite3",
       "canvas",

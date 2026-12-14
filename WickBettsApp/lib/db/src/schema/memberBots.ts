@@ -20,6 +20,9 @@ export const memberProfilesTable = pgTable("member_profiles", {
   /** Paper account balance in USD. */
   paperBalance: real("paper_balance").notNull().default(10000),
   paperStartBalance: real("paper_start_balance").notNull().default(10000),
+  /** Free plain bot look: two colors from a short palette (services/ashheads/plainLook.ts). */
+  botHeadColor: text("bot_head_color"),
+  botTopColor: text("bot_top_color"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });

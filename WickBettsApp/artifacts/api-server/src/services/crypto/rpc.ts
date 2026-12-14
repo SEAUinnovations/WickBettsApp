@@ -138,3 +138,42 @@ export async function top10HolderShare(mint: string): Promise<number | null> {
     return null;
   }
 }
+
+// ── Used by ASHHEADS (services/ashheads/mint.ts) ────────────────────────────
+
+/** Raw JSON-RPC call, for methods without a helper here. */
+export const rpcCall = <T>(method: string, params: unknown[], timeoutMs?: number) => rpc<T>(method, params, timeoutMs);
+
+export async function getLatestBlockhash(): Promise<{ blockhash: string; lastValidBlockHeight: number }> {
+  const r = await rpc<{ value: { blockhash: string; lastValidBlockHeight: number } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
+  return r.value;
+}
+
+/** Account data (base64-decoded) and owner program, or null if the account doesn't exist. */
+export async function getAccountInfo(pubkey: string): Promise<{ data: Buffer; owner: string; lamports: number } | null> {
+  const r = await rpc<{ value: { data: [string, string]; owner: string; lamports: number } | null }>("getAccountInfo", [
+    pubkey,
+    { encoding: "base64", commitment: "confirmed" },
+  ]);
+  return r.value ? { data: Buffer.from(r.value.data[0], "base64"), owner: r.value.owner, lamports: r.value.lamports } : null;
+}
+
+export async function getMultipleAccounts(pubkeys: string[]): Promise<Array<{ data: Buffer; owner: string } | null>> {
+  const out: Array<{ data: Buffer; owner: string } | null> = [];
+  for (let i = 0; i < pubkeys.length; i += 100) {
+    const r = await rpc<{ value: Array<{ data: [string, string]; owner: string } | null> }>("getMultipleAccounts", [
+      pubkeys.slice(i, i + 100),
+      { encoding: "base64", commitment: "confirmed" },
+    ]);
+    for (const v of r.value) out.push(v ? { data: Buffer.from(v.data[0], "base64"), owner: v.owner } : null);
+  }
+  return out;
+}
+
+/** Confirmed transaction with balances, or null if not found yet. */
+export async function getTransaction(signature: string): Promise<{
+  meta: { err: unknown; preBalances: number[]; postBalances: number[] } | null;
+  transaction: { message: { accountKeys: Array<string | { pubkey: string }> } };
+} | null> {
+  return rpc("getTransaction", [signature, { encoding: "jsonParsed", commitment: "confirmed", maxSupportedTransactionVersion: 0 }]);
+}

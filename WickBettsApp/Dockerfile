@@ -22,6 +22,8 @@ ENV PORT=8080
 RUN npm install -g pnpm@11.21.0
 
 COPY --from=build /app/artifacts/api-server/dist ./artifacts/api-server/dist
+# ASHHEADS layer art + manifest (services/ashheads/catalog.ts reads them at runtime)
+COPY --from=build /app/artifacts/api-server/assets ./artifacts/api-server/assets
 COPY --from=build /app/artifacts/wick-betts/dist/public ./artifacts/wick-betts/dist/public
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/package.json ./package.json

@@ -7,6 +7,7 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { db, pool } from "./lib/db.js";
 import app from "./app.js";
 import { logger } from "./lib/logger.js";
+import { assertAshheadConfig } from "./services/ashheads/config.js";
 
 // Safety net: without these, an unhandled rejection or a thrown error outside
 // an Express request handler either crashes the process with zero log output
@@ -37,6 +38,10 @@ const port = Number(rawPort);
 if (Number.isNaN(port) || port <= 0) {
   throw new Error(`Invalid PORT value: "${rawPort}"`);
 }
+
+// ASHHEADS: refuse to start with a malformed treasury / royalty / collection
+// address or mint key, so mint payments can never go somewhere unexpected.
+assertAshheadConfig();
 
 // Resolve migrations folder relative to this compiled file so the path works
 // in both development (dist/index.mjs) and production deployments.

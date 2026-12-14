@@ -23,6 +23,7 @@ import {
   type Template,
   type CreditPack,
 } from '@/components/members/api';
+import { BotLookCard } from '@/components/ashheads/BotLook';
 
 type Tab = 'orders' | 'strategies' | 'credits';
 const MARKETS = ['stocks', 'options', 'futures', 'crypto'] as const;
@@ -85,6 +86,7 @@ export default function MemberBotScreen() {
               </Text>
               {!me.enabled ? <Text style={ui.warn}>Member bots are paused right now; proposals resume when they're back on.</Text> : null}
             </Card>
+            <BotLookCard />
             {!me.ready ? <Setup me={me} onDone={loadMe} /> : null}
             <View style={{ marginTop: 14 }}>
               <Chips options={['orders', 'strategies', 'credits'] as const} value={tab} onChange={setTab}

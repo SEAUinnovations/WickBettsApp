@@ -23,6 +23,7 @@ import journalRouter from "./journal.js"; // admin-only trade journal + P&L cale
 import botModeRouter from "./botMode.js"; // admin-only DEMO/LIVE switch
 import chartRouter from "./chart.js"; // admin-only chart mode (candles + bot trades)
 import membersRouter from "./members.js"; // member bots: templates, own strategies, AI builder, approve-each-order paper trading
+import ashheadsRouter from "./ashheads.js"; // ASHHEADS: SOL-only mint on the website, holdings, plain bot colors; starts its sweeper
 import "../services/signalScanner.js"; // self-starting scheduler(s), side-effect import only — swing/LEAPS (2-day) + day-trade (daily)
 import "../services/emailDigestScheduler.js"; // self-starting weekly ops digest, side-effect import only
 import "../services/referralRewardScheduler.js"; // self-starting referral credit issuance, side-effect import only
@@ -45,6 +46,7 @@ router.use("/admin/mode", botModeRouter);
 router.use("/admin/chart", chartRouter);
 router.use("/admin", adminRouter);
 router.use("/members", membersRouter);
+router.use("/ashheads", ashheadsRouter);
 router.use("/community", communityRouter);
 router.use("/watchlist", watchlistRouter);
 router.use("/mentorship", mentorshipRouter);
