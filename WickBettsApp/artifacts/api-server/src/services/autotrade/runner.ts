@@ -1432,7 +1432,7 @@ export function startAutotradeRunner(): void {
 
   // Live prices: OANDA stream (free) + breakout heads-ups.
   startOandaStream();
-  // Alpaca real-time stocks / ETFs / crypto (options desks, member bots, market board).
+  // Alpaca real-time (owner's own bots only, opt-in with ALPACA_STREAM=true; never member-facing).
   startAlpacaStream();
   onBreakout((b) => {
     breakouts.unshift(b);

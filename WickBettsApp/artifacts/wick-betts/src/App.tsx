@@ -287,9 +287,9 @@ function Landing() {
           </div>
           <article className="plan-card addon-card animate-in delay-3" data-testid="card-addon-autotrader">
             <span className="plan-tag">Add-on · or on its own</span><span className="eyebrow">Put a bot to work</span><h3>Auto Trader</h3>
-            <div className="price">from {money(atPrices?.signals, 129)} <small>/ month</small></div>
+            <div className="price">from {money(atPrices?.signals, 79)} <small>/ month</small></div>
             <p className="plan-detail">
-              {money(atPrices?.standalone, 248)} / month on its own · {money(atPrices?.membership, 149)} with Membership · {money(atPrices?.signals, 129)} with Signals or Mentorship. Includes real-time market data. Yearly billing gets 2 months free.
+              {money(atPrices?.standalone, 198)} / month on its own · {money(atPrices?.membership, 99)} with Membership · {money(atPrices?.signals, 79)} with Signals or Mentorship. Yearly billing gets 2 months free.
               {atPrices?.trialDays ? ` First ${atPrices.trialDays} days free.` : ''} Credits for the AI strategy builder are sold separately.
             </p>
             <ul className="plan-list"><li>Pick a WickBetts strategy or build your own from blocks or plain words</li><li>Every order has a stop; nothing is placed until you approve it</li><li>Watch your bot in Bot World (hold an ASHHEAD and it walks in as your bot)</li><li>Bots trade paper money until they pass their test · cancel any time</li></ul>

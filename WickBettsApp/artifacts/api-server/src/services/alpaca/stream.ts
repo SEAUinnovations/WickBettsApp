@@ -6,12 +6,13 @@
 //                  IEX only, up to 30 symbols)
 //   crypto         wss://stream.data.alpaca.markets/v1beta3/crypto/us
 //
-// Trades and quotes land in a price cache that the market board, the options
-// bots and the member bots read before falling back to polled data. Alpaca
-// doesn't carry spot FX, gold or index CFDs, so the Futures bot (GenesisFX)
-// keeps OANDA and TradeLocker for those.
+// OWNER'S OWN TRADING ONLY. Alpaca's market data is licensed to the account
+// holder; passing it on to members (showing it, or selling access) is
+// redistribution, which we don't do. So this feeds only the admin's own bots
+// (the options lab's stock snapshots) and is never wired into anything a member
+// sees. Members get real-time prices only through their own broker connection.
 //
-// Off with ALPACA_STREAM=false. Uses the same ALPACA_API_KEY_ID /
+// Off unless ALPACA_STREAM=true. Uses the same ALPACA_API_KEY_ID /
 // ALPACA_API_SECRET_KEY as the rest of the Alpaca code.
 
 import { logger } from "../../lib/logger.js";
@@ -207,7 +208,7 @@ const sockets: Record<StreamKind, AlpacaSocket> = {
 };
 
 export function alpacaStreamEnabled(): boolean {
-  return alpacaConfigured() && process.env.ALPACA_STREAM !== "false";
+  return alpacaConfigured() && process.env.ALPACA_STREAM === "true";
 }
 
 /** Adds symbols (ours, e.g. "AAPL", "BTC-USD") to the live stream; opens it on first use. */
@@ -233,7 +234,7 @@ export function alpacaStreamStatus() {
 /** Starts the stream with a base list (index ETFs and majors) so it's warm before anyone asks. */
 export function startAlpacaStream(base: string[] = ["SPY", "QQQ", "IWM", "DIA", "BTC-USD", "ETH-USD", "SOL-USD"]): void {
   if (!alpacaStreamEnabled()) {
-    logger.info("[alpaca] live stream off (no Alpaca keys, or ALPACA_STREAM=false)");
+    logger.info("[alpaca] live stream off (set ALPACA_STREAM=true to use it for the owner's own bots)");
     return;
   }
   watchAlpaca(base);
