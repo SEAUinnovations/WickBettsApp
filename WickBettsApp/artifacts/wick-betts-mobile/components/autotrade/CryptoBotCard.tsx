@@ -101,8 +101,10 @@ const FIELDS: Array<{ key: keyof CryptoOverview['settings']; label: string; hint
 const sol = (n: number, d = 3) => `${n >= 0 ? '+' : '−'}${Math.abs(n).toFixed(d)} SOL`;
 const px = (n: number) => (n < 0.001 ? n.toExponential(3) : n.toFixed(6));
 
-export function CryptoBotCard({ data, api, run, busy, armed, confirmTap }: {
+export function CryptoBotCard({ data, api, run, busy, armed, confirmTap, view }: {
   data: CryptoOverview | null; api: Api; run: Run; busy: string | null; armed: string | null; confirmTap: ConfirmTap;
+  /** Which wallet the panel shows (DEMO = paper, LIVE = real SOL). Defaults to the bot's mode. */
+  view?: 'demo' | 'live';
 }) {
   const colors = useColors();
   const [showSettings, setShowSettings] = useState(false);
@@ -118,7 +120,12 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap }: {
     );
   }
   const st = data.settings;
-  const live = st.mode === 'live';
+  const botLive = st.mode === 'live';
+  // What this panel shows: the toggle's choice, else the bot's mode.
+  const live = view ? view === 'live' : botLive;
+  const shownMode = live ? 'live' : 'paper';
+  const open = data.open.filter((p) => p.mode === shownMode);
+  const closed = data.closed.filter((p) => p.mode === shownMode);
   const tone = (n: number) => (n > 0 ? GREEN : n < 0 ? colors.destructive : colors.mutedForeground);
   const balance = live ? data.balances.liveSol : data.balances.paperSol;
   const save = (body: Record<string, unknown>) => run('crypto-save', () => api('/cryptobot/settings', 'PATCH', body));
@@ -138,9 +145,18 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap }: {
 
       <View style={[s.btnRow, { marginTop: 10 }]}>
         <Metric label={live ? 'Wallet' : 'Paper balance'} value={balance === null ? '—' : `${balance.toFixed(3)} SOL`} />
-        <Metric label="Today" value={sol(data.today.pnlSol)} color={tone(data.today.pnlSol)} />
-        <Metric label="All closed" value={`${sol(data.allTime.realizedSol)}${data.allTime.winRatePct !== null ? ` · ${data.allTime.winRatePct.toFixed(0)}% wins` : ''}`} color={tone(data.allTime.realizedSol)} />
+        {live === botLive ? (
+          <>
+            <Metric label="Today" value={sol(data.today.pnlSol)} color={tone(data.today.pnlSol)} />
+            <Metric label="All closed" value={`${sol(data.allTime.realizedSol)}${data.allTime.winRatePct !== null ? ` · ${data.allTime.winRatePct.toFixed(0)}% wins` : ''}`} color={tone(data.allTime.realizedSol)} />
+          </>
+        ) : (
+          <Metric label="Closed (recent)" value={sol(closed.reduce((a, p) => a + ((p as { solOut?: number }).solOut ?? 0) - ((p as { entrySol?: number }).entrySol ?? 0), 0))} />
+        )}
       </View>
+      {live !== botLive ? (
+        <Text style={[s.small, { color: ORANGE }]}>The bot is trading {botLive ? 'LIVE (real SOL)' : 'PAPER'} right now; this shows the {live ? 'live' : 'paper'} wallet. Switch the bot at Mode.</Text>
+      ) : null}
 
       <View style={[s.subCard, { borderColor: colors.border }]}>
         <Row icon={data.feed.connected ? 'radio' : 'radio-outline'} ok={data.feed.connected}
@@ -158,7 +174,7 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap }: {
       <View style={s.btnRow}>
         <Btn label={st.enabled ? 'Turn bot off' : 'Turn bot on'} icon={st.enabled ? 'pause' : 'play'} tone={st.enabled ? 'default' : 'go'}
           disabled={busy !== null} onPress={() => void save({ enabled: !st.enabled })} />
-        {data.open.length ? (
+        {open.length ? (
           <Btn label={armed === 'crypto-closeall' ? 'Tap again: sell all' : 'Stop & sell all'} icon="hand-left-outline" tone="danger" disabled={busy !== null}
             onPress={() => confirmTap('crypto-closeall', () => api('/cryptobot/close-all', 'POST'))} />
         ) : null}
@@ -167,9 +183,12 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap }: {
       <Text style={[s.small, { color: colors.mutedForeground }]}>
         Paper or real SOL follows the DEMO / LIVE switch at the top.{live && (!st.walletConnected || !data.server.liveAllowed) ? ` In LIVE it stays idle until it has ${[!st.walletConnected ? 'a bot wallet' : null, !data.server.liveAllowed ? 'CRYPTO_ALLOW_LIVE=true' : null].filter(Boolean).join(' and ')}.` : ''}
       </Text>
+      {!live ? (
       <Collapsible id="paper-wallet" title={st.paperLabel || 'Paper wallet'} summary={`${data.balances.paperSol.toFixed(3)} SOL`}>
         <PaperWalletPanel label={st.paperLabel} balanceSol={data.balances.paperSol} startSol={st.paperStartSol} api={api} run={run} busy={busy} />
       </Collapsible>
+      ) : null}
+      {live ? (
       <Collapsible id="bot-wallet" title={st.walletLabel || 'Bot wallet & security'}
         summary={st.walletConnected ? (data.balances.liveSol === null ? 'connected' : `${data.balances.liveSol.toFixed(4)} SOL`) : 'not set up'}>
       <WalletPanel
@@ -184,6 +203,7 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap }: {
         confirmTap={confirmTap}
       />
       </Collapsible>
+      ) : null}
       <Collapsible id="smart-money" title="Smart money & research" defaultOpen={false}>
         <SmartMoneyPanel api={api} />
       </Collapsible>
@@ -199,9 +219,9 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap }: {
 
       <CryptoPlaybooks api={api} />
 
-      <Text style={[s.section, { color: colors.mutedForeground }]}>OPEN POSITIONS ({data.open.length})</Text>
-      {data.open.length === 0 ? <Text style={[s.small, { color: colors.mutedForeground }]}>None.</Text> : null}
-      {data.open.map((p) => (
+      <Text style={[s.section, { color: colors.mutedForeground }]}>OPEN POSITIONS · {live ? 'LIVE' : 'PAPER'} ({open.length})</Text>
+      {open.length === 0 ? <Text style={[s.small, { color: colors.mutedForeground }]}>None.</Text> : null}
+      {open.map((p) => (
         <View key={p.id} style={[s.subCard, { borderColor: p.mode === 'live' ? ORANGE : colors.border }]}>
           <View style={s.rowBetween}>
             <Pressable onPress={() => void Linking.openURL(p.links.dexscreener)} style={{ flex: 1 }}>
@@ -224,11 +244,11 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap }: {
       ))}
 
       <Pressable onPress={() => setShowClosed((v) => !v)} style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 14 }}>
-        <Text style={[s.section, { color: colors.mutedForeground, marginTop: 0 }]}>CLOSED ({data.closed.length} recent)</Text>
+        <Text style={[s.section, { color: colors.mutedForeground, marginTop: 0 }]}>CLOSED · {live ? 'LIVE' : 'PAPER'} ({closed.length} recent)</Text>
         <Ionicons name={showClosed ? 'chevron-up' : 'chevron-down'} size={14} color={colors.mutedForeground} />
       </Pressable>
       {showClosed
-        ? data.closed.map((p) => (
+        ? closed.map((p) => (
             <View key={p.id} style={[s.rowBetween, { paddingVertical: 5, borderBottomWidth: 1, borderBottomColor: colors.border }]}>
               <Text style={[s.small, { color: colors.foreground, flex: 1 }]} numberOfLines={1}>
                 {p.symbol} · {p.strategy === 'new_launch' ? 'launch' : 'trending'} · {p.exitReason ?? ''}
