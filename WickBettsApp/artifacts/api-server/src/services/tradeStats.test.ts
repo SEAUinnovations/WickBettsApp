@@ -52,3 +52,12 @@ test("deposits: first cash, then unexplained changes confirmed by a second read"
   // A blip that goes away clears the pending flow.
   assert.deepEqual(cashFlowStep({ ...st, pending: { amount: 50, at: t0 } }, 194.11, 0, t0 + 6 * 60_000), { kind: "none", clearPending: true });
 });
+
+test("a cash gap after estimated closes is spread over those trades, to the cent", async () => {
+  const { spreadCorrection } = await import("./autotrade/cashFlows.js");
+  const fixed = spreadCorrection([{ id: "a", pnl: -0.5 }, { id: "b", pnl: -6.19 }, { id: "c", pnl: -4.43 }, { id: "d", pnl: -16.7 }], -60.29);
+  const before = -0.5 - 6.19 - 4.43 - 16.7;
+  const after = fixed.reduce((s, f) => s + f.pnl, 0);
+  assert.ok(Math.abs(after - (before - 60.29)) < 0.005);
+  assert.ok(fixed[3]!.pnl < fixed[0]!.pnl, "the biggest estimate takes the biggest share");
+});

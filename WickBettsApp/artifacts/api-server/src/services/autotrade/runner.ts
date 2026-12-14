@@ -52,7 +52,7 @@ import { databentoStatus } from "./databento.js";
 
 /** TradeLocker (GenesisFX) vs Tradovate accounts share the table. */
 export const isTradovate = (a: Pick<AutotradeAccount, "provider">) => a.provider === "tradovate";
-import { LIVE_TRADES_PER_SESSION, LOSS_LIMIT_HALT, OFF_SESSION_MIN_WINRATE, SESSION_LABEL, activeSession, lossPeriodKey, lossPeriodLabel, sessionWindowStart, type SessionName } from "./sessions.js";
+import { LIVE_TRADES_PER_SESSION, LOSS_LIMIT_HALT, lossHaltExpired, OFF_SESSION_MIN_WINRATE, SESSION_LABEL, activeSession, lossPeriodKey, lossPeriodLabel, sessionWindowStart, type SessionName } from "./sessions.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { accountTradesInMode, getBotMode } from "../botMode.js";
 import { alertFor } from "./alerts.js";
@@ -484,7 +484,7 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
   // a new session starts it fresh from the cash at that moment, and a halt the loss
   // limit caused in the last session lifts on its own. Other halts still wait for you.
   const today = lossPeriodKey(now);
-  if (acct.dayStartDate !== today && acct.haltedReason && LOSS_LIMIT_HALT.test(acct.haltedReason)) {
+  if (lossHaltExpired(acct.haltedReason, (acct as { haltedAt?: Date | null }).haltedAt, now)) {
     await db.update(autotradeAccountsTable).set({ haltedReason: null, haltedAt: null } as any).where(eq(autotradeAccountsTable.id, acct.id));
     await logEvent({ accountId: acct.id, kind: "resume", message: `New ${lossPeriodLabel(now)}: the loss limit starts fresh, halt lifted` });
     acct.haltedReason = null;

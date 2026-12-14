@@ -88,3 +88,15 @@ export function lossPeriodLabel(now: Date, spec = process.env.AUTOTRADE_SESSIONS
 
 /** Halt reasons from the loss limit (current wording and the old daily one). */
 export const LOSS_LIMIT_HALT = /^(Session|Daily) loss limit hit/;
+
+/**
+ * A loss-limit halt lifts only once the session it happened in is over: the
+ * halt time must be before the current session window began. (Comparing stored
+ * keys isn't enough: an old-format key would look like a new session.)
+ */
+export function lossHaltExpired(haltedReason: string | null | undefined, haltedAt: Date | string | null | undefined, now: Date, spec = process.env.AUTOTRADE_SESSIONS || DEFAULT): boolean {
+  if (!haltedReason || !LOSS_LIMIT_HALT.test(haltedReason) || !haltedAt) return false;
+  const at = haltedAt instanceof Date ? haltedAt : new Date(haltedAt);
+  if (Number.isNaN(at.getTime())) return false;
+  return at.getTime() < sessionWindowStart(now, spec).getTime();
+}
