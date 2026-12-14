@@ -1169,10 +1169,10 @@ async function findUnrecordedTrades(acct: AutotradeAccount, client: TradeLockerC
     const openIds = history.filter((o) => o.positionId === c.positionId && o.isOpen === true).map((o) => o.id);
     const [botOrder] = openIds.length
       ? ((await db
-          .select({ strategyId: autotradeEventsTable.strategyId, message: autotradeEventsTable.message })
+          .select({ strategyId: autotradeEventsTable.strategyId, message: autotradeEventsTable.message, entryPrice: autotradeEventsTable.entryPrice, stopLoss: autotradeEventsTable.stopLoss })
           .from(autotradeEventsTable)
           .where(and(eq(autotradeEventsTable.accountId, acct.id), eq(autotradeEventsTable.kind, "order_placed"), inArray(autotradeEventsTable.brokerOrderId, openIds)))
-          .limit(1)) as Array<{ strategyId: string | null; message: string }>)
+          .limit(1)) as Array<{ strategyId: string | null; message: string; entryPrice: number | null; stopLoss: number | null }>)
       : [];
     // Diagnostics: the raw orders behind this position, so a strange result can be traced.
     const raw = history
@@ -1199,7 +1199,8 @@ async function findUnrecordedTrades(acct: AutotradeAccount, client: TradeLockerC
         stopLoss: null,
         takeProfit: null,
         exitPrice: c.exit,
-        risk: null,
+        // The planned stop distance, so the learning loop can score the trade in R.
+        risk: botOrder?.entryPrice && botOrder?.stopLoss ? Math.abs(botOrder.entryPrice - botOrder.stopLoss) : null,
         pnl,
         currency: acct.currency,
         exitReason: botOrder ? "closed before the bot saw it" : "not recorded by the bot",

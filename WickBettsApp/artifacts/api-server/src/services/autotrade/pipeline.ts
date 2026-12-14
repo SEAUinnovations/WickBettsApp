@@ -285,7 +285,7 @@ export const GRADING = {
   /** …unless the backtest still loses more than this per trade after costs. */
   floorAvgR: -0.2,
   /** Bump when the rules change so every account is re-graded on the next tick. */
-  version: 6,
+  version: 7,
 } as const;
 
 /**
@@ -415,20 +415,57 @@ export interface RealStats {
   wins: number;
   pnl: number;
   avgR: number | null;
+  /** Trades with a known R (stop distance). */
+  rCount?: number;
+  /** Average R of the most recent REAL_RULES.recentN trades with a known R. */
+  recentAvgR?: number | null;
+  recentCount?: number;
 }
 
+/** Real trades, oldest first (recent results are the tail). */
 export function realStats(trades: Array<{ pnl: number | null; r: number | null }>, taken: number): RealStats {
   const rs = trades.map((t) => t.r).filter((r): r is number => r !== null && Number.isFinite(r));
+  const recent = rs.slice(-REAL_RULES.recentN);
+  const avg = (a: number[]) => (a.length ? Number((a.reduce((x, y) => x + y, 0) / a.length).toFixed(3)) : null);
   return {
     taken,
     closed: trades.length,
     wins: trades.filter((t) => (t.pnl ?? t.r ?? 0) > 0).length,
     pnl: Number(trades.reduce((a, t) => a + (t.pnl ?? 0), 0).toFixed(2)),
-    avgR: rs.length ? Number((rs.reduce((a, b) => a + b, 0) / rs.length).toFixed(3)) : null,
+    avgR: avg(rs),
+    rCount: rs.length,
+    recentAvgR: avg(recent),
+    recentCount: recent.length,
   };
 }
 
-export const REAL_RULES = { minClosed: 8, benchAvgR: -0.25 } as const;
+/**
+ * How real trades move a lane (the learning loop). The real average R is shrunk
+ * toward the lane's backtest average (worth priorTrades trades), so a few lucky
+ * or unlucky trades don't swing it, and enough real trades always win out.
+ *   shrunk < −0.08R (or raw avg < −0.25R)       → benched: the edge isn't real
+ *   last 15 trades average < −0.40R              → benched: stopped working lately
+ *   active, shrunk < 0                           → probation: edge gone, half size / off live
+ *   probation, 15+ real trades, shrunk ≥ +0.15R  → active: proven with real trades
+ */
+export const REAL_RULES = {
+  minClosed: 8,
+  benchAvgR: -0.25,
+  priorTrades: 10,
+  benchShrunk: -0.08,
+  demoteShrunk: 0,
+  promoteMinClosed: 15,
+  promoteShrunk: 0.15,
+  recentN: 15,
+  recentBenchAvgR: -0.4,
+} as const;
+
+export function shrunkR(real: RealStats, backtestAvgR: number | null | undefined): number | null {
+  if (real.avgR === null) return null;
+  const n = real.rCount ?? real.closed;
+  const prior = Math.max(-0.5, Math.min(0.5, backtestAvgR ?? 0));
+  return (real.avgR * n + prior * REAL_RULES.priorTrades) / (n + REAL_RULES.priorTrades);
+}
 
 /**
  * Proof a demo must show before a LIVE account may trade a lane on a market that
@@ -469,10 +506,24 @@ export function promoteSettled(stage: { stage: Stage; why: string }, stats: Lane
  * Real trades outrank the backtest once there are enough of them: a lane
  * whose real trades lose on average is benched even if its replay looks good.
  */
-export function applyRealResults(stage: { stage: Stage; why: string }, real: RealStats | null): { stage: Stage; why: string } {
+export function applyRealResults(stage: { stage: Stage; why: string }, real: RealStats | null, backtestAvgR?: number | null): { stage: Stage; why: string } {
   if (!real || real.closed < REAL_RULES.minClosed || real.avgR === null) return stage;
-  if (real.avgR < REAL_RULES.benchAvgR && (stage.stage === "active" || stage.stage === "probation")) {
-    return { stage: "benched", why: `real trades losing: ${real.avgR.toFixed(2)}R avg over ${real.closed} closed (backtest said ${stage.stage})` };
+  const n = real.rCount ?? real.closed;
+  const sh = shrunkR(real, backtestAvgR)!;
+  const r2 = (x: number) => `${x >= 0 ? "+" : ""}${x.toFixed(2)}R`;
+  const facts = `real ${r2(real.avgR)} avg over ${n} trades (weighted ${r2(sh)})`;
+  const trading = stage.stage === "active" || stage.stage === "probation";
+  if (trading && (real.avgR < REAL_RULES.benchAvgR || sh < REAL_RULES.benchShrunk)) {
+    return { stage: "benched", why: `real trades losing: ${facts} (backtest said ${stage.stage})` };
   }
-  return { stage: stage.stage, why: `${stage.why}; real trades ${real.avgR >= 0 ? "+" : ""}${real.avgR.toFixed(2)}R avg over ${real.closed}` };
+  if (trading && (real.recentCount ?? 0) >= REAL_RULES.recentN && real.recentAvgR !== null && real.recentAvgR !== undefined && real.recentAvgR < REAL_RULES.recentBenchAvgR) {
+    return { stage: "benched", why: `stopped working lately: last ${real.recentCount} real trades ${r2(real.recentAvgR)} avg (${facts})` };
+  }
+  if (stage.stage === "active" && sh < REAL_RULES.demoteShrunk) {
+    return { stage: "probation", why: `real edge gone: ${facts}; back to probation` };
+  }
+  if (stage.stage === "probation" && n >= REAL_RULES.promoteMinClosed && sh >= REAL_RULES.promoteShrunk) {
+    return { stage: "active", why: `proven with real trades: ${facts}; promoted to active` };
+  }
+  return { stage: stage.stage, why: `${stage.why}; ${facts}` };
 }
