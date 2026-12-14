@@ -7,7 +7,7 @@ test("OANDA stream lines: prices become mids for our symbols; heartbeats and oth
   const p = parseStreamLine('{"type":"PRICE","instrument":"NAS100_USD","time":"2026-12-08T14:30:00.000000000Z","bids":[{"price":"26000.0","liquidity":1}],"asks":[{"price":"26002.0","liquidity":1}]}');
   assert.deepEqual(p, { symbol: "NAS100", price: 26001, at: Date.parse("2026-12-08T14:30:00.000Z") });
   assert.equal(parseStreamLine('{"type":"HEARTBEAT","time":"2026-12-08T14:30:05Z"}'), null);
-  assert.equal(parseStreamLine('{"type":"PRICE","instrument":"EUR_USD","bids":[{"price":"1.1"}],"asks":[{"price":"1.1"}]}'), null);
+  assert.equal(parseStreamLine('{"type":"PRICE","instrument":"EUR_GBP","bids":[{"price":"0.85"}],"asks":[{"price":"0.85"}]}'), null);
   assert.equal(parseStreamLine("not json"), null);
 });
 

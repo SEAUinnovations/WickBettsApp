@@ -36,7 +36,7 @@ const SMC_FIELDS: Array<[string, string, string?]> = [
   ['atrPeriod', 'ATR period'],
 ];
 
-const DEFAULT_CONTRACT: Record<string, string> = { NAS100: '1', US30: '1', SPX500: '1', XAUUSD: '100', XAGUSD: '5000', GBPJPY: '100000' };
+const DEFAULT_CONTRACT: Record<string, string> = { NAS100: '1', US30: '1', SPX500: '1', XAUUSD: '100', XAGUSD: '5000', GBPJPY: '100000', EURUSD: '100000', GBPUSD: '100000', USDJPY: '100000', AUDUSD: '100000', USDCAD: '100000', USDCHF: '100000', NZDUSD: '100000' };
 
 interface FormState {
   type: StrategyType;

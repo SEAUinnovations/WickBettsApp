@@ -35,7 +35,7 @@ const SESSION: Record<"ny" | "london", { tz: string; h: number; m: number }> = {
 };
 
 export function sessionFor(sym: string): "ny" | "london" {
-  return ["XAUUSD", "XAGUSD", "GBPJPY"].includes(sym) ? "london" : "ny";
+  return ["XAUUSD", "XAGUSD", "GBPJPY", "EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD", "USDCHF", "NZDUSD"].includes(sym) ? "london" : "ny";
 }
 
 const fmtCache = new Map<string, Intl.DateTimeFormat>();

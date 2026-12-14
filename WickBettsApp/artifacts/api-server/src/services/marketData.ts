@@ -35,6 +35,7 @@ const HOUR = 3_600_000;
 
 export type SeriesKey =
   | "NAS100" | "US30" | "SPX500" | "XAUUSD" | "XAGUSD" | "GBPJPY"
+  | "EURUSD" | "GBPUSD" | "AUDUSD" | "USDCAD" | "USDCHF" | "NZDUSD"
   | "BTCUSD" | "ETHUSD" | "SOLUSD"
   | "VIX" | "DXY" | "US10Y" | "USDJPY";
 
@@ -260,6 +261,12 @@ const CHAINS: Record<SeriesKey, Step[]> = {
   XAGUSD: [oa("XAG_USD"), td("XAG/USD"), yh("SI=F")],
   GBPJPY: [oa("GBP_JPY"), td("GBP/JPY"), yh("GBPJPY=X")],
   USDJPY: [oa("USD_JPY"), td("USD/JPY"), yh("JPY=X")],
+  EURUSD: [oa("EUR_USD"), td("EUR/USD"), yh("EURUSD=X")],
+  GBPUSD: [oa("GBP_USD"), td("GBP/USD"), yh("GBPUSD=X")],
+  AUDUSD: [oa("AUD_USD"), td("AUD/USD"), yh("AUDUSD=X")],
+  USDCAD: [oa("USD_CAD"), td("USD/CAD"), yh("CAD=X")],
+  USDCHF: [oa("USD_CHF"), td("USD/CHF"), yh("CHF=X")],
+  NZDUSD: [oa("NZD_USD"), td("NZD/USD"), yh("NZDUSD=X")],
   NAS100: [oa("NAS100_USD"), etfScaled("QQQ", "NDX", 41.0), yh("NQ=F")],
   SPX500: [oa("SPX500_USD"), etfScaled("SPY", "SPX", 10.03), yh("ES=F")],
   US30: [oa("US30_USD"), etfScaled("DIA", "DJI", 100.2), yh("YM=F")],

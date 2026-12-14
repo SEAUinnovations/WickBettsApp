@@ -775,7 +775,7 @@ function RiskExample({ account: a, rules, maxPct }: { account: Account; rules: R
 }
 
 const SERIES_LABEL: Record<string, string> = {
-  NAS100: 'Nasdaq 100', SPX500: 'S&P 500', US30: 'Dow 30', XAUUSD: 'Gold', XAGUSD: 'Silver', GBPJPY: 'GBP/JPY',
+  NAS100: 'Nasdaq 100', SPX500: 'S&P 500', US30: 'Dow 30', XAUUSD: 'Gold', XAGUSD: 'Silver', GBPJPY: 'GBP/JPY', EURUSD: 'EUR/USD', GBPUSD: 'GBP/USD', USDJPY: 'USD/JPY', AUDUSD: 'AUD/USD', USDCAD: 'USD/CAD', USDCHF: 'USD/CHF', NZDUSD: 'NZD/USD',
   BTCUSD: 'Bitcoin', ETHUSD: 'Ethereum', SOLUSD: 'Solana', VIX: 'VIX', DXY: 'Dollar index', US10Y: '10-yr yield', USDJPY: 'USD/JPY',
 };
 

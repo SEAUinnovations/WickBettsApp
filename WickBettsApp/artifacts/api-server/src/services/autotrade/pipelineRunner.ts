@@ -13,7 +13,7 @@ import type { Bar } from "./strategy.js";
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import { db, autotradeAccountsTable, autotradeEventsTable, autotradeStrategiesTable, autotradeTradesTable, type AutotradeAccount, type AutotradeStrategy } from "../../lib/db.js";
 import { logger } from "../../lib/logger.js";
-import { ALLOWED_SYMBOLS, SYMBOL_SPECS, type CanonSymbol } from "./symbols.js";
+import { ALLOWED_SYMBOLS, DEMO_PROOF_SYMBOLS, SYMBOL_SPECS, type CanonSymbol } from "./symbols.js";
 import { effectiveRiskPct } from "./execution.js";
 import { clientFor, logEvent } from "./runner.js";
 import {
@@ -31,6 +31,7 @@ import {
   stageFor,
   isSettled,
   promoteSettled,
+  demoProof,
   type LaneStats,
   type Stage,
 } from "./pipeline.js";
@@ -124,8 +125,15 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     // This account's own real trades on a lane.
     const realFor = (laneId: string) => realStats((closedReal as RealRow[]).filter((t) => t.strategyId === laneId && t.side !== "adjust").map(toR), realOrders.get(laneId) ?? 0);
     // Collective data: real trades on the same playbook and symbol across every GenesisFX bot account (demo and live).
-    const pool = await pooledResults(acct);
+    const { all: pool, demo: demoPool } = await pooledResults(acct);
     const pooledFor = (lane: AutotradeStrategy) => pool.get(`${lane.playbook}|${lane.symbol}`) ?? null;
+    // Markets like the FX majors: LIVE trades a lane only after the demo has proven it with real trades.
+    const needsDemoProof = (lane: AutotradeStrategy) => acct.environment === "live" && (DEMO_PROOF_SYMBOLS as readonly string[]).includes(lane.symbol);
+    const gateLive = (st: { stage: Stage; why: string }, lane: AutotradeStrategy): { stage: Stage; why: string } => {
+      if (!needsDemoProof(lane) || (st.stage !== "active" && st.stage !== "probation")) return st;
+      const p = demoProof(demoPool.get(`${lane.playbook}|${lane.symbol}`) ?? null);
+      return p.ok ? { ...st, why: `${st.why}; proven on demo` } : { stage: "learning", why: p.why };
+    };
     /** Pooled results decide first; then this account's own record can still bench a lane that loses here. */
     const withReal = (st: { stage: Stage; why: string }, lane: AutotradeStrategy) => {
       const pooled = pooledFor(lane);
@@ -159,7 +167,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     const settledLane = (l: AutotradeStrategy) => storedOf(l)?.settled === true && !!storedOf(l)?.confluence;
     for (const lane of live.filter(settledLane)) {
       const stats = storedOf(lane)!;
-      const { stage, why } = promoteSettled(withReal(stageFor(stats), lane), stats, true, pooledFor(lane));
+      const { stage, why } = gateLive(promoteSettled(withReal(stageFor(stats), lane), stats, true, pooledFor(lane)), lane);
       graded.push({ lane, stats, stage, why: `${why} (settled: backtest done)`, settled: true, historyDays: stats.historyDays });
     }
     for (const sym of ALLOWED_SYMBOLS as readonly CanonSymbol[]) {
@@ -197,7 +205,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
           const stats = gradeLane(trades, now);
           const graded0 = withReal(stageFor(stats), lane);
           const settled = graded0.stage !== "benched" && isSettled(stats, HISTORY_DAYS[tf]);
-          const { stage, why } = promoteSettled(graded0, stats, settled, pooledFor(lane));
+          const { stage, why } = gateLive(promoteSettled(graded0, stats, settled, pooledFor(lane)), lane);
           graded.push({ lane, stats, stage, why: settled ? `${why} (settled: ${HISTORY_DAYS[tf]}d backtest ≥ 40% wins, no more backtests)` : why, settled, historyDays: HISTORY_DAYS[tf] });
         }
       }
@@ -287,29 +295,33 @@ export async function laneSourceFor(acct: AutotradeAccount): Promise<AutotradeAc
  * Real trades per playbook and symbol across every GenesisFX bot account (demo and
  * live, not prop): the collective record each account grades against.
  */
-async function pooledResults(acct: AutotradeAccount): Promise<Map<string, RealStats>> {
+async function pooledResults(acct: AutotradeAccount): Promise<{ all: Map<string, RealStats>; demo: Map<string, RealStats> }> {
   const accounts = ((await db.select().from(autotradeAccountsTable)) as AutotradeAccount[]).filter(
     (a) => a.provider === acct.provider && !(a as { propFirm?: string | null }).propFirm,
   );
   const ids = accounts.map((a) => a.id);
-  if (!ids.length) return new Map();
+  if (!ids.length) return { all: new Map(), demo: new Map() };
+  const demoIds = new Set(accounts.filter((a) => a.environment !== "live").map((a) => a.id));
   const strategies = (await db
     .select({ id: autotradeStrategiesTable.id, playbook: autotradeStrategiesTable.playbook, symbol: autotradeStrategiesTable.symbol })
     .from(autotradeStrategiesTable)
     .where(inArray(autotradeStrategiesTable.accountId, ids))) as Array<{ id: string; playbook: string | null; symbol: string }>;
   const keyOf = new Map(strategies.map((x) => [x.id, `${x.playbook}|${x.symbol}`]));
   const trades = (await db
-    .select({ strategyId: autotradeTradesTable.strategyId, pnl: autotradeTradesTable.pnl, side: autotradeTradesTable.side, entry: autotradeTradesTable.entryPrice, exit: autotradeTradesTable.exitPrice, risk: autotradeTradesTable.risk })
+    .select({ accountId: autotradeTradesTable.accountId, strategyId: autotradeTradesTable.strategyId, pnl: autotradeTradesTable.pnl, side: autotradeTradesTable.side, entry: autotradeTradesTable.entryPrice, exit: autotradeTradesTable.exitPrice, risk: autotradeTradesTable.risk })
     .from(autotradeTradesTable)
-    .where(and(inArray(autotradeTradesTable.accountId, ids), ne(autotradeTradesTable.side, "adjust")))) as Array<{ strategyId: string | null; pnl: number | null; side: string; entry: number; exit: number | null; risk: number | null }>;
+    .where(and(inArray(autotradeTradesTable.accountId, ids), ne(autotradeTradesTable.side, "adjust")))) as Array<{ accountId: string; strategyId: string | null; pnl: number | null; side: string; entry: number; exit: number | null; risk: number | null }>;
   const groups = new Map<string, Array<{ pnl: number | null; r: number | null }>>();
+  const demoGroups = new Map<string, Array<{ pnl: number | null; r: number | null }>>();
   for (const t of trades) {
     const k = t.strategyId ? keyOf.get(t.strategyId) : undefined;
     if (!k) continue;
     const r = t.risk && t.exit !== null ? ((t.side === "sell" ? -1 : 1) * (t.exit - t.entry)) / t.risk : null;
     (groups.get(k) ?? groups.set(k, []).get(k)!).push({ pnl: t.pnl, r });
+    if (demoIds.has(t.accountId)) (demoGroups.get(k) ?? demoGroups.set(k, []).get(k)!).push({ pnl: t.pnl, r });
   }
-  return new Map([...groups].map(([k, rows]) => [k, realStats(rows, rows.length)]));
+  const toStats = (m: Map<string, Array<{ pnl: number | null; r: number | null }>>) => new Map([...m].map(([k, rows]) => [k, realStats(rows, rows.length)]));
+  return { all: toStats(groups), demo: toStats(demoGroups) };
 }
 
 /** Tags each backtest entry with what every confluence said, using only bars closed by then. */

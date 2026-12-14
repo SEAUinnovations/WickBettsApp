@@ -1,7 +1,7 @@
 // The only instruments the auto-trader may trade, with the aliases brokers
 // commonly use for them on TradeLocker. Pure, no imports.
 
-export const ALLOWED_SYMBOLS = ["NAS100", "US30", "SPX500", "XAUUSD", "XAGUSD", "GBPJPY", "BTCUSD", "ETHUSD", "SOLUSD"] as const;
+export const ALLOWED_SYMBOLS = ["NAS100", "US30", "SPX500", "XAUUSD", "XAGUSD", "GBPJPY", "EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD", "USDCHF", "NZDUSD", "BTCUSD", "ETHUSD", "SOLUSD"] as const;
 export type CanonSymbol = (typeof ALLOWED_SYMBOLS)[number];
 
 export type AssetClass = "index" | "metal" | "fx" | "crypto";
@@ -28,6 +28,14 @@ export const SYMBOL_SPECS: Record<CanonSymbol, SymbolSpec> = {
   XAUUSD: { label: "Gold", assetClass: "metal", quoteCurrency: "USD", aliases: ["XAUUSD", "GOLD"], defaultContractSize: 100 },
   XAGUSD: { label: "Silver", assetClass: "metal", quoteCurrency: "USD", aliases: ["XAGUSD", "SILVER"], defaultContractSize: 5000 },
   GBPJPY: { label: "GBP/JPY", assetClass: "fx", quoteCurrency: "JPY", aliases: ["GBPJPY"], defaultContractSize: 100000 },
+  // Major FX pairs (Dec 14): small sizes for small accounts. Demo-only until proven (DEMO_PROOF_SYMBOLS).
+  EURUSD: { label: "EUR/USD", assetClass: "fx", quoteCurrency: "USD", aliases: ["EURUSD"], defaultContractSize: 100000 },
+  GBPUSD: { label: "GBP/USD", assetClass: "fx", quoteCurrency: "USD", aliases: ["GBPUSD"], defaultContractSize: 100000 },
+  USDJPY: { label: "USD/JPY", assetClass: "fx", quoteCurrency: "JPY", aliases: ["USDJPY"], defaultContractSize: 100000 },
+  AUDUSD: { label: "AUD/USD", assetClass: "fx", quoteCurrency: "USD", aliases: ["AUDUSD"], defaultContractSize: 100000 },
+  USDCAD: { label: "USD/CAD", assetClass: "fx", quoteCurrency: "CAD", aliases: ["USDCAD"], defaultContractSize: 100000 },
+  USDCHF: { label: "USD/CHF", assetClass: "fx", quoteCurrency: "CHF", aliases: ["USDCHF"], defaultContractSize: 100000 },
+  NZDUSD: { label: "NZD/USD", assetClass: "fx", quoteCurrency: "USD", aliases: ["NZDUSD"], defaultContractSize: 100000 },
   // Crypto CFDs: usually 1 coin per lot and open 24/7; check GenesisFX's specs.
   BTCUSD: { label: "Bitcoin", assetClass: "crypto", quoteCurrency: "USD", aliases: ["BTCUSD", "BTCUSDT", "BITCOIN", "BTC"], defaultContractSize: 1 },
   ETHUSD: { label: "Ethereum", assetClass: "crypto", quoteCurrency: "USD", aliases: ["ETHUSD", "ETHUSDT", "ETHEREUM", "ETH"], defaultContractSize: 1 },
@@ -35,6 +43,13 @@ export const SYMBOL_SPECS: Record<CanonSymbol, SymbolSpec> = {
 };
 
 export const INDEX_SYMBOLS: CanonSymbol[] = ["NAS100", "US30", "SPX500"];
+/** Major FX pairs added Dec 14 2026. */
+export const FX_MAJORS: CanonSymbol[] = ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD", "USDCHF", "NZDUSD"];
+/**
+ * Markets a LIVE account may trade only after the demo has proven the lane with
+ * real trades (pipeline.demoProof). Until then they trade on demo only.
+ */
+export const DEMO_PROOF_SYMBOLS: CanonSymbol[] = [...FX_MAJORS];
 export const CRYPTO_SYMBOLS: CanonSymbol[] = ["BTCUSD", "ETHUSD", "SOLUSD"];
 
 /** Crypto trades around the clock, weekends included. */

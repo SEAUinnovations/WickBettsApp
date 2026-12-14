@@ -7,7 +7,8 @@ test("canonical symbols from broker aliases", () => {
   assert.equal(canonicalSymbol("ustec"), "NAS100");
   assert.equal(canonicalSymbol("DJ30"), "US30");
   assert.equal(canonicalSymbol("gold"), "XAUUSD");
-  assert.equal(canonicalSymbol("EURUSD"), null);
+  assert.equal(canonicalSymbol("EURUSD"), "EURUSD");
+  assert.equal(canonicalSymbol("EURGBP"), null);
 });
 
 test("matches the broker's instrument name, including suffixed names", () => {

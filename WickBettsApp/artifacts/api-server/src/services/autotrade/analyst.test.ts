@@ -35,14 +35,14 @@ test("analyst report is validated and clamped", () => {
       US30: { bias: 0.3, confidence: 1.5 },
       SPX500: { bias: 0.4, confidence: 0.6 },
       XAUUSD: { bias: "up", confidence: 0.6 },
-      EURUSD: { bias: 0.5, confidence: 0.5 },
+      EURGBP: { bias: 0.5, confidence: 0.5 },
     },
   };
   const r = parseAnalystReport(raw, "daily", NOW, "gpt-4o")!;
   assert.equal(r.symbols.NAS100!.bias, 1);
   assert.equal(r.symbols.US30!.confidence, 1);
   assert.equal(r.symbols.XAUUSD, undefined);
-  assert.equal((r.symbols as any).EURUSD, undefined);
+  assert.equal((r.symbols as any).EURGBP, undefined);
   assert.deepEqual(r.risks, ["CPI tomorrow"]);
   assert.equal(parseAnalystReport({ symbols: { NAS100: { bias: 1, confidence: 1 } } }, "daily", NOW, "m"), null);
 });
