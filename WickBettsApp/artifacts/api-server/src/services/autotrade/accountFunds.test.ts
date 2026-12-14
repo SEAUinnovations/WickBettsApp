@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { accountFunds, marginCapLots, marginPerLot } from "./accountFunds.js";
+import { accountFunds, isCreditHalt, marginCapLots, marginPerLot } from "./accountFunds.js";
 import { liveTradingEquity, parseLiveCapital } from "../capitalMath.js";
 
 test("GenesisFX: credit is in equity, not the balance; found automatically", () => {
@@ -21,7 +21,7 @@ test("broker credit field and manual setting; no credit means cash = balance", (
   const b = accountFunds({ balance: 1000, equity: 1150, raw: { credit: 100, openNetPnL: 50 }, manualCredit: null, leverage: 500 });
   assert.equal(b.creditSource, "broker");
   assert.equal(b.cashEquity, 1050);
-  assert.equal(accountFunds({ balance: 1000, equity: 1300, raw: { openNetPnL: 0 }, manualCredit: 250, leverage: 500 }).cashEquity, 1050, "manual wins");
+  assert.equal(accountFunds({ balance: 1000, equity: 1300, raw: { openNetPnL: 0 }, manualCredit: 250, leverage: 500 }).cashEquity, 1000, "manual credit too low: cash still capped at the broker balance");
   const none = accountFunds({ balance: 1000, equity: 990, raw: { openNetPnL: -10 }, manualCredit: null, leverage: null });
   assert.equal(none.credit, 0);
   assert.equal(none.creditSource, "none");
@@ -82,4 +82,26 @@ test("cash gone = blown, even with credit left in the balance", async () => {
   assert.match(blownReason(f) ?? "", /trade credit only/);
   assert.equal(blownReason(af({ balance: 500, equity: 590, raw: { openNetPnL: -10 }, manualCredit: 100, leverage: 500 })), null);
   assert.ok(blownReason({ cashEquity: 0, credit: 0 }));
+});
+
+test("a daily-loss halt from credit leaving equity is recognised; real losses aren't", async () => {
+  const { isCreditHalt, creditChanged } = await import("./accountFunds.js");
+  const wick = { haltedReason: "Daily loss limit hit: down 62.09% (limit 30%)", dayStartEquity: 515.39, lastEquity: 195.39, lastCredit: 320 };
+  assert.equal(isCreditHalt(wick), true);
+  assert.equal(isCreditHalt({ ...wick, lastEquity: 100 }), false, "lost more than the credit: a real loss");
+  assert.equal(isCreditHalt({ ...wick, lastCredit: 0 }), false);
+  assert.equal(isCreditHalt({ ...wick, haltedReason: "Account blown: no cash left" }), false);
+  assert.equal(creditChanged(null, 320), true);
+  assert.equal(creditChanged(320, 320.4), false);
+});
+
+test("WICKBOT: credit typed as 320 (true 321.28) keeps cash at the broker balance, and the old 515 day start reads as a credit halt", () => {
+  const f = accountFunds({ balance: 194.11, equity: 515.39, raw: {}, manualCredit: 320, leverage: 500, openPnl: 0 });
+  assert.equal(f.cashBalance, 194.11);
+  assert.ok(Math.abs(f.cashEquity - 194.11) < 1e-9);
+  const auto = accountFunds({ balance: 194.11, equity: 515.39, raw: {}, manualCredit: null, leverage: 500, openPnl: 0 });
+  assert.equal(auto.credit, 321.28);
+  assert.ok(Math.abs(auto.cashBalance! - 194.11) < 1e-9);
+  assert.equal(isCreditHalt({ haltedReason: "Daily loss limit hit: down 62.09% (limit 30%)", dayStartEquity: 515.39, lastEquity: 195.39, lastCredit: 320 }), true);
+  assert.equal(isCreditHalt({ haltedReason: "Daily loss limit hit: down 31% (limit 30%)", dayStartEquity: 280, lastEquity: 193, lastCredit: 320 }), false, "a real loss stays halted");
 });

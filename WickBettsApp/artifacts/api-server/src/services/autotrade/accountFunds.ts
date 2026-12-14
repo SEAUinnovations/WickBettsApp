@@ -68,8 +68,15 @@ export function accountFunds(x: {
   const auto = derived !== null && derived >= CREDIT_NOISE_USD ? Math.round(derived * 100) / 100 : null;
   const credit = manual ?? (reported !== null && reported > 0 ? reported : auto ?? 0);
   const creditSource = manual !== null ? "manual" : reported !== null && reported > 0 ? "broker" : auto !== null ? "auto" : "none";
-  const cashEquity = Math.max(0, x.equity - credit);
-  const cashBalance = openPnl !== null ? Math.max(0, x.equity - credit - openPnl) : x.balance !== null ? Math.max(0, Math.min(x.balance, cashEquity)) : null;
+  // Cash never exceeds what the broker shows as Balance (GenesisFX keeps credit out of it), so a typed
+  // credit that's a little low can't hand the bot money it doesn't have; a high one only shrinks cash.
+  const fromCredit = openPnl !== null ? x.equity - credit - openPnl : null;
+  const cashBalance =
+    fromCredit !== null && x.balance !== null ? Math.max(0, Math.min(x.balance, fromCredit))
+    : fromCredit !== null ? Math.max(0, fromCredit)
+    : x.balance !== null ? Math.max(0, Math.min(x.balance, x.equity - credit))
+    : null;
+  const cashEquity = Math.max(0, cashBalance !== null && openPnl !== null ? cashBalance + openPnl : x.equity - credit);
   let freeMargin = find(x.raw, FREE_MARGIN_KEYS);
   if (freeMargin === null) {
     const used = find(x.raw, USED_MARGIN_KEYS);
@@ -134,3 +141,17 @@ export function openPnlOf(f: Pick<AccountFunds, "openPnl" | "credit">, state: { 
 
 /** Whether the broker state already carries open P&L (else the caller sums the positions). */
 export const stateHasOpenPnl = (raw: Record<string, unknown>) => find(raw, OPEN_PNL_KEYS) !== null;
+
+/**
+ * A daily-loss halt caused by trade credit coming out of the equity, not by
+ * trading: the "loss" (day start − equity now) is about the credit. Pure.
+ */
+export function isCreditHalt(a: { haltedReason: string | null; dayStartEquity: number | null; lastEquity: number | null; lastCredit: number | null }): boolean {
+  if (!a.haltedReason || !/^Daily loss limit hit/.test(a.haltedReason)) return false;
+  if (a.dayStartEquity === null || a.lastEquity === null || !a.lastCredit || a.lastCredit < 1) return false;
+  const drop = a.dayStartEquity - a.lastEquity;
+  return drop > 0 && Math.abs(drop - a.lastCredit) <= Math.max(5, a.lastCredit * 0.1);
+}
+
+/** The credit figure moved (set, cleared or changed): the day's start must be rebased to cash. */
+export const creditChanged = (before: number | null | undefined, now: number) => Math.abs((before ?? 0) - now) >= 1;
