@@ -110,7 +110,7 @@ export function spreadCorrection(trades: Array<{ id: string; pnl: number | null 
  * A cash change no recorded trade explains, as its own journal line (it counts in
  * the day's P&L and totals; no trade's result is changed to absorb it).
  */
-export async function insertUnmatched(acct: AutotradeAccount, amount: number, why: string, now = new Date()): Promise<void> {
+export async function insertUnmatched(acct: AutotradeAccount, amount: number, why: string, now = new Date(), extraMeta: Record<string, unknown> = {}): Promise<void> {
   await db.insert(autotradeTradesTable).values({
     id: randomUUID(),
     accountId: acct.id,
@@ -126,7 +126,7 @@ export async function insertUnmatched(acct: AutotradeAccount, amount: number, wh
     exitReason: "unmatched",
     estimated: false,
     why,
-    meta: { unmatched: true },
+    meta: { unmatched: true, ...extraMeta },
     openedAt: now,
     closedAt: now,
   } as any);
