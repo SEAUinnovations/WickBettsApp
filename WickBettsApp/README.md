@@ -36,7 +36,7 @@ reaches a broker. The diagrams below show that flow for each bot.
 
 **Editing the diagrams:** the source is
 [`docs/diagrams/wickbetts-bots.drawio`](./docs/diagrams/wickbetts-bots.drawio)
-(one tab per bot). Open it in [diagrams.net](https://app.diagrams.net) or
+(one tab per bot, plus member bots). Open it in [diagrams.net](https://app.diagrams.net) or
 the VS Code *Draw.io Integration* extension. Each image below is an
 editable `.drawio.svg` too, so you can open and change one directly. When
 a bot's flow changes, update its tab and its `.drawio.svg` in the same PR.
@@ -89,13 +89,16 @@ six-agent team (Thesis, Scout, Quant, Strategist, Manager, Executor). The
 
 ![Options bot workflow](./docs/diagrams/options-bot.drawio.svg)
 
-### Crypto bot (pump.fun on Solana)
+### Crypto bot (v5: majors on Solana)
 
-Every 15 seconds: manage open positions, screen new launches and trending
-tokens, fact-check rumors, weigh verified smart-money wallets, ask the
-Claude specialist, then enter within hard caps (≤ 1 SOL a trade). Shadow
-trades on every coin that passed the screen decide each playbook's stage.
-Code: `services/crypto/`. Design record:
+Crypto is traded like stocks now: one 4-hour trend breakout on Solana blue
+chips (BTC, ETH, SOL and other majors), only while bitcoin's 4-hour trend is
+up. It uses a 3×ATR stop, moves to break-even at +0.4R, and exits on a 10-bar
+channel low. It starts in test (paper, half size) and needs to reach active,
+`CRYPTO_ALLOW_LIVE` and USDC in the bot wallet before it trades live money.
+The memecoin playbooks are back in study after a negative live record: they
+only shadow-trade until they prove themselves again. Code: `services/crypto/`
+(`majors.ts`, `majorsRunner.ts`, `cryptoRunner.ts`). Design record:
 [`docs/adr/0013-crypto-bot.md`](./docs/adr/0013-crypto-bot.md).
 
 ![Crypto bot workflow](./docs/diagrams/crypto-bot.drawio.svg)
@@ -111,6 +114,23 @@ copies to GenesisFX; Lucid prop copies to Lucid prop. Code:
 [`docs/adr/0016-accounts-copy-trading.md`](./docs/adr/0016-accounts-copy-trading.md).
 
 ![Copy trading workflow](./docs/diagrams/copy-trading.drawio.svg)
+
+### Member bots (customers' own strategies)
+
+Customers get a strategy in one of three ways:
+
+- build it from blocks;
+- copy an admin-greenlit lane as an editable template, then review and adopt it;
+- describe their own rules to the AI builder, which uses paid credits and only translates what they wrote.
+
+The member bot only **proposes** orders: every one waits for the member to
+tap Approve, and approval re-checks the price so it never chases. Paper only.
+The admin auto-trader is separate and stays fully automated. Code:
+`services/members/`, `routes/members.ts`, app screens under `app/member-bot/`.
+Design record:
+[`docs/adr/0017-member-strategy-selector.md`](./docs/adr/0017-member-strategy-selector.md).
+
+![Member bots workflow](./docs/diagrams/member-bots.drawio.svg)
 
 ## Local setup
 
