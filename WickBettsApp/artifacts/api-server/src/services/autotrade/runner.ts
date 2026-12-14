@@ -18,6 +18,7 @@
 //   account.haltedReason        set by the daily loss limit or "Stop & flatten"
 
 import { accountDayStart, accountTradingEquity, clearResetHalts } from "../capital.js";
+import { accountFunds, applyMarginCap, DEFAULT_LEVERAGE, marginCapLots } from "./accountFunds.js";
 import { onBreakout, setLive, type Breakout } from "./livePrices.js";
 import { startOandaStream } from "./oandaStream.js";
 import { deskCheck, dirOf, report, syncAccount } from "../deskBus.js";
@@ -199,7 +200,7 @@ function trackTickHealth(acct: AutotradeAccount, ok: boolean, message?: string) 
   if (ok) {
     if (failingSince.has(acct.id)) {
       failingSince.delete(acct.id);
-      notifyAdmins({ level: "info", title: "Auto-trader recovered", body: `${acct.label}: trading normally again.`, dedupeKey: `recovered:${acct.id}` });
+      notifyAdmins({ accountId: acct.id, level: "info", title: "Auto-trader recovered", body: `${acct.label}: trading normally again.`, dedupeKey: `recovered:${acct.id}` });
     }
     return;
   }
@@ -207,6 +208,7 @@ function trackTickHealth(acct: AutotradeAccount, ok: boolean, message?: string) 
   failingSince.set(acct.id, since);
   if (Date.now() - since >= 15 * 60_000) {
     notifyAdmins({
+      accountId: acct.id,
       level: "critical",
       title: "Auto-trader can't trade",
       body: `${acct.label}${acct.environment === "live" ? " (LIVE)" : ""} has been failing for ${Math.round((Date.now() - since) / 60_000)} min: ${message ?? "unknown error"}. Open positions still have their broker-side stop and target.`,
@@ -413,8 +415,10 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
 
   const state = await client.getAccountState(acct.brokerAccountId, acct.brokerAccNum);
   if (state.equity === null) throw new Error("Could not read account equity from TradeLocker");
-  // Demo accounts with starting capital (e.g. $500) size and pace from that, not the broker's demo balance.
-  const equity = await accountTradingEquity(acct, state.equity, state.balance !== null ? state.equity - state.balance : 0);
+  // Real cash only: trade credit adds buying power but is never risked (accountFunds.ts).
+  const funds = accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, manualCredit: acct.tradeCreditUsd, leverage: acct.leverage });
+  // Demo accounts with starting capital (e.g. $500) size and pace from that; live from cash (or its own bot balance).
+  const equity = await accountTradingEquity(acct, funds.cashEquity, state.balance !== null ? state.equity - state.balance : 0);
 
   // Roll the day at 00:00 UTC. A halt from the daily loss limit carries over
   // until you resume it by hand; the new day doesn't clear it.
@@ -423,7 +427,16 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
   const dayStartEquity = await accountDayStart(acct, today, equity);
   await db
     .update(autotradeAccountsTable)
-    .set({ dayStartDate: today, dayStartEquity, lastEquity: equity, lastTickAt: now, lastError: null })
+    .set({
+      dayStartDate: today,
+      dayStartEquity,
+      lastEquity: equity,
+      lastCashBalance: funds.cashBalance,
+      lastCredit: funds.credit,
+      lastMarginAvailable: funds.freeMargin,
+      lastTickAt: now,
+      lastError: null,
+    } as any)
     .where(eq(autotradeAccountsTable.id, acct.id));
 
   if (!acct.haltedReason && dailyLossBreached(rules, equity, dayStartEquity)) {
@@ -490,6 +503,8 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
         sessionTrades,
         session,
         placed: placedThisPass,
+        freeMargin: funds.freeMargin,
+        leverage: funds.leverage,
       });
     } catch (err) {
       // One lane's trouble (a symbol with no data, a bad instrument) skips that lane only; the others still trade.
@@ -915,7 +930,7 @@ async function tickStrategy(
   strat: AutotradeStrategy,
   rules: RiskRules,
   client: TradeLockerClient,
-  ctx: { now: Date; equity: number; dayStartEquity: number; positions: TlPosition[]; tradesToday: number; sessionTrades?: number; session?: SessionName | null; placed?: Set<number> },
+  ctx: { now: Date; equity: number; dayStartEquity: number; positions: TlPosition[]; tradesToday: number; sessionTrades?: number; session?: SessionName | null; placed?: Set<number>; freeMargin?: number | null; leverage?: number },
 ): Promise<boolean> {
   const tfMs = timeframeMs(strat.timeframe);
   if (!tfMs) throw new Error(`Unknown timeframe "${strat.timeframe}" on ${strat.symbol}`);
@@ -1083,7 +1098,7 @@ async function tickStrategy(
   const entry = idea.side === "buy" ? quote.ask : quote.bid;
   const targetDistance = idea.targetDistance ?? idea.stopDistance * strat.rewardRiskRatio;
   const { stopLoss, takeProfit } = bracketPrices(idea.side, entry, idea.stopDistance, targetDistance / idea.stopDistance);
-  const sizing = sizePosition({
+  const riskSized = sizePosition({
     equity: ctx.equity,
     riskPerTradePct: floorRisk(riskPct * sizeMultiplier, (acct as { riskProfile?: string }).riskProfile, RISK_LIMITS.maxRiskPerTradePct),
     stopDistance: idea.stopDistance,
@@ -1093,10 +1108,18 @@ async function tickStrategy(
     minLot: inst.minLot,
     lotStep: inst.lotStep,
   });
+  if (!riskSized.ok) {
+    await logEvent({ ...base, kind: "risk_block", message: riskSized.reason, entryPrice: entry, stopLoss, takeProfit });
+    return false;
+  }
+  // Risk comes from cash; free margin (trade credit included, 1:500 by default) only caps the size.
+  const marginCap = marginCapLots({ freeMargin: ctx.freeMargin ?? null, price: entry, contractSize: inst.contractSize, quoteToAccount: inst.quoteToAccount, leverage: ctx.leverage ?? DEFAULT_LEVERAGE, lotStep: inst.lotStep });
+  const sizing = applyMarginCap(riskSized, marginCap, inst.minLot);
   if (!sizing.ok) {
     await logEvent({ ...base, kind: "risk_block", message: sizing.reason, entryPrice: entry, stopLoss, takeProfit });
     return false;
   }
+  if (sizing.note) contextNote += ` (${sizing.note})`;
 
   const digits = priceDigits(entry);
   const sl = Number(stopLoss.toFixed(digits));

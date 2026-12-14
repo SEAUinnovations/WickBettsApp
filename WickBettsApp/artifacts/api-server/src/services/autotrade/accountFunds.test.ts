@@ -1,0 +1,62 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { accountFunds, marginCapLots, marginPerLot } from "./accountFunds.js";
+import { liveTradingEquity, parseLiveCapital } from "../capitalMath.js";
+
+test("credit is taken out: the bot risks only real cash", () => {
+  const f = accountFunds({ balance: 1100, equity: 1150, raw: { credit: 100 }, manualCredit: null, leverage: 500 });
+  assert.equal(f.credit, 100);
+  assert.equal(f.creditSource, "broker");
+  assert.equal(f.cashBalance, 1000);
+  assert.equal(f.cashEquity, 1050);
+});
+
+test("manual credit wins over the broker figure; no credit means cash = balance", () => {
+  assert.equal(accountFunds({ balance: 1000, equity: 1000, raw: { Credit: 5 }, manualCredit: 250, leverage: 500 }).cashBalance, 750);
+  const none = accountFunds({ balance: 1000, equity: 990, raw: {}, manualCredit: null, leverage: null });
+  assert.equal(none.credit, 0);
+  assert.equal(none.creditSource, "none");
+  assert.equal(none.cashEquity, 990);
+  assert.equal(none.leverage, 500, "GenesisFX default 1:500");
+});
+
+test("free margin: broker figure when given (credit included), else from leverage", () => {
+  assert.equal(accountFunds({ balance: 1100, equity: 1100, raw: { availableFunds: 1080 }, manualCredit: null, leverage: 500 }).freeMargin, 1080);
+  assert.equal(accountFunds({ balance: 1000, equity: 1000, raw: { marginUsed: 200 }, manualCredit: null, leverage: 500 }).freeMargin, 800);
+  assert.equal(accountFunds({ balance: 1000, equity: 1000, raw: {}, manualCredit: null, leverage: 500 }).freeMargin, null);
+});
+
+test("margin per lot and the lot cap at 1:500", () => {
+  // 1 lot of gold (100 oz) at $2,000 = $200,000 notional → $400 margin at 1:500.
+  assert.equal(marginPerLot(2000, 100, 1, 500), 400);
+  // $1,000 free margin, 10% cushion → $900 → 2.25 lots.
+  assert.equal(marginCapLots({ freeMargin: 1000, price: 2000, contractSize: 100, quoteToAccount: 1, leverage: 500, lotStep: 0.01 }), 2.25);
+  assert.equal(marginCapLots({ freeMargin: null, price: 2000, contractSize: 100, quoteToAccount: 1, leverage: 500, lotStep: 0.01 }), null);
+  // Credit raises free margin, so more size is allowed for the same cash risk.
+  const withCredit = marginCapLots({ freeMargin: 2000, price: 2000, contractSize: 100, quoteToAccount: 1, leverage: 500, lotStep: 0.01 })!;
+  assert.ok(withCredit > 2.25);
+});
+
+test("live bot balance: capped by the broker, follows its own P&L, demo never involved", () => {
+  assert.equal(liveTradingEquity(5000, null, 0, 0), 5000);
+  assert.equal(liveTradingEquity(5000, 1000, 120, -20), 1100);
+  assert.equal(liveTradingEquity(800, 1000, 0, 0), 800, "never more than the broker holds");
+  assert.equal(liveTradingEquity(5000, 1000, -2000, 0), 0);
+});
+
+test("live bot balance input", () => {
+  assert.deepEqual(parseLiveCapital(""), { ok: true, value: null });
+  assert.deepEqual(parseLiveCapital(null), { ok: true, value: null });
+  assert.deepEqual(parseLiveCapital("1500.456"), { ok: true, value: 1500.46 });
+  assert.equal(parseLiveCapital(10).ok, false);
+  assert.equal(parseLiveCapital("abc").ok, false);
+});
+
+test("margin cap trims size or skips; never raises it", async () => {
+  const { applyMarginCap } = await import("./accountFunds.js");
+  assert.deepEqual(applyMarginCap({ ok: true, lots: 0.5, riskAmount: 10 }, null, 0.01), { ok: true, lots: 0.5, riskAmount: 10, note: null });
+  assert.deepEqual(applyMarginCap({ ok: true, lots: 0.5, riskAmount: 10 }, 2, 0.01), { ok: true, lots: 0.5, riskAmount: 10, note: null });
+  const cut = applyMarginCap({ ok: true, lots: 2, riskAmount: 40 }, 0.5, 0.01);
+  assert.ok(cut.ok && cut.lots === 0.5 && cut.riskAmount === 10);
+  assert.equal(applyMarginCap({ ok: true, lots: 2, riskAmount: 40 }, 0.005, 0.01).ok, false);
+});

@@ -28,7 +28,13 @@ export interface AlertableEvent {
 }
 
 /** Pure mapping from an event to an alert (or null). Exported for tests. */
+/** The alert for an account event, tagged with the account so its notifications switch applies. */
 export function alertFor(e: AlertableEvent, acct: Pick<AutotradeAccount, "id" | "label" | "environment">): AdminAlert | null {
+  const alert = alertForEvent(e, acct);
+  return alert ? { ...alert, accountId: acct.id } : null;
+}
+
+function alertForEvent(e: AlertableEvent, acct: Pick<AutotradeAccount, "id" | "label" | "environment">): AdminAlert | null {
   const live = acct.environment === "live";
   const where = `${acct.label}${live ? " (LIVE)" : " (demo)"}`;
   const sym = e.symbol ? `${e.symbol} ` : "";

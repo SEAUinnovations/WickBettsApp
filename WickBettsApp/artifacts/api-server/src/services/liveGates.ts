@@ -173,5 +173,7 @@ export function accountTradesInMode(a: { environment: string; propFirm?: string 
     const funded = a.propPhase === "funded" || a.propPlan === "direct";
     return modes.prop === "live" || !funded;
   }
-  return modes.futures === "live" ? a.environment === "live" : a.environment === "demo";
+  // LIVE: live accounts trade, and a demo you switched back on keeps testing new
+  // lanes on demo money (going live turns the demo off by default). DEMO: demo only.
+  return modes.futures === "live" ? true : a.environment === "demo";
 }

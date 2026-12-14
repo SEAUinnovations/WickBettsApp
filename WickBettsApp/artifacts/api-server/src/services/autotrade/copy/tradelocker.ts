@@ -10,6 +10,7 @@ import { logger } from "../../../lib/logger.js";
 import { notifyAdmins } from "../../../utils/adminAlerts.js";
 import { accountTradesIn, getBotMode } from "../../botMode.js";
 import { accountTradingEquity } from "../../capital.js";
+import { accountFunds, applyMarginCap, marginCapLots } from "../accountFunds.js";
 import { effectiveRiskPct, resolveInstrument } from "../execution.js";
 import { RISK_LIMITS, checkEntry, sizePosition } from "../risk.js";
 import { clientFor, countTradesSince, liveTradingAllowed, logEvent, priceDigits, rulesOf } from "../runner.js";
@@ -70,7 +71,9 @@ async function copyOne(leader: AutotradeAccount, acct: AutotradeAccount, multipl
   if (!chk.ok) return skip(chk.reason);
 
   if (state.equity === null) return skip("couldn't read the account's equity");
-  const equity = await accountTradingEquity(acct, state.equity, state.balance !== null ? state.equity - state.balance : 0);
+  const funds = accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, manualCredit: acct.tradeCreditUsd, leverage: acct.leverage });
+  // Real cash only: trade credit adds buying power, never risk.
+  const equity = await accountTradingEquity(acct, funds.cashEquity, state.balance !== null ? state.equity - state.balance : 0);
   const rules = rulesOf(acct);
   const today = new Date().toISOString().slice(0, 10);
   const gate = checkEntry(
@@ -89,7 +92,7 @@ async function copyOne(leader: AutotradeAccount, acct: AutotradeAccount, multipl
   if (!gate.ok) return skip(gate.reason);
 
   const riskPct = Math.min(RISK_LIMITS.maxRiskPerTradePct, effectiveRiskPct(acct, null, equity) * multiplier);
-  const sizing = sizePosition({
+  const riskSized = sizePosition({
     equity,
     riskPerTradePct: riskPct,
     stopDistance: chk.stopDistance,
@@ -99,6 +102,8 @@ async function copyOne(leader: AutotradeAccount, acct: AutotradeAccount, multipl
     minLot: inst.minLot,
     lotStep: inst.lotStep,
   });
+  if (!riskSized.ok) return skip(riskSized.reason);
+  const sizing = applyMarginCap(riskSized, marginCapLots({ freeMargin: funds.freeMargin, price, contractSize: inst.contractSize, quoteToAccount: inst.quoteToAccount, leverage: funds.leverage, lotStep: inst.lotStep }), inst.minLot);
   if (!sizing.ok) return skip(sizing.reason);
 
   const digits = priceDigits(price);
@@ -135,7 +140,7 @@ async function copyOne(leader: AutotradeAccount, acct: AutotradeAccount, multipl
     const message = err instanceof Error ? err.message : String(err);
     await recordLink({ ...base, followerEntry: null, stopLoss: sl, takeProfit: tp, qty: sizing.lots, status: "failed", reason: message });
     await logEvent({ accountId: acct.id, kind: "order_failed", symbol: t.symbol, side: t.side, message: `[copy of ${leader.label}] ${message}${timeout ? " (not retried; no matching position found)" : ""}` });
-    notifyAdmins({ level: "warning", title: `Copy failed: ${acct.label}`, body: `${t.side} ${t.symbol} from ${leader.label}: ${message}. Nothing was retried; check the account at the broker.`, dedupeKey: `copyfail:${acct.id}:${t.symbol}:${Math.floor(Date.now() / 60_000)}` });
+    notifyAdmins({ accountId: acct.id, level: "warning", title: `Copy failed: ${acct.label}`, body: `${t.side} ${t.symbol} from ${leader.label}: ${message}. Nothing was retried; check the account at the broker.`, dedupeKey: `copyfail:${acct.id}:${t.symbol}:${Math.floor(Date.now() / 60_000)}` });
   }
 }
 

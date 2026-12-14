@@ -5,7 +5,7 @@
 // market-context agents and everything the bot does. Members never see this
 // screen, and the API behind it is requireAdmin.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Switch, Text, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -420,6 +420,10 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
   const [showRules, setShowRules] = useState(false);
   const [showRisk, setShowRisk] = useState(false);
   const [rules, setRules] = useState<Record<string, string>>({});
+  const [showFunds, setShowFunds] = useState(false);
+  const [funds, setFunds] = useState({ liveCapitalUsd: '', tradeCreditUsd: '', leverage: '500' });
+  const tradelocker = (a as { provider?: string }).provider !== 'tradovate';
+  const notificationsOn = a.notificationsEnabled !== false;
 
   const isLive = a.environment === 'live';
   const dd = a.dayStartEquity && a.lastEquity !== null ? ((a.lastEquity - a.dayStartEquity) / a.dayStartEquity) * 100 : null;
@@ -463,11 +467,37 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
         {a.lastEquity ? ` (${fmtMoney((a.lastEquity * a.maxDailyLossPct) / 100, a.currency)})` : ''}
       </Text>
 
+      <View style={[ui.rowBetween, { marginTop: 8 }]}>
+        <Text style={[ui.small, { color: colors.mutedForeground, flex: 1 }]}>
+          Notifications {notificationsOn ? 'on' : isLive ? 'off (critical LIVE alerts still come through)' : 'off'}
+        </Text>
+        <Switch
+          value={notificationsOn}
+          disabled={busy !== null}
+          onValueChange={(v) => void run(`notify-${a.id}`, () => api(`/accounts/${a.id}`, 'PATCH', { notificationsEnabled: v }))}
+          accessibilityLabel={`Notifications for ${a.label}`}
+        />
+      </View>
+
       <View style={[ui.btnRow, { marginTop: 12 }]}>
-        <Metric label="Equity" value={fmtMoney(a.lastEquity, a.currency)} />
+        <Metric label={isLive && a.liveCapitalUsd ? 'Bot equity' : 'Equity'} value={fmtMoney(a.lastEquity, a.currency)} />
         <Metric label="Today" value={dd === null ? '—' : `${dd >= 0 ? '+' : ''}${dd.toFixed(2)}%`} tone={dd === null ? undefined : dd >= 0 ? 'good' : 'bad'} />
         <Metric label="Last check" value={fmtTime(a.lastTickAt)} />
       </View>
+
+      {tradelocker ? (
+        <View style={[ui.btnRow, { marginTop: 6 }]}>
+          <Metric label="Cash (no credit)" value={fmtMoney(a.lastCashBalance ?? null, a.currency)} />
+          <Metric label="Trade credit" value={a.lastCredit ? fmtMoney(a.lastCredit, a.currency) : '—'} />
+          <Metric label="Free margin" value={fmtMoney(a.lastMarginAvailable ?? null, a.currency)} />
+          <Metric label="Leverage" value={`1:${a.leverage ?? 500}`} />
+        </View>
+      ) : null}
+      {isLive && a.liveCapitalUsd ? (
+        <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>
+          Bot balance {fmtMoney(a.liveCapitalUsd, a.currency)}: the bot trades at most this (plus its own P&L since you set it), never more than your cash.
+        </Text>
+      ) : null}
 
       {a.haltedReason ? <Text style={ui.warn}>Halted: {a.haltedReason}</Text> : null}
       {a.lastError ? <Text style={[ui.error, { color: colors.destructive }]}>Last error: {a.lastError}</Text> : null}
@@ -498,6 +528,30 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
             : `On, but idle: this is a ${a.environment.toUpperCase()} account and Futures is switched to ${isLive ? 'DEMO' : 'LIVE'}.`}
         </Text>
       ) : null}
+      {isLive && tradelocker ? (
+        <View style={[ui.btnRow, { marginTop: 6 }]}>
+          <Btn
+            label={armed === `copy-${a.id}` ? 'Tap again: copy & turn demo off' : busy === `copy-${a.id}` ? 'Copying…' : 'Copy lanes & risk from demo'}
+            icon="copy-outline"
+            disabled={busy !== null}
+            onPress={() => confirmTap(`copy-${a.id}`, () => api(`/accounts/${a.id}/copy-from-demo`, 'POST', { turnDemoOff: true }))}
+          />
+          <Btn
+            label={armed === `sync-${a.id}` ? 'Tap again: update live lanes' : busy === `sync-${a.id}` ? 'Syncing…' : 'Sync lanes from demo'}
+            icon="sync-outline"
+            disabled={busy !== null}
+            onPress={() => confirmTap(`sync-${a.id}`, () => api(`/accounts/${a.id}/sync-lanes`, 'POST'))}
+          />
+        </View>
+      ) : null}
+      {isLive && tradelocker && a.lanesSyncedAt ? (
+        <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>Lanes last copied from demo {fmtTime(a.lanesSyncedAt)}.</Text>
+      ) : null}
+      {isLive && tradelocker ? (
+        <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>
+          Going live copies the demo's exact lanes, strategies and risk here and switches the demo bot off (it happens on its own when you flip Futures to LIVE or turn this account on). Live lanes then stay as copied. Turn the demo back on to try new lanes, and press Sync to bring its lane updates to live.
+        </Text>
+      ) : null}
       {!a.enabled && isLive && !overview.runner.allowLive ? (
         <Text style={[ui.small, { color: ORANGE, marginTop: 6 }]}>Locked: set AUTOTRADE_ALLOW_LIVE=true in Railway to allow live trading.</Text>
       ) : null}
@@ -518,6 +572,53 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
       <Disclosure label="RISK CALCULATOR · SIZE & STOP PER SYMBOL" open={showRisk} onToggle={() => setShowRisk((v) => !v)} />
       {showRisk ? (
         <RiskPreviewCard account={a} timeframes={overview.timeframes} maxRiskPct={overview.limits.maxRiskPerTradePct} api={api} run={run} busy={busy} />
+      ) : null}
+
+      {tradelocker ? (
+        <>
+          <Disclosure
+            label={isLive ? 'BOT BALANCE, CREDIT & MARGIN (THIS LIVE ACCOUNT ONLY)' : 'CREDIT & MARGIN'}
+            open={showFunds}
+            onToggle={() => {
+              if (!showFunds)
+                setFunds({
+                  liveCapitalUsd: a.liveCapitalUsd ? String(a.liveCapitalUsd) : '',
+                  tradeCreditUsd: a.tradeCreditUsd === null || a.tradeCreditUsd === undefined ? '' : String(a.tradeCreditUsd),
+                  leverage: String(a.leverage ?? 500),
+                });
+              setShowFunds((v) => !v);
+            }}
+          />
+          {showFunds ? (
+            <>
+              {isLive ? (
+                <Field label="Bot balance ($)" hint="blank = all your cash" value={funds.liveCapitalUsd} numeric
+                  onChange={(v) => setFunds((f) => ({ ...f, liveCapitalUsd: v }))}
+                  help="How much of this live account's cash the bot sizes from. Separate from demo: the demo Starting capital never changes it." />
+              ) : null}
+              <Field label="Trade credit ($)" hint="blank = read from GenesisFX" value={funds.tradeCreditUsd} numeric
+                onChange={(v) => setFunds((f) => ({ ...f, tradeCreditUsd: v }))}
+                help="Credit adds buying power only. The bot never risks it: risk % and the daily loss limit use your cash (balance minus credit)." />
+              <Field label="Leverage (1:x)" hint="GenesisFX default 500" value={funds.leverage} numeric
+                onChange={(v) => setFunds((f) => ({ ...f, leverage: v }))}
+                help="Free margin (credit included) caps order size; risk still comes from cash." />
+              <View style={ui.btnRow}>
+                <Btn
+                  label={busy === `funds-${a.id}` ? 'Saving…' : isLive ? 'Save for this LIVE account' : 'Save'}
+                  icon="save-outline"
+                  tone={isLive ? 'danger' : undefined}
+                  disabled={busy !== null}
+                  onPress={() => void run(`funds-${a.id}`, () =>
+                    api(`/accounts/${a.id}`, 'PATCH', {
+                      ...(isLive ? { liveCapitalUsd: funds.liveCapitalUsd.trim() === '' ? null : Number(funds.liveCapitalUsd) } : {}),
+                      tradeCreditUsd: funds.tradeCreditUsd.trim() === '' ? null : Number(funds.tradeCreditUsd),
+                      leverage: Number(funds.leverage) || 500,
+                    }))}
+                />
+              </View>
+            </>
+          ) : null}
+        </>
       ) : null}
 
       <Disclosure

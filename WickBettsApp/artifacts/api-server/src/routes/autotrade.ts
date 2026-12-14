@@ -4,7 +4,7 @@
 // are encrypted, and are never sent back.
 
 import { marketBoard } from "../services/marketBoard.js";
-import { balances, DEFAULT_START_USD, resetCapital } from "../services/capital.js";
+import { balances, DEFAULT_START_USD, parseLiveCapital, resetCapital } from "../services/capital.js";
 import { currentCryptoContext } from "../services/crypto/cryptoRunner.js";
 import * as alpaca from "../services/alpaca/client.js";
 import { streamsHub } from "../services/autotrade/streams.js";
@@ -12,7 +12,7 @@ import { liveSnapshot } from "../services/autotrade/livePrices.js";
 import { oandaStreamStatus } from "../services/autotrade/oandaStream.js";
 import { breakouts } from "../services/autotrade/runner.js";
 import { deskSnapshot } from "../services/deskBus.js";
-import { HISTORY_DAYS, pipelineStatus, regradeSoon } from "../services/autotrade/pipelineRunner.js";
+import { copyDemoToLive, HISTORY_DAYS, pipelineStatus, regradeSoon, syncLanesFromDemo } from "../services/autotrade/pipelineRunner.js";
 import { GRADING, PLAYBOOKS, REAL_RULES, SETTLE, realStats } from "../services/autotrade/pipeline.js";
 import { classifyLoginError, explainLoginError, loginAttempts, type LoginAttempt, type LoginFailure } from "../services/autotrade/connectLogin.js";
 import { brokerPresets, findAccountByNumber, parseAccountNumber, presetLabelFor, serverOrDefault } from "../services/autotrade/brokerPresets.js";
@@ -30,7 +30,7 @@ import {
   type AutotradeStrategy,
 } from "../lib/db.js";
 import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
-import { alertRecipients, sendAdminAlert } from "../utils/adminAlerts.js";
+import { alertRecipients, forgetMutedAccounts, sendAdminAlert } from "../utils/adminAlerts.js";
 import { logger } from "../lib/logger.js";
 import { encryptSecret, encryptionKeySource, hasEncryptionKey } from "../lib/secretBox.js";
 import { hasAnthropicKey } from "../lib/anthropic.js";
@@ -718,6 +718,50 @@ router.patch("/accounts/:id", async (req: Request, res: Response) => {
     riskPerTradeAmount = Number(b.riskPerTradeAmount);
     if (!(riskPerTradeAmount > 0 && riskPerTradeAmount <= 1_000_000)) problems.push("Risk per trade amount must be a positive number");
   }
+  // LIVE only: the bot's own balance on this account (null = whole broker balance).
+  // Separate from demo / paper capital; a demo reset never changes it.
+  let liveCapital: { liveCapitalUsd: number | null; liveCapitalSetAt: Date | null; dayStartEquity?: number; dayStartDate?: string } | null = null;
+  if (b.liveCapitalUsd !== undefined) {
+    if (acct.environment !== "live") problems.push("Bot balance here is for LIVE accounts. Demo accounts use Starting capital in Balances.");
+    else {
+      const parsed = parseLiveCapital(b.liveCapitalUsd);
+      if (!parsed.ok) problems.push(parsed.error);
+      else if (parsed.value !== (acct.liveCapitalUsd ?? null)) {
+        const now = new Date();
+        liveCapital = {
+          liveCapitalUsd: parsed.value,
+          liveCapitalSetAt: parsed.value === null ? null : now,
+          // The day restarts at the new balance so the daily loss limit isn't tripped by the change.
+          ...(parsed.value !== null ? { dayStartEquity: parsed.value, dayStartDate: now.toISOString().slice(0, 10) } : {}),
+        };
+      }
+    }
+  }
+  const notificationsEnabled = typeof b.notificationsEnabled === "boolean" ? b.notificationsEnabled : acct.notificationsEnabled;
+  // Trade credit (adds buying power, never risked): null/"" = read it from the broker.
+  let tradeCreditUsd = acct.tradeCreditUsd;
+  if (b.tradeCreditUsd === null || b.tradeCreditUsd === "") tradeCreditUsd = null;
+  else if (b.tradeCreditUsd !== undefined) {
+    tradeCreditUsd = Number(b.tradeCreditUsd);
+    if (!(Number.isFinite(tradeCreditUsd) && tradeCreditUsd >= 0 && tradeCreditUsd <= 10_000_000)) problems.push("Trade credit must be 0 or more (empty = read it from the broker)");
+  }
+  // LIVE: which demo account's lanes to copy (null = automatic).
+  let laneSourceAccountId = acct.laneSourceAccountId ?? null;
+  if (b.laneSourceAccountId !== undefined) {
+    if (acct.environment !== "live") problems.push("Only LIVE accounts copy lanes from a demo account");
+    else if (b.laneSourceAccountId === null || b.laneSourceAccountId === "") laneSourceAccountId = null;
+    else {
+      const src = await loadAccount(String(b.laneSourceAccountId));
+      if (!src || src.environment !== "demo") problems.push("Pick a DEMO account to copy lanes from");
+      else laneSourceAccountId = src.id;
+    }
+  }
+  // Leverage, e.g. 500 for 1:500 (GenesisFX default).
+  let leverage = acct.leverage;
+  if (b.leverage !== undefined) {
+    leverage = Math.round(Number(b.leverage));
+    if (!(leverage >= 1 && leverage <= 3000)) problems.push("Leverage must be between 1 and 3000 (e.g. 500 for 1:500)");
+  }
   if (problems.length) {
     res.status(400).json({ error: problems.join(". ") });
     return;
@@ -739,12 +783,37 @@ router.patch("/accounts/:id", async (req: Request, res: Response) => {
     }
   }
   const label = typeof b.label === "string" && b.label.trim() ? b.label.trim() : acct.label;
+  // Turning a LIVE account on: it takes its demo's lanes, strategies and risk first; the demo is switched off.
+  let copiedFrom: string | null = null;
+  if (turningOn && acct.environment === "live") {
+    copiedFrom = (await copyDemoToLive(acct, { turnDemoOff: true }).catch(() => null))?.label ?? null;
+  }
 
+  // When copied from demo, the copied risk settings stand (only the on switch and the other fields here apply).
+  const riskPatch = copiedFrom ? {} : { ...next, riskPerTradeAmount, riskProfile };
   await db
     .update(autotradeAccountsTable)
-    .set({ ...next, riskPerTradeAmount, enabled, label, riskProfile, updatedAt: new Date() } as any)
+    .set({ ...riskPatch, enabled, label, notificationsEnabled, tradeCreditUsd, leverage, laneSourceAccountId, ...(liveCapital ?? {}), updatedAt: new Date() } as any)
     .where(eq(autotradeAccountsTable.id, acct.id));
-  if (b.riskProfile !== undefined && riskProfile !== profileOf((acct as { riskProfile?: string }).riskProfile)) {
+  if (notificationsEnabled !== acct.notificationsEnabled) {
+    forgetMutedAccounts();
+    await logEvent({ accountId: acct.id, kind: "settings", message: notificationsEnabled ? "Notifications on" : `Notifications off${acct.environment === "live" ? " (critical LIVE alerts still send)" : ""}` });
+  }
+  if (tradeCreditUsd !== acct.tradeCreditUsd || leverage !== acct.leverage) {
+    await logEvent({
+      accountId: acct.id,
+      kind: "settings",
+      message: `Funds: ${tradeCreditUsd === null ? "trade credit read from the broker" : `trade credit $${tradeCreditUsd.toLocaleString("en-US")} (never risked)`}, leverage 1:${leverage}`,
+    });
+  }
+  if (liveCapital) {
+    await logEvent({
+      accountId: acct.id,
+      kind: "settings",
+      message: liveCapital.liveCapitalUsd === null ? "Bot balance: whole broker balance" : `Bot balance set to $${liveCapital.liveCapitalUsd.toLocaleString("en-US")} (the bot trades at most this, plus its own P&L from now)`,
+    });
+  }
+  if (!copiedFrom && b.riskProfile !== undefined && riskProfile !== profileOf((acct as { riskProfile?: string }).riskProfile)) {
     await logEvent({ accountId: acct.id, kind: "settings", message: `Risk set to ${RISK_PROFILES[riskProfile].label}: ${RISK_PROFILES[riskProfile].summary}` });
   }
   if (enabled !== acct.enabled) {
@@ -755,7 +824,43 @@ router.patch("/accounts/:id", async (req: Request, res: Response) => {
     });
   }
   const row = await loadAccount(acct.id);
+  if (row && laneSourceAccountId !== (acct.laneSourceAccountId ?? null)) regradeSoon(row);
   res.json({ account: row && publicAccount(row) });
+});
+
+// POST /api/admin/autotrade/accounts/:id/copy-from-demo — a LIVE account takes
+// its demo's lanes, strategies and risk now. { turnDemoOff?: boolean } (default true).
+router.post("/accounts/:id/copy-from-demo", async (req: Request, res: Response) => {
+  const acct = await loadAccount(String(req.params.id));
+  if (!acct || acct.environment !== "live") {
+    res.status(400).json({ error: "Pick a LIVE account" });
+    return;
+  }
+  const demo = await copyDemoToLive(acct, { turnDemoOff: req.body?.turnDemoOff !== false });
+  if (!demo) {
+    res.status(400).json({ error: "No demo account on this broker to copy from. Connect the GenesisFX demo first." });
+    return;
+  }
+  const row = await loadAccount(acct.id);
+  res.json({ ok: true, copiedFrom: demo.label, account: row && publicAccount(row) });
+});
+
+// POST /api/admin/autotrade/accounts/:id/sync-lanes — Sync button: a LIVE account
+// takes the demo's current lanes (new lanes tried on the demo). Risk settings
+// and the demo's on/off are left as they are.
+router.post("/accounts/:id/sync-lanes", async (req: Request, res: Response) => {
+  const acct = await loadAccount(String(req.params.id));
+  if (!acct || acct.environment !== "live") {
+    res.status(400).json({ error: "Pick a LIVE account" });
+    return;
+  }
+  const r = await syncLanesFromDemo(acct);
+  if (!r) {
+    res.status(400).json({ error: "No demo account on this broker to sync from." });
+    return;
+  }
+  const row = await loadAccount(acct.id);
+  res.json({ ok: true, syncedFrom: r.demo.label, changed: r.changed, account: row && publicAccount(row) });
 });
 
 // POST /api/admin/autotrade/pause-all — turn the bot off on every account.
