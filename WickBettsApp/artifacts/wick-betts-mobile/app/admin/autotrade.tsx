@@ -41,7 +41,6 @@ import { PropFirmCard } from '@/components/autotrade/PropFirmCard';
 import { OptionsLabCard } from '@/components/autotrade/OptionsLabCard';
 import { BotWatchlistPicker } from '@/components/autotrade/BotWatchlistPicker';
 import { AffordabilityCard } from '@/components/autotrade/AffordabilityCard';
-import { DeskCard } from '@/components/autotrade/DeskCard';
 import { LivePricesStrip } from '@/components/autotrade/LivePricesStrip';
 import { SetupGuide, type SetupState } from '@/components/autotrade/SetupGuide';
 import { TermsSheet } from '@/components/autotrade/TermsSheet';
@@ -62,6 +61,10 @@ const RISK_FIELDS: Array<{ key: keyof Account; label: string; hint: string }> = 
   { key: 'sessionEndUtc', label: 'Session end (UTC)', hint: 'HH:MM' },
 ];
 const NUMERIC_RULES = new Set(['riskPerTradePct', 'maxDailyLossPct', 'maxOpenPositions', 'maxTradesPerDay', 'maxLotsPerOrder']);
+
+/** Desk decisions (bots working together): blocked by or agreeing with another bot. */
+export const isDeskEvent = (msg: string) => /(^|[\s(;·])desk:/i.test(msg);
+const DESK_CYAN = '#22D3EE';
 
 function eventTone(kind: string): 'purple' | 'green' | 'orange' | 'muted' {
   if (kind === 'order_placed' || kind === 'resume' || kind === 'connect') return 'green';
@@ -336,9 +339,6 @@ export default function AdminAutotradeScreen() {
                 );
               })()}
             </Collapsible>
-            <Collapsible id="desk" title="Desk · bots working together" defaultOpen={false}>
-              <DeskCard api={api} />
-            </Collapsible>
             <Collapsible id="prop" title="Prop firm bot · Lucid" defaultOpen={false}
               summary={(() => { const n = data.accounts.filter((x) => (x as { propFirm?: string | null }).propFirm).length; return n ? `${n} account${n === 1 ? '' : 's'}` : null; })()}>
               <PropFirmCard api={api} run={run} busy={busy} confirmTap={confirmTap} />
@@ -447,15 +447,24 @@ export default function AdminAutotradeScreen() {
             {data.events.length === 0 ? (
               <Text style={[ui.small, { color: colors.mutedForeground }]}>Nothing yet.</Text>
             ) : (
-              data.events.map((e) => (
-                <View key={e.id} style={[styles.eventRow, { borderBottomColor: colors.border }]}>
+              data.events.map((e) => {
+                // Bots working together (desk decisions) stand out in cyan; Bot World animates them too.
+                const desk = isDeskEvent(e.message);
+                return (
+                <View key={e.id} style={[styles.eventRow, { borderBottomColor: colors.border }, desk && { borderLeftWidth: 3, borderLeftColor: DESK_CYAN, paddingLeft: 6 }]}>
+                  {desk ? (
+                    <View style={{ backgroundColor: 'rgba(34,211,238,0.15)', borderColor: DESK_CYAN, borderWidth: 1, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2, alignSelf: 'flex-start' }}>
+                      <Text style={{ color: DESK_CYAN, fontSize: 10, fontWeight: '800', letterSpacing: 0.5 }}>DESK</Text>
+                    </View>
+                  ) : null}
                   <Tag tone={eventTone(e.kind)}>{e.kind.replace('_', ' ')}</Tag>
                   <View style={{ flex: 1 }}>
-                    <Text style={[styles.eventMsg, { color: colors.foreground }]}>{e.symbol ? `${e.symbol} · ` : ''}{e.message}</Text>
+                    <Text style={[styles.eventMsg, { color: desk ? DESK_CYAN : colors.foreground }]}>{e.symbol ? `${e.symbol} · ` : ''}{e.message}</Text>
                     <Text style={[ui.small, { color: colors.mutedForeground }]}>{fmtTime(e.createdAt)}</Text>
                   </View>
                 </View>
-              ))
+                );
+              })
             )}
             </Collapsible>
           </>

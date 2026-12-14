@@ -28,6 +28,7 @@
 
 import { box, frustum, mix, prism, rotY, transform, type Face, type Shape, type V3 } from './engine';
 import { mailTruck, shuttle } from './mailTruck';
+import { flightShapes, flights } from './desk';
 import { OPTIONS_TRAITS, PROP_TRAITS, TRAITS, ashhead, faceToward, moodPose, type Pose, type Traits } from './ashhead';
 import { botName, type Info, type WorldData, type WorldTrade } from './scene';
 import { heatColor, squarify, type Board } from './heatmap';
@@ -1359,6 +1360,7 @@ export function buildNeighborhood(d: WorldData, t: number, selected: string | nu
   // Bots: each lives where its wealth puts it, slots filled in order.
   const bots = botsOf(d);
   const used: Record<Tier, number> = { block: 0, downtown: 0, suburbs: 0, hills: 0 };
+  const botAt = new Map<string, V3>();
   for (const bot of bots) {
     const slot = used[bot.tier]++ % HOMES[bot.tier].length;
     const home = HOMES[bot.tier][slot]!;
@@ -1382,6 +1384,7 @@ export function buildNeighborhood(d: WorldData, t: number, selected: string | nu
     const isSel = selected === bot.id;
     const pose = isSel && (bot.state === 'trading' || bot.state === 'winning' || bot.state === 'losing') ? { ...placed.pose, screen: true } : placed.pose;
     shapes.push(...ashhead({ id: bot.id, pos: placed.pos, yaw: placed.yaw, scale: K, traits: bot.traits, pose, t, seed: bot.seed, candles: bot.trades.map((tr) => tr.pnlUsd ?? tr.pnlPct ?? 0) }));
+    botAt.set(bot.id, placed.pos);
     shapes.push(...placed.props);
     // A little smoke from the ashtray head (ASHHEADs only; free bots don't smoke).
     if (!bot.traits.plain) smoke(shapes, [placed.pos[0], placed.pos[1] + 2.4 * K, placed.pos[2]], t, bot.seed, 0.45, 2);
@@ -1419,5 +1422,7 @@ export function buildNeighborhood(d: WorldData, t: number, selected: string | nu
       }
     }
   }
+  // Bots working together: each desk message flies from the bot that sent it to the others.
+  for (const fl of flights(d.desk ?? [], botAt, Date.now())) shapes.push(...flightShapes(fl));
   return { shapes, info };
 }

@@ -18,6 +18,7 @@ import { biasColor, box, compose, crystal, frustum, groundDisk, mix, prism, rotX
 import { OPTIONS_TRAITS, PROP_TRAITS, TRAITS, ashhead, faceToward, moodPose, type ArtKey, type Mood, type Pose, type Traits } from './ashhead';
 import { chartHref } from '../chart/types';
 import { mailTruck } from './mailTruck';
+import { flightShapes, flights } from './desk';
 
 /** A Futures bot's name in Bot World: its account's name (WICKBOT, GenesisFX demo), LIVE marked. */
 export function botName(label: string, environment: string): string {
@@ -90,6 +91,8 @@ export interface WorldData {
   capital?: Array<{ key: string; pnlPct: number | null; pnlUsd: number | null }> | null;
   /** The newspaper (market context + AI analyst) on the platform. */
   news?: WorldNews | null;
+  /** Recent desk messages between bots (signals, orders, closes), for the flying-message animation. */
+  desk?: import('./desk').DeskNote[];
   /**
    * A member's Bot World: only their own bots live in town (a plain bot, or one
    * character per ASHHEAD they hold), trading their paper account. No admin bots.
@@ -279,6 +282,7 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
   VIEWER = [-30 * Math.sin(viewYaw), 0, -30 * Math.cos(viewYaw)];
   const shapes: Shape[] = [];
   const info: Record<string, Info> = {};
+  const botAt = new Map<string, V3>();
   const live = d.mode === 'live';
   const glow = MODE_COLOR[d.mode];
   const pulse = 0.5 + 0.5 * Math.sin(t * (live ? 4 : 1.6));
@@ -392,6 +396,7 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
     shapes.push(...onGround(prism(home, 1.35, 0.22, 12, booth, id, activeNow ? mix(booth, glow, 0.35 + 0.25 * pulse) : mix(booth, '#334155', 0.4))));
     const { pos, yaw, walking, reading } = placeBot(id, home, mood, t, i, 0.22);
     shapes.push(...ashhead({ id, pos, yaw, scale: 1.25, traits, pose: reading ? readingPose(t, i) : moodPose(mood, t, i, walking), t, seed: i, candles: mine.map((tr) => tr.pnlUsd ?? 0) }));
+    botAt.set(id, pos);
     if (reading) shapes.push(...heldPaper(pos, yaw, 1.25, t));
     shapes.push({ kind: 'label', p: [home[0], 0.02, home[2] - 2.1], text: botName(a.label, a.environment), color: '#E2E8F0', size: 30, id, minScale: 12 });
     const today = a.lastEquity !== null && a.dayStartEquity !== null ? a.lastEquity - a.dayStartEquity : null;
@@ -426,6 +431,7 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
   const cryptoMood = moodOf({ active: !!c?.enabled, halted: !!c?.halted, openPnl: cryptoPnl });
   {
     const { pos, yaw, walking, reading } = placeBot(padId, [pad[0], 0.5, pad[2]], cryptoMood, t, 7, 0.0);
+    botAt.set(padId, pos);
     shapes.push(...ashhead({ id: padId, pos, yaw, scale: 1.25, traits: TRAITS[1]!, pose: reading ? readingPose(t, 7) : moodPose(cryptoMood, t, 7, walking), t, seed: 7, candles: pump.map((tr) => tr.pnlPct ?? 0) }));
     if (reading) shapes.push(...heldPaper(pos, yaw, 1.25, t));
   }
@@ -494,6 +500,7 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
     // Waiting on your approval: arms up and waving to get your attention.
     const pose = reading ? readingPose(t, 11) : waiting ? moodPose('winning', t, 11, walking) : moodPose(mood, t, 11, walking);
     if (reading) shapes.push(...heldPaper(pos, yaw, 1.25, t));
+    botAt.set(id, pos);
     shapes.push(...ashhead({ id, pos, yaw, scale: 1.25, traits: OPTIONS_TRAITS, pose, t, seed: 11, candles: [1, -1, 1, 1, -1, 1] }));
     shapes.push({ kind: 'label', p: [stage[0], 0.02, stage[2] - 2.3], text: 'OPTIONS', color: '#FECACA', size: 40, id });
     // Proposals waiting for you: amber "?" orbs; open positions: red orbs.
@@ -597,6 +604,8 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
     }
   }
 
+  // Bots working together: desk messages fly between the ashheads.
+  for (const fl of flights(d.desk ?? [], botAt, Date.now())) shapes.push(...flightShapes(fl));
   return { shapes, info };
 }
 

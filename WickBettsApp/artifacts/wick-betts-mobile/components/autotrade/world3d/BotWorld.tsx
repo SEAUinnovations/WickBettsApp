@@ -11,6 +11,7 @@ import { BalancesPanel, useCapital } from '../BalancesPanel';
 import { TradesDashboardCard } from '../TradesDashboardCard';
 import { LivePricesStrip } from '../LivePricesStrip';
 import { BreakingBanner, MailPanel, useMail } from './Mail';
+import type { DeskNote } from './desk';
 import { Image, PanResponder, Platform, Pressable, ScrollView, Text, View, type LayoutChangeEvent } from 'react-native';
 import { NavBall } from './NavBall';
 import { useRouter } from 'expo-router';
@@ -125,6 +126,39 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
   const lastTouch = useRef(0);
   const drag = useRef({ dx: 0, dy: 0 });
   const [, force] = useState(0);
+
+  // Bots working together (desk bus): each new note flies between the bots once, when first seen.
+  const deskSeen = useRef<Map<string, number>>(new Map());
+  const deskNotes = useRef<DeskNote[]>([]);
+  useEffect(() => {
+    if (!open || paused || member) return;
+    let stop = false;
+    const load = async () => {
+      try {
+        const r = await api<{ notes: DeskNote[] }>('/autotrade/desk');
+        if (stop) return;
+        const now = Date.now();
+        const first = deskSeen.current.size === 0;
+        let lane = 0;
+        for (const n of [...r.notes].reverse()) {
+          const key = `${n.bot}|${n.accountId}|${n.kind}|${n.symbol}|${n.at}`;
+          if (deskSeen.current.has(key)) continue;
+          // On open, only the last two minutes animate; older notes are just marked seen.
+          const fresh = !first || now - n.at < 120_000;
+          deskSeen.current.set(key, fresh ? now + lane++ * 900 : 0);
+        }
+        deskNotes.current = r.notes.map((n) => ({ ...n, at: deskSeen.current.get(`${n.bot}|${n.accountId}|${n.kind}|${n.symbol}|${n.at}`) ?? 0 })).filter((n) => n.at > 0 && now - n.at < 30_000);
+      } catch {
+        // desk is optional
+      }
+    };
+    void load();
+    const h = setInterval(() => void load(), 5_000);
+    return () => {
+      stop = true;
+      clearInterval(h);
+    };
+  }, [open, paused, member, api]);
 
   // Options desk (Robinhood): who's waiting for approval, what's open.
   const [options, setOptions] = useState<WorldOptions | null>(null);
@@ -414,7 +448,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
     reader,
   };
   const capital = cap?.rows.map((r) => ({ key: r.key, pnlPct: r.pnlPct, pnlUsd: r.pnlUsd })) ?? null;
-  const world = data ? { ...data, trades, recent, options, news, watchlist: watch, prop, capital, board } : null;
+  const world = data ? { ...data, trades, recent, options, news, watchlist: watch, prop, capital, board, desk: deskNotes.current } : null;
   const town = style === 'town';
   // Time of day from this device's clock: sky, sun / moon, lights.
   const sky = skyAt(new Date());
