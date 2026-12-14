@@ -26,7 +26,7 @@ import { blackoutAt, contextVerdict, intermarketVeto, symbolView } from "./conte
 import { inputsAt, latestContext } from "./contextAgents.js";
 import { effectiveRiskPct, evaluatorFor } from "./execution.js";
 import { checkEntry, dailyDrawdownPct, dailyLossBreached, utcDate } from "./risk.js";
-import { LIVE_TRADES_PER_SESSION, OFF_SESSION_MIN_WINRATE, SESSION_LABEL, sessionWindowStart, type SessionName } from "./sessions.js";
+import { LIVE_TRADES_PER_SESSION, LOSS_LIMIT_HALT, OFF_SESSION_MIN_WINRATE, SESSION_LABEL, lossPeriodKey, lossPeriodLabel, sessionWindowStart, type SessionName } from "./sessions.js";
 import { goalMultiplier, updateGoal } from "./goalsRunner.js";
 import { RISK_LIMITS } from "./risk.js";
 import type { CanonSymbol } from "./symbols.js";
@@ -163,8 +163,14 @@ export async function tickTradovateAccount(acct: AutotradeAccount, now: Date, se
   if (broker.equity === null) throw new Error("Could not read account equity from Tradovate");
   // Demo accounts with starting capital (e.g. $500) size and pace from that, not the broker's demo balance.
   const equity = await accountTradingEquity(acct, broker.equity, broker.openPnl);
-  const today = utcDate(now);
-  // Same-day capital resets start the day at the reset amount (capitalMath.dayStartFor).
+  // Loss limit per trading session (see runner.ts): a new session starts it fresh.
+  const today = lossPeriodKey(now);
+  if (acct.dayStartDate !== today && acct.haltedReason && LOSS_LIMIT_HALT.test(acct.haltedReason)) {
+    await db.update(autotradeAccountsTable).set({ haltedReason: null, haltedAt: null } as any).where(eq(autotradeAccountsTable.id, acct.id));
+    await logEvent({ accountId: acct.id, kind: "resume", message: `New ${lossPeriodLabel(now)}: the loss limit starts fresh, halt lifted` });
+    acct.haltedReason = null;
+  }
+  // Same-session capital resets start the period at the reset amount (capitalMath.dayStartFor).
   const dayStartEquity = await accountDayStart(acct, today, equity);
   await db
     .update(autotradeAccountsTable)
@@ -188,7 +194,7 @@ export async function tickTradovateAccount(acct: AutotradeAccount, now: Date, se
 
   if (!acct.haltedReason && dailyLossBreached(rules, equity, dayStartEquity)) {
     const dd = dailyDrawdownPct(equity, dayStartEquity).toFixed(2);
-    await flattenTradovate(acct, `Daily loss limit hit: down ${dd}% (limit ${rules.maxDailyLossPct}%)`);
+    await flattenTradovate(acct, `Session loss limit hit: down ${dd}% this ${lossPeriodLabel(now)} (limit ${rules.maxDailyLossPct}%)`);
     return;
   }
   if (acct.haltedReason) return;

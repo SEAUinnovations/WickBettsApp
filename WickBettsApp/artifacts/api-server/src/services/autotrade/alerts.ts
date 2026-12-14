@@ -132,11 +132,11 @@ function alertForEvent(e: AlertableEvent, acct: Pick<AutotradeAccount, "id" | "l
         dedupeKey: `order_failed:${acct.id}:${e.symbol}:${e.message}`,
       };
     case "halt":
-      if (/daily loss/i.test(e.message)) {
+      if (/(daily|session) loss/i.test(e.message)) {
         return {
           level: "critical",
-          title: "Daily loss limit hit: bot halted",
-          body: `${where}: ${e.message}. All positions are being closed. The bot stays halted until you clear it.`,
+          title: "Session loss limit hit: bot halted",
+          body: `${where}: ${e.message}. All positions are being closed. The bot stays halted for the rest of this session and starts fresh when the next session opens (or clear it yourself).`,
           dedupeKey: `halt:${acct.id}`,
         };
       }

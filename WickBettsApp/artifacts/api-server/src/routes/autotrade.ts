@@ -75,7 +75,7 @@ import { TERMS_REQUIRED, termsAccepted } from "../services/autotrade/terms.js";
 import { PENDING_MS, pendingConnects, prunePending } from "../services/autotrade/connectPending.js";
 import { databentoStatus } from "../services/autotrade/databento.js";
 import { oandaStatus } from "../services/autotrade/oanda.js";
-import { OFF_SESSION_MIN_WINRATE, activeSession } from "../services/autotrade/sessions.js";
+import { OFF_SESSION_MIN_WINRATE, activeSession, lossPeriodKey } from "../services/autotrade/sessions.js";
 import { currentGoal, effectiveMultiplier, refreshMultiplier } from "../services/autotrade/goalsRunner.js";
 import { GOAL_RULES, GOAL_WINDOWS, WINDOW_LABEL, maxAllowedMultiplier, weekStartNY, windowEnd, type GoalWindow } from "../services/autotrade/goals.js";
 import { RISK_PROFILES, RISK_PROFILE_KEYS, profileOf } from "../services/autotrade/riskProfile.js";
@@ -736,7 +736,7 @@ router.patch("/accounts/:id", async (req: Request, res: Response) => {
           liveCapitalUsd: parsed.value,
           liveCapitalSetAt: parsed.value === null ? null : now,
           // The day restarts at the new balance so the daily loss limit isn't tripped by the change.
-          ...(parsed.value !== null ? { dayStartEquity: parsed.value, dayStartDate: now.toISOString().slice(0, 10) } : {}),
+          ...(parsed.value !== null ? { dayStartEquity: parsed.value, dayStartDate: lossPeriodKey(now) } : {}),
         };
       }
     }
@@ -854,10 +854,10 @@ router.patch("/accounts/:id", async (req: Request, res: Response) => {
       row = await loadAccount(acct.id);
       if (row) {
         // The day starts at the new cash equity; a daily-loss halt the change caused is lifted.
-        const lift = !!row.haltedReason && /^Daily loss limit hit/.test(row.haltedReason);
+        const lift = !!row.haltedReason && /^(Session|Daily) loss limit hit/.test(row.haltedReason);
         await db
           .update(autotradeAccountsTable)
-          .set({ dayStartEquity: row.lastEquity, dayStartDate: new Date().toISOString().slice(0, 10), ...(lift ? { haltedReason: null, haltedAt: null } : {}) } as any)
+          .set({ dayStartEquity: row.lastEquity, dayStartDate: lossPeriodKey(new Date()), ...(lift ? { haltedReason: null, haltedAt: null } : {}) } as any)
           .where(eq(autotradeAccountsTable.id, acct.id));
         if (lift) await logEvent({ accountId: acct.id, kind: "resume", message: "Halt lifted: the daily-loss halt came from the credit / balance setting, not from trading" });
         row = await loadAccount(acct.id);

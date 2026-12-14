@@ -60,3 +60,31 @@ export function sessionWindowStart(now: Date, spec = process.env.AUTOTRADE_SESSI
 }
 
 export const SESSION_LABEL: Record<SessionName, string> = { ny: "New York session", asia: "Asia session" };
+
+const periodCache = new Map<number, string>();
+/**
+ * The loss limit's period: the session window (New York, Asia, or the gap between
+ * them) that `now` falls in, as a stable key. Stored in the account's day_start_date,
+ * so the loss limit (and its starting equity) resets when a new session opens.
+ */
+export function lossPeriodKey(now: Date, spec = process.env.AUTOTRADE_SESSIONS || DEFAULT): string {
+  const bucket = Math.floor(now.getTime() / (15 * 60_000));
+  const cacheKey = spec === DEFAULT ? bucket : -1;
+  const hit = cacheKey >= 0 ? periodCache.get(cacheKey) : undefined;
+  if (hit) return hit;
+  const key = `s:${sessionWindowStart(now, spec).toISOString()}`;
+  if (cacheKey >= 0) {
+    if (periodCache.size > 200) periodCache.clear();
+    periodCache.set(cacheKey, key);
+  }
+  return key;
+}
+
+/** What the current loss-limit period is called, for messages ("New York session", "off-session"). */
+export function lossPeriodLabel(now: Date, spec = process.env.AUTOTRADE_SESSIONS || DEFAULT): string {
+  const s = activeSession(now, spec);
+  return s ? SESSION_LABEL[s] : "off-session window";
+}
+
+/** Halt reasons from the loss limit (current wording and the old daily one). */
+export const LOSS_LIMIT_HALT = /^(Session|Daily) loss limit hit/;
