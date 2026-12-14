@@ -1078,11 +1078,11 @@ async function removeZeroPriceRows(acct: AutotradeAccount): Promise<void> {
   const old = (await db
     .select({ id: autotradeTradesTable.id })
     .from(autotradeTradesTable)
-    .where(and(eq(autotradeTradesTable.accountId, acct.id), sql`(${autotradeTradesTable.meta}->>'notRecorded') = 'true'`, sql`(${autotradeTradesTable.meta}->>'v') is null`))) as Array<{ id: string }>;
+    .where(and(eq(autotradeTradesTable.accountId, acct.id), sql`(${autotradeTradesTable.meta}->>'notRecorded') = 'true'`, sql`coalesce(${autotradeTradesTable.meta}->>'v', '0') <> '3'`))) as Array<{ id: string }>;
   const offsets = (await db
     .select({ id: autotradeTradesTable.id })
     .from(autotradeTradesTable)
-    .where(and(eq(autotradeTradesTable.accountId, acct.id), eq(autotradeTradesTable.side, "adjust"), sql`${autotradeTradesTable.why} like 'Moved to %'`, sql`(${autotradeTradesTable.meta}->>'v') is null`))) as Array<{ id: string }>;
+    .where(and(eq(autotradeTradesTable.accountId, acct.id), eq(autotradeTradesTable.side, "adjust"), sql`${autotradeTradesTable.why} like 'Moved to %'`, sql`coalesce(${autotradeTradesTable.meta}->>'v', '0') <> '3'`))) as Array<{ id: string }>;
   if (!old.length && !offsets.length) return;
   for (const r of [...old, ...offsets]) await db.delete(autotradeTradesTable).where(eq(autotradeTradesTable.id, r.id));
   await logEvent({ accountId: acct.id, kind: "settings", message: `Removed ${old.length} row${old.length === 1 ? "" : "s"} from the first history scan (some used fills reported at price 0); rebuilding them` });
@@ -1126,6 +1126,17 @@ async function findUnrecordedTrades(acct: AutotradeAccount, client: TradeLockerC
     if (!inst) continue;
     const pnl = Number(fillPnl({ side: c.side, entry: c.entry, exit: c.exit, qty: c.qty, contractSize: inst.contractSize, quoteToAccount: inst.quoteToAccount }).toFixed(2));
     const side = /sell|short/i.test(c.side) ? "sell" : "buy";
+    // Diagnostics: the raw orders behind this position, so a strange result can be traced.
+    const raw = history
+      .filter((o) => o.positionId === c.positionId)
+      .map((o) => `${o.isOpen ? "open" : "close"} ${o.side} ${o.status} qty ${o.filledQty} @ ${o.avgPrice}`)
+      .join(" | ");
+    logger.info(`[autotrade] history scan ${acct.label} (${acct.environment}) ${sym} pos ${c.positionId}: entry ${c.entry} exit ${c.exit} qty ${c.qty} contract ${inst.contractSize} (${inst.contractSizeSource}) fx ${inst.quoteToAccount} → ${pnl}; orders: ${raw}`);
+    // Sanity: a price move over 20% inside one trade isn't believable for these markets; don't journal it.
+    if (c.entry > 0 && Math.abs(c.exit - c.entry) / c.entry > 0.2) {
+      await logEvent({ accountId: acct.id, kind: "settings", symbol: sym, message: `History scan skipped ${sym} pos ${c.positionId}: entry ${c.entry} → exit ${c.exit} is not a believable move (check TradeLocker's history)` });
+      continue;
+    }
     await db
       .insert(autotradeTradesTable)
       .values({
@@ -1146,7 +1157,7 @@ async function findUnrecordedTrades(acct: AutotradeAccount, client: TradeLockerC
         exitReason: "not recorded by the bot",
         estimated: false,
         why: "Found in TradeLocker's order history; the bot has no record of opening or closing it (opened by hand, or lost track of it).",
-        meta: { fill: { entry: c.entry, exit: c.exit, qty: c.qty, contractSize: inst.contractSize }, notRecorded: true, manual: true, v: 2 },
+        meta: { fill: { entry: c.entry, exit: c.exit, qty: c.qty, contractSize: inst.contractSize }, notRecorded: true, manual: true, v: 3 },
         openedAt: new Date(c.openedAt ?? c.closedAt!),
         closedAt: new Date(c.closedAt!),
       } as any)
@@ -1164,7 +1175,7 @@ async function findUnrecordedTrades(acct: AutotradeAccount, client: TradeLockerC
     .where(and(eq(autotradeTradesTable.accountId, acct.id), eq(autotradeTradesTable.side, "adjust"), gte(autotradeTradesTable.closedAt, new Date(nowMs - 72 * 3_600_000))))) as Array<{ sum: number }>;
   const open = Number(u?.sum ?? 0);
   const offset = Math.sign(open) === Math.sign(total) ? Math.sign(total) * Math.min(Math.abs(total), Math.abs(open)) : 0;
-  if (Math.abs(offset) >= 0.01) await insertUnmatched(acct, -offset, `Moved to ${names.length} trade${names.length === 1 ? "" : "s"} found in TradeLocker's history`, new Date(), { v: 2 });
+  if (Math.abs(offset) >= 0.01) await insertUnmatched(acct, -offset, `Moved to ${names.length} trade${names.length === 1 ? "" : "s"} found in TradeLocker's history`, new Date(), { v: 3 });
 }
 
 /** TradeLocker's answer when a position closed before our request arrived (its stop or target fired). */
