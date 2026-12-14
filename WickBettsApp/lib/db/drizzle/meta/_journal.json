@@ -351,6 +351,13 @@
       "when": 1797400000000,
       "tag": "0049_live_capital_notifications",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1797500000000,
+      "tag": "0050_stock_bot",
+      "breakpoints": true
     }
   ]
 }
