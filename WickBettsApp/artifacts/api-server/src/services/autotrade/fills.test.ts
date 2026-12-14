@@ -1,0 +1,46 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { DEFAULT_ORDER_HISTORY_COLUMNS, contractMismatch, fillPnl, fillsForPosition, parseHistoryRow } from "./fills.js";
+
+const row = (o: { id: string; side: string; qty: string; price: string; isOpen: boolean; pos: string; status?: string; at?: string }) =>
+  parseHistoryRow(DEFAULT_ORDER_HISTORY_COLUMNS, [o.id, "206", "1", o.qty, o.side, "market", o.status ?? "Filled", o.qty, o.price, "0", "0", "IOC", null, "1767951991995", o.at ?? "1767951992000", String(o.isOpen), o.pos, null, null, null, null, ""]);
+
+test("parses the docs' example row", () => {
+  const o = parseHistoryRow(DEFAULT_ORDER_HISTORY_COLUMNS, ["7277816997907785466", "206", "1152263", "10.00", "sell", "market", "Filled", "10", "90263", "90300.67", "0", "IOC", null, "1767951991995", "1767951992000", "false", "7277816997846856994", null, null, null, null, ""]);
+  assert.equal(o.positionId, "7277816997846856994");
+  assert.equal(o.isOpen, false);
+  assert.equal(o.avgPrice, 90263);
+  assert.equal(o.filledQty, 10);
+});
+
+test("entry and exit from opening and closing fills (partial closes averaged)", () => {
+  const h = [
+    row({ id: "1", side: "buy", qty: "0.02", price: "3713.46", isOpen: true, pos: "P" }),
+    row({ id: "2", side: "sell", qty: "0.01", price: "3701.00", isOpen: false, pos: "P" }),
+    row({ id: "3", side: "sell", qty: "0.01", price: "3699.00", isOpen: false, pos: "P", at: "1767951999000" }),
+    row({ id: "4", side: "sell", qty: "0.01", price: "3600", isOpen: false, pos: "OTHER" }),
+    row({ id: "5", side: "sell", qty: "0.01", price: "3600", isOpen: false, pos: "P", status: "Cancelled" }),
+  ];
+  const f = fillsForPosition(h, "P")!;
+  assert.equal(f.entry, 3713.46);
+  assert.equal(f.exit, 3700);
+  assert.equal(f.qty, 0.02);
+  assert.equal(f.closedAt, 1767951999000);
+});
+
+test("no closing fill yet → null", () => {
+  assert.equal(fillsForPosition([row({ id: "1", side: "buy", qty: "0.01", price: "1", isOpen: true, pos: "P" })], "P"), null);
+});
+
+test("P&L from fills: gold long, GBPJPY short", () => {
+  assert.ok(Math.abs(fillPnl({ side: "buy", entry: 3713.46, exit: 3701.6, qty: 0.01, contractSize: 100, quoteToAccount: 1 }) - -11.86) < 1e-9);
+  const jpy = fillPnl({ side: "sell", entry: 208.632, exit: 208.696, qty: 0.1, contractSize: 100_000, quoteToAccount: 1 / 155 });
+  assert.ok(Math.abs(jpy - -4.129) < 0.01);
+});
+
+test("contract mismatch: 10x apart is flagged, close values aren't", () => {
+  assert.equal(contractMismatch(-3.63, -32.96), true);
+  assert.equal(contractMismatch(-11.86, -12.46), false);
+  assert.equal(contractMismatch(-1, -2.5), false); // under $2 apart
+  assert.equal(contractMismatch(-5, null), false);
+});

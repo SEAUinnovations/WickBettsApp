@@ -20,7 +20,8 @@
 import { accountDayStart, accountTradingEquity, clearResetHalts } from "../capital.js";
 import { accountFunds, applyMarginCap, blownReason, creditChanged, DEFAULT_LEVERAGE, isCreditHalt, marginCapLots, openPnlOf, stateHasOpenPnl } from "./accountFunds.js";
 import { alpacaStreamStatus, startAlpacaStream } from "../alpaca/stream.js";
-import { trackCashFlows } from "./cashFlows.js";
+import { insertUnmatched, trackCashFlows } from "./cashFlows.js";
+import { contractMismatch, fillPnl, fillsForPosition } from "./fills.js";
 import { onBreakout, setLive, type Breakout } from "./livePrices.js";
 import { startOandaStream } from "./oandaStream.js";
 import { deskCheck, dirOf, report, syncAccount } from "../deskBus.js";
@@ -38,6 +39,7 @@ import {
   autotradeTradesTable,
   type AutotradeAccount,
   type AutotradeStrategy,
+  type AutotradeTrade,
 } from "../../lib/db.js";
 import { logger } from "../../lib/logger.js";
 import { tradeLockerStreamStatus } from "./streams.js";
@@ -259,7 +261,8 @@ async function autoPlanFor(acct: AutotradeAccount, cash: number, rules: RiskRule
   const recent = await db
     .select({ pnl: autotradeTradesTable.pnl })
     .from(autotradeTradesTable)
-    .where(eq(autotradeTradesTable.accountId, acct.id))
+    // Unmatched cash lines aren't trades: they don't count toward a losing streak.
+    .where(and(eq(autotradeTradesTable.accountId, acct.id), sql`${autotradeTradesTable.side} <> 'adjust'`))
     .orderBy(desc(autotradeTradesTable.closedAt))
     .limit(10);
   const peak = nextPeak(st.peakCash, cash);
@@ -734,6 +737,8 @@ function roundPrice(p: number): number {
  * Each step is guarded on its own, so one failure never skips the others.
  */
 async function trailOpenPositions(acct: AutotradeAccount, client: TradeLockerClient): Promise<void> {
+  // Estimated closes get their real fills from TradeLocker's order history.
+  await reconcileFills(acct, client).catch((err) => logger.warn(`[autotrade] fills for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`));
   let positions = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum);
   const liveKeys = new Set(positions.map((p) => `${acct.id}:${p.id}`));
   for (const [k, st] of trailState) {
@@ -978,6 +983,89 @@ async function protectPosition(
   }
 }
 
+const fillCheckAt = new Map<string, number>();
+const FILL_CHECK_MS = 60_000;
+
+/**
+ * Replaces estimated closes with TradeLocker's real fills (ordersHistory): real
+ * entry and exit, P&L from them, and the gap to the bot's estimate (slippage).
+ * Trades whose P&L an old cash correction had padded get their real result and
+ * the padding moves to its own "unmatched" line, so totals still match the cash.
+ * Also flags a contract size that doesn't match the broker's P&L.
+ */
+async function reconcileFills(acct: AutotradeAccount, client: TradeLockerClient): Promise<void> {
+  const nowMs = Date.now();
+  if (nowMs - (fillCheckAt.get(acct.id) ?? 0) < FILL_CHECK_MS) return;
+  fillCheckAt.set(acct.id, nowMs);
+  const rows = (await db
+    .select()
+    .from(autotradeTradesTable)
+    .where(and(eq(autotradeTradesTable.accountId, acct.id), gte(autotradeTradesTable.closedAt, new Date(nowMs - 48 * 3_600_000)), sql`(${autotradeTradesTable.meta}->>'fill') is null`, sql`coalesce(${autotradeTradesTable.meta}->>'unmatched', 'false') <> 'true'`))
+    .orderBy(autotradeTradesTable.closedAt)
+    .limit(20)) as AutotradeTrade[];
+  if (!rows.length) return;
+  const from = Math.min(...rows.map((r) => new Date(r.openedAt).getTime())) - 5 * 60_000;
+  const history = await client.getOrdersHistory(acct.brokerAccountId, acct.brokerAccNum, { from, to: nowMs });
+  let padding = 0;
+  const padded: string[] = [];
+  for (const t of rows) {
+    const meta = (t.meta ?? {}) as Record<string, unknown>;
+    const fills = fillsForPosition(history, t.positionId);
+    if (!fills) {
+      // Nothing in the history 30 minutes after the close: keep the estimate, stop asking.
+      if (nowMs - new Date(t.closedAt).getTime() > 30 * 60_000) {
+        await db.update(autotradeTradesTable).set({ meta: { ...meta, fill: "none" } } as any).where(eq(autotradeTradesTable.id, t.id));
+      }
+      continue;
+    }
+    if (!t.symbol) continue;
+    const inst = await resolveInstrument(client, acct, t.symbol).catch(() => null);
+    if (!inst) continue;
+    const pnl = Number(fillPnl({ side: t.side, entry: fills.entry, exit: fills.exit, qty: fills.qty, contractSize: inst.contractSize, quoteToAccount: inst.quoteToAccount }).toFixed(2));
+    const old = t.pnl;
+    // An old cash correction padded this trade (estimated=false without real fills): the padding becomes its own line.
+    if (!t.estimated && old !== null) {
+      padding += old - pnl;
+      padded.push(t.symbol);
+    }
+    const slip = t.exitPrice !== null ? fills.exit - t.exitPrice : null;
+    const perUnit = typeof meta.brokerPerUnit === "number" ? meta.brokerPerUnit : null;
+    const brokerScaled = perUnit !== null ? perUnit * (fills.exit - fills.entry) : null;
+    const mismatch = contractMismatch(pnl, brokerScaled);
+    await db
+      .update(autotradeTradesTable)
+      .set({
+        entryPrice: fills.entry,
+        exitPrice: fills.exit,
+        pnl,
+        estimated: false,
+        meta: { ...meta, fill: { entry: fills.entry, exit: fills.exit, qty: fills.qty, botPnl: old, botExit: t.exitPrice, contractSize: inst.contractSize, brokerScaled } },
+      } as any)
+      .where(eq(autotradeTradesTable.id, t.id));
+    const dir = /sell|short/i.test(t.side) ? -1 : 1;
+    const slipNote = slip !== null && Math.abs(slip) > 0 ? `; exit ${dir * slip < 0 ? "worse" : "better"} than the bot assumed by ${Math.abs(slip).toPrecision(3)}` : "";
+    await logEvent({
+      accountId: acct.id,
+      kind: "fill",
+      symbol: t.symbol,
+      side: t.side,
+      message: `Real fills: entry ${fills.entry}, exit ${fills.exit}, ${fills.qty} lots: ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} (bot had ${old === null ? "no figure" : `${old >= 0 ? "+" : ""}${old.toFixed(2)}`})${slipNote}`,
+    });
+    if (mismatch && brokerScaled !== null) {
+      const implied = Math.abs(perUnit!) / (fills.qty * inst.quoteToAccount);
+      await logEvent({
+        accountId: acct.id,
+        kind: "contract_check",
+        symbol: t.symbol,
+        message: `Contract size check: the bot sizes ${t.symbol} at ${inst.contractSize} per lot (${inst.contractSizeSource}), but the broker's P&L on this trade implies about ${implied.toPrecision(3)}. Sizing for ${t.symbol} may be off; check before it trades live.`,
+      });
+    }
+  }
+  if (padded.length && Math.abs(padding) >= 0.01) {
+    await insertUnmatched(acct, Number(padding.toFixed(2)), `Cash moved this much more than the real fills of ${padded.join(", ")} explain (moved off those trades after real fills came in): fees, swaps, or trades the bot didn't record.`);
+  }
+}
+
 /** TradeLocker's answer when a position closed before our request arrived (its stop or target fired). */
 export function alreadyClosed(err: unknown): boolean {
   return /no such position or order|position (?:not found|does not exist)|already closed/i.test(err instanceof Error ? err.message : String(err));
@@ -1029,8 +1117,15 @@ async function journalClosedTrade(acct: AutotradeAccount, positionId: string, st
       currency: acct.currency,
       exitReason: reason,
       estimated: true,
-      why: st.why.slice(0, 2000),
-      meta: { mfeR: (dir * (st.best - st.entry)) / st.risk, finalStop: st.stop, trailed: st.trailed },
+      why: (st.adopted ? `Opened by hand (not a bot order); the bot only added a stop. ${st.why}` : st.why).slice(0, 2000),
+      meta: {
+        mfeR: (dir * (st.best - st.entry)) / st.risk,
+        finalStop: st.stop,
+        trailed: st.trailed,
+        manual: !!st.adopted,
+        // Account money per 1.00 price move for this position, from the broker's own open P&L (checks the contract size later).
+        brokerPerUnit: st.lastPl !== null && st.lastPrice !== null && Math.abs(st.lastPrice - st.entry) > st.risk * 0.02 ? st.lastPl / (st.lastPrice - st.entry) : null,
+      },
       openedAt: st.openedAt,
       closedAt: new Date(),
     })

@@ -9,7 +9,7 @@
 import { Router, type Request, type Response } from "express";
 import { copyDemoToLive } from "../services/autotrade/pipelineRunner.js";
 import { logger } from "../lib/logger.js";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, ne } from "drizzle-orm";
 import { db, autotradeAccountsTable, autotradeStrategiesTable, autotradeTradesTable, cryptoBotSettingsTable, cryptoPositionsTable, type AutotradeAccount } from "../lib/db.js";
 import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
 import { notifyAdmins } from "../utils/adminAlerts.js";
@@ -77,8 +77,8 @@ async function status() {
   const demoIds = demo.map((a: AutotradeAccount) => a.id);
   const evalIds = evals.map((a: AutotradeAccount) => a.id);
   const [demoTrades, evalTrades, activeLanes, paper] = await Promise.all([
-    demoIds.length ? db.select({ pnl: autotradeTradesTable.pnl, closedAt: autotradeTradesTable.closedAt }).from(autotradeTradesTable).where(inArray(autotradeTradesTable.accountId, demoIds)) : Promise.resolve([]),
-    evalIds.length ? db.select({ pnl: autotradeTradesTable.pnl, closedAt: autotradeTradesTable.closedAt }).from(autotradeTradesTable).where(inArray(autotradeTradesTable.accountId, evalIds)) : Promise.resolve([]),
+    demoIds.length ? db.select({ pnl: autotradeTradesTable.pnl, closedAt: autotradeTradesTable.closedAt }).from(autotradeTradesTable).where(and(inArray(autotradeTradesTable.accountId, demoIds), ne(autotradeTradesTable.side, "adjust"))) : Promise.resolve([]),
+    evalIds.length ? db.select({ pnl: autotradeTradesTable.pnl, closedAt: autotradeTradesTable.closedAt }).from(autotradeTradesTable).where(and(inArray(autotradeTradesTable.accountId, evalIds), ne(autotradeTradesTable.side, "adjust"))) : Promise.resolve([]),
     demoIds.length
       ? db.select({ id: autotradeStrategiesTable.id }).from(autotradeStrategiesTable).where(and(inArray(autotradeStrategiesTable.accountId, demoIds), eq(autotradeStrategiesTable.managed, true), eq(autotradeStrategiesTable.stage, "active")))
       : Promise.resolve([]),

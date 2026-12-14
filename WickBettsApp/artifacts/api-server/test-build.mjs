@@ -22,6 +22,7 @@ const testEntries = {
   // Pure unit tests (no DB) for the admin auto-trader's risk manager + strategy
   "autotrade-risk.test": path.resolve(artifactDir, "src/services/autotrade/risk.test.ts"),
   "autotrade-auto-risk.test": path.resolve(artifactDir, "src/services/autotrade/autoRisk.test.ts"),
+  "autotrade-fills.test": path.resolve(artifactDir, "src/services/autotrade/fills.test.ts"),
   "autotrade-strategy.test": path.resolve(artifactDir, "src/services/autotrade/strategy.test.ts"),
   "autotrade-smc.test": path.resolve(artifactDir, "src/services/autotrade/smc.test.ts"),
   "autotrade-symbols.test": path.resolve(artifactDir, "src/services/autotrade/symbols.test.ts"),

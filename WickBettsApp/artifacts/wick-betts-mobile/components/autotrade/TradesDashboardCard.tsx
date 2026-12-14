@@ -61,7 +61,7 @@ interface ClosedRow {
   account: string;
   symbol: string;
   name: string;
-  side: 'long' | 'short';
+  side: 'long' | 'short' | 'adjust';
   size: string;
   pnlUsd: number | null;
   pnlSol?: number;
@@ -352,7 +352,7 @@ function ClosedToday({ rows }: { rows: ClosedRow[] }) {
       {rows.map((r) => (
         <View key={r.id} style={[s.rowBetween, { paddingVertical: 4, borderBottomWidth: 1, borderBottomColor: colors.border }]}>
           <Text style={[s.small, { color: colors.foreground, flex: 1 }]} numberOfLines={1}>
-            {r.side === 'long' ? '▲' : '▼'} {r.symbol} <Text style={{ color: colors.mutedForeground }}>· {r.account} · {r.size}{r.exitReason ? ` · ${r.exitReason}` : ''}{r.closedAt ? ` · ${new Date(r.closedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}</Text>
+            {r.side === 'adjust' ? '•' : r.side === 'long' ? '▲' : '▼'} {r.symbol} <Text style={{ color: colors.mutedForeground }}>· {r.account} · {r.size}{r.exitReason ? ` · ${r.exitReason}` : ''}{r.closedAt ? ` · ${new Date(r.closedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}</Text>
           </Text>
           <Text style={{ color: (r.pnlUsd ?? r.pnlSol ?? 0) >= 0 ? GREEN : colors.destructive, fontFamily: 'Inter_700Bold', fontSize: 12 }}>
             {r.pnlUsd !== null ? money(r.pnlUsd) : r.pnlSol !== undefined ? `${r.pnlSol >= 0 ? '+' : '−'}${Math.abs(r.pnlSol).toFixed(4)} SOL` : '—'}

@@ -202,6 +202,26 @@ router.get("/", async (req: Request, res: Response) => {
   const recent = [
     ...(fxClosed as any[]).map((t) => {
       const sym = canonicalSymbol(String(t.symbol));
+      if (t.side === "adjust") {
+        // A cash change no recorded trade explains (cashFlows.insertUnmatched).
+        return {
+          id: `closed:${t.id}`,
+          closed: true,
+          category: "futures" as const,
+          source: "genesisfx" as const,
+          account: labelOf.get(t.accountId) ?? "GenesisFX",
+          symbol: "Unmatched",
+          name: "Unmatched balance change",
+          side: "adjust" as const,
+          size: "fees, swaps or unrecorded trades",
+          pnlUsd: t.pnl,
+          pnlPct: null,
+          closedAt: t.closedAt,
+          exitReason: null,
+        };
+      }
+      const manual = (t.meta as { manual?: boolean } | null)?.manual === true;
+      const reason = [t.exitReason, manual ? "opened by hand" : null, t.estimated ? "est." : null].filter(Boolean).join(" · ") || null;
       return {
         id: `closed:${t.id}`,
         closed: true,
@@ -215,7 +235,7 @@ router.get("/", async (req: Request, res: Response) => {
         pnlUsd: t.pnl,
         pnlPct: t.risk && t.pnl !== null ? (t.pnl / t.risk) * 100 : null,
         closedAt: t.closedAt,
-        exitReason: t.exitReason,
+        exitReason: reason,
       };
     }),
     ...(closedToday as CryptoPosition[])
