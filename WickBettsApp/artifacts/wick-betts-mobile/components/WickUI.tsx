@@ -106,13 +106,15 @@ export function Tag({
   tone = 'purple',
 }: {
   children: ReactNode;
-  tone?: 'purple' | 'green' | 'orange' | 'muted';
+  tone?: 'purple' | 'green' | 'orange' | 'red' | 'muted';
 }) {
   const colors = useColors();
   const toneStyles = {
     purple: { backgroundColor: colors.secondary, color: colors.accent },
     green: { backgroundColor: '#11271E', color: '#7AE2AA' },
     orange: { backgroundColor: '#2B1D14', color: '#FDBA74' },
+    /** LIVE / real money, everywhere in the app. */
+    red: { backgroundColor: '#2A0F12', color: '#F87171' },
     muted: { backgroundColor: colors.muted, color: colors.mutedForeground },
   }[tone];
   return (

@@ -3,10 +3,10 @@
 // plus the reset that starts them all over from one amount. Used in Bot World
 // (overlay) and on the auto-trading screen. Takes the admin API (/api/admin).
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { GREEN, ORANGE, type Api } from './shared';
+import { GREEN, ORANGE, LIVE_RED, type Api } from './shared';
 
 export interface BalanceRow {
   key: string;
@@ -76,9 +76,13 @@ export function useCapital(api: Api, enabled = true) {
 
 /** Dark panel (Bot World) or app-themed (screen) via `theme`. */
 export function BalancesPanel({ api, theme = 'dark', onClose }: { api: Api; theme?: 'dark' | 'app'; onClose?: () => void }) {
-  const [view, setView] = useState<'demo' | 'live'>('demo');
+  const [view, setViewState] = useState<'demo' | 'live'>('demo');
+  // LIVE shows by default once a live account is connected (until you pick a side yourself).
+  const picked = useRef(false);
+  const setView = (v: 'demo' | 'live') => { picked.current = true; setViewState(v); };
   const { cap, error, load } = useCapital(api);
-  const live = useLiveBalances(api, view === 'live');
+  const live = useLiveBalances(api, true);
+  useEffect(() => { if (!picked.current && live.rows?.length) setViewState('live'); }, [live.rows]);
   const [open, setOpen] = useState<string | null>(null);
   const [amount, setAmount] = useState(500);
   const [armed, setArmed] = useState(false);
@@ -115,8 +119,8 @@ export function BalancesPanel({ api, theme = 'dark', onClose }: { api: Api; them
         <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
           {(['demo', 'live'] as const).map((v) => (
             <Pressable key={v} onPress={() => setView(v)} accessibilityRole="radio" accessibilityState={{ selected: view === v }}
-              style={{ paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: view === v ? (v === 'live' ? ORANGE : GREEN) : '#334155' }}>
-              <Text style={{ color: view === v ? (v === 'live' ? ORANGE : GREEN) : muted, fontSize: 11, fontFamily: 'Inter_700Bold' }}>{v === 'demo' ? 'DEMO' : 'LIVE'}</Text>
+              style={{ paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: view === v ? (v === 'live' ? LIVE_RED : GREEN) : '#334155' }}>
+              <Text style={{ color: view === v ? (v === 'live' ? LIVE_RED : GREEN) : muted, fontSize: 11, fontFamily: 'Inter_700Bold' }}>{v === 'demo' ? 'DEMO' : 'LIVE'}</Text>
             </Pressable>
           ))}
           {onClose ? <Pressable onPress={onClose} hitSlop={8}><Ionicons name="close" size={18} color={muted} /></Pressable> : null}
@@ -190,7 +194,7 @@ export function BalancesPanel({ api, theme = 'dark', onClose }: { api: Api; them
 /** LIVE view: each real-money account's own numbers. Demo capital and resets never apply here. */
 function LiveBalances({ rows, error, muted }: { rows: LiveBalanceRow[] | null; error: string; muted: string }) {
   if (error) return <Text style={{ color: '#F87171', fontSize: 11 }}>{error}</Text>;
-  if (!rows) return <ActivityIndicator color={ORANGE} style={{ marginTop: 8 }} />;
+  if (!rows) return <ActivityIndicator color={LIVE_RED} style={{ marginTop: 8 }} />;
   if (!rows.length) return <Text style={{ color: muted, fontSize: 11, marginTop: 4 }}>No live accounts connected.</Text>;
   const total = rows.reduce((a, r) => a + (r.equityUsd ?? 0), 0);
   const today = rows.reduce((a, r) => a + (r.todayPnlUsd ?? 0), 0);
@@ -203,14 +207,15 @@ function LiveBalances({ rows, error, muted }: { rows: LiveBalanceRow[] | null; e
       {rows.map((r) => {
         const up = (r.todayPnlUsd ?? 0) >= 0;
         return (
-          <View key={r.accountId} style={{ marginTop: 8, borderRadius: 10, borderWidth: 1, borderColor: ORANGE, padding: 8, backgroundColor: 'rgba(15,23,42,0.6)' }}>
+          <View key={r.accountId} style={{ marginTop: 8, borderRadius: 10, borderWidth: 1, borderColor: LIVE_RED, padding: 8, backgroundColor: 'rgba(15,23,42,0.6)' }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Ionicons name={BOT_ICON[r.bot]} size={14} color={ORANGE} />
+              <Ionicons name={BOT_ICON[r.bot]} size={14} color={LIVE_RED} />
               <Text style={{ color: '#E2E8F0', fontSize: 12, fontFamily: 'Inter_600SemiBold', flex: 1 }} numberOfLines={1}>
                 {r.label} <Text style={{ color: muted, fontFamily: 'Inter_400Regular' }}>{r.halted ? '· halted' : r.enabled ? '· bot on' : '· bot off'}</Text>
               </Text>
               <Text style={{ color: '#E2E8F0', fontSize: 13, fontFamily: 'Inter_700Bold' }}>{r.equityUsd !== null ? money(r.equityUsd) : '—'}</Text>
             </View>
+            <LiveBar row={r} />
             <Text style={{ color: up ? GREEN : ORANGE, fontSize: 11, marginTop: 3 }}>
               {r.todayPnlUsd !== null ? `${up ? '+' : '−'}${money(Math.abs(r.todayPnlUsd))} (${up ? '+' : ''}${(r.todayPnlPct ?? 0).toFixed(1)}%) today` : 'no data yet'}
               <Text style={{ color: muted }}> · {r.tradesToday} today · {r.tradesTotal} total · realized {r.realizedUsd >= 0 ? '+' : '−'}{money(Math.abs(r.realizedUsd))}</Text>
@@ -224,5 +229,33 @@ function LiveBalances({ rows, error, muted }: { rows: LiveBalanceRow[] | null; e
         );
       })}
     </>
+  );
+}
+
+/**
+ * The whole account in one bar: cash (solid, green up / orange down today), then trade
+ * credit (lighter, never risked). The tick marks where today's cash started.
+ */
+export function liveBarParts(r: Pick<LiveBalanceRow, 'cashUsd' | 'equityUsd' | 'creditUsd' | 'todayPnlUsd'>): { cash: number; credit: number; start: number | null } {
+  const cash = Math.max(0, r.cashUsd ?? r.equityUsd ?? 0);
+  const credit = Math.max(0, r.creditUsd ?? 0);
+  const total = cash + credit;
+  if (total <= 0) return { cash: 0, credit: 0, start: null };
+  const startCash = r.todayPnlUsd !== null ? cash - r.todayPnlUsd : null;
+  return { cash: cash / total, credit: credit / total, start: startCash !== null ? Math.max(0, Math.min(1, startCash / total)) : null };
+}
+
+function LiveBar({ row }: { row: LiveBalanceRow }) {
+  const { cash, credit, start } = liveBarParts(row);
+  const up = (row.todayPnlUsd ?? 0) >= 0;
+  return (
+    <View style={{ marginTop: 6 }}>
+      <View style={{ height: 6, borderRadius: 3, backgroundColor: '#1E293B', overflow: 'hidden', flexDirection: 'row' }}>
+        <View style={{ width: `${cash * 100}%`, height: 6, backgroundColor: up ? GREEN : ORANGE }} />
+        <View style={{ width: `${credit * 100}%`, height: 6, backgroundColor: 'rgba(248,113,113,0.35)' }} />
+        {start !== null ? <View style={{ position: 'absolute', left: `${start * 100}%`, top: 0, bottom: 0, width: 1, backgroundColor: '#E2E8F0' }} /> : null}
+      </View>
+      {credit > 0 ? <Text style={{ color: '#94A3B8', fontSize: 10, marginTop: 2 }}>Cash {Math.round(cash * 100)}% · credit {Math.round(credit * 100)}% of the account</Text> : null}
+    </View>
   );
 }

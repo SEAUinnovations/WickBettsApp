@@ -10,7 +10,7 @@ import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { API_BASE } from '@/lib/apiUrl';
-import { Chips, ORANGE, s as ui } from '@/components/autotrade/shared';
+import { Chips, ORANGE, LIVE_RED, s as ui } from '@/components/autotrade/shared';
 import { CandleChart } from '@/components/autotrade/chart/CandleChart';
 import { Chart3D } from '@/components/autotrade/chart/Chart3D';
 import { CHART_COLORS, LEVEL_COLOR, fmtChartPrice, type ChartData, type ChartTf } from '@/components/autotrade/chart/types';
@@ -125,7 +125,7 @@ export default function AdminChartScreen() {
           </View>
         </View>
 
-        <Card style={{ padding: 0, overflow: 'hidden', marginTop: 10, borderColor: data?.live ? ORANGE : colors.border, borderWidth: 1 }}>
+        <Card style={{ padding: 0, overflow: 'hidden', marginTop: 10, borderColor: data?.live ? LIVE_RED : colors.border, borderWidth: 1 }}>
           <View onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)} style={{ height: chartH, backgroundColor: CHART_COLORS.bg, justifyContent: 'center' }}>
             {data && data.bars.length ? (
               view === '2d' ? (

@@ -106,7 +106,7 @@ export function CopyTradingCard({ api, run, busy, armed, confirmTap, termsAccept
               <Ionicons name={leader === a.id ? 'radio-button-on' : 'radio-button-off'} size={18} color={leader === a.id ? colors.primary : colors.mutedForeground} />
               <Text style={[ui.small, { color: colors.foreground, flex: 1 }]}>{a.label}</Text>
               <Tag tone="muted">{a.kindLabel ?? ''}</Tag>
-              <Tag tone={a.environment === 'live' ? 'orange' : 'green'}>{a.environment.toUpperCase()}</Tag>
+              <Tag tone={a.environment === 'live' ? 'red' : 'green'}>{a.environment.toUpperCase()}</Tag>
             </Pressable>
           ))}
           {lead ? (

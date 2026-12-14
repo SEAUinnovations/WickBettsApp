@@ -6,7 +6,7 @@ import { Linking, Pressable, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
-import { Btn, Field, GREEN, ORANGE, fmtTime, s, type Api, type ConfirmTap, type Run } from './shared';
+import { Btn, Field, GREEN, ORANGE, LIVE_RED, fmtTime, s, type Api, type ConfirmTap, type Run } from './shared';
 import { PaperWalletPanel, WalletPanel, type WalletInfo } from './WalletPanel';
 import { Collapsible } from './Collapsible';
 import { SmartMoneyPanel } from './SmartMoneyPanel';
@@ -131,11 +131,11 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap, view }:
   const save = (body: Record<string, unknown>) => run('crypto-save', () => api('/cryptobot/settings', 'PATCH', body));
 
   return (
-    <Card style={[{ marginBottom: 14 }, live ? { borderColor: ORANGE, borderWidth: 1 } : null]}>
+    <Card style={[{ marginBottom: 14 }, live ? { borderColor: LIVE_RED, borderWidth: 1 } : null]}>
       <View style={s.rowBetween}>
         <Text style={[s.cardTitle, { color: colors.foreground }]}>Crypto bot</Text>
         <View style={{ flexDirection: 'row', gap: 6 }}>
-          <Tag tone={live ? 'orange' : 'green'}>{live ? 'LIVE · REAL SOL' : 'PAPER'}</Tag>
+          <Tag tone={live ? 'red' : 'green'}>{live ? 'LIVE · REAL SOL' : 'PAPER'}</Tag>
           <Tag tone={st.haltedReason ? 'orange' : st.enabled ? 'green' : 'muted'}>{st.haltedReason ? 'HALTED' : st.enabled ? 'ON' : 'OFF'}</Tag>
         </View>
       </View>
@@ -222,7 +222,7 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap, view }:
       <Text style={[s.section, { color: colors.mutedForeground }]}>OPEN POSITIONS · {live ? 'LIVE' : 'PAPER'} ({open.length})</Text>
       {open.length === 0 ? <Text style={[s.small, { color: colors.mutedForeground }]}>None.</Text> : null}
       {open.map((p) => (
-        <View key={p.id} style={[s.subCard, { borderColor: p.mode === 'live' ? ORANGE : colors.border }]}>
+        <View key={p.id} style={[s.subCard, { borderColor: p.mode === 'live' ? LIVE_RED : colors.border }]}>
           <View style={s.rowBetween}>
             <Pressable onPress={() => void Linking.openURL(p.links.dexscreener)} style={{ flex: 1 }}>
               <Text style={[s.small, { color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 13 }]} numberOfLines={1}>

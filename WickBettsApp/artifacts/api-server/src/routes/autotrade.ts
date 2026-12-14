@@ -1680,10 +1680,12 @@ router.put("/goals/:accountId", async (req: Request, res: Response) => {
     res.status(400).json({ error: "Enter a weekly profit target above $0" });
     return;
   }
-  if (acct.lastEquity && target > acct.lastEquity) {
-    res.status(400).json({ error: "That target is more than the whole account; pick something the risk rules can reach" });
-    return;
-  }
+  // Your goal, your call: never refused for size. The whole account is cash + trade credit
+  // (credit isn't risked, but it is part of what the account is worth); a goal past it gets a heads-up.
+  const accountValue = (acct.lastCashBalance ?? acct.lastEquity ?? 0) + (acct.lastCredit ?? 0);
+  const note = accountValue > 0 && target > accountValue
+    ? `Ambitious: $${target.toLocaleString("en-US")} is more than the whole account ($${accountValue.toFixed(2)} with credit). Risk per trade and the daily loss limit still apply, so it may take longer than this window.`
+    : null;
   const now = new Date();
   const week = weekStartNY(now);
   const existing = await currentGoal(id);
@@ -1707,7 +1709,7 @@ router.put("/goals/:accountId", async (req: Request, res: Response) => {
     kind: "goal_set",
     message: `Goal set: $${target.toLocaleString("en-US")} by ${ends} ET (${WINDOW_LABEL[win]}). ${autoMax > 1 ? `Agents may size up to ${autoMax}x on their own to keep pace.` : "Agents ask before raising size."}`,
   });
-  res.json({ ok: true });
+  res.json({ ok: true, note });
 });
 
 // POST /api/admin/autotrade/goals/:accountId/decision { approve: boolean }

@@ -8,6 +8,7 @@ import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
 import { requireActiveSubscription } from "./signals.js";
 import { fanOutNewsNotification } from "../utils/pushNotifications.js";
 import { fanOutMarketNewsEmail } from "../utils/emailNotifications.js";
+import { isBreaking, isMarketImpacting } from "../services/newsImpact.js";
 
 const router = Router();
 const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "" });
@@ -164,12 +165,6 @@ function isMarketRelevant(headline: string, summary: string): boolean {
 // false-positive rate low — a passing mention buried in an article body
 // shouldn't trigger an alert, only the article that's actually ABOUT one of
 // these things.
-const IMPACT_KEYWORDS =
-  /\b(fed (cuts?|hikes?|holds?|signals?)|rate (cut|hike)|federal reserve|fomc|interest rates?|recession|inflation (surges?|jumps?|cools?|eases?)|\bcpi\b|jobs report|nonfarm payrolls|jobless claims (surge|jump|spike)|\bgdp\b (contracts?|shrinks?|surges?)|crashes?|plunges?|plummets?|tumbles?|sinks?|soars?|surges?|rockets?|skyrockets?|record high|record low|all-time high|all-time low|halts? trading|circuit breaker|files? for bankruptcy|bankruptcy|emergency (meeting|cut|rate)|market meltdown|sell-?off (intensifies|deepens|accelerates)|beats? estimates?|misses? estimates?|earnings (beat|miss|surprise)|guidance cut|slashes? (guidance|outlook)|profit warning|downgrades?|upgrades?|price target (raised|cut|slashed)|to (acquire|buy)\b|merger|acquisition|acquires?|buyout|takeover|antitrust|\bsec (probe|investigation|charges)\b|ceo (resigns?|steps down|fired|ousted)|data breach|cyberattack|recalls?|tariffs?|trade war|sanctions?|shutdown|default(s|ed)? on debt)\b/i;
-
-function isMarketImpacting(headline: string): boolean {
-  return IMPACT_KEYWORDS.test(headline);
-}
 
 /**
  * Extracts a preview image URL from an RSS item's <media:content>,
@@ -546,6 +541,37 @@ router.get("/feed", requireAuth, requireActiveSubscription, async (_req, res) =>
   } catch (err) {
     logger.error(err, "News feed refresh failed");
     res.status(502).json({ error: "Unable to fetch news feed. Try again shortly." });
+  }
+});
+
+// GET /api/news/mail — Bot World's mail truck: the top brief, then every top story
+// (with thumbnails), and which are breaking. Members with a plan; admins always.
+// The brief is the market summary from the AI analyst for admins (it reads as a
+// market view, so members get a headline digest instead).
+router.get("/mail", requireAuth, requireActiveSubscription, async (req: Request, res: Response) => {
+  try {
+    const overrides = await fetchOverrides().catch(() => [] as NewsArticleOverride[]);
+    const c = cache ?? (await ensureCache("request-miss"));
+    const now = Date.now();
+    const articles = applyOverrides(c.articles, overrides)
+      .slice()
+      .sort((x, y) => Date.parse(y.publishedAt) - Date.parse(x.publishedAt))
+      .slice(0, 20);
+    const stories = articles.map((x) => ({ ...x, breaking: isBreaking(x, now) }));
+    const isAdmin = (req as Request & { dbUser?: { role?: string } }).dbUser?.role === "admin";
+    let brief: { title: string; text: string; at: number; points: string[] } | null = null;
+    if (isAdmin) {
+      const { currentAnalystReport } = await import("../services/autotrade/contextAgents.js");
+      const r = await currentAnalystReport().catch(() => null);
+      if (r) brief = { title: `Top brief · ${r.regime}`, text: r.summary, at: r.at, points: r.risks.slice(0, 4) };
+    }
+    if (!brief && stories.length) {
+      brief = { title: "Top brief", text: stories.slice(0, 3).map((x) => x.headline).join(" · "), at: Date.parse(stories[0]!.publishedAt) || now, points: [] };
+    }
+    res.json({ brief, stories, breaking: stories.filter((x) => x.breaking), cachedAt: c.fetchedAt });
+  } catch (err) {
+    logger.error(err, "News mail failed");
+    res.status(502).json({ error: "Couldn't get the news right now. Try again shortly." });
   }
 });
 

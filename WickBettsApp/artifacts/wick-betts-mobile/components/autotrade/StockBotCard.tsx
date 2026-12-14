@@ -5,7 +5,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Text, View } from 'react-native';
 import { useColors } from '@/hooks/useColors';
-import { Btn, Chips, EnvToggle, Field, GREEN, Metric, ORANGE, fmtTime, s as ui, type Api, type ConfirmTap, type Run } from './shared';
+import { Btn, Chips, EnvToggle, Field, GREEN, Metric, ORANGE, LIVE_RED, fmtTime, s as ui, type Api, type ConfirmTap, type Run } from './shared';
 
 interface Settings {
   enabled: boolean;
@@ -184,7 +184,7 @@ export function StockBotCard({ adminApi, run, busy, confirmTap, armed }: { admin
       <Text style={[ui.section, { color: colors.mutedForeground }]}>OPEN · {shown === 'live' ? 'LIVE' : 'PAPER'} ({open.length})</Text>
       {!open.length ? <Text style={[ui.small, { color: colors.mutedForeground }]}>None.</Text> : null}
       {open.map((p) => (
-        <View key={p.id} style={[ui.subCard, { borderColor: p.mode === 'live' ? ORANGE : colors.border }]}>
+        <View key={p.id} style={[ui.subCard, { borderColor: p.mode === 'live' ? LIVE_RED : colors.border }]}>
           <View style={ui.rowBetween}>
             <Text style={[ui.small, { color: colors.foreground, fontFamily: 'Inter_700Bold' }]}>{p.symbol} · {p.qty} sh @ {usd(p.entryPrice)}</Text>
             <Text style={{ color: (p.openPnl ?? 0) >= 0 ? GREEN : colors.destructive, fontFamily: 'Inter_700Bold' }}>{signed(p.openPnl)}</Text>

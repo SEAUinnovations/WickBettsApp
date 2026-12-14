@@ -10,6 +10,9 @@ import { MarketBoard } from './MarketBoard';
 import { BalancesPanel, useCapital } from '../BalancesPanel';
 import { TradesDashboardCard } from '../TradesDashboardCard';
 import { LivePricesStrip } from '../LivePricesStrip';
+import { BreakingBanner, MailPanel, useMail } from './Mail';
+import type { DeskNote } from './desk';
+import { isTpExit, popAccount, POP_MS, type Pop } from './champagne';
 import { Image, PanResponder, Platform, Pressable, ScrollView, Text, View, type LayoutChangeEvent } from 'react-native';
 import { NavBall } from './NavBall';
 import { useRouter } from 'expo-router';
@@ -91,6 +94,8 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
     setReadEdition(edition.id);
     void AsyncStorage.setItem('botworld.news.read', edition.id).catch(() => undefined);
   };
+  // The mail truck: top brief + every top story; breaking stories get a banner.
+  const mail = useMail(!paused);
   const { cap } = useCapital(api, !member);
   const capTotal = cap?.rows.reduce((a, r) => a + (r.equityUsd ?? r.startUsd), 0) ?? 0;
   const capStart = cap?.rows.reduce((a, r) => a + r.startUsd, 0) ?? 0;
@@ -122,6 +127,58 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
   const lastTouch = useRef(0);
   const drag = useRef({ dx: 0, dy: 0 });
   const [, force] = useState(0);
+
+  // Bots working together (desk bus): each new note flies between the bots once, when first seen.
+  const deskSeen = useRef<Map<string, number>>(new Map());
+  const deskNotes = useRef<DeskNote[]>([]);
+  useEffect(() => {
+    if (!open || paused || member) return;
+    let stop = false;
+    const load = async () => {
+      try {
+        const r = await api<{ notes: DeskNote[] }>('/autotrade/desk');
+        if (stop) return;
+        const now = Date.now();
+        const first = deskSeen.current.size === 0;
+        let lane = 0;
+        for (const n of [...r.notes].reverse()) {
+          const key = `${n.bot}|${n.accountId}|${n.kind}|${n.symbol}|${n.at}`;
+          if (deskSeen.current.has(key)) continue;
+          // On open, only the last two minutes animate; older notes are just marked seen.
+          const fresh = !first || now - n.at < 120_000;
+          deskSeen.current.set(key, fresh ? now + lane++ * 900 : 0);
+        }
+        deskNotes.current = r.notes.map((n) => ({ ...n, at: deskSeen.current.get(`${n.bot}|${n.accountId}|${n.kind}|${n.symbol}|${n.at}`) ?? 0 })).filter((n) => n.at > 0 && now - n.at < 30_000);
+      } catch {
+        // desk is optional
+      }
+    };
+    void load();
+    const h = setInterval(() => void load(), 5_000);
+    return () => {
+      stop = true;
+      clearInterval(h);
+    };
+  }, [open, paused, member, api]);
+
+  // Take profits: a newly closed trade that hit its target pops champagne at that bot.
+  const tpSeen = useRef<Set<string> | null>(null);
+  const pops = useRef<Pop[]>([]);
+  useEffect(() => {
+    const now = Date.now();
+    const first = tpSeen.current === null;
+    if (first) tpSeen.current = new Set();
+    for (const tr of recent) {
+      if (tpSeen.current!.has(tr.id)) continue;
+      tpSeen.current!.add(tr.id);
+      if (!isTpExit(tr.exitReason)) continue;
+      // On open, only a TP from the last minute still pops.
+      const closed = tr.closedAt ? Date.parse(tr.closedAt) : NaN;
+      if (first && !(now - closed < 60_000)) continue;
+      pops.current.push({ account: popAccount(tr, member), symbol: tr.symbol, pnlUsd: tr.pnlUsd, pnlPct: tr.pnlPct, at: now + pops.current.filter((p) => now - p.at < POP_MS).length * 1500 });
+    }
+    pops.current = pops.current.filter((p) => now - p.at < POP_MS + 10_000);
+  }, [recent, member]);
 
   // Options desk (Robinhood): who's waiting for approval, what's open.
   const [options, setOptions] = useState<WorldOptions | null>(null);
@@ -330,7 +387,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
   const zoomBy = useCallback((k: number) => {
     lastTouch.current = Date.now();
     if (focus.current) focus.current.dist = null;
-    cam.current.dist = Math.max(14, Math.min(90, cam.current.dist * k));
+    cam.current.dist = Math.max(14, Math.min(115, cam.current.dist * k));
     force((n) => n + 1);
   }, []);
   /** One arrow step on the navigation ball: a slice of the view's width, bigger when zoomed out. */
@@ -404,9 +461,14 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
   }, [open, slideBy, zoomBy]);
 
   tNow.current = t;
-  const news = { unread: !!edition && edition.id !== readEdition, headline: edition?.headline ?? '', reader };
+  const news = {
+    unread: (!!edition && edition.id !== readEdition) || mail.unread,
+    breaking: mail.breaking,
+    headline: mail.freshBreaking[0]?.headline ?? mail.mail?.stories[0]?.headline ?? edition?.headline ?? '',
+    reader,
+  };
   const capital = cap?.rows.map((r) => ({ key: r.key, pnlPct: r.pnlPct, pnlUsd: r.pnlUsd })) ?? null;
-  const world = data ? { ...data, trades, recent, options, news, watchlist: watch, prop, capital, board } : null;
+  const world = data ? { ...data, trades, recent, options, news, watchlist: watch, prop, capital, board, desk: deskNotes.current, pops: pops.current } : null;
   const town = style === 'town';
   // Time of day from this device's clock: sky, sun / moon, lights.
   const sky = skyAt(new Date());
@@ -433,7 +495,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
       setSelected(null);
       return;
     }
-    if (id === 'news' && newspaper) {
+    if (id === 'news') {
       // Open the paper; a free bot comes over to read along.
       setShowNews(true);
       setShowBoard(false);
@@ -441,6 +503,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
       setShowControls(false);
       setSelected(null);
       markRead();
+      mail.markRead();
       if (!reader || tNow.current - reader.start > 26) sendReader();
       return;
     }
@@ -554,7 +617,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
           <Text style={[s.small, { color: colors.mutedForeground }]}>Drag or use the ball to orbit · scroll or pinch to zoom · arrows slide · tap anything</Text>
         </View>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <Tag tone={mode === 'live' ? 'orange' : 'green'}>{member ? 'PAPER' : mode === 'live' ? 'LIVE' : 'DEMO'}</Tag>
+          <Tag tone={mode === 'live' ? 'red' : 'green'}>{member ? 'PAPER' : mode === 'live' ? 'LIVE' : 'DEMO'}</Tag>
           <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={16} color={colors.mutedForeground} />
         </View>
       </Pressable>
@@ -647,23 +710,13 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
             </View>
           ) : null}
 
-          {showNews && newspaper ? (
-            <ScrollView style={{ position: 'absolute', left: 8, right: 8, top: 8, bottom: 8, borderRadius: 12, backgroundColor: '#F4F1EA' }} contentContainerStyle={{ padding: 12 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', borderBottomWidth: 2, borderBottomColor: '#111827', paddingBottom: 6 }}>
-                <View style={{ flex: 1 }}>
-                  <Text style={{ color: '#111827', fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif', fontSize: 22, fontWeight: '800' }}>The Wick Betts Daily</Text>
-                  <Text style={{ color: '#4B5563', fontSize: 11 }}>
-                    {new Date().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })} · market context and the AI analyst's brief
-                  </Text>
-                </View>
-                <Pressable onPress={() => setShowNews(false)} hitSlop={8}><Ionicons name="close" size={20} color="#111827" /></Pressable>
-              </View>
-              {edition?.headline ? (
-                <Text style={{ color: '#111827', fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif', fontSize: 18, fontWeight: '700', marginTop: 8 }}>{edition.headline}</Text>
-              ) : null}
-              {/* The cards keep the app's theme: they sit on a dark page inside the paper. */}
-              <View style={{ marginTop: 8, borderRadius: 10, overflow: 'hidden', backgroundColor: '#0B0A12', padding: 6 }}>{newspaper}</View>
-            </ScrollView>
+          {showNews ? <MailPanel mail={mail.mail} locked={mail.locked} extra={newspaper} onClose={() => setShowNews(false)} /> : null}
+          {!showNews && !showBoard && !showBalances && !showControls && !showTrades && mail.freshBreaking[0] ? (
+            <BreakingBanner
+              story={mail.freshBreaking[0]}
+              onOpen={() => { mail.dismissBreaking(mail.freshBreaking[0]!.id); setShowNews(true); setSelected(null); mail.markRead(); }}
+              onDismiss={() => mail.dismissBreaking(mail.freshBreaking[0]!.id)}
+            />
           ) : null}
           {showControls && controls ? (
             <ScrollView style={{ position: 'absolute', left: 8, right: 56, top: 8, bottom: 8, borderRadius: 14, backgroundColor: 'rgba(7,11,20,0.94)' }} contentContainerStyle={{ padding: 6 }}>

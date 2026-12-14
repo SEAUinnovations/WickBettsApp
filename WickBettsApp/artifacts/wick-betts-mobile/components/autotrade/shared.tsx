@@ -286,6 +286,8 @@ export const fmtTime = (iso: string | number | null) => {
 
 export const GREEN = '#7AE2AA';
 export const ORANGE = '#FDBA74';
+/** LIVE (real money) is red everywhere in the app. */
+export const LIVE_RED = '#F87171';
 
 // ── Small components ─────────────────────────────────────────────────────────
 
@@ -467,7 +469,7 @@ export function EnvToggle({ value, onChange, liveLabel = 'LIVE · real money', d
       <View style={{ flexDirection: 'row', gap: 6 }}>
         {(['demo', 'live'] as const).map((v) => {
           const on = value === v;
-          const tint = v === 'live' ? ORANGE : GREEN;
+          const tint = v === 'live' ? LIVE_RED : GREEN;
           return (
             <Pressable key={v} onPress={() => onChange(v)} accessibilityRole="radio" accessibilityState={{ selected: on }}
               style={{ paddingHorizontal: 12, paddingVertical: 5, borderRadius: 999, borderWidth: 1, borderColor: on ? tint : colors.border, backgroundColor: on ? `${tint}22` : 'transparent' }}>
@@ -480,7 +482,7 @@ export function EnvToggle({ value, onChange, liveLabel = 'LIVE · real money', d
         })}
       </View>
       {active ? (
-        <Text style={{ color: active === 'live' ? ORANGE : GREEN, fontSize: 12, fontFamily: 'Inter_700Bold', marginTop: 6 }}>
+        <Text style={{ color: active === 'live' ? LIVE_RED : GREEN, fontSize: 12, fontFamily: 'Inter_700Bold', marginTop: 6 }}>
           {active === 'live' ? '● LIVE is active: taking real-money trades.' : '● DEMO is active: taking paper trades.'}
           <Text style={{ color: colors.mutedForeground, fontFamily: 'Inter_400Regular' }}>
             {value === active ? ' You are viewing it.' : ` You are viewing ${value.toUpperCase()}, which is idle.`} Change which side trades at Mode.
