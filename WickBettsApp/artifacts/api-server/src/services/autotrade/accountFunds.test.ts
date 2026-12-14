@@ -83,3 +83,14 @@ test("cash gone = blown, even with credit left in the balance", async () => {
   assert.equal(blownReason(af({ balance: 500, equity: 590, raw: { openNetPnL: -10 }, manualCredit: 100, leverage: 500 })), null);
   assert.ok(blownReason({ cashEquity: 0, credit: 0 }));
 });
+
+test("a daily-loss halt from credit leaving equity is recognised; real losses aren't", async () => {
+  const { isCreditHalt, creditChanged } = await import("./accountFunds.js");
+  const wick = { haltedReason: "Daily loss limit hit: down 62.09% (limit 30%)", dayStartEquity: 515.39, lastEquity: 195.39, lastCredit: 320 };
+  assert.equal(isCreditHalt(wick), true);
+  assert.equal(isCreditHalt({ ...wick, lastEquity: 100 }), false, "lost more than the credit: a real loss");
+  assert.equal(isCreditHalt({ ...wick, lastCredit: 0 }), false);
+  assert.equal(isCreditHalt({ ...wick, haltedReason: "Account blown: no cash left" }), false);
+  assert.equal(creditChanged(null, 320), true);
+  assert.equal(creditChanged(320, 320.4), false);
+});

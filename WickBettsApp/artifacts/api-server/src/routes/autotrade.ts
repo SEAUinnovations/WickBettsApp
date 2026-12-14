@@ -851,6 +851,16 @@ router.patch("/accounts/:id", async (req: Request, res: Response) => {
     try {
       await refreshBalance(row);
       row = await loadAccount(acct.id);
+      if (row) {
+        // The day starts at the new cash equity; a daily-loss halt the change caused is lifted.
+        const lift = !!row.haltedReason && /^Daily loss limit hit/.test(row.haltedReason);
+        await db
+          .update(autotradeAccountsTable)
+          .set({ dayStartEquity: row.lastEquity, dayStartDate: new Date().toISOString().slice(0, 10), ...(lift ? { haltedReason: null, haltedAt: null } : {}) } as any)
+          .where(eq(autotradeAccountsTable.id, acct.id));
+        if (lift) await logEvent({ accountId: acct.id, kind: "resume", message: "Halt lifted: the daily-loss halt came from the credit / balance setting, not from trading" });
+        row = await loadAccount(acct.id);
+      }
     } catch (err) {
       balanceNote = `Saved. Couldn't re-read the balance from TradeLocker just now (${errMsg(err)}); it updates on the next check.`;
     }
