@@ -596,9 +596,9 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
                   onChange={(v) => setFunds((f) => ({ ...f, liveCapitalUsd: v }))}
                   help="How much of this live account's cash the bot sizes from. Separate from demo: the demo Starting capital never changes it." />
               ) : null}
-              <Field label="Trade credit ($)" hint="blank = read from GenesisFX" value={funds.tradeCreditUsd} numeric
+              <Field label="Trade credit redeemed ($)" hint="0 if none" value={funds.tradeCreditUsd} numeric
                 onChange={(v) => setFunds((f) => ({ ...f, tradeCreditUsd: v }))}
-                help="Credit adds buying power only. The bot never risks it: risk % and the daily loss limit use your cash (balance minus credit)." />
+                help="GenesisFX adds credit into the balance, so enter what you redeemed. The bot never risks it: risk % and the daily loss limit use your cash (balance minus credit). Free margin already includes it, so it still adds size." />
               <Field label="Leverage (1:x)" hint="GenesisFX default 500" value={funds.leverage} numeric
                 onChange={(v) => setFunds((f) => ({ ...f, leverage: v }))}
                 help="Free margin (credit included) caps order size; risk still comes from cash." />

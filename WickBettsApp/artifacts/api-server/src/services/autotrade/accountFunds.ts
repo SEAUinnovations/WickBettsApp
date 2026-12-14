@@ -1,7 +1,9 @@
 // Pure: what an account really holds (accountFunds.test.ts).
 //
 // GenesisFX can add "trade credit" to a live account. Credit adds buying power
-// (margin) but can't be withdrawn, and losses come out of the real balance. So:
+// (margin) but can't be withdrawn, and losses come out of the real balance.
+// GenesisFX folds it into the balance (TradeLocker doesn't report it apart), so
+// the amount redeemed is entered per account (tradeCreditUsd). So:
 //   cash          = broker balance − credit       ← what we protect
 //   cash equity   = broker equity  − credit       ← what risk %, the daily loss
 //                                                   limit and goals work from
