@@ -552,7 +552,8 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
 
   let positions: TlPosition[] = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum);
   const placedThisPass = new Set<number>();
-  let tradesToday = await countTradesSince(acct.id, new Date(`${today}T00:00:00.000Z`));
+  // The trades-per-day cap still counts the UTC day (`today` is the loss-limit session key).
+  let tradesToday = await countTradesSince(acct.id, new Date(`${utcDate(now)}T00:00:00.000Z`));
   // Live: at most LIVE_TRADES_PER_SESSION orders per session.
   let sessionTrades = acct.environment === "live" ? await countTradesSince(acct.id, sessionWindowStart(now)) : 0;
 
