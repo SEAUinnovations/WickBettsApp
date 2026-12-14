@@ -97,3 +97,25 @@ export function contractMismatch(fillBased: number, brokerScaled: number | null)
   const lo = Math.min(a, b);
   return lo === 0 ? Math.max(a, b) >= 2 : Math.max(a, b) / lo > 2;
 }
+
+export interface ClosedFromHistory extends PositionFills {
+  positionId: string;
+  tradableInstrumentId: number | null;
+  /** Side of the opening order (buy = long). */
+  side: string;
+  openedAt: number | null;
+}
+
+/** Every position in the history with both an opening and a closing fill. */
+export function closedPositions(orders: HistoryOrder[]): ClosedFromHistory[] {
+  const ids = new Set(orders.map((o) => o.positionId).filter((p): p is string => !!p));
+  const out: ClosedFromHistory[] = [];
+  for (const id of ids) {
+    const f = fillsForPosition(orders, id);
+    if (!f) continue;
+    const open = orders.find((o) => o.positionId === id && o.isOpen === true && /^filled$/i.test(o.status));
+    if (!open) continue;
+    out.push({ ...f, positionId: id, tradableInstrumentId: open.tradableInstrumentId, side: open.side, openedAt: open.lastModified });
+  }
+  return out;
+}

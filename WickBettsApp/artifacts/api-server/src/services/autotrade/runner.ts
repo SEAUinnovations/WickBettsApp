@@ -21,7 +21,7 @@ import { accountDayStart, accountTradingEquity, clearResetHalts } from "../capit
 import { accountFunds, applyMarginCap, blownReason, creditChanged, DEFAULT_LEVERAGE, isCreditHalt, marginCapLots, openPnlOf, stateHasOpenPnl } from "./accountFunds.js";
 import { alpacaStreamStatus, startAlpacaStream } from "../alpaca/stream.js";
 import { insertUnmatched, trackCashFlows } from "./cashFlows.js";
-import { contractMismatch, fillPnl, fillsForPosition } from "./fills.js";
+import { closedPositions, contractMismatch, fillPnl, fillsForPosition } from "./fills.js";
 import { onBreakout, setLive, type Breakout } from "./livePrices.js";
 import { startOandaStream } from "./oandaStream.js";
 import { deskCheck, dirOf, report, syncAccount } from "../deskBus.js";
@@ -739,6 +739,7 @@ function roundPrice(p: number): number {
 async function trailOpenPositions(acct: AutotradeAccount, client: TradeLockerClient): Promise<void> {
   // Estimated closes get their real fills from TradeLocker's order history.
   await reconcileFills(acct, client).catch((err) => logger.warn(`[autotrade] fills for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`));
+  await findUnrecordedTrades(acct, client).catch((err) => logger.warn(`[autotrade] unrecorded trades for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`));
   let positions = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum);
   const liveKeys = new Set(positions.map((p) => `${acct.id}:${p.id}`));
   for (const [k, st] of trailState) {
@@ -1064,6 +1065,84 @@ async function reconcileFills(acct: AutotradeAccount, client: TradeLockerClient)
   if (padded.length && Math.abs(padding) >= 0.01) {
     await insertUnmatched(acct, Number(padding.toFixed(2)), `Cash moved this much more than the real fills of ${padded.join(", ")} explain (moved off those trades after real fills came in): fees, swaps, or trades the bot didn't record.`);
   }
+}
+
+const orphanCheckAt = new Map<string, number>();
+const ORPHAN_CHECK_MS = 5 * 60_000;
+
+/**
+ * Closed positions in TradeLocker's history (last 48h) that the journal doesn't
+ * have: trades opened by hand, or ones the bot lost track of (e.g. across a
+ * restart). Each is journaled with its real fills and marked "not recorded by
+ * the bot". The unmatched cash line they explain is reduced by the same amount,
+ * so totals still match the cash.
+ */
+async function findUnrecordedTrades(acct: AutotradeAccount, client: TradeLockerClient): Promise<void> {
+  const nowMs = Date.now();
+  if (nowMs - (orphanCheckAt.get(acct.id) ?? 0) < ORPHAN_CHECK_MS) return;
+  orphanCheckAt.set(acct.id, nowMs);
+  const history = await client.getOrdersHistory(acct.brokerAccountId, acct.brokerAccNum, { from: nowMs - 48 * 3_600_000, to: nowMs });
+  // Closed at least 3 minutes ago (the bot journals its own closes first) and not open in the bot's tracking.
+  const closed = closedPositions(history).filter((c) => c.closedAt !== null && nowMs - c.closedAt > 3 * 60_000 && !trailState.has(`${acct.id}:${c.positionId}`));
+  if (!closed.length) return;
+  const known = new Set(
+    ((await db
+      .select({ positionId: autotradeTradesTable.positionId })
+      .from(autotradeTradesTable)
+      .where(and(eq(autotradeTradesTable.accountId, acct.id), gte(autotradeTradesTable.closedAt, new Date(nowMs - 72 * 3_600_000))))) as Array<{ positionId: string }>).map((r) => r.positionId),
+  );
+  const missing = closed.filter((c) => !known.has(c.positionId));
+  if (!missing.length) return;
+  const instruments = await client.getInstruments(acct.brokerAccountId, acct.brokerAccNum);
+  let total = 0;
+  const names: string[] = [];
+  for (const c of missing) {
+    const ins = instruments.find((i) => i.tradableInstrumentId === c.tradableInstrumentId);
+    const sym = ins ? canonicalSymbol(ins.name) : null;
+    if (!sym) continue;
+    const inst = await resolveInstrument(client, acct, sym).catch(() => null);
+    if (!inst) continue;
+    const pnl = Number(fillPnl({ side: c.side, entry: c.entry, exit: c.exit, qty: c.qty, contractSize: inst.contractSize, quoteToAccount: inst.quoteToAccount }).toFixed(2));
+    const side = /sell|short/i.test(c.side) ? "sell" : "buy";
+    await db
+      .insert(autotradeTradesTable)
+      .values({
+        id: randomUUID(),
+        accountId: acct.id,
+        strategyId: null,
+        positionId: c.positionId,
+        symbol: sym,
+        side,
+        lots: c.qty,
+        entryPrice: c.entry,
+        stopLoss: null,
+        takeProfit: null,
+        exitPrice: c.exit,
+        risk: null,
+        pnl,
+        currency: acct.currency,
+        exitReason: "not recorded by the bot",
+        estimated: false,
+        why: "Found in TradeLocker's order history; the bot has no record of opening or closing it (opened by hand, or lost track of it).",
+        meta: { fill: { entry: c.entry, exit: c.exit, qty: c.qty, contractSize: inst.contractSize }, notRecorded: true, manual: true },
+        openedAt: new Date(c.openedAt ?? c.closedAt!),
+        closedAt: new Date(c.closedAt!),
+      } as any)
+      .onConflictDoNothing();
+    total += pnl;
+    names.push(`${side === "sell" ? "short" : "long"} ${c.qty} ${sym} ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)}`);
+  }
+  if (!names.length) return;
+  await logEvent({ accountId: acct.id, kind: "settings", message: `Found ${names.length} trade${names.length === 1 ? "" : "s"} in TradeLocker's history the bot never recorded: ${names.join("; ")}` });
+  // These explain part of an unmatched cash line already booked: take that much back out (never more than
+  // the unmatched lines hold, same direction) so totals still match the cash.
+  const [u] = (await db
+    .select({ sum: sql<number>`coalesce(sum(${autotradeTradesTable.pnl}), 0)` })
+    .from(autotradeTradesTable)
+    .where(and(eq(autotradeTradesTable.accountId, acct.id), eq(autotradeTradesTable.side, "adjust"), gte(autotradeTradesTable.closedAt, new Date(nowMs - 72 * 3_600_000))))) as Array<{ sum: number }>;
+  const open = Number(u?.sum ?? 0);
+  const offset = Math.sign(open) === Math.sign(total) ? Math.sign(total) * Math.min(Math.abs(total), Math.abs(open)) : 0;
+  if (Math.abs(offset) >= 0.01) await insertUnmatched(acct, -offset, `Moved to ${names.length} trade${names.length === 1 ? "" : "s"} found in TradeLocker's history`);
 }
 
 /** TradeLocker's answer when a position closed before our request arrived (its stop or target fired). */

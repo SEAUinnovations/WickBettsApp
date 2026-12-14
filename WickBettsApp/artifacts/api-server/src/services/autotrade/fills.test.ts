@@ -44,3 +44,17 @@ test("contract mismatch: 10x apart is flagged, close values aren't", () => {
   assert.equal(contractMismatch(-1, -2.5), false); // under $2 apart
   assert.equal(contractMismatch(-5, null), false);
 });
+
+test("closed positions from history: only ones with both sides", async () => {
+  const { closedPositions } = await import("./fills.js");
+  const h = [
+    row({ id: "1", side: "sell", qty: "0.1", price: "208.632", isOpen: true, pos: "A" }),
+    row({ id: "2", side: "buy", qty: "0.1", price: "208.702", isOpen: false, pos: "A" }),
+    row({ id: "3", side: "buy", qty: "0.01", price: "26393", isOpen: true, pos: "B" }),
+  ];
+  const c = closedPositions(h);
+  assert.equal(c.length, 1);
+  assert.equal(c[0]!.positionId, "A");
+  assert.equal(c[0]!.side, "sell");
+  assert.equal(c[0]!.exit, 208.702);
+});
