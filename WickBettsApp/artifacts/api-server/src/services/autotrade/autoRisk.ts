@@ -133,6 +133,15 @@ export function autoRiskPlan(x: {
   return { riskPct, tierRiskPct: tier.riskPct, maxOpen, sessionLossPct, drawdownPct: round2(dd), lossesInARow: x.lossesInARow, note: `auto risk ${riskPct}% (${parts.join(", ")})`, block };
 }
 
+/** Cash a market needs before the bot trades it at all (the sizing check still applies above it). */
+export const MARKET_MIN_CASH: Record<string, number> = { XAUUSD: 500, NAS100: 500 };
+
+export function marketMinCheck(symbol: string, cash: number): { ok: true } | { ok: false; reason: string } {
+  const min = MARKET_MIN_CASH[symbol];
+  if (min === undefined || cash >= min) return { ok: true };
+  return { ok: false, reason: `${symbol} needs at least ${min} cash in the account (has ${cash.toFixed(2)}), skipped` };
+}
+
 /** Stop distance the sizing should count: the stop plus spread and expected slippage. */
 export function costedStop(stopDistance: number, spread: number): number {
   return stopDistance + Math.max(0, spread) + stopDistance * AUTO_LIMITS.slippageOfStop;

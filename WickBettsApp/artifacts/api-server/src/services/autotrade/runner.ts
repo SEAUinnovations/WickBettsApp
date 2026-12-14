@@ -27,7 +27,7 @@ import { deskCheck, dirOf, report, syncAccount } from "../deskBus.js";
 import { confluenceGate, volumeTags, type Tags } from "./confluence.js";
 import { candleTag } from "./candles.js";
 import { RISK_PROFILES, floorRisk, profileOf } from "./riskProfile.js";
-import { AUTO_LIMITS, autoOn, autoRiskPlan, costedStop, lossesInARow, nextPeak, riskStateOf, spreadCheck, type AutoRiskPlan } from "./autoRisk.js";
+import { AUTO_LIMITS, marketMinCheck, autoOn, autoRiskPlan, costedStop, lossesInARow, nextPeak, riskStateOf, spreadCheck, type AutoRiskPlan } from "./autoRisk.js";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte, sql } from "drizzle-orm";
 import {
@@ -1215,6 +1215,12 @@ async function tickStrategy(
   const { stopLoss, takeProfit } = bracketPrices(idea.side, entry, idea.stopDistance, targetDistance / idea.stopDistance);
   const auto = ctx.auto ?? null;
   const spread = Math.max(0, quote.ask - quote.bid);
+  // Gold and NAS100 need a minimum cash balance, engine on or off.
+  const minCash = marketMinCheck(inst.symbol, ctx.equity);
+  if (!minCash.ok) {
+    await logEvent({ ...base, kind: "risk_block", message: minCash.reason, entryPrice: entry, stopLoss, takeProfit });
+    return false;
+  }
   if (auto) {
     if (auto.block) {
       await logEvent({ ...base, kind: "risk_block", message: auto.block, entryPrice: entry, stopLoss, takeProfit });

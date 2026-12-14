@@ -7,6 +7,7 @@ import {
   costedStop,
   drawdownFactor,
   lossesInARow,
+  marketMinCheck,
   nextPeak,
   spreadCheck,
   tierFor,
@@ -81,4 +82,11 @@ test("peak only rises", () => {
   assert.equal(nextPeak(null, 100), 100);
   assert.equal(nextPeak(190, 120), 190);
   assert.equal(nextPeak(190, 200), 200);
+});
+
+test("gold and NAS100 need $500 cash", () => {
+  assert.equal(marketMinCheck("XAUUSD", 78.79).ok, false);
+  assert.equal(marketMinCheck("NAS100", 499).ok, false);
+  assert.equal(marketMinCheck("NAS100", 500).ok, true);
+  assert.equal(marketMinCheck("GBPJPY", 78.79).ok, true);
 });
