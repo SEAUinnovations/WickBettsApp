@@ -36,6 +36,7 @@ import { BotWorld } from '@/components/autotrade/world3d/BotWorld';
 import { PipelineCard } from '@/components/autotrade/PipelineCard';
 import { Collapsible } from '@/components/autotrade/Collapsible';
 import { OptionsDeskCard } from '@/components/autotrade/OptionsDeskCard';
+import { StockBotCard } from '@/components/autotrade/StockBotCard';
 import { PropFirmCard } from '@/components/autotrade/PropFirmCard';
 import { OptionsLabCard } from '@/components/autotrade/OptionsLabCard';
 import { BotWatchlistPicker } from '@/components/autotrade/BotWatchlistPicker';
@@ -355,6 +356,9 @@ export default function AdminAutotradeScreen() {
               <BotWatchlistPicker adminApi={adminApi} run={run} busy={busy} />
             </Collapsible>
             {/* One options bot: the lab learns on Alpaca paper; the desk trades Robinhood once the lab's record unlocks live. */}
+            <Collapsible id="stocks" title="Stock bot · Robinhood" defaultOpen={false}>
+              <StockBotCard adminApi={adminApi} run={run} busy={busy} confirmTap={confirmTap} armed={armed} />
+            </Collapsible>
             <Collapsible id="options" title="Options bot" defaultOpen={false}
               summary={(modeStatus?.bots?.options?.mode ?? 'demo') === 'live' ? 'LIVE · Robinhood' : 'demo · Alpaca paper lab'}>
               {/* DEMO: the lab learns on Alpaca paper. LIVE: the desk trades Robinhood once the lab's record unlocks it. */}
