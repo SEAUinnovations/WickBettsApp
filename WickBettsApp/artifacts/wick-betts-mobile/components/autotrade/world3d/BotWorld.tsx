@@ -8,6 +8,8 @@ import { PnlOverlay, type DashToday } from './PnlOverlay';
 import { GoalOverlay } from './GoalOverlay';
 import { MarketBoard } from './MarketBoard';
 import { BalancesPanel, useCapital } from '../BalancesPanel';
+import { TradesDashboardCard } from '../TradesDashboardCard';
+import { LivePricesStrip } from '../LivePricesStrip';
 import { Image, PanResponder, Platform, Pressable, ScrollView, Text, View, type LayoutChangeEvent } from 'react-native';
 import { NavBall } from './NavBall';
 import { useRouter } from 'expo-router';
@@ -73,6 +75,8 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
   /** Tickers whose logo failed to load (their badge shows letters instead). */
   const [logoOk, setLogoOk] = useState<Record<string, boolean>>({});
   const [showBalances, setShowBalances] = useState(false);
+  // Every bot's trades and P&L in one panel (each bot's own panel shows only its trades).
+  const [showTrades, setShowTrades] = useState(false);
   const [showControls, setShowControls] = useState(false);
   // The newspaper: rolled up until you open this edition; then it lies open.
   const [showNews, setShowNews] = useState(false);
@@ -424,7 +428,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
       // Billboards: open the full market board.
       setShowBoard(true);
       setShowNews(false);
-      setShowBalances(false);
+      setShowBalances(false); setShowTrades(false);
       setShowControls(false);
       setSelected(null);
       return;
@@ -433,7 +437,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
       // Open the paper; a free bot comes over to read along.
       setShowNews(true);
       setShowBoard(false);
-      setShowBalances(false);
+      setShowBalances(false); setShowTrades(false);
       setShowControls(false);
       setSelected(null);
       markRead();
@@ -627,7 +631,8 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
                 <Ionicons name="power" size={16} color={controlTone === 'on' ? GREEN : controlTone === 'off' ? '#F87171' : '#E2E8F0'} />
               </Pressable>
             ) : null}
-            {member ? null : <RoundBtn icon="wallet-outline" onPress={() => { setShowBalances((v) => !v); setShowBoard(false); setShowControls(false); }} />}
+            {member ? null : <RoundBtn icon="wallet-outline" onPress={() => { setShowBalances((v) => !v); setShowTrades(false); setShowBoard(false); setShowControls(false); }} />}
+            {member ? null : <RoundBtn icon="list-outline" onPress={() => { setShowTrades((v) => !v); setShowBalances(false); setShowBoard(false); setShowControls(false); }} />}
             <RoundBtn icon="grid-outline" onPress={() => { setShowBoard((v) => !v); setShowBalances(false); setShowControls(false); }} />
             <RoundBtn icon="add" onPress={() => zoom(0.85)} />
             <RoundBtn icon="remove" onPress={() => zoom(1.18)} />
@@ -636,7 +641,7 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
           </View>
 
           {/* Navigation ball: drag to orbit, arrows to slide, scroll to zoom, center to reset. Out of the way while a card is open. */}
-          {!info && !showNews && !showBoard && !showBalances && !showControls ? (
+          {!info && !showNews && !showBoard && !showBalances && !showControls && !showTrades ? (
             <View style={{ position: 'absolute', right: 10, bottom: 10 }}>
               <NavBall yaw={cam.current.yaw} pitch={cam.current.pitch} onOrbit={orbitBy} onOrbitEnd={(v) => { glide.current = Math.max(-4, Math.min(4, v)); }} onPan={panStep} onZoom={zoomBy} onReset={resetView} />
             </View>
@@ -671,6 +676,15 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
           {showBalances && !member ? (
             <ScrollView style={{ position: 'absolute', left: 8, right: 56, top: 8, bottom: 8 }} contentContainerStyle={{ paddingBottom: 8 }}>
               <BalancesPanel api={api} onClose={() => setShowBalances(false)} />
+            </ScrollView>
+          ) : null}
+          {showTrades && !member ? (
+            <ScrollView style={{ position: 'absolute', left: 8, right: 56, top: 8, bottom: 8, borderRadius: 14, backgroundColor: 'rgba(7,11,20,0.94)' }} contentContainerStyle={{ padding: 6 }}>
+              <Pressable onPress={() => setShowTrades(false)} style={{ alignSelf: 'flex-end', padding: 4 }} hitSlop={8} accessibilityLabel="Close trades">
+                <Ionicons name="close" size={18} color="#94A3B8" />
+              </Pressable>
+              <LivePricesStrip api={api} />
+              <TradesDashboardCard api={api} active={data?.mode === 'live' ? 'live' : 'demo'} />
             </ScrollView>
           ) : null}
           {showBoard ? (

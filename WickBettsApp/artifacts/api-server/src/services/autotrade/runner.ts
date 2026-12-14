@@ -18,7 +18,7 @@
 //   account.haltedReason        set by the daily loss limit or "Stop & flatten"
 
 import { accountDayStart, accountTradingEquity, clearResetHalts } from "../capital.js";
-import { accountFunds, applyMarginCap, blownReason, DEFAULT_LEVERAGE, marginCapLots } from "./accountFunds.js";
+import { accountFunds, applyMarginCap, blownReason, DEFAULT_LEVERAGE, marginCapLots, openPnlOf, stateHasOpenPnl } from "./accountFunds.js";
 import { alpacaStreamStatus, startAlpacaStream } from "../alpaca/stream.js";
 import { onBreakout, setLive, type Breakout } from "./livePrices.js";
 import { startOandaStream } from "./oandaStream.js";
@@ -428,10 +428,14 @@ const balanceReadAt = new Map<string, number>();
  * accounts that are off or idle, and right after connecting.
  */
 export async function refreshBalance(acct: AutotradeAccount): Promise<void> {
-  const state = await clientFor(acct).getAccountState(acct.brokerAccountId, acct.brokerAccNum);
+  const client = clientFor(acct);
+  const state = await client.getAccountState(acct.brokerAccountId, acct.brokerAccNum);
   if (state.equity === null) return;
-  const funds = accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, manualCredit: acct.tradeCreditUsd, leverage: acct.leverage });
-  const equity = await accountTradingEquity(acct, funds.cashEquity, state.balance !== null ? state.equity - state.balance : 0);
+  // Open P&L from the positions, so the credit (equity − balance − open P&L) is found even when the state doesn't list it.
+  const positions = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum).catch(() => null);
+  const openPnl = positions ? positions.reduce((a, p) => a + (p.unrealizedPl ?? 0), 0) : null;
+  const funds = accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, manualCredit: acct.tradeCreditUsd, leverage: acct.leverage, openPnl });
+  const equity = await accountTradingEquity(acct, funds.cashEquity, openPnlOf(funds, state));
   await db
     .update(autotradeAccountsTable)
     .set({ lastEquity: equity, lastCashBalance: funds.cashBalance, lastCredit: funds.credit, lastMarginAvailable: funds.freeMargin } as any)
@@ -448,9 +452,13 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
   const state = await client.getAccountState(acct.brokerAccountId, acct.brokerAccNum);
   if (state.equity === null) throw new Error("Could not read account equity from TradeLocker");
   // Real cash only: trade credit adds buying power but is never risked (accountFunds.ts).
-  const funds = accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, manualCredit: acct.tradeCreditUsd, leverage: acct.leverage });
+  // Credit = equity − balance − open P&L; sum the positions when the state doesn't carry open P&L.
+  const openPnl = stateHasOpenPnl(state.raw)
+    ? null
+    : await client.getPositions(acct.brokerAccountId, acct.brokerAccNum).then((ps) => ps.reduce((a, p) => a + (p.unrealizedPl ?? 0), 0)).catch(() => null);
+  const funds = accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, manualCredit: acct.tradeCreditUsd, leverage: acct.leverage, openPnl });
   // Demo accounts with starting capital (e.g. $500) size and pace from that; live from cash (or its own bot balance).
-  const equity = await accountTradingEquity(acct, funds.cashEquity, state.balance !== null ? state.equity - state.balance : 0);
+  const equity = await accountTradingEquity(acct, funds.cashEquity, openPnlOf(funds, state));
 
   // Roll the day at 00:00 UTC. A halt from the daily loss limit carries over
   // until you resume it by hand; the new day doesn't clear it.

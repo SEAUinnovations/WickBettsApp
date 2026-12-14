@@ -2,10 +2,12 @@
 //
 // GenesisFX can add "trade credit" to a live account. Credit adds buying power
 // (margin) but can't be withdrawn, and losses come out of the real balance.
-// GenesisFX folds it into the balance (TradeLocker doesn't report it apart), so
-// the amount redeemed is entered per account (tradeCreditUsd). So:
-//   cash          = broker balance − credit       ← what we protect
-//   cash equity   = broker equity  − credit       ← what risk %, the daily loss
+// How TradeLocker shows it for GenesisFX: Balance = the real cash, the Credit
+// field reads 0, and Equity = balance + credit + open P&L. So by default:
+//   credit        = equity − balance − open P&L   (auto; or the broker's credit
+//                   field when it's filled; or the amount set on the account)
+//   cash          = equity − credit − open P&L    (= the balance)  ← what we protect
+//   cash equity   = equity − credit                ← what risk %, the daily loss
 //                                                   limit and goals work from
 //   free margin   = broker's free margin (credit included), or
 //                   equity × leverage − margin in use when not reported
@@ -15,6 +17,9 @@
 export const DEFAULT_LEVERAGE = 500;
 
 const CREDIT_KEYS = ["credit", "credits", "creditbalance", "tradecredit", "bonus", "bonusbalance"];
+const OPEN_PNL_KEYS = ["opennetpnl", "opengrosspnl", "openpnl", "unrealizedpnl", "unrealizedpl", "floatingpnl"];
+/** A derived credit under this is fees / swaps noise, not credit. */
+const CREDIT_NOISE_USD = 1;
 const FREE_MARGIN_KEYS = ["marginavailable", "availablefunds", "freemargin", "availablemargin"];
 const USED_MARGIN_KEYS = ["marginused", "initialmarginreq", "usedmargin", "margin"];
 
@@ -35,7 +40,9 @@ function find(raw: Record<string, unknown>, keys: string[]): number | null {
 export interface AccountFunds {
   /** Trade credit in use (manual setting wins over what the broker reports). */
   credit: number;
-  creditSource: "manual" | "broker" | "none";
+  creditSource: "manual" | "broker" | "auto" | "none";
+  /** Open P&L used (broker's figure, or the positions' sum), null when unknown. */
+  openPnl: number | null;
   cashBalance: number | null;
   /** Cash plus open P&L: the equity the bot risks from. */
   cashEquity: number;
@@ -49,21 +56,27 @@ export function accountFunds(x: {
   raw: Record<string, unknown>;
   manualCredit: number | null | undefined;
   leverage: number | null | undefined;
+  /** Sum of open positions' P&L, when the caller has it (else read from the broker's state). */
+  openPnl?: number | null;
 }): AccountFunds {
   const leverage = x.leverage && x.leverage >= 1 ? x.leverage : DEFAULT_LEVERAGE;
   const reported = find(x.raw, CREDIT_KEYS);
+  const openPnl = x.openPnl ?? find(x.raw, OPEN_PNL_KEYS);
   const manual = x.manualCredit !== null && x.manualCredit !== undefined && x.manualCredit >= 0 ? x.manualCredit : null;
-  const credit = manual ?? (reported !== null && reported > 0 ? reported : 0);
-  const creditSource = manual !== null ? "manual" : reported !== null && reported > 0 ? "broker" : "none";
-  const cashBalance = x.balance !== null ? Math.max(0, x.balance - credit) : null;
+  // Auto: what equity holds beyond the balance and the open trades.
+  const derived = x.balance !== null && openPnl !== null ? x.equity - x.balance - openPnl : null;
+  const auto = derived !== null && derived >= CREDIT_NOISE_USD ? Math.round(derived * 100) / 100 : null;
+  const credit = manual ?? (reported !== null && reported > 0 ? reported : auto ?? 0);
+  const creditSource = manual !== null ? "manual" : reported !== null && reported > 0 ? "broker" : auto !== null ? "auto" : "none";
   const cashEquity = Math.max(0, x.equity - credit);
+  const cashBalance = openPnl !== null ? Math.max(0, x.equity - credit - openPnl) : x.balance !== null ? Math.max(0, Math.min(x.balance, cashEquity)) : null;
   let freeMargin = find(x.raw, FREE_MARGIN_KEYS);
   if (freeMargin === null) {
     const used = find(x.raw, USED_MARGIN_KEYS);
     // Without a broker figure: equity (credit included) less the margin in use.
     freeMargin = used !== null ? Math.max(0, x.equity - used) : null;
   }
-  return { credit, creditSource, cashBalance, cashEquity, freeMargin, leverage };
+  return { credit, creditSource, openPnl, cashBalance, cashEquity, freeMargin, leverage };
 }
 
 /** Margin one lot needs: notional ÷ leverage, in account currency. */
@@ -112,3 +125,12 @@ export function blownReason(f: Pick<AccountFunds, "cashEquity" | "credit">): str
     ? `Account blown: the cash is gone; the ${f.credit.toFixed(2)} left in the balance is trade credit only, so no more trades`
     : "Account blown: no cash left, so no more trades";
 }
+
+/** Open P&L for the equity math: the broker's / positions' figure, else equity − balance − credit (never the credit itself). */
+export function openPnlOf(f: Pick<AccountFunds, "openPnl" | "credit">, state: { balance: number | null; equity: number | null }): number {
+  if (f.openPnl !== null) return f.openPnl;
+  return state.balance !== null && state.equity !== null ? state.equity - state.balance - f.credit : 0;
+}
+
+/** Whether the broker state already carries open P&L (else the caller sums the positions). */
+export const stateHasOpenPnl = (raw: Record<string, unknown>) => find(raw, OPEN_PNL_KEYS) !== null;

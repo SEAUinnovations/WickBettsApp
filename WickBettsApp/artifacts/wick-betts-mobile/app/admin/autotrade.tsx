@@ -342,20 +342,14 @@ export default function AdminAutotradeScreen() {
               summary={(() => { const n = data.accounts.filter((x) => (x as { propFirm?: string | null }).propFirm).length; return n ? `${n} account${n === 1 ? '' : 's'}` : null; })()}>
               <PropFirmCard api={api} run={run} busy={busy} confirmTap={confirmTap} />
             </Collapsible>
-            <Collapsible id="trades" title="Trades & P&L">
-              <LivePricesStrip api={adminApi} />
-              <TradesDashboardCard api={adminApi} />
-            </Collapsible>
             <Collapsible id="crypto" title="Crypto bot"
               summary={crypto ? `${crypto.settings.enabled ? 'on' : 'off'} · ${crypto.settings.mode === 'live' ? 'LIVE' : 'paper'} · today ${crypto.today.pnlSol >= 0 ? '+' : '−'}${Math.abs(crypto.today.pnlSol).toFixed(3)} SOL` : null}
               summaryColor={crypto ? (crypto.today.pnlSol >= 0 ? GREEN : colors.destructive) : undefined}>
-              <EnvToggle value={cryptoView ?? (crypto?.settings.mode === 'live' ? 'live' : 'demo')} onChange={setCryptoView} demoLabel="DEMO · paper" liveLabel="LIVE · real SOL" />
+              <EnvToggle value={cryptoView ?? (crypto?.settings.mode === 'live' ? 'live' : 'demo')} onChange={setCryptoView} demoLabel="DEMO · paper" liveLabel="LIVE · real SOL"
+                active={crypto?.settings.mode === 'live' ? 'live' : 'demo'} />
+              <TradesDashboardCard api={adminApi} only="crypto" view={cryptoView ?? (crypto?.settings.mode === 'live' ? 'live' : 'demo')} />
               <CryptoBotCard data={crypto} api={adminApi} run={run} busy={busy} armed={armed} confirmTap={confirmTap}
                 view={cryptoView ?? (crypto?.settings.mode === 'live' ? 'live' : 'demo')} />
-            </Collapsible>
-            {/* Step one of starting the options bots: which tickers they search (shown in Bot World as logos). */}
-            <Collapsible id="affordability" title="Options that fit your balance">
-              <AffordabilityCard adminApi={adminApi} run={run} busy={busy} />
             </Collapsible>
             <Collapsible id="watchlist" title="Bot watchlist · tickers the bots search">
               <BotWatchlistPicker adminApi={adminApi} run={run} busy={busy} />
@@ -365,12 +359,19 @@ export default function AdminAutotradeScreen() {
               summary={(modeStatus?.bots?.options?.mode ?? 'demo') === 'live' ? 'LIVE · Robinhood' : 'demo · Alpaca paper lab'}>
               {/* DEMO: the lab learns on Alpaca paper. LIVE: the desk trades Robinhood once the lab's record unlocks it. */}
               <EnvToggle value={optionsView ?? (modeStatus?.bots?.options?.mode ?? 'demo')} onChange={setOptionsView}
-                demoLabel="DEMO · lab (paper)" liveLabel="LIVE · Robinhood desk" />
+                demoLabel="DEMO · lab (paper)" liveLabel="LIVE · Robinhood desk" active={modeStatus?.bots?.options?.mode ?? 'demo'} />
               {(optionsView ?? (modeStatus?.bots?.options?.mode ?? 'demo')) === 'demo' ? (
-                <OptionsLabCard adminApi={adminApi} run={run} busy={busy} />
+                <>
+                  <TradesDashboardCard api={adminApi} only="options" view="demo" />
+                  <OptionsLabCard adminApi={adminApi} run={run} busy={busy} />
+                </>
               ) : (
+                // LIVE options positions, proposals and fills are in the Robinhood desk card.
                 <OptionsDeskCard adminApi={adminApi} run={run} busy={busy} confirmTap={confirmTap} />
               )}
+              <View style={{ height: 14 }} />
+              <Text style={[ui.section, { color: colors.mutedForeground }]}>OPTIONS THAT FIT YOUR BALANCE</Text>
+              <AffordabilityCard adminApi={adminApi} run={run} busy={busy} />
             </Collapsible>
 
             {/* Futures: demo and live accounts in one section; the toggle picks which to show. */}
@@ -384,8 +385,9 @@ export default function AdminAutotradeScreen() {
               const list = fut.filter((a) => a.environment === shown);
               return fut.length ? (
                 <Collapsible id="futures-accounts" title="Futures · GenesisFX accounts" summary={`demo ${sum('demo')} · live ${sum('live')}`}>
-                  <EnvToggle value={shown} onChange={setFuturesView}
-                    note={`The Futures bot is trading ${(modeStatus?.mode ?? 'demo').toUpperCase()} right now (switch at Mode).`} />
+                  <EnvToggle value={shown} onChange={setFuturesView} active={modeStatus?.mode ?? 'demo'} />
+                  <LivePricesStrip api={adminApi} />
+                  <TradesDashboardCard api={adminApi} only="futures" view={shown} active={modeStatus?.mode ?? 'demo'} />
                   {list.length === 0 ? (
                     <Text style={[ui.small, { color: colors.mutedForeground }]}>No {shown} account connected. Add one in Connect brokers.</Text>
                   ) : null}
@@ -534,8 +536,8 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
 
       {tradelocker ? (
         <View style={[ui.btnRow, { marginTop: 6 }]}>
-          <Metric label="Cash (no credit)" value={fmtMoney(a.lastCashBalance ?? null, a.currency)} />
-          <Metric label="Trade credit" value={a.lastCredit ? fmtMoney(a.lastCredit, a.currency) : '—'} />
+          <Metric label="Balance (cash)" value={fmtMoney(a.lastCashBalance ?? null, a.currency)} />
+          <Metric label={a.tradeCreditUsd === null || a.tradeCreditUsd === undefined ? 'Trade credit (auto)' : 'Trade credit (set)'} value={fmtMoney(a.lastCredit ?? 0, a.currency)} />
           <Metric label="Free margin" value={fmtMoney(a.lastMarginAvailable ?? null, a.currency)} />
           <Metric label="Leverage" value={`1:${a.leverage ?? 500}`} />
         </View>
@@ -643,9 +645,9 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
                   onChange={(v) => setFunds((f) => ({ ...f, liveCapitalUsd: v }))}
                   help="How much of this live account's cash the bot sizes from. Separate from demo: the demo Starting capital never changes it." />
               ) : null}
-              <Field label="Trade credit redeemed ($)" hint="0 if none" value={funds.tradeCreditUsd} numeric
+              <Field label="Trade credit ($)" hint={`blank = auto${a.lastCredit ? ` (now ${fmtMoney(a.lastCredit, a.currency)})` : ''}`} value={funds.tradeCreditUsd} numeric
                 onChange={(v) => setFunds((f) => ({ ...f, tradeCreditUsd: v }))}
-                help="GenesisFX adds credit into the balance, so enter what you redeemed. The bot never risks it: risk % and the daily loss limit use your cash (balance minus credit). Free margin already includes it, so it still adds size." />
+                help="Auto = equity − balance − open P&L, since GenesisFX shows credit inside equity (its Credit field reads 0). Type an amount to override, or clear it to go back to auto. The bot never risks credit: risk % and the daily loss limit use your cash. Free margin includes it, so it still adds size." />
               <Field label="Leverage (1:x)" hint="GenesisFX default 500" value={funds.leverage} numeric
                 onChange={(v) => setFunds((f) => ({ ...f, leverage: v }))}
                 help="Free margin (credit included) caps order size; risk still comes from cash." />
