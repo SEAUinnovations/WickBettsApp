@@ -111,3 +111,29 @@ test("demo proof: needs 20 real demo trades, +0.1R, 40% wins and profit", async 
   assert.equal(demoProof({ taken: 25, closed: 25, wins: 8, pnl: 30, avgR: 0.2 }).ok, false); // 32% wins
   assert.equal(demoProof({ taken: 25, closed: 25, wins: 12, pnl: -5, avgR: 0.2 }).ok, false); // losing money
 });
+
+test("learning loop: real trades bench, demote and promote lanes", async () => {
+  const { realStats, applyRealResults, shrunkR } = await import("./pipeline.js");
+  const trades = (rs: number[]) => realStats(rs.map((r) => ({ pnl: r * 10, r })), rs.length);
+  const act = { stage: "active" as const, why: "bt" };
+  const prob = { stage: "probation" as const, why: "bt" };
+  // A lane losing −0.2R every trade used to keep trading forever (bench was only below −0.25R).
+  const slowBleed = trades(Array(20).fill(-0.2));
+  assert.equal(applyRealResults(prob, slowBleed, 0.1).stage, "benched");
+  // Active with a slightly negative real edge → back to probation (not benched).
+  const flat = trades([...Array(10).fill(0.5), ...Array(10).fill(-0.62)]);
+  assert.ok(shrunkR(flat, 0.1)! < 0 && shrunkR(flat, 0.1)! > -0.08);
+  assert.equal(applyRealResults(act, flat, 0.1).stage, "probation");
+  // Probation with a strong real record → active.
+  const strong = trades([1, -1, 1, 0.5, -1, 1, 2, -1, 1, 0.5, 1, -1, 1, 0.8, 0.4, 1]);
+  assert.equal(applyRealResults(prob, strong, 0.1).stage, "active");
+  // A good record that turned bad lately → benched.
+  const turned = trades([...Array(20).fill(0.8), ...Array(15).fill(-0.6)]);
+  assert.equal(turned.recentCount, 15);
+  assert.equal(applyRealResults(act, turned, 0.2).stage, "benched");
+  assert.match(applyRealResults(act, turned, 0.2).why, /stopped working lately/);
+  // Too few trades: no change.
+  assert.equal(applyRealResults(act, trades([-1, -1, -1]), 0.2).stage, "active");
+  // Mild positive record on probation keeps probation.
+  assert.equal(applyRealResults(prob, trades(Array(10).fill(0.05)), 0).stage, "probation");
+});
