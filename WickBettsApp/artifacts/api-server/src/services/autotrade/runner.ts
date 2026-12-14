@@ -22,6 +22,7 @@ import { accountFunds, applyMarginCap, blownReason, creditChanged, DEFAULT_LEVER
 import { alpacaStreamStatus, startAlpacaStream } from "../alpaca/stream.js";
 import { insertUnmatched, trackCashFlows } from "./cashFlows.js";
 import { closedPositions, contractMismatch, fillPnl, fillsForPosition } from "./fills.js";
+import { recordSpread, wideSpreadCheck } from "./spreadWatch.js";
 import { onBreakout, setLive, type Breakout } from "./livePrices.js";
 import { startOandaStream } from "./oandaStream.js";
 import { deskCheck, dirOf, report, syncAccount } from "../deskBus.js";
@@ -591,6 +592,8 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
       ),
     );
   if (strategies.length === 0) return;
+  // Learn each market's normal spread (wide-spread guard, spreadWatch.ts).
+  await sampleSpreads(acct, client, strategies.map((x: { symbol: string }) => x.symbol), now).catch(() => undefined);
   if (!session) {
     const last = lastOffSessionScan.get(acct.id) ?? 0;
     if (now.getTime() - last < OFF_SESSION_SCAN_MS) return;
@@ -982,6 +985,24 @@ async function protectPosition(
       stopLoss,
       message: `The broker refused the stop move to ${stopLoss} (${err instanceof Error ? err.message : String(err)}); the bot is enforcing ${stopLoss} itself and will close at market if price reaches it`,
     });
+  }
+}
+
+const spreadSampleAt = new Map<string, number>();
+const SPREAD_SAMPLE_MS = 2 * 60_000;
+
+/** Every 2 minutes, one quote per market the account trades, recorded as that market's spread. */
+async function sampleSpreads(acct: AutotradeAccount, client: TradeLockerClient, symbols: string[], now: Date): Promise<void> {
+  if (now.getTime() - (spreadSampleAt.get(acct.id) ?? 0) < SPREAD_SAMPLE_MS) return;
+  spreadSampleAt.set(acct.id, now.getTime());
+  const weekOpen = fxWeekOpen(now);
+  for (const raw of [...new Set(symbols)]) {
+    const sym = canonicalSymbol(raw);
+    if (!sym || (!weekOpen && !trades247(sym))) continue;
+    const ins = await client.findCanonical(acct.brokerAccountId, acct.brokerAccNum, sym).catch(() => null);
+    if (!ins) continue;
+    const q = await client.getQuote(acct.brokerAccNum, ins).catch(() => null);
+    if (q && q.ask > 0 && q.bid > 0) recordSpread(`${acct.id}:${sym}`, Math.max(0, q.ask - q.bid), now.getTime());
   }
 }
 
@@ -1472,6 +1493,14 @@ async function tickStrategy(
   const sc = spreadCheck(spread, idea.stopDistance);
   if (!sc.ok) {
     await logEvent({ ...base, kind: "risk_block", message: sc.reason, entryPrice: entry, stopLoss, takeProfit });
+    return false;
+  }
+  // Spread well above this market's normal (or the daily rollover): wait for it to settle.
+  const spreadKey = `${acct.id}:${inst.symbol}`;
+  const ws = wideSpreadCheck({ key: spreadKey, symbol: inst.symbol, spread, crypto: trades247(inst.symbol), now: ctx.now });
+  recordSpread(spreadKey, spread);
+  if (!ws.ok) {
+    await logEvent({ ...base, kind: "risk_block", message: ws.reason, entryPrice: entry, stopLoss, takeProfit });
     return false;
   }
   const floored = floorRisk(riskPct * sizeMultiplier, (acct as { riskProfile?: string }).riskProfile, RISK_LIMITS.maxRiskPerTradePct);
