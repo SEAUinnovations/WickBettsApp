@@ -27,8 +27,9 @@
 // moving car). Pure apart from caches: the static town and each bot's walk.
 
 import { box, frustum, mix, prism, rotY, transform, type Face, type Shape, type V3 } from './engine';
+import { mailTruck, shuttle } from './mailTruck';
 import { OPTIONS_TRAITS, PROP_TRAITS, TRAITS, ashhead, faceToward, moodPose, type Pose, type Traits } from './ashhead';
-import type { Info, WorldData, WorldTrade } from './scene';
+import { botName, type Info, type WorldData, type WorldTrade } from './scene';
 import { heatColor, squarify, type Board } from './heatmap';
 
 export type Tier = 'block' | 'downtown' | 'suburbs' | 'hills';
@@ -239,7 +240,7 @@ function botsOf(d: WorldData): Bot[] {
     const tier = tierFor(wealth);
     const state = stateOf(active, !!a.haltedReason, today);
     out.push({
-      id: `acct:${a.id}`, name: futures.length > 1 ? `Futures ${i + 1}` : 'Futures', traits: TRAITS[i % TRAITS.length]!, tier, state, wealthPct: wealth, todayUsd: today,
+      id: `acct:${a.id}`, name: botName(a.label, a.environment), traits: TRAITS[i % TRAITS.length]!, tier, state, wealthPct: wealth, todayUsd: today,
       trades: fxTrades.filter((tr) => tr.account === a.label), seed: i,
       info: {
         title: `Futures · ${a.label} · ${TIER_LABEL[tier]}`,
@@ -1310,7 +1311,29 @@ export function buildNeighborhood(d: WorldData, t: number, selected: string | nu
     const id = 'news';
     const at: V3 = [-6.4, 0, -14.2];
     shapes.push(...group([...box(at, 0.6, 0.9, 0.5, '#1D4ED8', id), ...box([at[0], 0.9, at[2]], 0.64, 0.1, 0.54, '#1E3A8A', id), { kind: 'face', pts: [[at[0] + 0.31, 0.45, at[2] - 0.2], [at[0] + 0.31, 0.45, at[2] + 0.2], [at[0] + 0.31, 0.8, at[2] + 0.2], [at[0] + 0.31, 0.8, at[2] - 0.2]], color: d.news?.unread ? '#FDE68A' : '#E5E7EB', id, flat: true, bias: 0.3 } as Face], id));
-    info[id] = { title: `Newspaper box${d.news?.unread ? ' · new edition' : ''}`, lines: [d.news?.headline ?? 'Market context and the AI analyst\'s brief.', 'Tap to open the paper.'], tone: 'neutral' };
+    // Mailbox flag: up (red) when there's unread mail.
+    if (d.news?.unread) {
+      shapes.push({ kind: 'beam', a: [at[0] + 0.32, 0.55, at[2] + 0.22], b: [at[0] + 0.32, 1.25, at[2] + 0.22], color: '#374151', width: 0.5, opacity: 1, id } as Shape);
+      shapes.push(...box([at[0] + 0.34, 1.05, at[2] + 0.36], 0.04, 0.2, 0.3, '#DC2626', id));
+    }
+    info[id] = {
+      title: `Mail${d.news?.unread ? ' · NEW' : ''}${d.news?.breaking ? ' · BREAKING' : ''}`,
+      lines: [d.news?.headline ?? 'The top brief, then every top story.', 'Tap the mail truck or the mailbox to open the mail.'],
+      tone: d.news?.breaking ? 'bad' : 'neutral',
+    };
+  }
+
+  // The mail truck drives up and down the street, the carrier at the wheel.
+  {
+    const r: V3[] = [[-4.4, 0, -33], ...STREET.slice(1, 5)];
+    const len = routeLen(r);
+    const { f, back } = shuttle(t + 9, 34);
+    const { p, dir } = alongRoute(r, f * len);
+    const yaw = Math.atan2(dir[0], dir[2]) + (back ? Math.PI : 0);
+    // Keep right: offset to the driving side.
+    const side = rotY(yaw)([1, 0, 0]);
+    const at: V3 = [p[0] + side[0] * 0.9, p[1], p[2] + side[2] * 0.9];
+    shapes.push(...mailTruck(at, yaw, t, { unread: !!d.news?.unread, breaking: !!d.news?.breaking }));
   }
 
   // A car driving up the street now and then.

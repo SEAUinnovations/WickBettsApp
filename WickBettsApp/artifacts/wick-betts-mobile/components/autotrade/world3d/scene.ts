@@ -17,6 +17,14 @@
 import { biasColor, box, compose, crystal, frustum, groundDisk, mix, prism, rotX, rotY, rotZ, transform, type Shape, type V3 } from './engine';
 import { OPTIONS_TRAITS, PROP_TRAITS, TRAITS, ashhead, faceToward, moodPose, type ArtKey, type Mood, type Pose, type Traits } from './ashhead';
 import { chartHref } from '../chart/types';
+import { mailTruck } from './mailTruck';
+
+/** A Futures bot's name in Bot World: its account's name (WICKBOT, GenesisFX demo), LIVE marked. */
+export function botName(label: string, environment: string): string {
+  const name = label.trim() || 'Futures';
+  const short = name.length > 18 ? `${name.slice(0, 17)}…` : name;
+  return environment === 'live' && !/live/i.test(short) ? `${short} · LIVE` : short;
+}
 import type { Board } from './heatmap';
 
 export interface WorldAccount {
@@ -134,8 +142,10 @@ export interface WorldProp {
 }
 
 export interface WorldNews {
-  /** Rolled up = a new edition you haven't opened; flat = read. */
+  /** Rolled up = a new edition you haven't opened; flat = read. Also: unread mail. */
   unread: boolean;
+  /** A breaking story is out: the mail truck shows a BREAKING sign. */
+  breaking?: boolean;
   headline: string;
   /** A bot walking over to read it: who, and when it started (scene time, seconds). */
   reader: { bot: string; start: number } | null;
@@ -383,7 +393,7 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
     const { pos, yaw, walking, reading } = placeBot(id, home, mood, t, i, 0.22);
     shapes.push(...ashhead({ id, pos, yaw, scale: 1.25, traits, pose: reading ? readingPose(t, i) : moodPose(mood, t, i, walking), t, seed: i, candles: mine.map((tr) => tr.pnlUsd ?? 0) }));
     if (reading) shapes.push(...heldPaper(pos, yaw, 1.25, t));
-    shapes.push({ kind: 'label', p: [home[0], 0.02, home[2] - 2.1], text: (accounts!.length > 1 ? `Futures ${i + 1}` : 'Futures'), color: '#E2E8F0', size: 30, id, minScale: 12 });
+    shapes.push({ kind: 'label', p: [home[0], 0.02, home[2] - 2.1], text: botName(a.label, a.environment), color: '#E2E8F0', size: 30, id, minScale: 12 });
     const today = a.lastEquity !== null && a.dayStartEquity !== null ? a.lastEquity - a.dayStartEquity : null;
     info[id] = {
       title: `Futures · ${a.label} · ${a.environment.toUpperCase()}`,
@@ -574,8 +584,17 @@ export function buildScene(d: WorldData, t: number, viewYaw = 0.35): { shapes: S
         shapes.push(...onGround(box([top[0], top[1] + 0.05, top[2] - 0.34], 1.1, 0.01, 0.12, '#111827', id), 0.66));
       }
     }
-    shapes.push({ kind: 'label', p: [NEWS_SPOT[0], 0.02, NEWS_SPOT[2] - 1.1], text: 'market news', color: '#E7E2D6', size: 28, id, minScale: 12 });
-    info[id] = { title: `Market news${n?.unread ? ' · NEW' : ''}`, lines: [n?.headline ?? 'The coordinator\'s read on the market, plus the AI analyst\'s brief.', 'Tap to open the paper.'], tone: 'neutral' };
+    shapes.push({ kind: 'label', p: [NEWS_SPOT[0], 0.02, NEWS_SPOT[2] - 1.1], text: 'mail', color: '#E7E2D6', size: 28, id, minScale: 12 });
+    info[id] = { title: `Mail${n?.unread ? ' · NEW' : ''}${n?.breaking ? ' · BREAKING' : ''}`, lines: [n?.headline ?? 'The top brief, then every top story.', 'Tap the mail truck or the mailbox to open the mail.'], tone: n?.breaking ? 'bad' : 'neutral' };
+    // The mail truck circles the platform.
+    {
+      const R = 7.6;
+      const a = (t / 40) * Math.PI * 2;
+      const p: V3 = [Math.cos(a) * R, 0, Math.sin(a) * R];
+      // Driving counter-clockwise: facing along the tangent.
+      const yaw = Math.atan2(-Math.sin(a), Math.cos(a));
+      shapes.push(...mailTruck(p, yaw, t, { unread: !!n?.unread, breaking: !!n?.breaking }));
+    }
   }
 
   return { shapes, info };
