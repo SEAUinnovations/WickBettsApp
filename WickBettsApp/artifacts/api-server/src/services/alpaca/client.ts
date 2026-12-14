@@ -227,6 +227,13 @@ export async function stockSnapshots(symbols: string[]): Promise<Record<string, 
       if (price > 0) out[sym] = { price, volume, prevClose, prevVolume };
     }
   }
+  // Real-time: a fresh streamed trade beats the snapshot's last trade; keep these symbols streaming.
+  const { streamPrice, watchAlpaca } = await import("./stream.js");
+  watchAlpaca(Object.keys(out));
+  for (const [sym, v] of Object.entries(out)) {
+    const live = streamPrice(sym);
+    if (live) v.price = live.price;
+  }
   return out;
 }
 

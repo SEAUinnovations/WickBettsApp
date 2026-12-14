@@ -14,9 +14,14 @@
  * the variable just lets dashboard-made subscriptions map to the Auto Trader).
  *
  * Prices (keep in step with src/lib/autotraderPricing.ts):
- *   autotrader_standalone_month  $198   autotrader_standalone_year  $1,980
- *   autotrader_membership_month   $99   autotrader_membership_year    $990
- *   autotrader_signals_month      $79   autotrader_signals_year       $790
+ * (each includes the $50/mo real-time data fee)
+ *   autotrader_standalone_month  $248   autotrader_standalone_year  $2,480
+ *   autotrader_membership_month  $149   autotrader_membership_year  $1,490
+ *   autotrader_signals_month     $129   autotrader_signals_year     $1,290
+ *
+ * If a price already exists at an old amount, a new price is created, the
+ * lookup key moves to it and the old one is archived (existing subscribers
+ * keep their old price until you move them in Stripe).
  */
 import Stripe from "stripe";
 
@@ -29,12 +34,12 @@ const stripe = new Stripe(key);
 const mode = key.startsWith("sk_live_") || key.startsWith("rk_live_") ? "LIVE" : "TEST";
 
 const PRICES = [
-  ["standalone", "month", 19800, "Auto Trader (no plan), monthly"],
-  ["standalone", "year", 198000, "Auto Trader (no plan), yearly"],
-  ["membership", "month", 9900, "Auto Trader with Membership, monthly"],
-  ["membership", "year", 99000, "Auto Trader with Membership, yearly"],
-  ["signals", "month", 7900, "Auto Trader with Signals or Mentorship, monthly"],
-  ["signals", "year", 79000, "Auto Trader with Signals or Mentorship, yearly"],
+  ["standalone", "month", 24800, "Auto Trader (no plan), monthly"],
+  ["standalone", "year", 248000, "Auto Trader (no plan), yearly"],
+  ["membership", "month", 14900, "Auto Trader with Membership, monthly"],
+  ["membership", "year", 149000, "Auto Trader with Membership, yearly"],
+  ["signals", "month", 12900, "Auto Trader with Signals or Mentorship, monthly"],
+  ["signals", "year", 129000, "Auto Trader with Signals or Mentorship, yearly"],
 ];
 const lookup = (tier, interval) => `autotrader_${tier}_${interval}`;
 
@@ -65,11 +70,14 @@ async function main() {
     const have = existing.data.find((p) => p.lookup_key === k);
     if (have) {
       const ok = have.unit_amount === cents && have.recurring?.interval === interval;
-      console.log(`${ok ? "ok     " : "DIFFERS"} ${k}  ${have.id}  $${(have.unit_amount ?? 0) / 100}/${have.recurring?.interval}`);
-      if (!ok) console.log(`        expected $${cents / 100}/${interval}. Archive that price in Stripe and run this again to recreate it.`);
-      continue;
+      if (ok) {
+        console.log(`ok      ${k}  ${have.id}  $${cents / 100}/${interval}`);
+        continue;
+      }
+      console.log(`update  ${k}  was $${(have.unit_amount ?? 0) / 100}/${have.recurring?.interval}, now $${cents / 100}/${interval}`);
     }
     const p = await stripe.prices.create({
+      transfer_lookup_key: Boolean(have),
       product: product.id,
       currency: "usd",
       unit_amount: cents,
@@ -79,6 +87,10 @@ async function main() {
       metadata: { plan: "autotrader", autotraderTier: tier, interval },
     });
     console.log(`created ${k}  ${p.id}  $${cents / 100}/${interval}`);
+    if (have) {
+      await stripe.prices.update(have.id, { active: false });
+      console.log(`        archived old price ${have.id}`);
+    }
   }
 
   console.log(`\nDone. Railway variable (optional): STRIPE_PRICE_AUTOTRADER=${product.id}`);

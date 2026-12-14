@@ -19,6 +19,7 @@
 
 import { accountDayStart, accountTradingEquity, clearResetHalts } from "../capital.js";
 import { accountFunds, applyMarginCap, blownReason, DEFAULT_LEVERAGE, marginCapLots } from "./accountFunds.js";
+import { alpacaStreamStatus, startAlpacaStream } from "../alpaca/stream.js";
 import { onBreakout, setLive, type Breakout } from "./livePrices.js";
 import { startOandaStream } from "./oandaStream.js";
 import { deskCheck, dirOf, report, syncAccount } from "../deskBus.js";
@@ -372,6 +373,12 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
             if (!all.some((a: AutotradeAccount) => isTradovate(a))) return "";
             const d = databentoStatus();
             return !d.configured ? "; futures data: DATABENTO_API_KEY not set" : d.connected ? `; futures data: Databento live (${Object.entries(d.contracts).map(([r, c]) => `${r}=${c}`).join(", ") || "mapping"})` : `; futures data: Databento down (${d.lastError ?? "connecting"})`;
+          })() +
+          (() => {
+            const a = alpacaStreamStatus();
+            if (!a.enabled) return "; Alpaca stream: off";
+            const part = (x: ReturnType<typeof alpacaStreamStatus>["stocks"]) => (x.live ? `${x.feed} live, ${x.symbols} symbols` : x.error ? `down (${x.error})` : x.symbols ? "connecting" : "idle");
+            return `; Alpaca stream: stocks ${part(a.stocks)}, crypto ${part(a.crypto)}`;
           })(),
       );
     }
@@ -380,6 +387,13 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
       if (Date.now() - (propObservedAt.get(acct.id) ?? 0) < 5 * 60_000) continue;
       propObservedAt.set(acct.id, Date.now());
       await tickPropAccount(acct, now, { observe: true }).catch((err) => logger.warn(`[prop] observe ${acct.label}: ${err instanceof Error ? err.message : String(err)}`));
+    }
+    // GenesisFX accounts the bot isn't trading (off, or idle in the other mode): read the
+    // balance every 5 minutes so the app shows real cash, credit and margin. No trading.
+    for (const acct of all.filter((a: AutotradeAccount) => !isProp(a) && !isTradovate(a) && !(a.enabled && accountTradesInMode(a, modes)))) {
+      if (Date.now() - (balanceReadAt.get(acct.id) ?? 0) < 5 * 60_000) continue;
+      balanceReadAt.set(acct.id, Date.now());
+      await refreshBalance(acct).catch((err) => logger.warn(`[autotrade] balance read for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`));
     }
     for (const acct of enabled.filter((a: AutotradeAccount) => accountTradesInMode(a, modes))) {
       await (isProp(acct) ? tickPropAccount(acct, now) : isTradovate(acct) ? tickTradovateAccount(acct, now, session) : tickAccount(acct, now, session)).then(() => trackTickHealth(acct, true)).catch(async (err) => {
@@ -405,6 +419,24 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
 /** Off-session, lanes are scanned every 5 minutes instead of every minute. */
 const OFF_SESSION_SCAN_MS = 5 * 60_000;
 const lastOffSessionScan = new Map<string, number>();
+
+const balanceReadAt = new Map<string, number>();
+
+/**
+ * Reads a GenesisFX account's balance without trading: cash (credit out),
+ * credit, free margin and the equity the bot would trade with. Used for
+ * accounts that are off or idle, and right after connecting.
+ */
+export async function refreshBalance(acct: AutotradeAccount): Promise<void> {
+  const state = await clientFor(acct).getAccountState(acct.brokerAccountId, acct.brokerAccNum);
+  if (state.equity === null) return;
+  const funds = accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, manualCredit: acct.tradeCreditUsd, leverage: acct.leverage });
+  const equity = await accountTradingEquity(acct, funds.cashEquity, state.balance !== null ? state.equity - state.balance : 0);
+  await db
+    .update(autotradeAccountsTable)
+    .set({ lastEquity: equity, lastCashBalance: funds.cashBalance, lastCredit: funds.credit, lastMarginAvailable: funds.freeMargin } as any)
+    .where(eq(autotradeAccountsTable.id, acct.id));
+}
 
 async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionName | null = activeSession(now)): Promise<void> {
   if (acct.environment === "live" && !liveTradingAllowed()) {
@@ -1400,6 +1432,8 @@ export function startAutotradeRunner(): void {
 
   // Live prices: OANDA stream (free) + breakout heads-ups.
   startOandaStream();
+  // Alpaca real-time stocks / ETFs / crypto (options desks, member bots, market board).
+  startAlpacaStream();
   onBreakout((b) => {
     breakouts.unshift(b);
     breakouts.length = Math.min(breakouts.length, 30);

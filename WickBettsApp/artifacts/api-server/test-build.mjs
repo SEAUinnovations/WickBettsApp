@@ -96,6 +96,7 @@ const testEntries = {
   "account-funds.test": path.resolve(artifactDir, "src/services/autotrade/accountFunds.test.ts"),
   "alert-mute.test": path.resolve(artifactDir, "src/utils/alertMute.test.ts"),
   "lane-source.test": path.resolve(artifactDir, "src/services/autotrade/laneSource.test.ts"),
+  "alpaca-stream.test": path.resolve(artifactDir, "src/services/alpaca/stream.test.ts"),
   "autotrader-addon.test": path.resolve(artifactDir, "src/routes/autotraderAddon.test.ts"),
 };
 
