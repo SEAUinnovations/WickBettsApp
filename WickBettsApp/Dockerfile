@@ -26,6 +26,11 @@ COPY --from=build /app/artifacts/api-server/dist ./artifacts/api-server/dist
 COPY --from=build /app/artifacts/api-server/assets ./artifacts/api-server/assets
 COPY --from=build /app/artifacts/wick-betts/dist/public ./artifacts/wick-betts/dist/public
 COPY --from=build /app/node_modules ./node_modules
+# Packages the API bundle leaves external (sharp, @irys/*: see build.mjs) are
+# linked from the api-server's own node_modules, not hoisted to the root, so
+# Node can't find them from dist/ without this. The links point into the root
+# node_modules/.pnpm copied above.
+COPY --from=build /app/artifacts/api-server/node_modules ./artifacts/api-server/node_modules
 COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/pnpm-workspace.yaml ./pnpm-workspace.yaml
 
