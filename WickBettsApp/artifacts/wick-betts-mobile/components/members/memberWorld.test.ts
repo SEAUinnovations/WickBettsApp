@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { memberBots, memberWorldApi, memberWorldData, ordersToWorld } from './memberWorld';
-import { formatAddonPrice, type MemberMe, type MemberOrder } from './api';
+import { formatAddonPrice, tierForBasePlan, type MemberMe, type MemberOrder } from './api';
 import type { Look } from '@/components/ashheads/api';
 import { buildNeighborhood } from '@/components/autotrade/world3d/neighborhood';
 import { ashhead, moodPose, plainTraits, TRAITS } from '@/components/autotrade/world3d/ashhead';
@@ -144,4 +144,11 @@ test('add-on price label from Stripe', () => {
   assert.equal(formatAddonPrice({ unitAmount: 4999, currency: 'usd', interval: 'month' }), '$49.99/mo');
   assert.equal(formatAddonPrice({ unitAmount: 29000, currency: 'usd', interval: 'year' }), '$290/yr');
   assert.equal(formatAddonPrice(null), null);
+});
+
+test('Auto Trader price tier follows the base plan; Mentorship pays the Signals price', () => {
+  assert.equal(tierForBasePlan(null), 'standalone');
+  assert.equal(tierForBasePlan('membership'), 'membership');
+  assert.equal(tierForBasePlan('signals'), 'signals');
+  assert.equal(tierForBasePlan('mentorship'), 'signals');
 });

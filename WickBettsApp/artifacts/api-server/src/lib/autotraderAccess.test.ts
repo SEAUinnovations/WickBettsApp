@@ -24,8 +24,8 @@ const sub = (plan: string, status: string, extra: Partial<Subscription> = {}): S
 const member = { role: "member" };
 const reason = (r: ReturnType<typeof autotraderAccess>) => (r.access ? "IN" : r.reason);
 
-test("no subscription at all: needs a base plan first", () => {
-  assert.equal(reason(autotraderAccess(member, [], NOW)), "no_base");
+test("no subscription at all: needs the Auto Trader", () => {
+  assert.equal(reason(autotraderAccess(member, [], NOW)), "no_addon");
 });
 
 test("a base plan alone (Membership $50, Signals or Mentorship) isn't enough: the Auto Trader is an add-on", () => {
@@ -45,9 +45,12 @@ test("base plan + Auto Trader add-on: in", () => {
   assert.equal(autotraderAccess(member, [sub("membership", "trialing"), sub("autotrader", "trialing")], NOW).access, true);
 });
 
-test("the add-on without a live base plan doesn't work (base canceled)", () => {
-  assert.equal(reason(autotraderAccess(member, [sub("membership", "canceled"), sub("autotrader", "active")], NOW)), "no_base");
-  assert.equal(reason(autotraderAccess(member, [sub("autotrader", "active")], NOW)), "no_base");
+test("the Auto Trader works without a base plan (standalone, or after the base plan ended)", () => {
+  const a = autotraderAccess(member, [sub("membership", "canceled"), sub("autotrader", "active")], NOW);
+  assert.equal(a.access, true);
+  if (a.access) assert.equal(a.base, null);
+  assert.equal(autotraderAccess(member, [sub("autotrader", "active")], NOW).access, true);
+  assert.equal(autotraderAccess(member, [sub("autotrader", "trialing")], NOW).access, true);
 });
 
 test("past_due keeps access for the 5-day grace (base and add-on), then lapses", () => {
@@ -55,7 +58,7 @@ test("past_due keeps access for the 5-day grace (base and add-on), then lapses",
   const late = { currentPeriodEnd: new Date(NOW.getTime() - 9 * day) };
   assert.equal(autotraderAccess(member, [sub("signals", "past_due", grace), sub("autotrader", "past_due", grace)], NOW).access, true);
   assert.equal(reason(autotraderAccess(member, [sub("signals", "active"), sub("autotrader", "past_due", late)], NOW)), "lapsed");
-  assert.equal(reason(autotraderAccess(member, [sub("signals", "past_due", late), sub("autotrader", "active")], NOW)), "no_base");
+  assert.equal(autotraderAccess(member, [sub("signals", "past_due", late), sub("autotrader", "active")], NOW).access, true, "a lapsed base plan doesn't stop a paid Auto Trader");
 });
 
 test("canceled add-on: lapsed; a newer active add-on wins over an old canceled one", () => {

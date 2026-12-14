@@ -688,11 +688,30 @@ function Disclosure({ label, open, onToggle }: { label: string; open: boolean; o
   );
 }
 
+type Presets = {
+  genesisfx: { name: string; platform: string; server: string; signupUrl: string; affiliateDisclosure: string };
+  adminLive: { label: string; accountNumber: string; server: string; environment: 'demo' | 'live' };
+};
+const DEFAULT_PRESETS: Presets = {
+  genesisfx: {
+    name: 'GenesisFX Markets', platform: 'TradeLocker', server: 'GenFX',
+    signupUrl: 'https://dashboard.genesisfxmarkets.com/auth/register?ref=GFX11D25B98',
+    affiliateDisclosure: 'WickBetts may earn a referral fee if you open a GenesisFX account with this link.',
+  },
+  adminLive: { label: 'WICKBOT', accountNumber: 'L#931145', server: 'GenFX', environment: 'live' },
+};
+
 function ConnectCard({ busy, run, api, disabled, connected }: { busy: string | null; run: Run; api: Api; disabled: boolean; connected: Overview['accounts'] }) {
   const colors = useColors();
   const [open, setOpen] = useState(false);
-  const empty = { label: '', environment: 'demo' as 'demo' | 'live', server: 'GenFX', email: '', password: '' };
+  const empty = { label: '', environment: 'demo' as 'demo' | 'live', server: 'GenFX', email: '', password: '', accountNumber: '' };
   const [form, setForm] = useState(empty);
+  // GenFX server, the WickBetts GenesisFX signup link and the owner's WICKBOT live account (server: brokerPresets.ts).
+  const [presets, setPresets] = useState<Presets>(DEFAULT_PRESETS);
+  useEffect(() => {
+    if (!open) return;
+    void api<Presets>('/presets').then(setPresets).catch(() => undefined);
+  }, [open, api]);
   const [choices, setChoices] = useState<Choice[] | null>(null);
   // Several accounts on one login: which to add, and which the Futures bot may trade.
   const [addIds, setAddIds] = useState<string[]>([]);
@@ -700,10 +719,21 @@ function ConnectCard({ busy, run, api, disabled, connected }: { busy: string | n
   const [formError, setFormError] = useState('');
   const [done, setDone] = useState('');
   const set = (p: Partial<typeof empty>) => {
-    setForm((f) => ({ ...f, ...p }));
+    setForm((f) => {
+      const next = { ...f, ...p };
+      // "L#931145" is a live account, "D#…" a demo one: set the mode to match.
+      if (p.accountNumber !== undefined) {
+        const head = p.accountNumber.trim().toUpperCase();
+        if (head.startsWith('L')) next.environment = 'live';
+        else if (head.startsWith('D')) next.environment = 'demo';
+      }
+      return next;
+    });
     setFormError('');
   };
-  const ready = form.email.trim().includes('@') && form.password.length > 0 && form.server.trim().length > 0;
+  const fillAdminLive = () =>
+    set({ environment: presets.adminLive.environment, server: presets.adminLive.server, label: presets.adminLive.label, accountNumber: presets.adminLive.accountNumber });
+  const ready = form.email.trim().includes('@') && form.password.length > 0;
   const toggleIn = (list: string[], id: string) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
 
   const submit = (picked?: { add: string[]; trade: string[] }) =>
@@ -713,8 +743,9 @@ function ConnectCard({ busy, run, api, disabled, connected }: { busy: string | n
         const r = await api<{ note?: string | null; accounts?: Array<{ label: string; enabled: boolean }> }>('/accounts', 'POST', {
           ...form,
           email: form.email.trim(),
-          server: form.server.trim(),
+          server: form.server.trim() || presets.genesisfx.server,
           label: form.label.trim() || 'GenesisFX',
+          accountNumber: form.accountNumber.trim() || undefined,
           ...(picked ? { brokerAccountIds: picked.add, tradeIds: picked.trade } : {}),
         });
         const env = form.environment;
@@ -761,8 +792,14 @@ function ConnectCard({ busy, run, api, disabled, connected }: { busy: string | n
     <Card style={styles.card}>
       <Text style={[ui.cardTitle, { color: colors.foreground }]}>Connect GenesisFX (TradeLocker)</Text>
       <Text style={[ui.small, { color: colors.mutedForeground, marginBottom: 10 }]}>
-        Copy these from the GenesisFX welcome email ("Your Account Details"). Your password is encrypted on the server and never shown again.
+        Copy these from the GenesisFX welcome email ("Your Account Details"). The server is already filled in (GenFX). Your password is encrypted on the server and never shown again.
       </Text>
+
+      <Pressable onPress={fillAdminLive} accessibilityRole="button" style={[styles.pill, { borderColor: ORANGE, alignSelf: 'flex-start', marginBottom: 8 }]}>
+        <Text style={[ui.btnText, { color: ORANGE }]}>
+          Fill in {presets.adminLive.label} · {presets.adminLive.accountNumber} · {presets.adminLive.server} LIVE
+        </Text>
+      </Pressable>
 
       <Text style={[ui.fieldLabel, { color: colors.mutedForeground }]}>ACCOUNT MODE (from the email)</Text>
       <View style={[ui.btnRow, { marginBottom: 6 }]}>
@@ -780,11 +817,16 @@ function ConnectCard({ busy, run, api, disabled, connected }: { busy: string | n
       <Field label="Password" kind="password" placeholder="Password from the email" value={form.password} onChange={(v) => set({ password: v })}
         help="Type every character, including any punctuation at the end. Tap the eye to check it." />
       <Field label="Server" placeholder="GenFX" value={form.server} onChange={(v) => set({ server: v })}
-        help='GenesisFX uses "GenFX". Not the account number.' />
+        help='Filled in for GenesisFX ("GenFX"). Leave it unless your email says otherwise.' />
+      <Field label="Account number" hint="optional" placeholder="L#931145" value={form.accountNumber} onChange={(v) => set({ accountNumber: v })}
+        help="From the email (L# = live, D# = demo). Picks that account and sets the mode for you." />
       <Field label="Name in this app" hint="optional" placeholder={`GenesisFX ${form.environment}`} value={form.label} onChange={(v) => set({ label: v })} />
       <Text style={{ color: colors.mutedForeground, fontSize: 10, marginTop: -4, marginBottom: 6 }}>
-        You don't need the account number (like D#2682389). If your login has more than one account, you'll pick all the ones to add next.
+        No account number? If your login has more than one account, you'll pick the ones to add next. LIVE accounts connect with the bot off.
       </Text>
+      <Pressable onPress={() => void WebBrowser.openBrowserAsync(presets.genesisfx.signupUrl)} accessibilityRole="link" style={{ marginBottom: 8 }}>
+        <Text style={[ui.small, { color: colors.primary }]}>No GenesisFX account yet? Open one here (WickBetts referral link) →</Text>
+      </Pressable>
 
       {formError ? (
         <View style={[styles.statusRow, { borderColor: colors.destructive, marginTop: 4 }]}>
