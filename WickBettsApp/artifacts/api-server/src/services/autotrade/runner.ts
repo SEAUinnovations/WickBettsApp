@@ -1088,6 +1088,23 @@ async function removeZeroPriceRows(acct: AutotradeAccount): Promise<void> {
   await logEvent({ accountId: acct.id, kind: "settings", message: `Removed ${old.length} row${old.length === 1 ? "" : "s"} from the first history scan (some used fills reported at price 0); rebuilding them` });
 }
 
+/**
+ * One-time clean-up (Dec 14): switching to real fills left unmatched lines that cancel
+ * out (WICKBOT: −92.27, +91.47, +0.80 = 0.00). Removes that day's unmatched lines for
+ * an account only when they add up to zero, so totals don't change.
+ */
+async function removeCancellingUnmatched(acct: AutotradeAccount): Promise<void> {
+  const rows = (await db
+    .select({ id: autotradeTradesTable.id, pnl: autotradeTradesTable.pnl })
+    .from(autotradeTradesTable)
+    .where(and(eq(autotradeTradesTable.accountId, acct.id), eq(autotradeTradesTable.side, "adjust"), gte(autotradeTradesTable.createdAt, new Date("2026-12-14T14:20:00Z")), lte(autotradeTradesTable.createdAt, new Date("2026-12-14T16:50:00Z"))))) as Array<{ id: string; pnl: number | null }>;
+  if (rows.length < 2) return;
+  const sum = rows.reduce((a, r) => a + (r.pnl ?? 0), 0);
+  if (Math.abs(sum) >= 0.01) return;
+  for (const r of rows) await db.delete(autotradeTradesTable).where(eq(autotradeTradesTable.id, r.id));
+  await logEvent({ accountId: acct.id, kind: "settings", message: `Removed ${rows.length} unmatched lines from the switch to real fills; they added up to $0.00` });
+}
+
 const orphanCheckAt = new Map<string, number>();
 const ORPHAN_CHECK_MS = 5 * 60_000;
 
@@ -1103,6 +1120,7 @@ async function findUnrecordedTrades(acct: AutotradeAccount, client: TradeLockerC
   if (nowMs - (orphanCheckAt.get(acct.id) ?? 0) < ORPHAN_CHECK_MS) return;
   orphanCheckAt.set(acct.id, nowMs);
   await removeZeroPriceRows(acct);
+  await removeCancellingUnmatched(acct);
   const history = await client.getOrdersHistory(acct.brokerAccountId, acct.brokerAccNum, { from: nowMs - 48 * 3_600_000, to: nowMs });
   // Closed at least 3 minutes ago (the bot journals its own closes first) and not open in the bot's tracking.
   const closed = closedPositions(history).filter((c) => c.closedAt !== null && nowMs - c.closedAt > 3 * 60_000 && !trailState.has(`${acct.id}:${c.positionId}`));
