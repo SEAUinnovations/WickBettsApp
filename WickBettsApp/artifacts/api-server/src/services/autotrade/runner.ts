@@ -1069,29 +1069,23 @@ async function reconcileFills(acct: AutotradeAccount, client: TradeLockerClient)
 }
 
 /**
- * Clean-up (Dec 14): rows the first history scan journaled from a fill TradeLocker
- * reported at price 0 (a SOLUSD short showed −57.00 on 0.1 lots). Removes them and
- * the "Moved to …" offset written in the same pass, so the scan can redo them right.
+ * Clean-up (Dec 14): the first history scan built rows from fills TradeLocker
+ * reported at price 0 (a SOLUSD short showed −57.00 on 0.1 lots). Every row that
+ * scan wrote (no meta.v) is removed with its "Moved to …" offset line, and the
+ * fixed scan rebuilds them (meta.v = 2).
  */
 async function removeZeroPriceRows(acct: AutotradeAccount): Promise<void> {
-  const bad = (await db
-    .select({ id: autotradeTradesTable.id, createdAt: autotradeTradesTable.createdAt })
+  const old = (await db
+    .select({ id: autotradeTradesTable.id })
     .from(autotradeTradesTable)
-    .where(and(eq(autotradeTradesTable.accountId, acct.id), sql`(${autotradeTradesTable.meta}->>'notRecorded') = 'true'`, sql`(${autotradeTradesTable.entryPrice} <= 0 or coalesce(${autotradeTradesTable.exitPrice}, 0) <= 0)`))) as Array<{ id: string; createdAt: Date }>;
-  if (!bad.length) return;
-  for (const b of bad) await db.delete(autotradeTradesTable).where(eq(autotradeTradesTable.id, b.id));
-  // The offset line from the same pass (written within a few seconds of the rows).
-  const times = bad.map((b) => new Date(b.createdAt).getTime());
-  const lo = new Date(Math.min(...times) - 60_000);
-  const hi = new Date(Math.max(...times) + 60_000);
-  await db
-    .delete(autotradeTradesTable)
-    .where(and(eq(autotradeTradesTable.accountId, acct.id), eq(autotradeTradesTable.side, "adjust"), sql`${autotradeTradesTable.why} like 'Moved to %'`, gte(autotradeTradesTable.createdAt, lo), lte(autotradeTradesTable.createdAt, hi)));
-  // Rows from that pass with good prices are removed too, so the next scan rebuilds the pass as a whole.
-  await db
-    .delete(autotradeTradesTable)
-    .where(and(eq(autotradeTradesTable.accountId, acct.id), sql`(${autotradeTradesTable.meta}->>'notRecorded') = 'true'`, gte(autotradeTradesTable.createdAt, lo), lte(autotradeTradesTable.createdAt, hi)));
-  await logEvent({ accountId: acct.id, kind: "settings", message: `Removed ${bad.length} journal row${bad.length === 1 ? "" : "s"} built from a fill reported at price 0; the history scan redoes them` });
+    .where(and(eq(autotradeTradesTable.accountId, acct.id), sql`(${autotradeTradesTable.meta}->>'notRecorded') = 'true'`, sql`(${autotradeTradesTable.meta}->>'v') is null`))) as Array<{ id: string }>;
+  const offsets = (await db
+    .select({ id: autotradeTradesTable.id })
+    .from(autotradeTradesTable)
+    .where(and(eq(autotradeTradesTable.accountId, acct.id), eq(autotradeTradesTable.side, "adjust"), sql`${autotradeTradesTable.why} like 'Moved to %'`, sql`(${autotradeTradesTable.meta}->>'v') is null`))) as Array<{ id: string }>;
+  if (!old.length && !offsets.length) return;
+  for (const r of [...old, ...offsets]) await db.delete(autotradeTradesTable).where(eq(autotradeTradesTable.id, r.id));
+  await logEvent({ accountId: acct.id, kind: "settings", message: `Removed ${old.length} row${old.length === 1 ? "" : "s"} from the first history scan (some used fills reported at price 0); rebuilding them` });
 }
 
 const orphanCheckAt = new Map<string, number>();
@@ -1152,7 +1146,7 @@ async function findUnrecordedTrades(acct: AutotradeAccount, client: TradeLockerC
         exitReason: "not recorded by the bot",
         estimated: false,
         why: "Found in TradeLocker's order history; the bot has no record of opening or closing it (opened by hand, or lost track of it).",
-        meta: { fill: { entry: c.entry, exit: c.exit, qty: c.qty, contractSize: inst.contractSize }, notRecorded: true, manual: true },
+        meta: { fill: { entry: c.entry, exit: c.exit, qty: c.qty, contractSize: inst.contractSize }, notRecorded: true, manual: true, v: 2 },
         openedAt: new Date(c.openedAt ?? c.closedAt!),
         closedAt: new Date(c.closedAt!),
       } as any)
@@ -1170,7 +1164,7 @@ async function findUnrecordedTrades(acct: AutotradeAccount, client: TradeLockerC
     .where(and(eq(autotradeTradesTable.accountId, acct.id), eq(autotradeTradesTable.side, "adjust"), gte(autotradeTradesTable.closedAt, new Date(nowMs - 72 * 3_600_000))))) as Array<{ sum: number }>;
   const open = Number(u?.sum ?? 0);
   const offset = Math.sign(open) === Math.sign(total) ? Math.sign(total) * Math.min(Math.abs(total), Math.abs(open)) : 0;
-  if (Math.abs(offset) >= 0.01) await insertUnmatched(acct, -offset, `Moved to ${names.length} trade${names.length === 1 ? "" : "s"} found in TradeLocker's history`);
+  if (Math.abs(offset) >= 0.01) await insertUnmatched(acct, -offset, `Moved to ${names.length} trade${names.length === 1 ? "" : "s"} found in TradeLocker's history`, new Date(), { v: 2 });
 }
 
 /** TradeLocker's answer when a position closed before our request arrived (its stop or target fired). */
