@@ -14,15 +14,19 @@ import { generateKeypair, keypairFromSecret, solanaPayUrl, verifySolanaSignature
 import { newTotpSecret, otpauthUri, verifyTotp } from "../services/crypto/totp.js";
 import { randomBytes } from "node:crypto";
 import { decryptSecret } from "../lib/secretBox.js";
-import { getBotMode } from "../services/botMode.js";
+import { cryptoPaperOrLive } from "../services/botMode.js";
 import { TERMS_REQUIRED, termsAccepted } from "../services/autotrade/terms.js";
 import { getSolBalance, rpcUrl } from "../services/crypto/rpc.js";
 import { pairsForMints } from "../services/crypto/dexscreener.js";
 import { evaluatePlaybooks, playbooksSnapshot, shadowDetail } from "../services/crypto/shadow.js";
 import { PLAYBOOK_RULES, REPLAY_COST_PCT } from "../services/crypto/playbooks.js";
+import { MAJORS, MAJORS_RULES, PILOT_LIMITS } from "../services/crypto/majors.js";
+import { majorsEnabled, majorsStatus, openTestTrade, smokeTest, twinReport } from "../services/crypto/majorsRunner.js";
+import { checkCryptoConnection } from "../services/crypto/connectionCheck.js";
 import { RUG, TIMING } from "../services/crypto/strategy.js";
 import { EXITS, MAX_SOL_PER_TRADE, NEW_LAUNCH, TRENDING, positionPnl, validateCryptoSettings } from "../services/crypto/strategy.js";
 import {
+  closeMajorPosition,
   cryptoBotServerEnabled,
   cryptoLiveAllowed,
   currentCryptoContext,
@@ -32,6 +36,8 @@ import {
   logCryptoEvent,
   paperFreeSol,
   recentCryptoEvents,
+  recentLaunchMint,
+  recordConnectionTest,
   scannerStats,
   sellPosition,
 } from "../services/crypto/cryptoRunner.js";
@@ -110,7 +116,7 @@ export function positionView(p: CryptoPosition, solUsd: number | null) {
 // GET /api/admin/cryptobot — everything the crypto card needs.
 router.get("/", async (_req: Request, res: Response) => {
   const stored = await loadCryptoSettings();
-  const settings = { ...stored, mode: (await getBotMode()) === "live" ? "live" : "paper" };
+  const settings = { ...stored, mode: await cryptoPaperOrLive() };
   const [{ ctx, solUsd }, open, closed, events, stats] = await Promise.all([
     currentCryptoContext().catch(() => ({ ctx: null, solUsd: null })),
     db.select().from(cryptoPositionsTable).where(eq(cryptoPositionsTable.status, "open")).orderBy(desc(cryptoPositionsTable.openedAt)),
@@ -143,6 +149,7 @@ router.get("/", async (_req: Request, res: Response) => {
     limits: { maxSolPerTrade: MAX_SOL_PER_TRADE, exits: EXITS, newLaunch: NEW_LAUNCH, trending: TRENDING },
     feed: feedStatus(),
     scanner: scannerStats,
+    majors: { enabled: majorsEnabled(), rules: MAJORS_RULES, pilotLimits: PILOT_LIMITS, coins: MAJORS.map((m) => m.symbol), ...majorsStatus },
     context: ctx,
     solUsd,
     balances: {
@@ -177,6 +184,11 @@ router.patch("/settings", async (req: Request, res: Response) => {
     paperStartSol: num(b.paperStartSol, cur.paperStartSol),
   };
   const problems = validateCryptoSettings(next);
+  // Majors pilot settings (test plan Phase 4): risk % per trade and most open at once.
+  const majorsRiskPct = num(b.majorsRiskPct, cur.majorsRiskPct ?? MAJORS_RULES.riskPct);
+  const majorsMaxOpen = num(b.majorsMaxOpen, cur.majorsMaxOpen ?? MAJORS_RULES.maxOpen);
+  if (!(majorsRiskPct >= PILOT_LIMITS.riskPct.min && majorsRiskPct <= PILOT_LIMITS.riskPct.max)) problems.push(`Majors risk must be ${PILOT_LIMITS.riskPct.min}–${PILOT_LIMITS.riskPct.max}% per trade`);
+  if (!(Number.isInteger(majorsMaxOpen) && majorsMaxOpen >= PILOT_LIMITS.maxOpen.min && majorsMaxOpen <= PILOT_LIMITS.maxOpen.max)) problems.push(`Majors open at once must be ${PILOT_LIMITS.maxOpen.min}–${PILOT_LIMITS.maxOpen.max}`);
   if (problems.length) {
     res.status(400).json({ error: problems.join(". ") });
     return;
@@ -195,6 +207,8 @@ router.patch("/settings", async (req: Request, res: Response) => {
     .update(cryptoBotSettingsTable)
     .set({
       ...next,
+      majorsRiskPct,
+      majorsMaxOpen,
       mode,
       enabled,
       newLaunches: typeof b.newLaunches === "boolean" ? b.newLaunches : cur.newLaunches,
@@ -478,6 +492,7 @@ router.delete("/wallet", async (req: Request, res: Response) => {
 });
 
 export async function closeOne(p: CryptoPosition, reason: string) {
+  if (p.strategy === "majors") return closeMajorPosition(p, reason);
   const settings = await loadCryptoSettings();
   const pair = (await pairsForMints([p.mint])).get(p.mint) ?? null;
   if (pair) p = { ...p, lastPriceSol: pair.priceNative };
@@ -510,6 +525,77 @@ router.post("/close-all", async (_req: Request, res: Response) => {
   }
   await logCryptoEvent("halt", `Close all: bot off, ${open.length - failed.length}/${open.length} positions sold`);
   res.status(failed.length ? 502 : 200).json({ closed: open.length - failed.length, failed });
+});
+
+// POST /api/admin/cryptobot/majors/test-trade { coin, stopPct? } — paper only; never counts in the record.
+router.post("/majors/test-trade", async (req: Request, res: Response) => {
+  try {
+    const settings = { ...(await loadCryptoSettings()), mode: await cryptoPaperOrLive() };
+    const raw = req.body?.stopPct;
+    const stopPct = raw === undefined || raw === null || raw === "" ? null : Number(raw);
+    const pos = await openTestTrade(settings, String(req.body?.coin ?? ""), stopPct, logCryptoEvent);
+    res.json({ ok: true, position: { id: pos.id, symbol: pos.symbol, entryUsd: pos.entryPriceSol, stopUsd: (pos.meta as { stop?: number }).stop ?? null } });
+  } catch (err) {
+    res.status(400).json({ error: errMsg(err) });
+  }
+});
+
+// POST /api/admin/cryptobot/smoke-test { usd, confirm: "SMOKE", mfaCode? } — REAL money: USDC → SOL → USDC.
+let smokeRunning = false;
+router.post("/smoke-test", async (req: Request, res: Response) => {
+  if (req.body?.confirm !== "SMOKE") {
+    res.status(400).json({ error: "Type SMOKE to confirm: this swaps real USDC to SOL and back." });
+    return;
+  }
+  if (!cryptoLiveAllowed()) {
+    res.status(400).json({ error: "Real-money trading is off on the server: set CRYPTO_ALLOW_LIVE=true in Railway for the test, and unset it after if you like." });
+    return;
+  }
+  const cur = await loadCryptoSettings();
+  if (!cur.walletSecretCiphertext) {
+    res.status(400).json({ error: "Create the bot wallet first." });
+    return;
+  }
+  if (!mfaOk(cur, req, res)) return;
+  if (smokeRunning) {
+    res.status(409).json({ error: "A smoke test is already running." });
+    return;
+  }
+  smokeRunning = true;
+  try {
+    res.json(await smokeTest(cur, Number(req.body?.usd ?? 5), logCryptoEvent));
+  } catch (err) {
+    res.status(400).json({ error: errMsg(err) });
+  } finally {
+    smokeRunning = false;
+  }
+});
+
+// GET /api/admin/cryptobot/majors/twins — live trades next to their paper twins.
+router.get("/majors/twins", async (_req: Request, res: Response) => {
+  res.json(await twinReport());
+});
+
+// POST /api/admin/cryptobot/connection/test — checks pump.fun (PumpPortal stream + trade
+// building), the Solana RPC, the wallet, Jupiter and Coinbase. Signs and spends nothing.
+let lastConnTestAt = 0;
+router.post("/connection/test", async (_req: Request, res: Response) => {
+  // PumpPortal drops clients that open many sockets: one test every 20 s at most.
+  if (Date.now() - lastConnTestAt < 20_000) {
+    res.status(429).json({ error: "A connection test just ran; try again in a few seconds." });
+    return;
+  }
+  lastConnTestAt = Date.now();
+  try {
+    const settings = await loadCryptoSettings();
+    const mode = await cryptoPaperOrLive();
+    const result = await checkCryptoConnection({ settings, feed: feedStatus(), sampleMint: recentLaunchMint(), mode });
+    recordConnectionTest(result.ok);
+    await logCryptoEvent("settings", `Connection test: ${result.ok ? "all required checks passed" : "problems found"} (${result.checks.map((c) => `${c.key} ${c.ok ? "ok" : c.optional ? "optional" : "FAIL"}`).join(", ")})`);
+    res.json({ ...result, at: new Date().toISOString() });
+  } catch (err) {
+    res.status(500).json({ error: errMsg(err) });
+  }
 });
 
 // POST /api/admin/cryptobot/clear-halt

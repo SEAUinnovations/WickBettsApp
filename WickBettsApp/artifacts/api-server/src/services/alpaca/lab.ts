@@ -30,6 +30,8 @@ import { chooseContract, rankFits, rateTicker, relVolume, type TickerFit } from 
 import { calendarDaysBetween, cleanTickers, OPTIONS_WATCHLIST, SECTOR_CANDIDATES, dailyExpiry, isExpiryDay, nextExpiry, setChosenWatchlist, strikeStep, swingExpiry, watchlist, watchlistIsCustom } from "../options/watchlist.js";
 import { projectTakeProfit, type Projection } from "./projection.js";
 import { assessReadiness, RECORD_DAYS_MAX, type Readiness } from "../options/liveReadiness.js";
+import { getBotRules } from "../botMode.js";
+import { optionsStandards } from "../liveGates.js";
 import { optionsCapital, optionsEntryBudget } from "../capital.js";
 import { optionTrailStop } from "../autotrade/trailing.js";
 import { modelOptionsDay, spxModelPrice, spxwSymbol, SPX_STRIKE_STEP } from "./lanes.js";
@@ -465,6 +467,10 @@ export async function provenLabSignals(sinceMs = 24 * 3_600_000): Promise<Array<
 }
 
 let readinessCache: { at: number; value: Record<Horizon, Readiness> } | null = null;
+/** Drop the cached record, e.g. after the owner changes the Options evaluation thresholds. */
+export function clearReadinessCache(): void {
+  readinessCache = null;
+}
 
 /**
  * Live-unlock check per horizon, on the paper record (liveReadiness.ts).
@@ -476,6 +482,8 @@ export async function liveReadiness(fresh = false): Promise<Record<Horizon, Read
   // from the first paper trade. Live still needs at least one proven lane, and the live desks trade only those.
   const lanes = ((await db.select().from(optionLanesTable).where(inArray(optionLanesTable.stage, ["paper", "proven"]))) as OptionLane[]).sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
   const out = {} as Record<Horizon, Readiness>;
+  // The owner can tighten (or slightly loosen, down to a floor) each horizon's standards.
+  const standards = optionsStandards((await getBotRules("options").catch(() => null))?.values ?? {});
   for (const h of ["0dte", "day", "swing"] as const) {
     const mine = lanes.filter((l) => paramsOf(l).horizon === h);
     const pool = mine;
@@ -489,7 +497,7 @@ export async function liveReadiness(fresh = false): Promise<Record<Horizon, Read
     // Entries actually sent to the broker (not "no contract under the cap" or projection skips).
     const sent = recent.filter((t) => t.entryOrderId);
     const filled = sent.filter((t) => t.entryPrice !== null).length;
-    const r = assessReadiness(h, closed, { attempted: sent.length, filled }, undefined, counts);
+    const r = assessReadiness(h, closed, { attempted: sent.length, filled }, standards[h], counts);
     if (!pool.length) r.summary = `${r.summary.split(":")[0]}: live locked. No ${HORIZON_LABEL[h]} lane is paper trading yet: lanes must pass their backtest first (the lab re-tests every night after the close).`;
     out[h] = r;
   }

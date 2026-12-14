@@ -64,7 +64,7 @@ pnpm run verify:stripe:prod-test
    - customer.subscription.created
    - customer.subscription.updated
    - customer.subscription.deleted
-5. Confirm the latest DB migration is applied, including membership plan enum support and 0041 (autotrader plan).
+5. Confirm the latest DB migration is applied, including membership plan enum support and 0047 (autotrader plan).
 
 ## Test data
 

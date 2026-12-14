@@ -20,10 +20,117 @@ lib/
   integrations/       Shared third-party integration helpers
 scripts/             One-off/maintenance scripts (e.g. verify:stripe:prod-test)
 docs/adr/            Architecture Decision Records
+docs/diagrams/       Bot workflow diagrams (draw.io source + editable SVGs)
 ```
 
 Package manager is **pnpm** (workspace root `pnpm-workspace.yaml`), Node
 `>=22 <23`. The root `preinstall` script actively refuses non-pnpm installs.
+
+## How the bots work
+
+The trading bots live in `artifacts/api-server/src/services/`. Each one is
+a small team of agents: deterministic **code agents** do the math and the
+hard rules, **AI agents** (Claude) read news, research and pick from what
+already passed, and every order goes through a chain of gates before it
+reaches a broker. The diagrams below show that flow for each bot.
+
+**Editing the diagrams:** the source is
+[`docs/diagrams/wickbetts-bots.drawio`](./docs/diagrams/wickbetts-bots.drawio)
+(one tab per bot, plus member bots). Open it in [diagrams.net](https://app.diagrams.net) or
+the VS Code *Draw.io Integration* extension. Each image below is an
+editable `.drawio.svg` too, so you can open and change one directly. When
+a bot's flow changes, update its tab and its `.drawio.svg` in the same PR.
+
+Colour key (same on every page): grey = data / broker, blue = code agent,
+purple = AI agent, orange = gate / check, red = stop / veto / halt,
+green = order / execution, yellow = shared desk bus, teal = alerts / outputs.
+
+### Overview: how the bots work together
+
+Every bot reads the same market brain (context agents, coordinator, AI
+analyst, sector scan), checks the **desk bus** (`services/deskBus.ts`) so
+no bot opens against another bot's position on the same market, and
+follows the same stop, break-even and trailing rules.
+
+![Overview of all WickBetts bots](./docs/diagrams/overview.drawio.svg)
+
+### Futures bot (GenesisFX on TradeLocker + Tradovate micros)
+
+Every few hours the strategy pipeline replays each playbook × symbol
+("lane") on broker history, grades it and stages it
+(learning → probation → active → benched). Every minute, only the proven
+lanes look for a signal, which then has to pass the session, desk bus,
+risk, confluence and market-context gates before one bracket order goes
+out. Code: `services/autotrade/` (`runner.ts`, `pipeline.ts`,
+`pipelineRunner.ts`, `tradovateRunner.ts`).
+
+![Futures bot workflow](./docs/diagrams/futures-bot.drawio.svg)
+
+### Prop bot (Lucid Trading via Tradovate)
+
+The same playbooks on CME micros at fixed 1:2 / 1:3 / 1:4, graded with
+prop rules and sized by Monte Carlo pass odds. The guard keeps its own
+tighter limits inside Lucid's rules (daily loss, MLL cushion, correlated
+open risk, consistency cap, 2-minute hold, no hyper-trading, no hedging).
+Code: `services/autotrade/propfirm/`. Design record:
+[`docs/adr/0014-prop-firm-bot.md`](./docs/adr/0014-prop-firm-bot.md).
+
+![Prop bot workflow](./docs/diagrams/prop-bot.drawio.svg)
+
+### Options bot (Alpaca lab → Robinhood desks)
+
+Option lanes learn first in the **options lab** on Alpaca (nightly
+backtest on real option bars, paper trades, consistency-first learning).
+Real money goes through Robinhood Agentic and only for horizons whose
+paper record has unlocked live trading. The **options desk** is a
+six-agent team (Thesis, Scout, Quant, Strategist, Manager, Executor). The
+**0DTE desk** trades SPX same-day contracts, entry ≤ $2.00. Code:
+`services/alpaca/`, `services/options/`, `services/robinhood/`.
+
+![Options bot workflow](./docs/diagrams/options-bot.drawio.svg)
+
+### Crypto bot (v5: majors on Solana)
+
+Crypto is traded like stocks now: one 4-hour trend breakout on Solana blue
+chips (BTC, ETH, SOL and other majors), only while bitcoin's 4-hour trend is
+up. It uses a 3×ATR stop, moves to break-even at +0.4R, and exits on a 10-bar
+channel low. It starts in test (paper, half size) and needs to reach active,
+`CRYPTO_ALLOW_LIVE` and USDC in the bot wallet before it trades live money.
+The memecoin playbooks are back in study after a negative live record: they
+only shadow-trade until they prove themselves again. Code: `services/crypto/`
+(`majors.ts`, `majorsRunner.ts`, `cryptoRunner.ts`). Design record:
+[`docs/adr/0013-crypto-bot.md`](./docs/adr/0013-crypto-bot.md).
+
+![Crypto bot workflow](./docs/diagrams/crypto-bot.drawio.svg)
+
+### Copy trading
+
+A bot-traded leader account's order is copied to its followers in
+parallel, in the same process, the moment the broker accepts it. Each copy
+is checked first (price moved too far, stop gone, follower would hedge
+itself, duplicate), then sized by the follower's own rules. GenesisFX
+copies to GenesisFX; Lucid prop copies to Lucid prop. Code:
+`services/autotrade/copy/`. Design record:
+[`docs/adr/0016-accounts-copy-trading.md`](./docs/adr/0016-accounts-copy-trading.md).
+
+![Copy trading workflow](./docs/diagrams/copy-trading.drawio.svg)
+
+### Member bots (customers' own strategies)
+
+Customers get a strategy in one of three ways:
+
+- build it from blocks;
+- copy an admin-greenlit lane as an editable template, then review and adopt it;
+- describe their own rules to the AI builder, which uses paid credits and only translates what they wrote.
+
+The member bot only **proposes** orders: every one waits for the member to
+tap Approve, and approval re-checks the price so it never chases. Paper only.
+The admin auto-trader is separate and stays fully automated. Code:
+`services/members/`, `routes/members.ts`, app screens under `app/member-bot/`.
+Design record:
+[`docs/adr/0017-member-strategy-selector.md`](./docs/adr/0017-member-strategy-selector.md).
+
+![Member bots workflow](./docs/diagrams/member-bots.drawio.svg)
 
 ## Local setup
 

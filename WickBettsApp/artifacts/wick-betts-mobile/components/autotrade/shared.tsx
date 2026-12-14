@@ -11,6 +11,8 @@ export interface Account {
   /** Prop firm account (Lucid) traded by the prop bot; null = normal account. */
   propFirm?: string | null;
   propPlan?: string | null;
+  /** "eval" | "funded" (Lucid). */
+  propPhase?: string | null;
   propSize?: number | null;
   id: string;
   label: string;

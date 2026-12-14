@@ -15,10 +15,11 @@ export type StepStatus = "done" | "todo" | "blocked" | "optional";
  *   prop            open the Prop firm bot card (plan, size, bot on)
  *   copy            open Copy trading
  *   crypto          open the Crypto bot card (wallet, two-factor, on/off)
+ *   test-crypto     run the Crypto connection test (pump.fun, RPC, Jupiter, Coinbase) and show the results
  *   link            open `url`
  *   none            nothing to tap (automatic or server-side)
  */
-export type StepAction = "terms" | "oauth" | "pick" | "connect-futures" | "accounts" | "prop" | "copy" | "crypto" | "link" | "none";
+export type StepAction = "terms" | "oauth" | "pick" | "connect-futures" | "accounts" | "prop" | "copy" | "crypto" | "test-crypto" | "link" | "none";
 
 export interface Step {
   key: string;
@@ -45,9 +46,17 @@ export interface Guide {
 
 export interface GuideInput {
   termsAccepted: boolean;
+  /** The Crypto bot's mode (each bot has its own switch). */
   mode: "demo" | "live";
+  /** The Prop bot's mode: DEMO trades evaluation accounts only, LIVE also funded accounts. */
+  propMode?: "demo" | "live";
   server: {
     encryptionKey: boolean;
+    /** SEAU PostQ: this server as a post-quantum node, and app ↔ server sealed transport. */
+    postq?: { configured: boolean; registered: boolean; lastHandshakeAt: string | null; error: string | null };
+    transport?: { fingerprint: string | null; source: "env" | "derived" | null; required: boolean; sealed: number; plainSensitive: number };
+    /** The key is derived from CLERK_SECRET_KEY (works, but rotating Clerk would lock every saved secret). */
+    encryptionKeyDerived?: boolean;
     autotradeEnabled: boolean;
     allowLive: boolean;
     tradovateOauth: boolean;
@@ -64,7 +73,20 @@ export interface GuideInput {
   propLanesTotal: number;
   pendingSignIns: number;
   copyGroups: Array<{ kind: string; enabled: boolean }>;
-  crypto: { enabled: boolean; wallet: boolean; backedUp: boolean; mfa: boolean; owner: boolean } | null;
+  crypto: {
+    enabled: boolean;
+    wallet: boolean;
+    backedUp: boolean;
+    mfa: boolean;
+    owner: boolean;
+    /** The bot's PumpPortal stream is up (only while the bot is on). */
+    feedConnected?: boolean;
+    /** Last "Test connection" result. */
+    lastTest?: { at: number; ok: boolean } | null;
+    pumpportalKey?: boolean;
+    /** Playbook stages: new_launch, trending, majors. */
+    stages?: Record<string, string>;
+  } | null;
 }
 
 const LUCID_URL = "https://lucidtrading.com";
@@ -150,7 +172,7 @@ export function propGuide(i: GuideInput): Guide {
       key: "on",
       title: "Turn the Prop bot on",
       status: on.length ? "done" : !i.termsAccepted || !props.length ? "blocked" : "todo",
-      how: `In Prop firm bot · Lucid, turn the bot on for each account. It holds trades at least 2 minutes, always has a stop, trails once in profit, and is flat by 4:40 PM ET.${i.mode !== "demo" ? " The app is in LIVE mode: prop accounts are demo accounts, so switch to DEMO mode for them to trade." : ""}${i.server.autotradeEnabled ? "" : " Also set AUTOTRADE_ENABLED=true in Railway."}`,
+      how: `In Prop firm bot · Lucid, turn the bot on for each account. It holds trades at least 2 minutes, always has a stop, trails once in profit, and is flat by 4:40 PM ET.${i.propMode === "live" ? " The Prop bot is LIVE: evaluation and funded accounts trade." : " The Prop bot is in DEMO: evaluation accounts trade; funded accounts start once its evaluation record passes and you switch Prop to LIVE."}${i.server.autotradeEnabled ? "" : " Also set AUTOTRADE_ENABLED=true in Railway."}`,
       state: on.length ? `On for ${on.map((a) => a.label).join(", ")}` : !i.termsAccepted ? "Accept the terms first" : !props.length ? "Set up a Lucid account first" : undefined,
       action: "prop",
       actionLabel: "Open Prop firm bot",
@@ -178,7 +200,9 @@ export function futuresGuide(i: GuideInput): Guide {
       title: "Server ready",
       status: i.server.encryptionKey ? "done" : "blocked",
       how: "In Railway → Variables set AUTOTRADE_ENCRYPTION_KEY (openssl rand -base64 32) so logins are stored encrypted. Optional: TRADELOCKER_DEVELOPER_API_KEY for live streaming prices and positions.",
-      state: i.server.encryptionKey ? `Encryption key set${i.server.tradelockerDeveloperKey ? ", streaming on" : "; streaming off (polling instead)"}` : "Missing: AUTOTRADE_ENCRYPTION_KEY",
+      state: i.server.encryptionKey
+        ? `${i.server.encryptionKeyDerived ? "Encryption key derived from CLERK_SECRET_KEY: set AUTOTRADE_ENCRYPTION_KEY (openssl rand -hex 32) so rotating Clerk can't lock saved logins and the bot wallet" : "Encryption key set"}${i.server.tradelockerDeveloperKey ? ", streaming on" : "; streaming off (polling instead)"}`
+        : "Missing: AUTOTRADE_ENCRYPTION_KEY",
       action: "none",
     },
     {
@@ -242,11 +266,31 @@ export function cryptoGuide(i: GuideInput): Guide {
       state: [!i.server.encryptionKey && "Missing AUTOTRADE_ENCRYPTION_KEY", !i.server.cryptoEnabled && "CRYPTO_BOT_ENABLED is false", !i.server.solanaRpc && "public RPC (slower)"].filter(Boolean).join("; ") || "Ready",
       action: "none",
     },
+    (() => {
+      const tested = c?.lastTest && Date.now() - c.lastTest.at < 7 * 86_400_000 ? c.lastTest : null;
+      const ok = Boolean(c?.feedConnected || tested?.ok);
+      return {
+        key: "pumpfun",
+        title: "Connect pump.fun",
+        status: ok ? "done" : "todo",
+        how:
+          "pump.fun has no account, login or official API, so there's nothing to sign up for. The bot connects through PumpPortal: a free live stream of new launches and graduations, and PumpPortal's trade API, which builds each buy or sell for the bot wallet to sign (0.5% fee). Tap Test connection: it checks the stream, builds a test trade (not signed, nothing spent), and checks the Solana RPC, Jupiter and Coinbase. Optional: PUMPPORTAL_API_KEY in Railway for real-time prices after a token graduates to PumpSwap.",
+        state: c?.feedConnected
+          ? `Live stream connected${c.pumpportalKey ? ", PumpSwap stream on" : ""}`
+          : tested
+            ? tested.ok
+              ? `Connection test passed ${new Date(tested.at).toISOString().slice(0, 16).replace("T", " ")} UTC`
+              : "Last connection test found a problem: tap Test connection to see it"
+            : "Not tested yet",
+        action: "test-crypto",
+        actionLabel: "Test connection",
+      } satisfies Step;
+    })(),
     {
       key: "paper",
       title: "Start in paper mode",
       status: "done",
-      how: "With the switch at the top on DEMO, the Crypto bot trades a paper wallet on real pump.fun prices: nothing is spent. Watch it for a while before going live.",
+      how: "With the switch at the top on DEMO, the Crypto bot trades a paper wallet on real prices: nothing is spent. Watch it for a while before going live.",
       state: live ? "The app is in LIVE mode" : "Paper (DEMO mode)",
       action: "none",
     },
@@ -272,7 +316,7 @@ export function cryptoGuide(i: GuideInput): Guide {
       key: "fund",
       title: "Fund the bot wallet (live only)",
       status: live ? (c?.wallet ? "optional" : "blocked") : "optional",
-      how: "Send only the SOL you set aside for the bot to its address (the card shows a QR code). Each trade is capped in size and a daily loss limit halts it.",
+      how: "Send only the money you set aside for the bot to its address (the card shows a QR code): SOL for pump.fun trades and fees, and USDC for majors (BTC, ETH, SOL and the other blue chips trade USDC ↔ coin). Each trade is capped in size and a daily loss limit halts it.",
       action: "crypto",
       actionLabel: "Open Crypto bot",
     },
@@ -285,10 +329,45 @@ export function cryptoGuide(i: GuideInput): Guide {
       action: "crypto",
       actionLabel: "Open Crypto bot",
     },
+    {
+      key: "playbooks",
+      title: "Playbooks: what's trading",
+      status: "optional",
+      how:
+        "Each playbook earns its way up on its own record: study (tracked only, no money), test (paper at half size), active (full size, the only stage allowed live). Majors trades 4h trend breakouts. The pump.fun playbooks (new launches, trending) are followed on every coin they would buy and go back to paper trading by themselves once that record is good enough: the pump.fun connection stays ready for it.",
+      state: c?.stages ? Object.entries(c.stages).map(([k, v]) => `${k.replace("_", " ")}: ${v}`).join(" · ") : undefined,
+      action: "crypto",
+      actionLabel: "Open Crypto bot",
+    },
   ];
-  return finish("crypto", "Crypto", "Trades pump.fun tokens on Solana from a wallet of its own.", steps);
+  return finish("crypto", "Crypto", "Trades crypto majors and pump.fun tokens on Solana from a wallet of its own.", steps);
+}
+
+/** Post-quantum security (SEAU PostQ), shown after "Server ready" in every guide. Optional: never blocks setup. */
+export function securityStep(i: GuideInput): Step {
+  const p = i.server.postq;
+  const t = i.server.transport;
+  const parts = [
+    t?.fingerprint ? `sealed transport on (key ${t.fingerprint.slice(0, 12)}…${t.source === "derived" ? ", derived" : ""})${t.required ? ", required for sensitive changes" : ", not yet required"}` : "sealed transport unavailable",
+    !p?.configured ? "PostQ node off (no POSTQ_API_KEY)" : p.error ? `PostQ node error: ${p.error}` : p.lastHandshakeAt ? `PostQ node live, last handshake ${p.lastHandshakeAt.slice(11, 16)} UTC` : "PostQ node starting",
+  ];
+  return {
+    key: "postq",
+    title: "Post-quantum security (PostQ)",
+    status: p?.configured && !p.error && t?.fingerprint && t.required ? "done" : "optional",
+    how:
+      "The app seals broker logins, wallet and two-factor actions and LIVE switches with SEAU PostQ: ML-KEM-768 (FIPS 203) inside TLS, so a recorded connection can't be decrypted later, even by a quantum computer. To finish: in PostQ (seaupostq.com → Dashboard → API keys) create a key and set POSTQ_API_KEY in Railway (this server then registers as a PostQ node, handshakes and logs security events to PostQ's audit trail); set POSTQ_TRANSPORT_KEYS (kid:base64 64-byte seed) for a dedicated transport key; once the updated app is on every phone, set POSTQ_TRANSPORT_REQUIRED=true.",
+    state: parts.join(" · "),
+    action: "none",
+  };
 }
 
 export function buildGuides(i: GuideInput) {
-  return { termsAccepted: i.termsAccepted, guides: [propGuide(i), futuresGuide(i), cryptoGuide(i)] };
+  const withSecurity = (g: Guide): Guide => {
+    const at = g.steps.findIndex((s) => s.key === "server");
+    const steps = [...g.steps];
+    steps.splice(at === -1 ? 1 : at + 1, 0, securityStep(i));
+    return finish(g.bot, g.name, g.summary, steps);
+  };
+  return { termsAccepted: i.termsAccepted, guides: [propGuide(i), futuresGuide(i), cryptoGuide(i)].map(withSecurity) };
 }

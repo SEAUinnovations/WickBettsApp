@@ -53,7 +53,7 @@ import {
 } from "./guard.js";
 import { bestRisk, type Odds } from "./quant.js";
 import { PROP_RRS, allPropLanes, gradePropLanes, propLaneIdea, tradableLanes } from "./lanes.js";
-import { accountTradesIn, getBotMode } from "../../botMode.js";
+import { accountTradesInMode, getBotMode } from "../../botMode.js";
 import { closeLink, copyIndex, followingGroup, recordLink } from "../copy/groups.js";
 import { copyCheck, propCopyRiskUsd, withTimeout } from "../copy/plan.js";
 import { termsAcceptedByOwner } from "../terms.js";
@@ -674,7 +674,7 @@ async function copyPropEntry(leader: AutotradeAccount, leaderRules: PropRuleSet,
     await logEvent({ accountId: leader.id, kind: "copy_skipped", symbol: t.symbol, side: t.side, message: "Copy trading paused: accept the automated trading terms in the Setup guide" });
     return;
   }
-  const mode = await getBotMode().catch(() => "demo" as const);
+  const mode = await getBotMode("prop").catch(() => "demo" as const);
   const rows = (await db.select().from(autotradeAccountsTable)) as AutotradeAccount[];
   await Promise.allSettled(
     g.followers.map((f) => {
@@ -696,7 +696,7 @@ async function copyPropOne(leader: AutotradeAccount, leaderRules: PropRuleSet, a
   const rules = propRulesOf(acct);
   if (!rules) return skip("not set up as a Lucid account");
   if (!acct.enabled) return skip("the bot can't trade this account (turn it on to receive copies)");
-  if (!accountTradesIn(acct.environment, mode)) return skip(`the app is in ${mode.toUpperCase()} mode`);
+  if (!accountTradesInMode(acct, { futures: "demo", prop: mode })) return skip("funded account: the Prop bot is in DEMO (evaluations only)");
   if (acct.haltedReason) return skip(`halted: ${acct.haltedReason}`);
   accounts.set(acct.id, acct);
   const set = settingsOf(acct);

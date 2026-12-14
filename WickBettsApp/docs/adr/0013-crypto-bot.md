@@ -388,3 +388,118 @@ Review of the v2 paper record: 36 trades, 28% wins, −0.61 SOL. Stops filled at
   - The crypto card shows each playbook's stage and record, plus a chart of each shadow trade.
 
 The "To unlock live" panel now has a third row: Options (Robinhood). Its bubbles show the paper record of whichever horizon is closest to unlocking, with all three horizons summarised. Each row can be minimized, folding right to left into a dot summary; the choice is remembered on the device.
+
+## Addendum: v5, the majors playbook and the memecoin verdict (Dec 2026)
+
+**The memecoin record.** The LIVE panel showed 80 closed paper trades over 6 days, PF 0.59, net −0.67 SOL. Railway's 7-day logs held 66 of them (Dec 7–13):
+
+| | Value |
+|---|---|
+| Win rate | 31.8% |
+| Average win / loss | +23.4% / −24.9% (payoff 0.94) |
+| Win rate needed to break even at that payoff | 51.5% |
+| Expectancy | −9.5% per trade (−12.2% without the one +166% trade) |
+| t-statistic | −2.31 (p ≈ 0.01): a real negative edge, not bad luck |
+| Hard stops (set at −20% / −12%) | filled at −32% on average, 10 of 31 worse than −30% |
+| "Break-even" stops | 14 exits averaged −4.4% |
+
+Even if every stop had filled at −24% and every break-even exit at +2%, the same trades still average −2.9% (PF 0.73). Tuning can't fix a negative edge, so both memecoin playbooks go back to **study** (shadow trades only, migration 0041). Quarter-size study paper trades now apply to majors only (`studyPaperSize`). A memecoin playbook gets paper capital again only by clearing the study → test bar on its shadow record.
+
+**The majors playbook** (`services/crypto/majors.ts`, `majorsRunner.ts`). It trades crypto's blue chips like stocks: BTC (cbBTC), ETH, SOL, BONK, WIF, JTO, RAY, PYTH and RENDER. Candles and prices come from Coinbase Exchange (no key). Execution is USDC ↔ coin through Jupiter.
+
+The backtest used 400 days of 1h candles with 0.30% round-trip costs, split into the first 60% (in-sample) and the last 40% (out-of-sample). Every coin fell 17–82% over the period.
+
+- **Lost after costs, in both halves:** 1h pullbacks, 1h breakouts and RSI(2) dip-buying (PF 0.3–0.9), and shorting breakdowns.
+- **Won in both halves:** a 4h trend breakout with a BTC regime filter. The shipped code replays at 179 trades, +0.17R per trade, PF 1.57 in R (in-sample 1.21, out-of-sample 1.98).
+- **Robustness:** all 27 neighbouring settings were profitable overall. A cluster bootstrap gives about an 89% chance that the edge is real. That's evidence, not proof.
+
+| Rule | Value |
+|---|---|
+| Regime | BTC 4h close above its 200-bar average; otherwise cash |
+| Entry | 4h close above the prior 20 bars' high, volume ≥ 1.2× average |
+| Stop | entry − 3 × ATR(14), placed with the entry |
+| Break-even | stop to entry + costs once +0.4R (20% of a 2R target, the owner's rule) |
+| Exit | 4h close below the prior 10 bars' low (the trail); no fixed target |
+| Size | 1% of equity at risk per trade, ≤ 1 SOL, ≤ 4 majors open |
+
+Win rate is low (most trades are small losses or break-even); a few long trends pay for them. Expect losing streaks of 10+.
+
+**How it runs**
+- Every minute, bot on or off: prices from the Coinbase ticker, stops, the break-even move, and the 4h trail on each new bar.
+- Entries are scanned once per 4h bar, two minutes after the close (00/04/08/12/16/20 UTC).
+- Positions are stored in `crypto_positions` with strategy `majors`. The price fields hold USD prices, and `tokens` = entrySol ÷ entry price, so P&L, the paper balance, the daily loss limit and the LIVE checks need no changes.
+- Stages: majors starts in **test** (paper, half size). Its record is judged over 90 days because it trades a few times a week. Live still needs **active** and `CRYPTO_ALLOW_LIVE`.
+- The live wallet must hold USDC for majors.
+- `CRYPTO_MAJORS_ENABLED=false` turns the playbook off.
+- The status API returns `majors` (regime, last scan, per-coin signal reasons).
+
+**LIVE record reset (owner's decision).** The crypto LIVE checks (50 trades, 7 days, PF 1.2, drawdown ≤ 25%) now count only playbooks that can go live under v5: majors (`CRYPTO_RECORD_STRATEGIES` in `botModeRules.ts`). The −0.67 SOL memecoin record no longer counts. At about 3 majors trades a week, 50 trades takes roughly 4 months.
+
+**Open**
+- Jupiter live swaps are untested with real funds. Run one small manual trade before relying on them.
+- Mints in `MAJORS` should be checked once on Solscan.
+
+## Addendum: connecting pump.fun (Dec 2026)
+
+pump.fun has no account, login or official API, so there's nothing to sign up for. The bot connects through PumpPortal: a free WebSocket of launches and graduations, and the Local Transaction API, which builds each trade for the bot wallet to sign.
+
+**Setup guide, Crypto tab.** A **Connect pump.fun** step now sits after the server step. Its **Test connection** button calls `POST /api/admin/cryptobot/connection/test` (`services/crypto/connectionCheck.ts`). That call checks:
+
+| Check | How |
+|---|---|
+| PumpPortal stream | the bot's own feed, or one short probe socket while the bot is off |
+| PumpPortal trade building | builds a 0.001 SOL buy; it's never signed, so nothing is spent |
+| Solana RPC | latency, and whether it's the public endpoint |
+| Bot wallet | connected and backed up (needed for live) |
+| PumpSwap stream (optional) | whether `PUMPPORTAL_API_KEY` is set |
+| Jupiter | a quote |
+| Coinbase | a ticker |
+
+**Limits and behavior**
+- One test every 20 s, so PumpPortal doesn't drop the server.
+- The step ticks when the live stream is up, or when a test passed in the last 7 days.
+- A **Playbooks** step shows each playbook's stage.
+- The funding step says live majors need USDC.
+
+## Addendum: a DEMO/LIVE switch per bot, with evaluation gates (Dec 2026)
+
+The single switch moved every bot at once, so a crypto live test would have stopped the Lucid prop accounts (they run in Tradovate's demo environment). Each bot now has its own switch: Futures, Prop, Crypto and Options. They are stored in `bot_control`, one row per bot (migration 0043), and managed in `services/botMode.ts`.
+
+| Bot | DEMO | LIVE |
+|---|---|---|
+| Futures | GenesisFX/Tradovate demo-environment accounts | live-environment accounts |
+| Prop | Lucid evaluation accounts only | funded accounts too |
+| Crypto | paper | real SOL/USDC from the bot wallet |
+| Options | Alpaca paper lab only | Robinhood desks, for horizons that passed |
+
+**Evaluation gates**
+- A bot goes LIVE only through `POST /api/admin/mode { bot, mode: "live", confirm: "LIVE" }`, and only when its own record passes every check:
+  - **Futures:** its demo accounts' record.
+  - **Prop:** its evaluation accounts' record (new `propChecks`).
+  - **Crypto:** its majors paper record.
+  - **Options:** each horizon's paper record.
+- **DEMO** is always allowed.
+- **Switching affects one bot only.** The Futures switch still turns live-environment accounts on and off. It no longer touches Lucid accounts.
+
+**Adjustable thresholds** (`services/liveGates.ts`, `PUT /api/admin/mode/rules`)
+- Each threshold has a default, a floor and a ceiling. Owners can make a check stricter freely, and looser only down to the floor (for example, profit factor never below 1.1 and crypto drawdown never above 30%). The server validates and clamps.
+- Values are saved in `bot_control.rules`. They're checked when a bot is switched to LIVE; a bot that's already LIVE isn't switched back automatically, but the app flags it when its record no longer passes.
+- Options: each horizon's trades, days, average R, profit factor and drawdown are adjustable; the other standards stay fixed.
+
+**No change on deploy.** Migration 0043 seeds:
+- Futures and Crypto from the old switch.
+- Prop as LIVE only if funded Lucid accounts were already trading.
+- Options as LIVE, because the Robinhood desks still need their own passed record.
+
+**App.** The mode card shows four rows. Each has a DEMO/LIVE pill (press and hold for LIVE), evaluation bubbles, and an **Evaluation settings** editor with steppers limited to the allowed range.
+
+## Addendum: production readiness (Dec 2026)
+
+- **Encryption key.** Stored secrets (broker logins, the bot wallet key, two-factor, Robinhood) used a key derived from `CLERK_SECRET_KEY`, so rotating Clerk would have locked them all. Once `AUTOTRADE_ENCRYPTION_KEY` is set (`openssl rand -hex 32`), startup re-encrypts every `v1d` value as `v1`. Each one is checked by a round trip before it's saved, and admins are told what moved (`lib/rekey.ts`). The setup guide flags a derived key.
+- **Schema drift.** `news_overrides.hidden` was in the schema with no migration, so every news query failed in production. Migration 0044 adds the column. A new test (`schemaDrift.test.ts`) fails when a schema column has no migration; 17 older columns created outside migrations are listed as known exceptions.
+- **Majors pilot settings.** `crypto_bot_settings.majors_risk_pct` (0.1–2%, default 1) and `majors_max_open` (1–4, default 4), migration 0045.
+- **Testing tools**
+  - **Paper test trade:** `POST /cryptobot/majors/test-trade`. Paper only, 0.05 SOL, an optional tight stop, at most 3 open. It's marked `test` and left out of the record, the stage and the slots.
+  - **Live smoke test:** `POST /cryptobot/smoke-test`, $2–10 of USDC → SOL → USDC via Jupiter. It needs typed SMOKE, `CRYPTO_ALLOW_LIVE` and two-factor if on. It reports cost and slippage against Coinbase.
+  - **Paper twins:** while Crypto is LIVE, every live majors entry gets a paper twin on the same signal (`GET /cryptobot/majors/twins`).
+- **Coin mints:** all 9 were checked on Solscan on Dec 13 (name, symbol, decimals), and their decimals match `DECIMALS` in `majorsRunner.ts`.

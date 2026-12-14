@@ -292,8 +292,50 @@
     {
       "idx": 41,
       "version": "7",
+      "when": 1797050000000,
+      "tag": "0041_crypto_majors",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
       "when": 1797060000000,
-      "tag": "0041_autotrader_plan",
+      "tag": "0042_member_strategies",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1797070000000,
+      "tag": "0043_per_bot_modes",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1797080000000,
+      "tag": "0044_news_overrides_hidden",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1797090000000,
+      "tag": "0045_crypto_pilot_settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1797100000000,
+      "tag": "0046_postq_node",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1797110000000,
+      "tag": "0047_autotrader_plan",
       "breakpoints": true
     }
   ]

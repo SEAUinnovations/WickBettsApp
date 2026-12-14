@@ -13,7 +13,7 @@ import { clientFor, logEvent } from "../services/autotrade/runner.js";
 import { SYMBOL_SPECS, canonicalSymbol } from "../services/autotrade/symbols.js";
 import { currentCryptoContext, loadCryptoSettings } from "../services/crypto/cryptoRunner.js";
 import { closeOne, positionView } from "./cryptobot.js";
-import { getBotMode } from "../services/botMode.js";
+import { cryptoPaperOrLive, getBotMode } from "../services/botMode.js";
 import { streamsHub } from "../services/autotrade/streams.js";
 import { tradovateClientFor } from "../services/autotrade/tradovateRunner.js";
 import { FUTURES_ROOT, lastFuturesPrice } from "../services/autotrade/databento.js";
@@ -117,7 +117,7 @@ router.get("/", async (req: Request, res: Response) => {
   );
 
   // pump.fun positions (current mode: paper or live).
-  const settings = { ...(await loadCryptoSettings()), mode: (await getBotMode()) === "live" ? "live" : "paper" };
+  const settings = { ...(await loadCryptoSettings()), mode: await cryptoPaperOrLive() };
   const { solUsd } = await currentCryptoContext().catch(() => ({ solUsd: null as number | null }));
   const open = await db
     .select()
@@ -179,7 +179,7 @@ router.get("/", async (req: Request, res: Response) => {
   const pumpRealizedSol = closedToday.reduce((s: number, p: CryptoPosition) => s + p.solOut - p.entrySol, 0);
 
   // Today's closed trades, so Bot World shows settled bubbles (not only open ones).
-  const mode = await getBotMode();
+  const mode = await getBotMode("futures");
   const modeAccounts = (accounts as AutotradeAccount[]).filter((a) => (mode === "live" ? a.environment === "live" : a.environment === "demo"));
   const fxClosed = modeAccounts.length
     ? await db

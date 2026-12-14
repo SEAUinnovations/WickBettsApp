@@ -28,6 +28,7 @@
 // Approve. "auto" places proposals itself and needs ROBINHOOD_AGENT_ALLOW_AUTO=true
 // on the server plus an in-app confirm. Runs only in US regular hours.
 
+import { getBotMode } from "../botMode.js";
 import { liveReadiness, provenLabSignals } from "../alpaca/lab.js";
 import { horizonForDte } from "../options/liveReadiness.js";
 import { botName, deskCheck, ETF_OF, handoffs, report, type DeskNote } from "../deskBus.js";
@@ -288,7 +289,9 @@ export async function runOptionsDesk(trigger: "schedule" | "manual"): Promise<Ru
 
     // 3. Quant (only horizons whose paper record has unlocked live)
     const readiness = await liveReadiness().catch(() => null);
-    const unlocked = (dte: number) => readiness?.[horizonForDte(dte)]?.ready === true;
+    // Options must also be switched to LIVE (its own switch; DEMO keeps it to the paper lab).
+    const optionsLive = (await getBotMode("options").catch(() => "demo")) === "live";
+    const unlocked = (dte: number) => optionsLive && readiness?.[horizonForDte(dte)]?.ready === true;
     const openCount = (sj.positions ?? []).length;
     const room = Math.max(0, Math.min(settings.maxNewPerDay - (await placedTodayCount("open")), settings.maxOpen - openCount));
     const scored: Array<{ thesis: ThesisIn & { spot: number; target: number; stop: number }; cand: Candidate; proj: Projection }> = [];
@@ -411,6 +414,11 @@ export async function executeProposal(id: string): Promise<{ placed: boolean; de
   if (p.action === "open") {
     // Real money only once this horizon's paper record meets the standards.
     const r = (await liveReadiness(true))[proposalHorizon(p.data)];
+    if ((await getBotMode("options").catch(() => "demo")) !== "live") {
+      const detail = "Options is in DEMO: switch Options to LIVE to place real orders.";
+      await db.update(optionProposalsTable).set({ status: "declined", result: { detail } as any, decidedAt: new Date() }).where(eq(optionProposalsTable.id, id));
+      throw new Error(detail);
+    }
     if (!r.ready) {
       await db.update(optionProposalsTable).set({ status: "declined", result: { detail: r.summary } as any, decidedAt: new Date() }).where(eq(optionProposalsTable.id, id));
       throw new Error(r.summary);

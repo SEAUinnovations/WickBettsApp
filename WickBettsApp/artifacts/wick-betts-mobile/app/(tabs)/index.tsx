@@ -202,6 +202,19 @@ export default function HomeScreen() {
               <PrimaryButton onPress={() => router.push('/admin')} icon="create-outline">Open signal studio</PrimaryButton>
               <PrimaryButton onPress={() => router.push('/admin/users')} icon="people-outline">Manage users</PrimaryButton>
               <PrimaryButton onPress={() => router.push('/admin/autotrade')} icon="pulse-outline">Auto-trader</PrimaryButton>
+              <PrimaryButton onPress={() => router.push('/admin/lane-templates')} icon="layers-outline">Lane templates</PrimaryButton>
+            </View>
+          </Card>
+        </>
+      ) : null}
+
+      {user ? (
+        <>
+          <SectionLabel>My bot</SectionLabel>
+          <Card style={styles.adminCard} onPress={() => router.push('/member-bot')}>
+            <Text style={[styles.watchlistIntro, { color: colors.mutedForeground }]}>Build your own strategies from blocks, copy a template and make it yours, or describe your rules to the AI builder. Paper trading: you approve every order.</Text>
+            <View style={styles.adminActions}>
+              <PrimaryButton onPress={() => router.push('/member-bot')} icon="hardware-chip-outline">Open my bot</PrimaryButton>
             </View>
           </Card>
         </>

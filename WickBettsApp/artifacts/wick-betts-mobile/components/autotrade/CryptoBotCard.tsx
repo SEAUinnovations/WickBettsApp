@@ -11,11 +11,12 @@ import { PaperWalletPanel, WalletPanel, type WalletInfo } from './WalletPanel';
 import { Collapsible } from './Collapsible';
 import { SmartMoneyPanel } from './SmartMoneyPanel';
 import { CryptoPlaybooks } from './CryptoPlaybooks';
+import { MajorsTools } from './MajorsTools';
 
 export interface CryptoPositionView {
   id: string;
   mode: string;
-  strategy: 'new_launch' | 'trending';
+  strategy: 'new_launch' | 'trending' | 'majors';
   mint: string;
   symbol: string;
   name: string;
@@ -57,6 +58,8 @@ export interface CryptoOverview {
     walletPendingPublicKey: string | null;
     walletBackedUp: boolean;
     mfaEnabled: boolean;
+    majorsRiskPct?: number;
+    majorsMaxOpen?: number;
     ownerWallet: string | null;
     ownerWalletName: string | null;
     fundUrl: string | null;
@@ -130,7 +133,7 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap }: {
         </View>
       </View>
       <Text style={[s.small, { color: colors.mutedForeground }]}>
-        Watches every new pump.fun launch and graduation as it happens, screens them with the specialist's rules, asks the AI specialist about the best ones, and trades within your caps. Most pump.fun tokens go to zero: every position has a hard stop and a time stop.
+        Trades 4h trend breakouts on BTC, ETH, SOL and the big Solana coins while BTC is in an uptrend (majors), and follows every pump.fun launch and graduation (memecoin playbooks paper-trade again only once their tracked record earns it). Every position has a stop.
       </Text>
 
       <View style={[s.btnRow, { marginTop: 10 }]}>
@@ -183,6 +186,10 @@ export function CryptoBotCard({ data, api, run, busy, armed, confirmTap }: {
       </Collapsible>
       <Collapsible id="smart-money" title="Smart money & research" defaultOpen={false}>
         <SmartMoneyPanel api={api} />
+      </Collapsible>
+      <Collapsible id="majors-tools" title="Majors: pilot & testing" defaultOpen={false}
+        summary={`${st.majorsRiskPct ?? 1}% risk · ${st.majorsMaxOpen ?? 4} open`}>
+        <MajorsTools settings={st} live={live} liveAllowed={data.server.liveAllowed} mfaEnabled={st.mfaEnabled} api={api} run={run} busy={busy} />
       </Collapsible>
 
       <View style={[s.btnRow, { marginTop: 6 }]}>

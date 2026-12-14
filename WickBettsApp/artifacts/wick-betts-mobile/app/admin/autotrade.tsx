@@ -29,7 +29,8 @@ import { OptionsLocks } from '@/components/autotrade/LiveReadinessView';
 import { BrokerRow } from '@/components/autotrade/BrokerRow';
 import { TradesDashboardCard } from '@/components/autotrade/TradesDashboardCard';
 import { CryptoBotCard, walletInfo, type CryptoOverview } from '@/components/autotrade/CryptoBotCard';
-import { ModeSwitch, type ModeStatus } from '@/components/autotrade/ModeSwitch';
+import { postqFetch } from '@/lib/postqFetch';
+import { ModeSwitch, modeSummary, type ModeStatus } from '@/components/autotrade/ModeSwitch';
 import { WalletPanel } from '@/components/autotrade/WalletPanel';
 import { BotWorld } from '@/components/autotrade/world3d/BotWorld';
 import { PipelineCard } from '@/components/autotrade/PipelineCard';
@@ -99,15 +100,9 @@ export default function AdminAutotradeScreen() {
   const adminApi: Api = useCallback(
     async <T,>(path: string, method = 'GET', body?: unknown): Promise<T> => {
       const token = await getToken();
-      const res = await fetch(`${API_BASE}/admin${path}`, {
-        method,
-        headers: {
-          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: body === undefined ? undefined : JSON.stringify(body),
-      });
-      const json = (await res.json().catch(() => ({}))) as T & { error?: string };
+      // PostQ sealed transport: the session token and body travel inside a post-quantum envelope.
+      const res = await postqFetch<T & { error?: string }>(`${API_BASE}/admin${path}`, { method, token, body });
+      const json = res.json ?? ({} as T & { error?: string });
       if (!res.ok) throw Object.assign(new Error(json.error ?? `Request failed (${res.status})`), { status: res.status, json });
       return json;
     },
@@ -220,8 +215,8 @@ export default function AdminAutotradeScreen() {
           <NotificationBell api={api} alerts={data?.alerts ?? null} busy={busy} />
         </View>
 
-        <Collapsible id="mode" title="Mode · demo / live" summary={modeStatus ? (modeStatus.mode === 'live' ? 'LIVE' : 'demo') : null}
-          summaryColor={modeStatus?.mode === 'live' ? ORANGE : GREEN}>
+        <Collapsible id="mode" title="Mode · demo / live per bot" summary={modeSummary(modeStatus)?.text ?? null}
+          summaryColor={modeSummary(modeStatus)?.anyLive ? ORANGE : GREEN}>
         <ModeSwitch
           status={modeStatus}
           api={adminApi}
@@ -256,7 +251,7 @@ export default function AdminAutotradeScreen() {
             <Collapsible id="setup" title="Setup guide" defaultOpen={!setup || setup.guides.some((g) => !g.ready)}
               summary={setup ? `${setup.guides.filter((g) => g.ready).length} of ${setup.guides.length} bots ready` : null}
               summaryColor={setup && setup.guides.every((g) => g.ready) ? GREEN : undefined}>
-              <SetupGuide api={api} run={run} busy={busy} refreshKey={tick} onTerms={needTerms} onState={setSetup} />
+              <SetupGuide api={api} adminApi={adminApi} run={run} busy={busy} refreshKey={tick} onTerms={needTerms} onState={setSetup} />
             </Collapsible>
             <Collapsible id="signin" title="Sign in with Tradovate · Lucid accounts" defaultOpen>
               <SignInPicker api={api} run={run} busy={busy} termsAccepted={termsAccepted} onNeedTerms={needTerms} refreshKey={tick} />
@@ -374,6 +369,7 @@ export default function AdminAutotradeScreen() {
                 account={a}
                 overview={data}
                 mode={modeStatus?.mode ?? 'demo'}
+                propMode={modeStatus?.bots?.prop.mode ?? 'demo'}
                 strategies={data.strategies.filter((st) => st.accountId === a.id)}
                 busy={busy}
                 armed={armed}
@@ -416,8 +412,8 @@ export default function AdminAutotradeScreen() {
   );
 }
 
-function AccountCard({ account: a, overview, mode, busy, armed, run, confirmTap, api }: {
-  account: Account; overview: Overview; mode: 'demo' | 'live'; strategies: Strategy[]; busy: string | null; armed: string | null;
+function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, armed, run, confirmTap, api }: {
+  account: Account; overview: Overview; mode: 'demo' | 'live'; propMode?: 'demo' | 'live'; strategies: Strategy[]; busy: string | null; armed: string | null;
   run: Run; confirmTap: ConfirmTap; api: Api;
 }) {
   const colors = useColors();
@@ -434,7 +430,9 @@ function AccountCard({ account: a, overview, mode, busy, armed, run, confirmTap,
     isLive
       ? confirmTap(`on-${a.id}`, () => api(`/accounts/${a.id}`, 'PATCH', { enabled: true, confirm: 'LIVE' }))
       : void run(`on-${a.id}`, () => api(`/accounts/${a.id}`, 'PATCH', { enabled: true }));
-  const accountActiveInMode = mode === a.environment;
+  // Lucid accounts follow the Prop switch (DEMO = evaluations only); others follow Futures.
+  const funded = a.propPhase === 'funded' || a.propPlan === 'direct';
+  const accountActiveInMode = a.propFirm ? propMode === 'live' || !funded : mode === a.environment;
 
   return (
     <Card style={[styles.card, isLive ? { borderColor: ORANGE, borderWidth: 1 } : null]}>
@@ -495,7 +493,9 @@ function AccountCard({ account: a, overview, mode, busy, armed, run, confirmTap,
       </View>
       {a.enabled && !accountActiveInMode ? (
         <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 6 }]}>
-          On, but idle: this is a {a.environment.toUpperCase()} account and the switch at the top is on {isLive ? 'DEMO' : 'LIVE'}.
+          {a.propFirm
+            ? 'On, but idle: this is a funded Lucid account and the Prop bot is in DEMO (evaluations only). Switch Prop to LIVE once its evaluation passes.'
+            : `On, but idle: this is a ${a.environment.toUpperCase()} account and Futures is switched to ${isLive ? 'DEMO' : 'LIVE'}.`}
         </Text>
       ) : null}
       {!a.enabled && isLive && !overview.runner.allowLive ? (

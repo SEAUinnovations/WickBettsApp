@@ -4,6 +4,7 @@ import { db, usersTable, subscriptionsTable } from "../lib/db.js";
 import { eq, sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { logger } from "../lib/logger.js";
+import { creditPricing, creditPurchase, reverseCreditPurchase } from "../services/members/credits.js";
 import { requireAuth } from "../middlewares/requireAuth.js";
 import { pickPrimarySubscription } from "../lib/subscriptionUtils.js";
 import { getStripe, resolvePriceId, PRICE_SIGNALS, PRICE_AUTOTRADER, PRICE_MENTORSHIP, PRICE_MEMBERSHIP } from "../lib/stripeClient.js";
@@ -189,6 +190,64 @@ router.post("/trade-review-credit-checkout", requireAuth, async (req: Request, r
     res.json({ url: session.url });
   } catch (err) {
     logger.error(err, "Trade review credit checkout creation failed");
+    res.status(500).json({ error: "Failed to start checkout. Please try again." });
+  }
+});
+
+// ── POST /api/stripe/member-credits-checkout ──────────────────────────────────
+// One-time purchase of an AI lane-builder credit pack (services/members/credits.ts).
+// Pack sizes and prices come from MEMBER_CREDIT_PACKS; credits are added by the
+// webhook below, once per checkout session.
+router.post("/member-credits-checkout", requireAuth, async (req: Request, res: Response) => {
+  const stripe = getStripe();
+  if (!stripe) {
+    res.status(503).json({ error: "Stripe is not configured. Add STRIPE_SECRET_KEY to proceed." });
+    return;
+  }
+  const packId = (req.body as Record<string, unknown> | undefined)?.packId;
+  const pack = creditPricing().packs.find((p) => p.id === packId);
+  if (!pack) {
+    res.status(400).json({ error: "Pick a credit pack" });
+    return;
+  }
+  const user = req.dbUser!;
+  const appOrigin = resolveAppOrigin();
+  try {
+    let customerId = user.stripeCustomerId;
+    if (!customerId) {
+      const customer = await stripe.customers.create({ email: user.email, name: user.name, metadata: { userId: user.id } });
+      customerId = customer.id;
+      await db.update(usersTable).set({ stripeCustomerId: customerId, updatedAt: new Date() }).where(eq(usersTable.id, user.id));
+    }
+    const metadata = { userId: user.id, type: "member_credits", packId: pack.id, credits: String(pack.credits) };
+    const session = await stripe.checkout.sessions.create({
+      mode: "payment",
+      customer: customerId,
+      line_items: [
+        {
+          price_data: {
+            currency: "usd",
+            unit_amount: pack.usdCents,
+            product_data: {
+              name: `Wick Betts — ${pack.credits} AI lane builder credits`,
+              description: "Credits for the AI lane builder (create and edit your own lanes). Non-refundable once used.",
+            },
+          },
+          quantity: 1,
+        },
+      ],
+      metadata,
+      payment_intent_data: { metadata },
+      success_url: `${appOrigin}/member-bot?credits=success`,
+      cancel_url: `${appOrigin}/member-bot?credits=cancelled`,
+    });
+    if (!session.url) {
+      res.status(500).json({ error: "Stripe did not return a checkout URL" });
+      return;
+    }
+    res.json({ url: session.url });
+  } catch (err) {
+    logger.error(err, "Member credits checkout creation failed");
     res.status(500).json({ error: "Failed to start checkout. Please try again." });
   }
 });
@@ -459,6 +518,17 @@ router.post(
               .where(eq(usersTable.id, userId));
             logger.info({ userId, sessionId: session.id }, "Trade review credit purchased");
           }
+          if (session.mode === "payment" && session.metadata?.type === "member_credits" && session.payment_status === "paid") {
+            const userId = session.metadata.userId;
+            const credits = Number(session.metadata.credits);
+            if (!userId || !Number.isInteger(credits) || credits <= 0) {
+              logger.warn({ sessionId: session.id }, "Member credits checkout completed with bad metadata");
+              break;
+            }
+            const paymentIntentId = typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id ?? null;
+            const added = await creditPurchase({ userId, credits, packId: session.metadata.packId ?? "", sessionId: session.id, paymentIntentId });
+            logger.info({ userId, sessionId: session.id, credits, added }, "Member credits purchased");
+          }
           break;
         }
         // Referral clawback (docs/referral-program-plan.md): if the charge
@@ -475,6 +545,8 @@ router.post(
         case "charge.refunded":
         case "charge.dispute.created": {
           const charge = event.data.object as Stripe.Charge;
+          const piId = typeof charge.payment_intent === "string" ? charge.payment_intent : charge.payment_intent?.id;
+          if (piId) await reverseCreditPurchase(piId);
           const customerId = typeof charge.customer === "string" ? charge.customer : charge.customer?.id;
           if (customerId) {
             const [owner] = await db

@@ -40,6 +40,14 @@ const testEntries = {
   "crypto-solana.test": path.resolve(artifactDir, "src/services/crypto/solana.test.ts"),
   "crypto-strategy.test": path.resolve(artifactDir, "src/services/crypto/strategy.test.ts"),
   "crypto-playbooks.test": path.resolve(artifactDir, "src/services/crypto/playbooks.test.ts"),
+  "crypto-majors.test": path.resolve(artifactDir, "src/services/crypto/majors.test.ts"),
+  "setup-guide.test": path.resolve(artifactDir, "src/services/autotrade/setupGuide.test.ts"),
+  "live-gates.test": path.resolve(artifactDir, "src/services/liveGates.test.ts"),
+  "crypto-tick-error.test": path.resolve(artifactDir, "src/services/crypto/tickError.test.ts"),
+  "rekey.test": path.resolve(artifactDir, "src/lib/rekeyValue.test.ts"),
+  "schema-drift.test": path.resolve(artifactDir, "src/lib/schemaDrift.test.ts"),
+  "tl-nothing-to-change.test": path.resolve(artifactDir, "src/services/autotrade/nothingToChange.test.ts"),
+  "postq-transport.test": path.resolve(artifactDir, "src/lib/postq/postqTransport.test.ts"),
   "trades-summary.test": path.resolve(artifactDir, "src/services/tradesSummary.test.ts"),
   "bot-mode.test": path.resolve(artifactDir, "src/services/botMode.test.ts"),
   "market-data-parse.test": path.resolve(artifactDir, "src/services/marketDataParse.test.ts"),
@@ -74,6 +82,9 @@ const testEntries = {
   "options-readiness.test": path.resolve(artifactDir, "src/services/options/liveReadiness.test.ts"),
   "options-projection.test": path.resolve(artifactDir, "src/services/alpaca/projection.test.ts"),
   "market-board.test": path.resolve(artifactDir, "src/services/marketBoard.test.ts"),
+  "member-rules.test": path.resolve(artifactDir, "src/services/members/rules.test.ts"),
+  "member-paper.test": path.resolve(artifactDir, "src/services/members/paper.test.ts"),
+  "member-builder.test": path.resolve(artifactDir, "src/services/members/laneBuilder.test.ts"),
 };
 
 await esbuild({

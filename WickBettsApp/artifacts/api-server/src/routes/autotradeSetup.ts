@@ -6,14 +6,17 @@
 //   GET  /terms         the terms text, version, fingerprint, and whether you accepted
 //   POST /terms/accept  { typedName, fingerprint, agree: true }
 
+import { keyRing, transportRequired, transportStats } from "../lib/postq/sealedTransport.js";
+import { postqStatus } from "../services/postqNode.js";
 import { Router, type Request, type Response } from "express";
 import { db, autotradeAccountsTable, autotradeCopyGroupsTable, autotradeStrategiesTable, type AutotradeAccount } from "../lib/db.js";
-import { hasEncryptionKey } from "../lib/secretBox.js";
+import { encryptionKeySource, hasEncryptionKey } from "../lib/secretBox.js";
 import { tvOauthConfig } from "../services/autotrade/tradovate.js";
 import { allPropLanes, tradableLanes } from "../services/autotrade/propfirm/lanes.js";
 import { pendingCountFor } from "../services/autotrade/connectPending.js";
 import { autotradeEnabled, liveTradingAllowed } from "../services/autotrade/runner.js";
-import { cryptoBotServerEnabled, cryptoLiveAllowed, loadCryptoSettings } from "../services/crypto/cryptoRunner.js";
+import { connectionTestStatus, cryptoBotServerEnabled, cryptoLiveAllowed, feedStatus, loadCryptoSettings } from "../services/crypto/cryptoRunner.js";
+import { playbookStage } from "../services/crypto/shadow.js";
 import { getBotMode } from "../services/botMode.js";
 import { buildGuides } from "../services/autotrade/setupGuide.js";
 import { TERMS_SECTIONS, TERMS_TITLE, TERMS_VERSION, latestAcceptance, recordAcceptance, termsAccepted, termsFingerprint, validSignature } from "../services/autotrade/terms.js";
@@ -23,22 +26,31 @@ const userIdOf = (req: Request) => String((req as { dbUser?: { id?: unknown } })
 
 router.get("/", async (req: Request, res: Response) => {
   const me = userIdOf(req);
-  const [accounts, strategies, groups, lanes, crypto, mode, accepted] = await Promise.all([
+  const [accounts, strategies, groups, lanes, crypto, mode, propMode, accepted] = await Promise.all([
     db.select().from(autotradeAccountsTable) as Promise<AutotradeAccount[]>,
     db.select({ accountId: autotradeStrategiesTable.accountId, enabled: autotradeStrategiesTable.enabled, managed: autotradeStrategiesTable.managed }).from(autotradeStrategiesTable),
     db.select().from(autotradeCopyGroupsTable),
     allPropLanes().catch(() => []),
     loadCryptoSettings().catch(() => null),
-    getBotMode().catch(() => "demo" as const),
+    getBotMode("crypto").catch(() => "demo" as const),
+    getBotMode("prop").catch(() => "demo" as const),
     termsAccepted(me),
   ]);
   const oauth = tvOauthConfig();
+  const stages: Record<string, string> = {};
+  for (const id of ["majors", "new_launch", "trending"] as const) stages[id] = await playbookStage(id).catch(() => "unknown");
   res.json(
     buildGuides({
       termsAccepted: accepted,
       mode,
+      propMode,
       server: {
         encryptionKey: hasEncryptionKey(),
+        encryptionKeyDerived: encryptionKeySource() === "derived",
+        postq: { configured: postqStatus.configured, registered: postqStatus.registered, lastHandshakeAt: postqStatus.lastHandshakeAt, error: postqStatus.lastError },
+        transport: await keyRing()
+          .then((r) => ({ fingerprint: r.active.fingerprint, source: r.source, required: transportRequired(), sealed: transportStats.sealed, plainSensitive: transportStats.plainSensitive }))
+          .catch(() => ({ fingerprint: null, source: null, required: transportRequired(), sealed: transportStats.sealed, plainSensitive: transportStats.plainSensitive })),
         autotradeEnabled: autotradeEnabled(),
         allowLive: liveTradingAllowed(),
         tradovateOauth: oauth.configured,
@@ -72,6 +84,10 @@ router.get("/", async (req: Request, res: Response) => {
             backedUp: Boolean(crypto.walletBackedUpAt),
             mfa: Boolean(crypto.mfaEnabled),
             owner: Boolean(crypto.ownerWalletVerifiedAt),
+            feedConnected: feedStatus().connected,
+            lastTest: connectionTestStatus(),
+            pumpportalKey: Boolean(process.env.PUMPPORTAL_API_KEY?.trim()),
+            stages,
           }
         : null,
     }),

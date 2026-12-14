@@ -20,6 +20,10 @@ export const cryptoBotSettingsTable = pgTable("crypto_bot_settings", {
   maxTradesPerDay: integer("max_trades_per_day").notNull().default(20),
   /** Stops new entries for the UTC day once realized + open losses pass this. */
   maxDailyLossSol: real("max_daily_loss_sol").notNull().default(2),
+  /** Majors: risk per trade, % of the bot's equity (pilot starts at 0.25). */
+  majorsRiskPct: real("majors_risk_pct").notNull().default(1),
+  /** Majors: most positions open at once (pilot starts at 1). */
+  majorsMaxOpen: integer("majors_max_open").notNull().default(4),
   slippagePct: real("slippage_pct").notNull().default(15),
   priorityFeeSol: real("priority_fee_sol").notNull().default(0.0005),
   /** Virtual starting balance for paper mode. */
@@ -98,8 +102,8 @@ export type CryptoBotSettings = typeof cryptoBotSettingsTable.$inferSelect;
 export type CryptoPosition = typeof cryptoPositionsTable.$inferSelect;
 
 /**
- * The one DEMO ↔ LIVE switch at the top of the admin screen (single row,
- * id "default"). DEMO: GenesisFX demo accounts trade and the crypto bot
+ * DEMO ↔ LIVE switches, one row per bot (0043): "futures", "prop", "crypto",
+ * "options". The old single row id "default" is kept but unused. DEMO: GenesisFX demo accounts trade and the crypto bot
  * paper-trades. LIVE: only GenesisFX live accounts trade and the crypto bot
  * uses real SOL. Server gates (AUTOTRADE_ALLOW_LIVE, CRYPTO_ALLOW_LIVE) still apply.
  */
@@ -107,6 +111,8 @@ export const botControlTable = pgTable("bot_control", {
   id: text("id").primaryKey(),
   /** "demo" | "live" */
   mode: text("mode").notNull().default("demo"),
+  /** Owner-adjusted evaluation thresholds for this bot (services/liveGates.ts); null = defaults. */
+  rules: jsonb("rules"),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 

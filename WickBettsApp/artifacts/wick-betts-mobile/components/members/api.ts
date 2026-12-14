@@ -1,0 +1,130 @@
+// Member bots: API types and a small fetch hook (routes/members.ts on the server).
+import { useCallback } from 'react';
+import { Platform } from 'react-native';
+import * as WebBrowser from 'expo-web-browser';
+import { useAuth } from '@/context/AuthContext';
+import { API_BASE } from '@/lib/apiUrl';
+
+export interface ChecklistItem { key: string; label: string }
+
+export interface MemberStrategy {
+  id: string;
+  name: string;
+  origin: 'custom' | 'template' | 'ai';
+  templateId: string | null;
+  rules: Record<string, unknown>;
+  status: 'draft' | 'adopted' | 'archived';
+  adoptedAt: string | null;
+  lastBacktest: Backtest | null;
+  sourceText: string | null;
+  checklist: ChecklistItem[];
+  valid: boolean;
+  placements?: Placement[];
+}
+
+export interface Placement { id: string; strategyId: string; symbol: string; enabled: boolean }
+
+export interface Backtest {
+  symbol: string;
+  at: string;
+  trades: number;
+  from: number | null;
+  to: number | null;
+  stats: { trades: number; winRate: number; avgR: number; profitFactor: number | null; maxDrawdownR: number; score: number };
+  recent: { t: number; side: 'buy' | 'sell'; r: number; outcome: string }[];
+}
+
+export interface Template {
+  id: string;
+  title: string;
+  description: string;
+  gradedSymbol: string;
+  playbook: string;
+  stats: { trades?: number; winRate?: number; avgR?: number; profitFactor?: number | null } | null;
+  checklist: ChecklistItem[];
+  publishedAt: string;
+}
+
+export interface MemberOrder {
+  id: string;
+  symbol: string;
+  side: 'buy' | 'sell';
+  entry: number;
+  stop: number;
+  target: number | null;
+  quantity: number;
+  riskUsd: number;
+  preview: { label: string; value: number | string }[];
+  reason: string;
+  status: 'pending' | 'open' | 'closed' | 'rejected' | 'expired' | 'stale';
+  expiresAt: string;
+  fillPrice: number | null;
+  currentStop: number | null;
+  exitPrice: number | null;
+  exitReason: string | null;
+  pnlUsd: number | null;
+  createdAt: string;
+  closedAt: string | null;
+}
+
+export interface CreditPack { id: string; credits: number; usdCents: number }
+
+export interface MemberMe {
+  enabled: boolean;
+  mode: 'paper';
+  approvalRequired: true;
+  profile: { markets: string[]; experience: string | null; riskLevel: string | null; paperBalance: number; paperStartBalance: number } | null;
+  agreement: { accepted: boolean; version: string };
+  ready: boolean;
+  credits: number;
+  pricing: { packs: CreditPack[]; costs: { create: number; edit: number } };
+  aiBuilder: boolean;
+  pendingOrders: number;
+  openPositions: number;
+}
+
+export class ApiError extends Error {
+  errors: string[];
+  status: number;
+  constructor(message: string, status: number, errors: string[] = []) {
+    super(message);
+    this.status = status;
+    this.errors = errors;
+  }
+}
+
+export function useMemberApi() {
+  const { getToken } = useAuth();
+  return useCallback(
+    async <T,>(path: string, method = 'GET', body?: unknown): Promise<T> => {
+      const token = await getToken();
+      const res = await fetch(`${API_BASE}${path}`, {
+        method,
+        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const json = (await res.json().catch(() => ({}))) as T & { error?: string; errors?: string[] };
+      if (!res.ok) throw new ApiError(json.error ?? `Request failed (${res.status})`, res.status, json.errors ?? []);
+      return json;
+    },
+    [getToken],
+  );
+}
+
+/** Opens Stripe checkout: full-page redirect on web (popup blockers), in-app browser on native. */
+export async function openCheckout(url: string): Promise<void> {
+  if (Platform.OS === 'web') {
+    if (typeof window !== 'undefined') window.location.href = url;
+    return;
+  }
+  await WebBrowser.openBrowserAsync(url);
+}
+
+export const usd = (n: number | null | undefined, signed = false) => {
+  if (n === null || n === undefined || !Number.isFinite(n)) return '—';
+  const s = `$${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return signed ? `${n >= 0 ? '+' : '−'}${s}` : n < 0 ? `−${s}` : s;
+};
+
+export const SIMULATED_NOTE =
+  'Simulated (hypothetical) results have inherent limitations: they do not represent actual trading and are designed with the benefit of hindsight. No account will necessarily achieve similar results.';

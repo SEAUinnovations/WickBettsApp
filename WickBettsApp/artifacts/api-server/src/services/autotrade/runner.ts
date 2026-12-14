@@ -39,7 +39,7 @@ import { logger } from "../../lib/logger.js";
 import { tradeLockerStreamStatus } from "./streams.js";
 import { isBackup, oandaStatus } from "./oanda.js";
 import { goalMultiplier, updateGoal } from "./goalsRunner.js";
-import { RISK_LIMITS } from "./risk.js";
+import { RISK_LIMITS, fxWeekOpen } from "./risk.js";
 import { volumeConfluence } from "./volume.js";
 import { flattenTradovate, tickTradovateAccount } from "./tradovateRunner.js";
 import { isProp, tickPropAccount } from "./propfirm/runner.js";
@@ -51,7 +51,7 @@ import { databentoStatus } from "./databento.js";
 export const isTradovate = (a: Pick<AutotradeAccount, "provider">) => a.provider === "tradovate";
 import { LIVE_TRADES_PER_SESSION, OFF_SESSION_MIN_WINRATE, SESSION_LABEL, activeSession, sessionWindowStart, type SessionName } from "./sessions.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
-import { accountTradesIn, getBotMode } from "../botMode.js";
+import { accountTradesInMode, getBotMode } from "../botMode.js";
 import { alertFor } from "./alerts.js";
 import { decryptSecret, encryptSecret } from "../../lib/secretBox.js";
 import { TradeLockerClient, type TlEnvironment, type TlInstrument, type TlPosition, type TlSession } from "./tradelocker.js";
@@ -73,7 +73,7 @@ import {
   type ContextSnapshot,
 } from "./contextAgents.js";
 import type { PlanContext, TradePlan } from "./tradePlan.js";
-import { trades247, type CanonSymbol } from "./symbols.js";
+import { canonicalSymbol, trades247, type CanonSymbol } from "./symbols.js";
 import { maybeRunPipeline, regradeSoon } from "./pipelineRunner.js";
 import { effectiveRiskPct, evaluatorFor, resolveInstrument } from "./execution.js";
 import {
@@ -337,18 +337,19 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
     await maybeRunPipeline(all.filter((a: AutotradeAccount) => !isTradovate(a))).catch((err) => logger.warn(`[autotrade] pipeline: ${err instanceof Error ? err.message : String(err)}`));
 
     if (!autotradeEnabled()) return;
-    // The DEMO ↔ LIVE switch: only accounts matching the current mode trade.
-    const mode = await getBotMode().catch(() => "demo" as const);
+    // Per-bot DEMO ↔ LIVE switches: Futures decides demo vs live environment
+    // accounts; Prop decides evaluation-only vs funded accounts too.
+    const modes = { futures: await getBotMode("futures").catch(() => "demo" as const), prop: await getBotMode("prop").catch(() => "demo" as const) };
     if (Date.now() - lastStatusLogAt > 10 * 60_000) {
       lastStatusLogAt = Date.now();
       const strats = await db.select({ accountId: autotradeStrategiesTable.accountId, enabled: autotradeStrategiesTable.enabled }).from(autotradeStrategiesTable).where(eq(autotradeStrategiesTable.managed, true));
       logger.info(
-        `[autotrade] status: mode ${mode}; ${session ? SESSION_LABEL[session] : `off-session (suggestions only; lanes with ${OFF_SESSION_MIN_WINRATE * 100}%+ backtest wins still trade)`}; ` +
+        `[autotrade] status: futures ${modes.futures}, prop ${modes.prop}; ${session ? SESSION_LABEL[session] : `off-session (suggestions only; lanes with ${OFF_SESSION_MIN_WINRATE * 100}%+ backtest wins still trade)`}; ` +
           (all.length
             ? all
                 .map((a: AutotradeAccount) => {
                   const on = strats.filter((x: { accountId: string; enabled: boolean }) => x.accountId === a.id && x.enabled).length;
-                  const why = !a.enabled ? "bot off" : !accountTradesIn(a.environment, mode) ? `waiting for ${a.environment} mode` : a.haltedReason ? `halted: ${a.haltedReason}` : on === 0 ? "no lanes qualified yet (pipeline grading)" : a.lastError ? `error: ${a.lastError}` : "trading";
+                  const why = !a.enabled ? "bot off" : !accountTradesInMode(a, modes) ? (a.propFirm ? "funded: Prop is in DEMO (evaluations only)" : `waiting for ${a.environment} mode`) : a.haltedReason ? `halted: ${a.haltedReason}` : on === 0 ? "no lanes qualified yet (pipeline grading)" : a.lastError ? `error: ${a.lastError}` : "trading";
                   return `${a.label} (${a.environment}): ${why}, ${on} strategies on, equity ${a.lastEquity ?? "?"}`;
                 })
                 .join(" | ")
@@ -373,12 +374,12 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
       );
     }
     // Prop accounts the bot isn't trading still get their Lucid rule tracking every 5 minutes.
-    for (const acct of all.filter((a: AutotradeAccount) => isProp(a) && !(a.enabled && accountTradesIn(a.environment, mode)))) {
+    for (const acct of all.filter((a: AutotradeAccount) => isProp(a) && !(a.enabled && accountTradesInMode(a, modes)))) {
       if (Date.now() - (propObservedAt.get(acct.id) ?? 0) < 5 * 60_000) continue;
       propObservedAt.set(acct.id, Date.now());
       await tickPropAccount(acct, now, { observe: true }).catch((err) => logger.warn(`[prop] observe ${acct.label}: ${err instanceof Error ? err.message : String(err)}`));
     }
-    for (const acct of enabled.filter((a: AutotradeAccount) => accountTradesIn(a.environment, mode))) {
+    for (const acct of enabled.filter((a: AutotradeAccount) => accountTradesInMode(a, modes))) {
       await (isProp(acct) ? tickPropAccount(acct, now) : isTradovate(acct) ? tickTradovateAccount(acct, now, session) : tickAccount(acct, now, session)).then(() => trackTickHealth(acct, true)).catch(async (err) => {
         const message = err instanceof Error ? err.message : String(err);
         trackTickHealth(acct, false, message);
@@ -466,23 +467,47 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
   // Live: at most LIVE_TRADES_PER_SESSION orders per session.
   let sessionTrades = acct.environment === "live" ? await countTradesSince(acct.id, sessionWindowStart(now)) : 0;
 
+  const weekOpen = fxWeekOpen(now);
+  const is247 = (symbol: string) => {
+    const c = canonicalSymbol(symbol);
+    return c ? trades247(c) : false;
+  };
+  const laneErrors: string[] = [];
   for (const strat of strategies) {
-    const placed = await tickStrategy(acct, strat, rules, client, {
-      now,
-      equity,
-      dayStartEquity,
-      positions,
-      tradesToday,
-      sessionTrades,
-      session,
-      placed: placedThisPass,
-    });
+    // Gold, indices and FX are closed over the weekend: don't ask for their bars (crypto keeps trading).
+    if (!weekOpen && !is247(strat.symbol)) {
+      laneChecks.set(strat.id, { at: now.getTime(), bars: 0, newestBarAt: null, note: "market closed for the weekend" });
+      continue;
+    }
+    let placed = false;
+    try {
+      placed = await tickStrategy(acct, strat, rules, client, {
+        now,
+        equity,
+        dayStartEquity,
+        positions,
+        tradesToday,
+        sessionTrades,
+        session,
+        placed: placedThisPass,
+      });
+    } catch (err) {
+      // One lane's trouble (a symbol with no data, a bad instrument) skips that lane only; the others still trade.
+      const message = err instanceof Error ? err.message : String(err);
+      laneErrors.push(`${strat.symbol} ${strat.timeframe}: ${message}`);
+      laneChecks.set(strat.id, { at: now.getTime(), bars: 0, newestBarAt: null, note: `error: ${message.slice(0, 140)}` });
+      continue;
+    }
     if (placed) {
       tradesToday++;
       sessionTrades++;
       positions = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum, { fresh: true });
     }
   }
+  // Only when every lane that ran failed is the account itself in trouble (and alerted on).
+  const ran = strategies.filter((st) => weekOpen || is247(st.symbol)).length;
+  if (ran > 0 && laneErrors.length === ran) throw new Error(laneErrors[0]!);
+  if (laneErrors.length) logger.warn(`[autotrade] ${acct.label}: ${laneErrors.length} lane(s) skipped this pass: ${laneErrors.slice(0, 3).join("; ")}`);
 }
 
 export async function countTradesSince(accountId: string, since: Date): Promise<number> {
@@ -735,6 +760,9 @@ async function protectPosition(
         message: `Price ${roundPrice(price)} is through the stop ${st.stop} and the position was still open (no broker stop fired): closed at market`,
       });
     } catch (err) {
+      // The broker's own stop beat us to it: the position is already closed. Nothing to alarm about;
+      // the next pass sees it gone and journals the close.
+      if (alreadyClosed(err)) return;
       st.enforcing = false;
       await logEvent({
         accountId: acct.id,
@@ -783,6 +811,9 @@ async function protectPosition(
   const next = trailStop(side, st.entry, st.risk, st.best, st.stop, st.target !== null ? Math.abs(st.target - st.entry) : null);
   if (next === null) return;
   const stopLoss = roundPrice(next);
+  // After rounding to the price step the "new" stop can equal the current one:
+  // nothing to send (TradeLocker would reject it with "Nothing to change").
+  if (stopLoss === roundPrice(st.stop)) return;
   const lockedR = ((side === "buy" ? 1 : -1) * (stopLoss - st.entry)) / st.risk;
   // The bot enforces the new stop even if the broker refuses the move.
   st.stop = stopLoss;
@@ -798,6 +829,8 @@ async function protectPosition(
       message: `Trailing stop moved to ${stopLoss} (${lockedR >= 0 ? `locks +${lockedR.toFixed(2)}R` : `risk cut to ${(-lockedR).toFixed(2)}R`}; best ${roundPrice(st.best)})`,
     });
   } catch (err) {
+    // "Nothing to change": the broker already holds this stop. "No such position": it just closed.
+    if (nothingToChange(err) || alreadyClosed(err)) return;
     await logEvent({
       accountId: acct.id,
       kind: "protect_failed",
@@ -807,6 +840,16 @@ async function protectPosition(
       message: `The broker refused the stop move to ${stopLoss} (${err instanceof Error ? err.message : String(err)}); the bot is enforcing ${stopLoss} itself and will close at market if price reaches it`,
     });
   }
+}
+
+/** TradeLocker's answer when a position closed before our request arrived (its stop or target fired). */
+export function alreadyClosed(err: unknown): boolean {
+  return /no such position or order|position (?:not found|does not exist)|already closed/i.test(err instanceof Error ? err.message : String(err));
+}
+
+/** TradeLocker's answer when a stop/target change asks for what it already has. */
+export function nothingToChange(err: unknown): boolean {
+  return /nothing to change/i.test(err instanceof Error ? err.message : String(err));
 }
 
 /**
