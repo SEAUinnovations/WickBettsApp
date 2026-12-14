@@ -1,0 +1,100 @@
+// Pure: what an account really holds (accountFunds.test.ts).
+//
+// GenesisFX can add "trade credit" to a live account. Credit adds buying power
+// (margin) but can't be withdrawn, and losses come out of the real balance. So:
+//   cash          = broker balance − credit       ← what we protect
+//   cash equity   = broker equity  − credit       ← what risk %, the daily loss
+//                                                   limit and goals work from
+//   free margin   = broker's free margin (credit included), or
+//                   equity × leverage − margin in use when not reported
+//                                                 ← only caps order size
+// Default leverage is 1:500 (GenesisFX).
+
+export const DEFAULT_LEVERAGE = 500;
+
+const CREDIT_KEYS = ["credit", "credits", "creditbalance", "tradecredit", "bonus", "bonusbalance"];
+const FREE_MARGIN_KEYS = ["marginavailable", "availablefunds", "freemargin", "availablemargin"];
+const USED_MARGIN_KEYS = ["marginused", "initialmarginreq", "usedmargin", "margin"];
+
+function num(v: unknown): number | null {
+  const n = typeof v === "string" ? Number(v) : typeof v === "number" ? v : NaN;
+  return Number.isFinite(n) ? n : null;
+}
+
+function find(raw: Record<string, unknown>, keys: string[]): number | null {
+  const lower = new Map(Object.entries(raw).map(([k, v]) => [k.toLowerCase(), v]));
+  for (const k of keys) {
+    const v = num(lower.get(k));
+    if (v !== null) return v;
+  }
+  return null;
+}
+
+export interface AccountFunds {
+  /** Trade credit in use (manual setting wins over what the broker reports). */
+  credit: number;
+  creditSource: "manual" | "broker" | "none";
+  cashBalance: number | null;
+  /** Cash plus open P&L: the equity the bot risks from. */
+  cashEquity: number;
+  freeMargin: number | null;
+  leverage: number;
+}
+
+export function accountFunds(x: {
+  balance: number | null;
+  equity: number;
+  raw: Record<string, unknown>;
+  manualCredit: number | null | undefined;
+  leverage: number | null | undefined;
+}): AccountFunds {
+  const leverage = x.leverage && x.leverage >= 1 ? x.leverage : DEFAULT_LEVERAGE;
+  const reported = find(x.raw, CREDIT_KEYS);
+  const manual = x.manualCredit !== null && x.manualCredit !== undefined && x.manualCredit >= 0 ? x.manualCredit : null;
+  const credit = manual ?? (reported !== null && reported > 0 ? reported : 0);
+  const creditSource = manual !== null ? "manual" : reported !== null && reported > 0 ? "broker" : "none";
+  const cashBalance = x.balance !== null ? Math.max(0, x.balance - credit) : null;
+  const cashEquity = Math.max(0, x.equity - credit);
+  let freeMargin = find(x.raw, FREE_MARGIN_KEYS);
+  if (freeMargin === null) {
+    const used = find(x.raw, USED_MARGIN_KEYS);
+    // Without a broker figure: equity (credit included) less the margin in use.
+    freeMargin = used !== null ? Math.max(0, x.equity - used) : null;
+  }
+  return { credit, creditSource, cashBalance, cashEquity, freeMargin, leverage };
+}
+
+/** Margin one lot needs: notional ÷ leverage, in account currency. */
+export function marginPerLot(price: number, contractSize: number, quoteToAccount: number, leverage: number): number {
+  return (price * contractSize * quoteToAccount) / Math.max(1, leverage);
+}
+
+/**
+ * Most lots free margin allows (keeping a 10% cushion so the order doesn't
+ * land right at a margin call), rounded down to the lot step. null when free
+ * margin isn't known (then only risk sizing applies).
+ */
+export function marginCapLots(x: { freeMargin: number | null; price: number; contractSize: number; quoteToAccount: number; leverage: number; lotStep: number }): number | null {
+  if (x.freeMargin === null) return null;
+  const per = marginPerLot(x.price, x.contractSize, x.quoteToAccount, x.leverage);
+  if (!(per > 0)) return null;
+  const raw = (x.freeMargin * 0.9) / per;
+  const step = x.lotStep > 0 ? x.lotStep : 0.01;
+  return Math.floor(raw / step + 1e-9) * step;
+}
+
+/**
+ * Applies the free-margin cap to a risk-based size. Risk is already sized from
+ * cash; margin (credit included) only decides whether the account can carry it.
+ * Too little margin for even the minimum lot → skip the trade.
+ */
+export function applyMarginCap(
+  sizing: { ok: true; lots: number; riskAmount: number },
+  cap: number | null,
+  minLot: number,
+): { ok: true; lots: number; riskAmount: number; note: string | null } | { ok: false; reason: string } {
+  if (cap === null || sizing.lots <= cap + 1e-9) return { ...sizing, note: null };
+  if (cap < minLot - 1e-9) return { ok: false, reason: `Not enough free margin for the minimum ${minLot} lots (margin, credit included, allows ${Math.max(0, cap).toFixed(2)})` };
+  const lots = Number(cap.toFixed(6));
+  return { ok: true, lots, riskAmount: (sizing.riskAmount * lots) / sizing.lots, note: `size cut from ${sizing.lots} to ${lots} lots by free margin` };
+}

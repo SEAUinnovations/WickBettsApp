@@ -10,7 +10,8 @@
 // equity, so a $500 start behaves like a real $500 account: when even the
 // smallest size risks more than the budget, the trade is skipped and the skip
 // is counted (the balances panel shows it; lanes learn from what they could
-// actually take). Live accounts never use this, and a reset never touches the
+// actually take). Live accounts never use this (they have their own optional
+// bot balance on the account: liveCapitalUsd, set per account in the app), and a reset never touches the
 // options live-unlock record: that is judged on the paper trades themselves
 // (last 7 days, options/liveReadiness.ts), which a reset neither deletes nor filters.
 
@@ -34,8 +35,8 @@ export const DEFAULT_START_USD = 500;
 export type CapitalKey = `account:${string}` | "pumpfun" | "optionslab";
 export const accountKey = (id: string): CapitalKey => `account:${id}`;
 
-import { capitalEquity, dayStartFor, isSizeSkip, optionsEntryBudget } from "./capitalMath.js";
-export { capitalEquity, dayStartFor, isSizeSkip, optionsEntryBudget };
+import { capitalEquity, dayStartFor, isSizeSkip, liveTradingEquity, optionsEntryBudget, parseLiveCapital } from "./capitalMath.js";
+export { capitalEquity, dayStartFor, isSizeSkip, liveTradingEquity, optionsEntryBudget, parseLiveCapital };
 
 const cache = new Map<string, { at: number; row: PaperCapital | null }>();
 
@@ -55,8 +56,20 @@ async function remember(key: CapitalKey, lastEquity: number, brokerEquity: numbe
  * Equity a demo account trades with: its capital account when one is set,
  * else the broker's figure. openPnl = the broker's open P&L (equity − balance).
  */
-export async function accountTradingEquity(acct: Pick<AutotradeAccount, "id" | "environment">, brokerEquity: number, openPnl: number | null): Promise<number> {
-  if (acct.environment === "live") return brokerEquity;
+export async function accountTradingEquity(
+  acct: Pick<AutotradeAccount, "id" | "environment"> & Partial<Pick<AutotradeAccount, "liveCapitalUsd" | "liveCapitalSetAt">>,
+  brokerEquity: number,
+  openPnl: number | null,
+): Promise<number> {
+  if (acct.environment === "live") {
+    // LIVE: the account's own bot balance (if set), never the demo capital.
+    if (!acct.liveCapitalUsd || !acct.liveCapitalSetAt) return brokerEquity;
+    const [r] = (await db
+      .select({ pnl: sql<number>`coalesce(sum(${autotradeTradesTable.pnl}), 0)` })
+      .from(autotradeTradesTable)
+      .where(and(eq(autotradeTradesTable.accountId, acct.id), gte(autotradeTradesTable.openedAt, acct.liveCapitalSetAt)))) as Array<{ pnl: number }>;
+    return liveTradingEquity(brokerEquity, acct.liveCapitalUsd, Number(r?.pnl ?? 0), openPnl ?? 0);
+  }
   const row = await capitalRow(accountKey(acct.id));
   if (!row) return brokerEquity;
   const [r] = (await db

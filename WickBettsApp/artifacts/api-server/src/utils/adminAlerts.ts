@@ -26,7 +26,8 @@
 
 import { Expo, type ExpoPushMessage } from "expo-server-sdk";
 import { eq } from "drizzle-orm";
-import { db, usersTable } from "../lib/db.js";
+import { autotradeAccountsTable, db, usersTable } from "../lib/db.js";
+import { isMuted, type MuteInfo } from "./alertMute.js";
 import { logger } from "../lib/logger.js";
 import { sendExpoPush, type PushResult } from "./pushNotifications.js";
 import { sendAdminAlertEmail, type EmailSection } from "./emailNotifications.js";
@@ -53,6 +54,11 @@ export interface AdminAlert {
   dedupeKey?: string;
   /** Skip the cooldown (e.g. a deliberate test). */
   force?: boolean;
+  /**
+   * The bot account this is about. Its notifications switch can mute it
+   * (critical LIVE alerts always send; utils/alertMute.ts).
+   */
+  accountId?: string;
 }
 
 export interface AlertDelivery {
@@ -137,6 +143,21 @@ export async function alertRecipients(): Promise<{ pushTokens: string[]; emails:
   return { pushTokens, emails, admins: admins.length };
 }
 
+// Each account's notifications switch, cached for 30s (cleared when it changes).
+let muteCache: { at: number; byId: Map<string, MuteInfo> } | null = null;
+export function forgetMutedAccounts(): void {
+  muteCache = null;
+}
+async function muteInfo(accountId: string): Promise<MuteInfo | null> {
+  if (!muteCache || Date.now() - muteCache.at > 30_000) {
+    const rows = await db
+      .select({ id: autotradeAccountsTable.id, notificationsEnabled: autotradeAccountsTable.notificationsEnabled, environment: autotradeAccountsTable.environment })
+      .from(autotradeAccountsTable);
+    muteCache = { at: Date.now(), byId: new Map(rows.map((r) => [r.id, { notificationsEnabled: r.notificationsEnabled, environment: r.environment }])) };
+  }
+  return muteCache.byId.get(accountId) ?? null;
+}
+
 export async function sendAdminAlert(alert: AdminAlert): Promise<AlertDelivery> {
   const empty: AlertDelivery = {
     skipped: null,
@@ -144,6 +165,9 @@ export async function sendAdminAlert(alert: AdminAlert): Promise<AlertDelivery> 
     email: { recipients: 0, sent: 0, errors: [] },
   };
   try {
+    if (alert.accountId && !alert.force && isMuted(alert, await muteInfo(alert.accountId).catch(() => null))) {
+      return { ...empty, skipped: "notifications off for this account" };
+    }
     const key = `${alert.level}:${alert.dedupeKey ?? alert.title}`;
     const now = Date.now();
     const prev = lastSent.get(key);

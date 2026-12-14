@@ -244,7 +244,7 @@ async function tickPropAccountNow(acct: AutotradeAccount, now: Date, opts: { obs
           : null;
   if (st.stopForDay && !state.stoppedFor) {
     state.stoppedFor = { date: state.tradingDate!, reason: st.stopForDay };
-    notifyAdmins({ level: "warning", title: `Prop bot stopped for today: ${acct.label}`, body: st.stopForDay, dedupeKey: `prop-stop:${acct.id}:${state.tradingDate}` });
+    notifyAdmins({ accountId: acct.id, level: "warning", title: `Prop bot stopped for today: ${acct.label}`, body: st.stopForDay, dedupeKey: `prop-stop:${acct.id}:${state.tradingDate}` });
     await logEvent({ accountId: acct.id, kind: "risk_block", message: `Stopped for the day: ${st.stopForDay}` });
   }
   if (flatReason && positions.length) {
@@ -254,11 +254,11 @@ async function tickPropAccountNow(acct: AutotradeAccount, now: Date, opts: { obs
   if (st.goalReached && !state.goalReachedAt) {
     state.goalReachedAt = nowMs;
     const msg = rules.phase === "eval" ? `${rules.label} passed: $${st.profit.toFixed(0)} profit. Lucid upgrades it in 5–30 min; set the account's phase to funded.` : `${st.goalLabel} ready on ${rules.label}: $${st.profit.toFixed(0)} this cycle. Request it in Lucid, then tap Payout taken.`;
-    notifyAdmins({ level: "info", title: `Prop goal reached: ${acct.label}`, body: msg, email: true, dedupeKey: `prop-goal:${acct.id}:${state.payouts}:${rules.phase}` });
+    notifyAdmins({ accountId: acct.id, level: "info", title: `Prop goal reached: ${acct.label}`, body: msg, email: true, dedupeKey: `prop-goal:${acct.id}:${state.payouts}:${rules.phase}` });
     await logEvent({ accountId: acct.id, kind: "prop_goal", message: msg });
   }
   if (st.inactiveDays !== null && st.inactiveDays >= SAFETY.inactivityWarnDays) {
-    notifyAdmins({ level: "warning", title: `Prop account inactive ${st.inactiveDays} days: ${acct.label}`, body: `Lucid deletes accounts with no closed trade in ${rules.inactivityDays} days.`, dedupeKey: `prop-idle:${acct.id}:${st.inactiveDays >= 27 ? "late" : "early"}` });
+    notifyAdmins({ accountId: acct.id, level: "warning", title: `Prop account inactive ${st.inactiveDays} days: ${acct.label}`, body: `Lucid deletes accounts with no closed trade in ${rules.inactivityDays} days.`, dedupeKey: `prop-idle:${acct.id}:${st.inactiveDays >= 27 ? "late" : "early"}` });
   }
   st = status(rules, state, { balance, equity, nowMs });
   lastStatus.set(acct.id, { at: nowMs, status: st, rules: rules.label });
@@ -792,6 +792,6 @@ async function copyPropOne(leader: AutotradeAccount, leaderRules: PropRuleSet, a
     const message = err instanceof Error ? err.message : String(err);
     await recordLink({ ...base, followerEntry: null, stopLoss: t.initialStop, takeProfit: t.target, qty, status: "failed", reason: message });
     await logEvent({ accountId: acct.id, kind: "order_failed", symbol: t.symbol, side: t.side, message: `[copy of ${leader.label}] ${message}${timeout ? " (not retried; no matching position found)" : ""}` });
-    notifyAdmins({ level: "warning", title: `Copy failed: ${acct.label}`, body: `${t.side} ${t.contract} from ${leader.label}: ${message}. Nothing was retried; check the account in Tradovate.`, dedupeKey: `copyfail:${acct.id}:${t.contract}:${Math.floor(nowMs / 60_000)}` });
+    notifyAdmins({ accountId: acct.id, level: "warning", title: `Copy failed: ${acct.label}`, body: `${t.side} ${t.contract} from ${leader.label}: ${message}. Nothing was retried; check the account in Tradovate.`, dedupeKey: `copyfail:${acct.id}:${t.contract}:${Math.floor(nowMs / 60_000)}` });
   }
 }

@@ -33,6 +33,19 @@ export interface Account {
   sessionEndUtc: string;
   dayStartEquity: number | null;
   lastEquity: number | null;
+  /** Push / email alerts for this account (critical LIVE alerts always send). */
+  notificationsEnabled?: boolean;
+  /** LIVE only: most of the cash the bot may trade with (null = all of it). */
+  liveCapitalUsd?: number | null;
+  /** Broker trade credit (null = read from the broker). Adds margin, never risked. */
+  tradeCreditUsd?: number | null;
+  /** e.g. 500 for 1:500. */
+  leverage?: number;
+  lastCashBalance?: number | null;
+  lastCredit?: number | null;
+  lastMarginAvailable?: number | null;
+  /** When this LIVE account last copied its demo's lanes. */
+  lanesSyncedAt?: string | null;
   haltedReason: string | null;
   lastTickAt: string | null;
   lastError: string | null;

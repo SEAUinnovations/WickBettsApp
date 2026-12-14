@@ -95,6 +95,36 @@ export const autotradeAccountsTable = pgTable("autotrade_accounts", {
    * sign-in refreshes all of them together.
    */
   loginGroup: text("login_group"),
+  /**
+   * LIVE accounts only (0049): the most of the broker balance the bot may trade
+   * with. null = the whole broker balance. Kept on the account, apart from the
+   * demo / paper capital (paper_capital), so a demo reset never touches it.
+   * Equity = min(broker equity, this + P&L of trades opened since liveCapitalSetAt + open P&L).
+   */
+  liveCapitalUsd: real("live_capital_usd"),
+  liveCapitalSetAt: timestamp("live_capital_set_at"),
+  /**
+   * Broker trade credit / bonus (0049): adds buying power, never risked as cash.
+   * null = read it from the broker when it reports one. The bot's risk works
+   * from cash = balance − credit; free margin (credit included) only caps size.
+   */
+  tradeCreditUsd: real("trade_credit_usd"),
+  /** Account leverage, e.g. 500 for 1:500 (GenesisFX default). Used when the broker doesn't report free margin. */
+  leverage: integer("leverage").notNull().default(500),
+  /** Latest cash (balance without credit), credit and free margin, for the app (0049). */
+  lastCashBalance: real("last_cash_balance"),
+  lastCredit: real("last_credit"),
+  lastMarginAvailable: real("last_margin_available"),
+  /**
+   * LIVE accounts (0049): the demo account whose strategy lanes this account
+   * copies exactly (stages, backtests, retired lanes). null = picked
+   * automatically (a demo on the same broker server, same email first).
+   */
+  laneSourceAccountId: text("lane_source_account_id"),
+  /** When this LIVE account last copied its demo's lanes. Live lanes stay as copied until the next sync. */
+  lanesSyncedAt: timestamp("lanes_synced_at"),
+  /** Push / email alerts for this account (0049). Critical LIVE alerts still send when off. */
+  notificationsEnabled: boolean("notifications_enabled").notNull().default(true),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });

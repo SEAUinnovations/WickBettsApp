@@ -50,6 +50,7 @@ test("options rules map onto each horizon's standards", () => {
 test("accounts per mode: futures by environment, prop evaluations in demo and funded only in live", () => {
   const modes = (f: "demo" | "live", p: "demo" | "live") => ({ futures: f, prop: p });
   assert.equal(accountTradesInMode({ environment: "demo" }, modes("demo", "live")), true);
+  assert.equal(accountTradesInMode({ environment: "demo" }, modes("live", "demo")), true, "demo switched back on keeps testing while Futures is LIVE");
   assert.equal(accountTradesInMode({ environment: "live" }, modes("demo", "live")), false);
   assert.equal(accountTradesInMode({ environment: "live" }, modes("live", "demo")), true);
   const evalAcct = { environment: "demo", propFirm: "lucid", propPhase: "eval" };

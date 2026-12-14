@@ -17,7 +17,7 @@ test("demo mode trades demo accounts only; live mode live only", () => {
   assert.equal(accountTradesIn("demo", "demo"), true);
   assert.equal(accountTradesIn("live", "demo"), false);
   assert.equal(accountTradesIn("live", "live"), true);
-  assert.equal(accountTradesIn("demo", "live"), false);
+  assert.equal(accountTradesIn("demo", "live"), true, "a demo switched back on tests new lanes while live trades");
 });
 
 import { cryptoChecks, cryptoRecordRows, futuresChecks, maxDrawdownPct, withTrackRecord } from "./botModeRules.js";

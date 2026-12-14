@@ -27,8 +27,8 @@ export function liveReadiness(i: {
   return { futures, crypto, anyReady: futures.ready || crypto.ready };
 }
 
-/** Which GenesisFX accounts trade in a mode. */
-export const accountTradesIn = (environment: string, mode: BotMode) => (mode === "live" ? environment === "live" : environment === "demo");
+/** Which GenesisFX accounts may trade in a mode (if their bot is on). LIVE also lets a demo you switched back on test new lanes. */
+export const accountTradesIn = (environment: string, mode: BotMode) => (mode === "live" ? true : environment === "demo");
 
 // ── Track-record checks ("bubbles") before LIVE unlocks ──────────────────────
 // LIVE stays locked for a side until its demo/paper record proves itself.

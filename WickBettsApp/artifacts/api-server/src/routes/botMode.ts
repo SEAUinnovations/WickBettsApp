@@ -7,6 +7,8 @@
 //   PUT  /rules    { bot, rules: { key: number | null } }: adjust thresholds within their range (null = default)
 
 import { Router, type Request, type Response } from "express";
+import { copyDemoToLive } from "../services/autotrade/pipelineRunner.js";
+import { logger } from "../lib/logger.js";
 import { and, eq, inArray } from "drizzle-orm";
 import { db, autotradeAccountsTable, autotradeStrategiesTable, autotradeTradesTable, cryptoBotSettingsTable, cryptoPositionsTable, type AutotradeAccount } from "../lib/db.js";
 import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
@@ -182,6 +184,8 @@ async function applySwitch(bot: BotId, want: "demo" | "live", ready: boolean) {
     const accounts = (await db.select().from(autotradeAccountsTable)) as AutotradeAccount[];
     for (const a of accounts.filter((x) => x.environment === "live" && !x.propFirm)) {
       const enabled = want === "live" && ready;
+      // Going live: this account takes its demo's lanes, strategies and risk; the demo is switched off.
+      if (enabled && !a.enabled) await copyDemoToLive(a, { turnDemoOff: true }).catch((err) => logger.warn(`[mode] copy demo to live failed for ${a.label}: ${err instanceof Error ? err.message : String(err)}`));
       if (a.enabled !== enabled) {
         await db.update(autotradeAccountsTable).set({ enabled, updatedAt: new Date() }).where(eq(autotradeAccountsTable.id, a.id));
         await logEvent({ accountId: a.id, kind: enabled ? "resume" : "halt", message: enabled ? "Bot turned on by the Futures LIVE switch (real money)" : "Bot turned off by the Futures DEMO switch" });
