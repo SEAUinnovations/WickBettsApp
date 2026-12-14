@@ -826,9 +826,20 @@ router.patch("/accounts/:id", async (req: Request, res: Response) => {
       message: enabled ? `Bot turned on${acct.environment === "live" ? " (LIVE, real money)" : ""}` : "Bot turned off",
     });
   }
-  const row = await loadAccount(acct.id);
+  let row = await loadAccount(acct.id);
   if (row && laneSourceAccountId !== (acct.laneSourceAccountId ?? null)) regradeSoon(row);
-  res.json({ account: row && publicAccount(row) });
+  // Credit, leverage or bot balance changed: re-read the balance now so the card shows the new figures at once.
+  const fundsChanged = tradeCreditUsd !== acct.tradeCreditUsd || leverage !== acct.leverage || liveCapital !== null;
+  let balanceNote: string | null = null;
+  if (row && fundsChanged && acct.provider !== "tradovate") {
+    try {
+      await refreshBalance(row);
+      row = await loadAccount(acct.id);
+    } catch (err) {
+      balanceNote = `Saved. Couldn't re-read the balance from TradeLocker just now (${errMsg(err)}); it updates on the next check.`;
+    }
+  }
+  res.json({ account: row && publicAccount(row), note: balanceNote });
 });
 
 // POST /api/admin/autotrade/accounts/:id/copy-from-demo — a LIVE account takes
