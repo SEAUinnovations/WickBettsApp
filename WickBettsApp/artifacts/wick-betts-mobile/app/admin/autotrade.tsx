@@ -530,8 +530,22 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
             onPress={() => confirmTap(`tv-out-${a.id}`, () => api(`/accounts/${a.id}/tradovate/signout`, 'POST'))} />
         </View>
       ) : null}
+      {a.riskState?.auto !== false && a.riskState?.last ? (
+        <Text style={[ui.small, { color: a.riskState.last.block ? colors.destructive : colors.mutedForeground }]}>
+          Auto risk: {a.riskState.last.riskPct}% ≈ {fmtMoney((a.riskState.last.cash * a.riskState.last.riskPct) / 100, a.currency)} a trade · {a.riskState.last.maxOpen} open max · session loss limit {a.riskState.last.sessionLossPct}%
+          {a.riskState.last.drawdownPct > 0 ? ` · down ${a.riskState.last.drawdownPct}% from peak` : ''}
+          {a.riskState.last.lossesInARow >= 3 ? ` · ${a.riskState.last.lossesInARow} losses in a row (half size)` : ''}
+          {a.riskState.last.block ? `\n${a.riskState.last.block}` : ''}
+        </Text>
+      ) : null}
+      <Btn
+        label={a.riskState?.auto === false ? 'Turn auto risk on' : 'Turn auto risk off'}
+        icon="speedometer-outline"
+        disabled={busy !== null}
+        onPress={() => void run(`auto-risk-${a.id}`, () => api(`/accounts/${a.id}/auto-risk`, 'POST', { on: a.riskState?.auto === false }))}
+      />
       <Text style={[ui.small, { color: colors.mutedForeground }]}>
-        Risk per trade: {a.riskPerTradeAmount ? `${fmtMoney(a.riskPerTradeAmount, a.currency)} fixed` : `${a.riskPerTradePct}%`}
+        {a.riskState?.auto !== false ? 'Ceiling from settings: ' : ''}Risk per trade: {a.riskPerTradeAmount ? `${fmtMoney(a.riskPerTradeAmount, a.currency)} fixed` : `${a.riskPerTradePct}%`}
         {a.lastEquity ? ` ≈ ${fmtMoney(a.riskPerTradeAmount ?? (a.lastEquity * a.riskPerTradePct) / 100, a.currency)} now` : ''} · session loss limit {a.maxDailyLossPct}%
         {a.lastEquity ? ` (${fmtMoney((a.lastEquity * a.maxDailyLossPct) / 100, a.currency)})` : ''}
       </Text>
