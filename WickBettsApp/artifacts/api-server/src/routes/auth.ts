@@ -1,3 +1,4 @@
+import { autotraderAccess } from "../lib/autotraderAccess.js";
 import { Router, type Request, type Response } from "express";
 import { getAuth, clerkClient } from "@clerk/express";
 import { db, usersTable, subscriptionsTable } from "../lib/db.js";
@@ -194,6 +195,19 @@ router.get("/subscription", requireAuth, async (req: Request, res: Response) => 
   } catch (err) {
     logger.error(err, "Failed to fetch subscription");
     res.status(500).json({ error: "Failed to fetch subscription" });
+  }
+});
+
+// GET /api/auth/autotrader-access — can this user open the Auto Trader, and if not, why (the app's paywall).
+router.get("/autotrader-access", requireAuth, async (req: Request, res: Response) => {
+  const user = req.dbUser!;
+  try {
+    await syncSubscriptionsFromStripe(user);
+    const subs = await db.select().from(subscriptionsTable).where(eq(subscriptionsTable.userId, user.id));
+    res.json({ ...autotraderAccess(user, subs), checkoutReady: Boolean(process.env.STRIPE_SECRET_KEY && process.env.STRIPE_PRICE_AUTOTRADER) });
+  } catch (err) {
+    logger.error(err, "Failed to check Auto Trader access");
+    res.status(500).json({ error: "Failed to check Auto Trader access" });
   }
 });
 

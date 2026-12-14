@@ -56,6 +56,7 @@ pnpm run verify:stripe:prod-test
    - STRIPE_PRICE_SIGNALS set to test price id
    - STRIPE_PRICE_MENTORSHIP set to test price id
    - STRIPE_PRICE_MEMBERSHIP set to test price id
+   - STRIPE_PRICE_AUTOTRADER set to the test-mode Auto Trader product or price id (prod_ or price_)
    - APP_ORIGIN set to https://wickbetts.com
 3. Confirm Stripe test-mode webhook endpoint URL is:
    - https://wickbetts.com/api/stripe/webhook
@@ -63,7 +64,7 @@ pnpm run verify:stripe:prod-test
    - customer.subscription.created
    - customer.subscription.updated
    - customer.subscription.deleted
-5. Confirm the latest DB migration is applied, including membership plan enum support.
+5. Confirm the latest DB migration is applied, including membership plan enum support and 0047 (autotrader plan).
 
 ## Test data
 
@@ -105,6 +106,21 @@ Use Stripe test card:
 3. Complete Stripe checkout with test card.
 4. Verify browser returns to site with checkout success.
 5. Verify app grants access.
+
+### Run D: Auto Trader (unpaid path first)
+
+1. Sign in as a fresh account with no subscription (autotrader-tester@yourdomain).
+2. Home shows the "Auto Trader" card. Open it: the paywall says "Let the bots trade your plan" with a "Start Auto Trader" button.
+   - If the page says "sign-ups open soon", STRIPE_SECRET_KEY or STRIPE_PRICE_AUTOTRADER is missing in this environment.
+3. Confirm `GET /api/auth/autotrader-access` returns `{"access":false,"reason":"no_subscription","checkoutReady":true}`.
+4. Sign in as signals-tester@yourdomain (Run A): the page says "Add the Auto Trader to your plan" (reason `other_plan`).
+5. Back on the fresh account, tap "Start Auto Trader", pay with the test card, return to the site.
+6. Open Auto Trader again: "You're in", status ACTIVE and a renewal date. The endpoint returns `access:true, via:"subscription", plan:"autotrader"`.
+7. Sign in as membership-tester@yourdomain (Run C): access is granted (membership includes Auto Trader).
+8. Lapse check: in the Stripe test dashboard, cancel the tester's subscription immediately. Reload: the page says "Your Auto Trader access has paused" with "Restart Auto Trader" (reason `lapsed`).
+9. Admin account: the page shows "Open auto-trader console" and links to /admin/autotrade (no checkout).
+
+Repeat Run D in live mode only as a configuration check: the paywall shows "Start Auto Trader" and the Stripe checkout page opens with the live Auto Trader price. Close checkout without paying.
 
 ## Verification checklist
 

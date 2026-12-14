@@ -180,6 +180,19 @@ export default function HomeScreen() {
       <SectionLabel>Sector heat</SectionLabel>
       <SectorHeatmap quotes={market?.quotes ?? []} loading={marketLoading} />
 
+      {!isAdmin ? (
+        <Card style={styles.adminCard} onPress={() => router.push('/autotrader')}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+            <Ionicons name="flash-outline" size={22} color={colors.primary} />
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: colors.foreground, fontSize: 15, fontFamily: 'Inter_700Bold' }}>Auto Trader</Text>
+              <Text style={[styles.watchlistIntro, { color: colors.mutedForeground, marginBottom: 0 }]}>Bots that follow the GenesisFX playbook, with a stop on every trade.</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={colors.mutedForeground} />
+          </View>
+        </Card>
+      ) : null}
+
       {isAdmin ? (
         <>
           <SectionLabel>Admin quick actions</SectionLabel>

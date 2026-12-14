@@ -3,9 +3,9 @@ import { randomUUID } from "crypto";
 import { eq } from "drizzle-orm";
 import { db, subscriptionsTable, usersTable } from "./db.js";
 import { logger } from "./logger.js";
-import { getStripe, PRICE_SIGNALS, PRICE_MENTORSHIP, PRICE_MEMBERSHIP } from "./stripeClient.js";
+import { getStripe, PRICE_SIGNALS, PRICE_AUTOTRADER, PRICE_MENTORSHIP, PRICE_MEMBERSHIP } from "./stripeClient.js";
 
-export type ProductPlan = "signals" | "mentorship" | "membership";
+export type ProductPlan = "signals" | "mentorship" | "membership" | "autotrader";
 
 const STATUS_MAP: Record<string, "active" | "past_due" | "canceled" | "trialing" | "incomplete"> = {
   active: "active",
@@ -29,7 +29,7 @@ const STATUS_MAP: Record<string, "active" | "past_due" | "canceled" | "trialing"
  */
 export function resolvePlanForSubscription(sub: Stripe.Subscription): ProductPlan {
   const metaPlan = sub.metadata?.plan;
-  if (metaPlan === "signals" || metaPlan === "mentorship" || metaPlan === "membership") {
+  if (metaPlan === "signals" || metaPlan === "mentorship" || metaPlan === "membership" || metaPlan === "autotrader") {
     return metaPlan;
   }
 
@@ -40,6 +40,7 @@ export function resolvePlanForSubscription(sub: Stripe.Subscription): ProductPla
       [PRICE_MENTORSHIP, "mentorship"],
       [PRICE_MEMBERSHIP, "membership"],
       [PRICE_SIGNALS, "signals"],
+      [PRICE_AUTOTRADER, "autotrader"],
     ];
     for (const [configured, plan] of candidates) {
       if (!configured) continue;
