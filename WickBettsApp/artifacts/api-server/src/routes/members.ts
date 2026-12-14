@@ -26,6 +26,7 @@ import {
   type MemberStrategy,
 } from "../lib/db.js";
 import { autotraderAccess } from "../lib/autotraderAccess.js";
+import { brokerPresets } from "../services/autotrade/brokerPresets.js";
 import { requireAdmin, requireAuth } from "../middlewares/requireAuth.js";
 import { aiRateLimit, rateLimit } from "../middlewares/rateLimit.js";
 import { logger } from "../lib/logger.js";
@@ -51,8 +52,8 @@ const router = Router();
 router.use(requireAuth);
 
 /**
- * The Auto Trader is a paid add-on (lib/autotraderAccess.ts): a base plan plus
- * the Auto Trader subscription, or an admin. Without it a member can still see
+ * The Auto Trader is a paid subscription (lib/autotraderAccess.ts), with or
+ * without a base plan, or an admin. Without it a member can still see
  * their status (/me), read the agreement and see Bot World's market board, so
  * the app can show what they'd get. Everything else needs access.
  */
@@ -64,7 +65,7 @@ export async function requireAutotrader(req: Request, res: Response, next: (err?
     const a = autotraderAccess(req.dbUser!, subs);
     if (!a.access) {
       res.status(403).json({
-        error: a.reason === "no_base" ? "The Auto Trader needs a Membership, Signals or Mentorship plan first." : "Add the Auto Trader to your plan to use your bot.",
+        error: a.reason === "lapsed" ? "Your Auto Trader subscription has ended. Restart it to use your bot." : "Start the Auto Trader to use your bot.",
         code: "AUTOTRADER_REQUIRED",
         reason: a.reason,
       });
@@ -161,6 +162,8 @@ router.get("/me", async (req, res) => {
     pendingOrders: pending.length,
     openPositions: open.length,
     runner: memberRunnerStatus,
+    // For members who want a broker account for later (bots stay paper until they pass their evaluation).
+    broker: brokerPresets().genesisfx,
   });
 });
 

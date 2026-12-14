@@ -71,10 +71,10 @@ export interface CreditPack { id: string; credits: number; usdCents: number }
 
 type SubView = { plan: string; status: string; renewsAt: string | null; cancelAtPeriodEnd: boolean };
 
-/** Auto Trader access (server: lib/autotraderAccess.ts). A base plan plus the add-on, or admin. */
+/** Auto Trader access (server: lib/autotraderAccess.ts). The Auto Trader subscription (with or without a base plan), or admin. */
 export type MemberAccess =
   | { access: true; via: 'admin' | 'subscription'; plan: string | null; status: string | null; renewsAt: string | null; cancelAtPeriodEnd: boolean; base: SubView | null; addon: SubView | null }
-  | { access: false; reason: 'no_base' | 'no_addon' | 'lapsed'; plan: string | null; status: string | null; base: SubView | null; addon: SubView | null };
+  | { access: false; reason: 'no_addon' | 'lapsed'; plan: string | null; status: string | null; base: SubView | null; addon: SubView | null };
 
 export interface MemberMe {
   access: MemberAccess;
@@ -89,7 +89,33 @@ export interface MemberMe {
   aiBuilder: boolean;
   pendingOrders: number;
   openPositions: number;
+  /** GenesisFX signup with the WickBetts affiliate code, for when a bot qualifies for live. */
+  broker?: { name: string; platform: string; server: string; signupUrl: string; affiliateDisclosure: string };
 }
+
+/** Auto Trader price tiers (server: lib/autotraderPricing.ts). The discount stops at Signals. */
+export type AutotraderTier = 'standalone' | 'membership' | 'signals';
+export type BillingInterval = 'month' | 'year';
+type TierPrice = { unitAmount: number; currency: string; interval: string };
+export interface AddonPrices {
+  ready: boolean;
+  autotrader: TierPrice | null;
+  tiers?: Record<AutotraderTier, Record<BillingInterval, TierPrice>>;
+  trialDays?: number;
+}
+
+/** Which Auto Trader price a member pays, from their base plan. Mentorship pays the Signals price. */
+export function tierForBasePlan(plan: string | null | undefined): AutotraderTier {
+  if (plan === 'signals' || plan === 'mentorship') return 'signals';
+  if (plan === 'membership') return 'membership';
+  return 'standalone';
+}
+
+export const TIER_LABEL: Record<AutotraderTier, string> = {
+  standalone: 'Without a plan',
+  membership: 'With Membership',
+  signals: 'With Signals or Mentorship',
+};
 
 export class ApiError extends Error {
   errors: string[];

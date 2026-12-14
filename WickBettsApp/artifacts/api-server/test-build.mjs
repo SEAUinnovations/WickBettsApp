@@ -91,6 +91,8 @@ const testEntries = {
   // Auto Trader add-on: access rules, plan mapping, and (DB-backed) the gates
   "autotrader-access.test": path.resolve(artifactDir, "src/lib/autotraderAccess.test.ts"),
   "autotrader-plan.test": path.resolve(artifactDir, "src/lib/autotraderPlan.test.ts"),
+  "autotrader-pricing.test": path.resolve(artifactDir, "src/lib/autotraderPricing.test.ts"),
+  "broker-presets.test": path.resolve(artifactDir, "src/services/autotrade/brokerPresets.test.ts"),
   "autotrader-addon.test": path.resolve(artifactDir, "src/routes/autotraderAddon.test.ts"),
 };
 

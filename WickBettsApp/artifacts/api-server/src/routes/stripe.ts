@@ -9,6 +9,8 @@ import { requireAuth } from "../middlewares/requireAuth.js";
 import { pickPrimarySubscription } from "../lib/subscriptionUtils.js";
 import { autotraderAccess, liveBase } from "../lib/autotraderAccess.js";
 import { getStripe, resolvePriceId, PRICE_SIGNALS, PRICE_AUTOTRADER, PRICE_MENTORSHIP, PRICE_MEMBERSHIP } from "../lib/stripeClient.js";
+import { AUTOTRADER_TRIAL_DAYS, parseInterval, tierForBasePlan, type AutotraderTier, type PriceTable } from "../lib/autotraderPricing.js";
+import { loadAutotraderPrices, syncAutotraderTier } from "../lib/autotraderBilling.js";
 import { syncSubscriptionsFromStripe, resolvePlanForSubscription, type ProductPlan } from "../lib/subscriptionSync.js";
 import { maybeRecordReferralConversion, clawBackReferralIfAny, ensureAmbassadorCoupon, applyAmbassadorRewardIfEligible } from "../lib/referrals.js";
 
@@ -56,35 +58,58 @@ export function pickTarget<S extends { plan: string; updatedAt?: Date | string |
 }
 
 // ── GET /api/stripe/addon-price ───────────────────────────────────────────────
-// Public: the Auto Trader add-on's price from Stripe, for the plan table on the
-// front page. null when it isn't set up in this environment (the page then
-// shows "Add-on" without a number). Cached for 10 minutes.
-let addonPriceCache: { at: number; value: { unitAmount: number; currency: string; interval: string | null } | null } | null = null;
-router.get("/addon-price", async (_req: Request, res: Response) => {
-  const stripe = getStripe();
-  if (!stripe || !PRICE_AUTOTRADER) return void res.json({ autotrader: null });
-  if (addonPriceCache && Date.now() - addonPriceCache.at < 600_000) return void res.json({ autotrader: addonPriceCache.value });
-  try {
-    const price = await stripe.prices.retrieve(await resolvePriceId(stripe, PRICE_AUTOTRADER));
-    const value = price.unit_amount === null ? null : { unitAmount: price.unit_amount, currency: price.currency, interval: price.recurring?.interval ?? null };
-    addonPriceCache = { at: Date.now(), value };
-    res.json({ autotrader: value });
-  } catch (err) {
-    logger.warn({ err: err instanceof Error ? err.message : String(err) }, "[stripe] could not read the Auto Trader price");
-    res.json({ autotrader: null });
+// Public: the Auto Trader's prices from Stripe for the plan table and the
+// paywall. `tiers` has every price (standalone / membership / signals, monthly
+// and yearly); `autotrader` is the Membership monthly price, kept for older
+// app builds. `ready` is false when the prices aren't set up in this
+// environment (checkout is then off). Prices are cached for 10 minutes.
+export function publicPriceTable(table: PriceTable) {
+  const out = {} as Record<AutotraderTier, Record<"month" | "year", { unitAmount: number; currency: string; interval: string }>>;
+  for (const [tier, byInterval] of Object.entries(table) as [AutotraderTier, PriceTable[AutotraderTier]][]) {
+    out[tier] = {
+      month: { unitAmount: byInterval.month.unitAmount, currency: byInterval.month.currency, interval: "month" },
+      year: { unitAmount: byInterval.year.unitAmount, currency: byInterval.year.currency, interval: "year" },
+    };
   }
+  return out;
+}
+router.get("/addon-price", async (_req: Request, res: Response) => {
+  const { table, complete } = await loadAutotraderPrices();
+  const m = table.membership.month;
+  res.json({
+    ready: complete,
+    autotrader: complete ? { unitAmount: m.unitAmount, currency: m.currency, interval: "month" } : null,
+    tiers: publicPriceTable(table),
+    trialDays: AUTOTRADER_TRIAL_DAYS,
+  });
 });
 
 /**
- * Why a member can't buy the Auto Trader right now, or null if they can. It is
- * an add-on: it needs a live base plan (Membership $50, Signals or Mentorship)
- * and can't be bought twice.
+ * Why a member can't buy the Auto Trader right now, or null if they can. It can
+ * be bought with or without a base plan (the base plan sets the price), but
+ * not twice.
  */
-export async function autotraderCheckoutBlock(userId: string): Promise<{ error: string; code: "BASE_PLAN_REQUIRED" | "ALREADY_ACTIVE" } | null> {
+export async function autotraderCheckoutBlock(userId: string): Promise<{ error: string; code: "ALREADY_ACTIVE" } | null> {
   const subs = await db.select().from(subscriptionsTable).where(eq(subscriptionsTable.userId, userId));
-  if (!liveBase(subs)) return { error: "The Auto Trader is an add-on. Start a Membership ($50/mo), Signals or Mentorship plan first.", code: "BASE_PLAN_REQUIRED" };
   if (autotraderAccess({ role: "member" }, subs).access) return { error: "Your Auto Trader is already active.", code: "ALREADY_ACTIVE" };
   return null;
+}
+
+/**
+ * The Stripe price an Auto Trader checkout uses: the tier from the member's
+ * live base plan and the interval they picked. First-time buyers (no Auto
+ * Trader subscription ever) get the free trial.
+ */
+export async function autotraderCheckoutPrice(userId: string, interval: "month" | "year"): Promise<
+  { ok: true; priceId: string; tier: AutotraderTier; interval: "month" | "year"; trialDays: number | null } | { ok: false; error: string }
+> {
+  const subs = await db.select().from(subscriptionsTable).where(eq(subscriptionsTable.userId, userId));
+  const tier = tierForBasePlan(liveBase(subs)?.plan ?? null);
+  const { table } = await loadAutotraderPrices();
+  const priceId = table[tier][interval].priceId;
+  if (!priceId) return { ok: false, error: `The Auto Trader ${tier} ${interval}ly price isn't set up in Stripe yet.` };
+  const firstTime = !subs.some((s) => s.plan === "autotrader");
+  return { ok: true, priceId, tier, interval, trialDays: firstTime ? AUTOTRADER_TRIAL_DAYS : null };
 }
 
 // ── POST /api/stripe/create-checkout ──────────────────────────────────────────
@@ -101,8 +126,9 @@ router.post("/create-checkout", requireAuth, async (req: Request, res: Response)
     return;
   }
 
+  // The Auto Trader's prices are found by lookup key (lib/autotraderBilling.ts), not this variable.
   const configuredId = priceEnvFor(plan as ProductPlan);
-  if (!configuredId) {
+  if (!configuredId && plan !== "autotrader") {
     res.status(503).json({ error: `Stripe price ID for plan "${plan}" is not set.` });
     return;
   }
@@ -110,16 +136,23 @@ router.post("/create-checkout", requireAuth, async (req: Request, res: Response)
   const user = req.dbUser!;
   const appOrigin = resolveAppOrigin();
 
+  let autotrader: Extract<Awaited<ReturnType<typeof autotraderCheckoutPrice>>, { ok: true }> | null = null;
   if (plan === "autotrader") {
     const blocked = await autotraderCheckoutBlock(user.id);
     if (blocked) {
       res.status(409).json(blocked);
       return;
     }
+    const picked = await autotraderCheckoutPrice(user.id, parseInterval((req.body as { interval?: unknown }).interval));
+    if (!picked.ok) {
+      res.status(503).json({ error: picked.error });
+      return;
+    }
+    autotrader = picked;
   }
 
   try {
-    const priceId = await resolvePriceId(stripe, configuredId);
+    const priceId = autotrader ? autotrader.priceId : await resolvePriceId(stripe, configuredId!);
 
     let customerId = user.stripeCustomerId;
     if (!customerId) {
@@ -157,7 +190,9 @@ router.post("/create-checkout", requireAuth, async (req: Request, res: Response)
         metadata: {
           userId: user.id,
           plan: plan as ProductPlan,
+          ...(autotrader ? { autotraderTier: autotrader.tier, interval: autotrader.interval } : {}),
         },
+        ...(autotrader?.trialDays ? { trial_period_days: autotrader.trialDays } : {}),
       },
       success_url: `${appOrigin}/?checkout=success`,
       cancel_url: `${appOrigin}/?checkout=cancelled`,
@@ -377,21 +412,19 @@ router.post("/cancel-subscription", requireAuth, async (req: Request, res: Respo
 
     logger.info({ userId: user.id, subscriptionId: current.stripeSubscriptionId }, "Subscription cancelled at period end");
 
-    // Cancelling the base plan also ends the Auto Trader add-on at period end:
-    // without a base plan the add-on can't be used, so it shouldn't keep billing.
-    let addonAlsoCancelled = false;
-    if (current.plan !== "autotrader") {
-      for (const a of subs.filter((x) => x.plan === "autotrader" && x.cancelAtPeriodEnd !== "true" && ["active", "trialing", "past_due"].includes(x.status))) {
-        try {
-          await stripe.subscriptions.update(a.stripeSubscriptionId, { cancel_at_period_end: true });
-          await db.update(subscriptionsTable).set({ cancelAtPeriodEnd: "true", updatedAt: new Date() } as object).where(eq(subscriptionsTable.id, a.id));
-          addonAlsoCancelled = true;
-        } catch (err) {
-          logger.error({ err, userId: user.id, subscriptionId: a.stripeSubscriptionId }, "Could not cancel the Auto Trader add-on with the base plan");
-        }
-      }
-    }
-    res.json({ ok: true, cancelAtPeriodEnd: true, currentPeriodEnd: periodEnd, addonAlsoCancelled });
+    // The Auto Trader keeps running without a base plan. Once the base plan
+    // actually ends, the webhook moves it to the no-membership price from its
+    // next renewal (lib/autotraderBilling.ts syncAutotraderTier).
+    const autotraderContinues =
+      current.plan !== "autotrader" && subs.some((x) => x.plan === "autotrader" && x.cancelAtPeriodEnd !== "true" && ["active", "trialing", "past_due"].includes(x.status));
+    res.json({
+      ok: true,
+      cancelAtPeriodEnd: true,
+      currentPeriodEnd: periodEnd,
+      addonAlsoCancelled: false,
+      autotraderContinues,
+      ...(autotraderContinues ? { note: "Your Auto Trader stays on. After your plan ends it renews at the no-membership price. Cancel it separately if you want to stop it too." } : {}),
+    });
   } catch (err) {
     logger.error(err, "Stripe subscription cancellation failed");
     res.status(500).json({ error: "Failed to cancel subscription. Please try again." });
@@ -539,6 +572,9 @@ router.post(
           // maybeRecordReferralConversion itself checks that this is the
           // user's first-ever subscription and that they were actually
           // referred by someone, so it's always safe to call here.
+          // A base plan changed: the Auto Trader follows it to the matching price from its next renewal.
+          if (plan !== "autotrader") await syncAutotraderTier(userId);
+
           if (event.type === "customer.subscription.created" && (status === "active" || status === "trialing")) {
             await maybeRecordReferralConversion(userId, sub.id);
 
@@ -569,6 +605,9 @@ router.post(
             .update(subscriptionsTable)
             .set({ status: "canceled", updatedAt: new Date() } as object)
             .where(eq(subscriptionsTable.stripeSubscriptionId, sub.id));
+          // A base plan ended: the Auto Trader moves to the no-membership price from its next renewal.
+          const [ended] = await db.select().from(subscriptionsTable).where(eq(subscriptionsTable.stripeSubscriptionId, sub.id)).limit(1);
+          if (ended && ended.plan !== "autotrader") await syncAutotraderTier(ended.userId);
           break;
         }
         case "checkout.session.completed": {

@@ -142,22 +142,24 @@ function Landing() {
   const [, setLocation] = useLocation();
   const [checkoutError, setCheckoutError] = useState('');
   const [checkoutLoading, setCheckoutLoading] = useState<Plan | 'autotrader' | null>(null);
-  // The Auto Trader add-on's price comes from Stripe (null until it's set up there).
-  const [addonPrice, setAddonPrice] = useState<string | null>(null);
+  // The Auto Trader's prices come from Stripe; until they're set up there the list prices show.
+  type TierP = { unitAmount: number; currency: string };
+  const [atPrices, setAtPrices] = useState<{ standalone: TierP; membership: TierP; signals: TierP; trialDays: number } | null>(null);
   useEffect(() => {
     fetch(apiPath('/stripe/addon-price'))
       .then((r) => (r.ok ? r.json() : null))
-      .then((j: { autotrader: { unitAmount: number; currency: string; interval: string | null } | null } | null) => {
-        const p = j?.autotrader;
-        if (!p) return;
-        const amount = p.unitAmount / 100;
-        const money = p.currency.toLowerCase() === 'usd' ? `$${amount % 1 ? amount.toFixed(2) : amount}` : `${amount} ${p.currency.toUpperCase()}`;
-        setAddonPrice(`${money}${p.interval === 'year' ? ' / year' : p.interval === 'month' ? ' / month' : ''}`);
+      .then((j: { tiers?: Record<'standalone' | 'membership' | 'signals', { month: TierP }>; trialDays?: number } | null) => {
+        if (!j?.tiers) return;
+        setAtPrices({ standalone: j.tiers.standalone.month, membership: j.tiers.membership.month, signals: j.tiers.signals.month, trialDays: j.trialDays ?? 0 });
       })
       .catch(() => undefined);
   }, []);
+  const money = (p: TierP | undefined, fallback: number) => {
+    const amount = p ? p.unitAmount / 100 : fallback;
+    return `$${amount % 1 ? amount.toFixed(2) : amount}`;
+  };
 
-  // The add-on needs a base plan; the server says so if there isn't one, and that message shows here.
+  // Checkout errors from the server (e.g. already active) show here.
   const [addonError, setAddonError] = useState('');
   const handleAddon = async () => {
     if (!isAuthenticated) {
@@ -284,12 +286,15 @@ function Landing() {
             </article>
           </div>
           <article className="plan-card addon-card animate-in delay-3" data-testid="card-addon-autotrader">
-            <span className="plan-tag">Add-on · any plan</span><span className="eyebrow">Put a bot on your plan</span><h3>Auto Trader</h3>
-            <div className="price">{addonPrice ? <>+{addonPrice.replace(/ \/ (month|year)$/, '')} <small>/ {addonPrice.endsWith('year') ? 'year' : 'month'}</small></> : <>Add-on</>}</div>
-            <p className="plan-detail">Needs Membership ($50 / month) or higher. Your own WickBetts bot, Bot World, and approvals on every order. Credits for the AI strategy builder are sold separately.</p>
-            <ul className="plan-list"><li>Pick a WickBetts strategy or build your own from blocks or plain words</li><li>Every order has a stop; nothing is placed until you approve it</li><li>Watch your bot in Bot World (hold an ASHHEAD and it walks in as your bot)</li><li>Paper trading · cancel the add-on any time, your plan stays</li></ul>
+            <span className="plan-tag">Add-on · or on its own</span><span className="eyebrow">Put a bot to work</span><h3>Auto Trader</h3>
+            <div className="price">from {money(atPrices?.signals, 79)} <small>/ month</small></div>
+            <p className="plan-detail">
+              {money(atPrices?.standalone, 198)} / month on its own · {money(atPrices?.membership, 99)} with Membership · {money(atPrices?.signals, 79)} with Signals or Mentorship. Yearly billing gets 2 months free.
+              {atPrices?.trialDays ? ` First ${atPrices.trialDays} days free.` : ''} Credits for the AI strategy builder are sold separately.
+            </p>
+            <ul className="plan-list"><li>Pick a WickBetts strategy or build your own from blocks or plain words</li><li>Every order has a stop; nothing is placed until you approve it</li><li>Watch your bot in Bot World (hold an ASHHEAD and it walks in as your bot)</li><li>Bots trade paper money until they pass their test · cancel any time</li></ul>
             <button className="button button-primary" data-testid="button-plan-autotrader" onClick={() => void handleAddon()} disabled={checkoutLoading !== null}>
-              {checkoutLoading === 'autotrader' ? 'Redirecting…' : 'Add the Auto Trader'} <ArrowRight size={14} />
+              {checkoutLoading === 'autotrader' ? 'Redirecting…' : 'Start the Auto Trader'} <ArrowRight size={14} />
             </button>
           </article>
           {addonError ? <p className="checkout-error" data-testid="text-addon-error">{addonError}</p> : null}

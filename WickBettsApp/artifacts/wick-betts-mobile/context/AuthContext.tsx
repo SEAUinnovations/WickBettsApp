@@ -62,7 +62,8 @@ interface AuthContextValue {
    * Start a Stripe Checkout for the given plan: opens the hosted checkout page in
    * an in-app browser, then refreshes the subscription once the browser closes.
    */
-  startCheckout: (plan: Plan) => Promise<void>;
+  /** opts.interval: Auto Trader billing, monthly (default) or yearly. */
+  startCheckout: (plan: Plan, opts?: { interval?: 'month' | 'year' }) => Promise<void>;
   /** One-time $2.50 checkout for an extra Review My Trade credit. */
   buyTradeReviewCredit: () => Promise<void>;
   /**
@@ -279,7 +280,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [getToken]);
 
   const startCheckout = useCallback(
-    async (plan: Plan) => {
+    async (plan: Plan, opts?: { interval?: 'month' | 'year' }) => {
       const token = await getToken();
       if (!token) throw new Error('Not authenticated');
       const res = await fetch(`${API_BASE}/stripe/create-checkout`, {
@@ -288,7 +289,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ plan }),
+        body: JSON.stringify({ plan, ...(opts?.interval ? { interval: opts.interval } : {}) }),
       });
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { error?: string };

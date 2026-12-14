@@ -9,7 +9,8 @@ process.env.STRIPE_PRICE_AUTOTRADER = "prod_autotrader_test";
 
 test("a Stripe subscription maps to the Auto Trader plan by metadata or by its product/price", async () => {
   const { resolvePlanForSubscription } = await import("./subscriptionSync.js");
-  const mk = (meta: Record<string, string>, price: { id: string; product: string }) => ({ metadata: meta, items: { data: [{ price }] } }) as never;
+  const mk = (meta: Record<string, string>, price: { id: string; product: string; lookup_key?: string }) => ({ metadata: meta, items: { data: [{ price }] } }) as never;
+  assert.equal(resolvePlanForSubscription(mk({}, { id: "price_dash", product: "prod_other", lookup_key: "autotrader_signals_year" })), "autotrader", "by lookup key");
   assert.equal(resolvePlanForSubscription(mk({ plan: "autotrader" }, { id: "price_x", product: "prod_x" })), "autotrader");
   assert.equal(resolvePlanForSubscription(mk({}, { id: "price_y", product: "prod_autotrader_test" })), "autotrader");
   assert.equal(resolvePlanForSubscription(mk({}, { id: "price_signals_test", product: "prod_s" })), "signals");

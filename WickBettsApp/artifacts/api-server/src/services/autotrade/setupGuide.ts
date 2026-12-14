@@ -3,6 +3,7 @@
 // is checked against the state passed in, so the app always shows the real
 // next step and an action that does it.
 
+import { genesisSignupUrl } from "./brokerPresets.js";
 export type StepStatus = "done" | "todo" | "blocked" | "optional";
 
 /**
@@ -90,7 +91,7 @@ export interface GuideInput {
 }
 
 const LUCID_URL = "https://lucidtrading.com";
-const GENESIS_URL = "https://genesisfxmarkets.com";
+const GENESIS_URL = genesisSignupUrl();
 
 function termsStep(accepted: boolean): Step {
   return {
@@ -212,7 +213,7 @@ export function futuresGuide(i: GuideInput): Guide {
       how: "GenesisFX runs on TradeLocker. Its welcome email (\"Your Account Details\") has the login email, password and server (GenFX). Start with a demo account.",
       state: tl.length ? "A GenesisFX login is connected" : undefined,
       action: "link",
-      actionLabel: "Open GenesisFX",
+      actionLabel: "Open a GenesisFX account",
       url: GENESIS_URL,
     },
     {

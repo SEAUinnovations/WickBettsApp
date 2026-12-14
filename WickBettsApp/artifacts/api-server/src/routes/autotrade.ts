@@ -15,6 +15,7 @@ import { deskSnapshot } from "../services/deskBus.js";
 import { HISTORY_DAYS, pipelineStatus, regradeSoon } from "../services/autotrade/pipelineRunner.js";
 import { GRADING, PLAYBOOKS, REAL_RULES, SETTLE, realStats } from "../services/autotrade/pipeline.js";
 import { classifyLoginError, explainLoginError, loginAttempts, type LoginAttempt, type LoginFailure } from "../services/autotrade/connectLogin.js";
+import { brokerPresets, findAccountByNumber, parseAccountNumber, presetLabelFor, serverOrDefault } from "../services/autotrade/brokerPresets.js";
 import { Router, type Request, type Response } from "express";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte, inArray, sql } from "drizzle-orm";
@@ -539,18 +540,28 @@ router.post("/accounts/tradovate", async (req: Request, res: Response) => {
   res.status(201).json({ account: publicAccount(row), accounts: accounts.map((a) => a.name), databento: Boolean(process.env.DATABENTO_API_KEY?.trim()) });
 });
 
+// GET /api/admin/autotrade/presets — GenesisFX server (GenFX), affiliate signup
+// link, and the owner's WICKBOT live account, for the connect form.
+router.get("/presets", (_req: Request, res: Response) => {
+  res.json(brokerPresets());
+});
+
 router.post("/accounts", async (req: Request, res: Response) => {
   if (!hasEncryptionKey()) {
     res.status(503).json({ error: "The server has no encryption key: set AUTOTRADE_ENCRYPTION_KEY (or CLERK_SECRET_KEY) in Railway." });
     return;
   }
-  const { label, environment, server, email, password, brokerAccountId } = req.body ?? {};
+  const { label, email, password, brokerAccountId, accountNumber } = req.body ?? {};
+  // GenesisFX is the TradeLocker broker we connect: a blank server means GenFX.
+  const server = serverOrDefault(req.body?.server);
+  // An account number like "L#931145" also tells us live vs demo when the mode wasn't picked.
+  const environment = req.body?.environment ?? parseAccountNumber(accountNumber)?.environment ?? undefined;
   if (environment !== "demo" && environment !== "live") {
     res.status(400).json({ error: "environment must be demo or live" });
     return;
   }
-  if (![server, email, password].every((v) => typeof v === "string" && v.trim())) {
-    res.status(400).json({ error: "server, email and password are required" });
+  if (![email, password].every((v) => typeof v === "string" && v.trim())) {
+    res.status(400).json({ error: "email and password are required" });
     return;
   }
   if (connectLimited(userIdOf(req))) {
@@ -599,7 +610,24 @@ router.post("/accounts", async (req: Request, res: Response) => {
   const existing = ((await db.select().from(autotradeAccountsTable)) as AutotradeAccount[]).filter(
     (r) => r.provider === "tradelocker" && r.environment === environment && r.server.toLowerCase() === used!.server.toLowerCase() && r.email.toLowerCase() === email.trim().toLowerCase(),
   );
-  const ids: string[] = Array.isArray(req.body?.brokerAccountIds) ? req.body.brokerAccountIds.map(String) : brokerAccountId ? [String(brokerAccountId)] : accounts.length === 1 ? [accounts[0]!.id] : [];
+  // Typed account number (e.g. L#931145) picks that account straight away.
+  const byNumber = accountNumber ? findAccountByNumber(accounts, accountNumber) : null;
+  if (accountNumber && !byNumber && !Array.isArray(req.body?.brokerAccountIds)) {
+    res.status(409).json({
+      error: `Account ${String(accountNumber).trim()} isn't on this login. Pick from the accounts it has.`,
+      choices: accounts.map((a) => ({ ...a, connected: existing.some((r) => r.brokerAccountId === a.id) })),
+    });
+    return;
+  }
+  const ids: string[] = Array.isArray(req.body?.brokerAccountIds)
+    ? req.body.brokerAccountIds.map(String)
+    : byNumber
+      ? [byNumber.id]
+      : brokerAccountId
+        ? [String(brokerAccountId)]
+        : accounts.length === 1
+          ? [accounts[0]!.id]
+          : [];
   const picked = accounts.filter((a) => ids.includes(a.id));
   if (!picked.length) {
     res.status(409).json({ error: "Pick which trading accounts to add", choices: accounts.map((a) => ({ ...a, connected: existing.some((r) => r.brokerAccountId === a.id) })) });
@@ -621,7 +649,9 @@ router.post("/accounts", async (req: Request, res: Response) => {
     await db.insert(autotradeAccountsTable).values({
       id,
       provider: "tradelocker",
-      label: picked.length === 1 && typeof label === "string" && label.trim() ? label.trim() : `${(typeof label === "string" && label.trim()) || "GenesisFX"} ${environment === "live" ? "live " : ""}${chosen.name}`,
+      label:
+        presetLabelFor(environment, used.server, chosen) ??
+        (picked.length === 1 && typeof label === "string" && label.trim() ? label.trim() : `${(typeof label === "string" && label.trim()) || "GenesisFX"} ${environment === "live" ? "live " : ""}${chosen.name}`),
       environment,
       server: used.server,
       email: email.trim(),

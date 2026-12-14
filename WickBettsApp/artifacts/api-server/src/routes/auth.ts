@@ -1,4 +1,5 @@
 import { autotraderAccess } from "../lib/autotraderAccess.js";
+import { loadAutotraderPrices } from "../lib/autotraderBilling.js";
 import { Router, type Request, type Response } from "express";
 import { getAuth, clerkClient } from "@clerk/express";
 import { db, usersTable, subscriptionsTable } from "../lib/db.js";
@@ -204,7 +205,7 @@ router.get("/autotrader-access", requireAuth, async (req: Request, res: Response
   try {
     await syncSubscriptionsFromStripe(user);
     const subs = await db.select().from(subscriptionsTable).where(eq(subscriptionsTable.userId, user.id));
-    res.json({ ...autotraderAccess(user, subs), checkoutReady: Boolean(process.env.STRIPE_SECRET_KEY && process.env.STRIPE_PRICE_AUTOTRADER) });
+    res.json({ ...autotraderAccess(user, subs), checkoutReady: Boolean(process.env.STRIPE_SECRET_KEY && (await loadAutotraderPrices()).complete) });
   } catch (err) {
     logger.error(err, "Failed to check Auto Trader access");
     res.status(500).json({ error: "Failed to check Auto Trader access" });

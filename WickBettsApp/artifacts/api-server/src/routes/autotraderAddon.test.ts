@@ -3,9 +3,9 @@
  * real rows in the @smoke-test.invalid domain, exported middleware called with
  * mock req/res, cleaned up afterward).
  *
- *  1. member-bot endpoints: open reads stay open; everything else needs base plan + add-on
+ *  1. member-bot endpoints: open reads stay open; everything else needs the Auto Trader (with or without a base plan)
  *  2. the add-on alone never unlocks base-plan content (signals/community gate)
- *  3. checkout: no base plan → BASE_PLAN_REQUIRED; already active → ALREADY_ACTIVE
+ *  3. checkout: allowed with or without a base plan; already active → ALREADY_ACTIVE
  *  4. the member runner only proposes for members with access
  */
 import { test, after } from "node:test";
@@ -65,12 +65,12 @@ test("member-bot endpoints: status, agreement text and market board are open to 
   for (const p of ["/me", "/agreement", "/market-board"]) assert.equal((await call(requireAutotrader, u, "GET", p)).next, true, p);
 });
 
-test("member-bot endpoints need a base plan + the add-on", async () => {
+test("member-bot endpoints need the Auto Trader subscription", async () => {
   const none = await seedUser();
   const r1 = await call(requireAutotrader, none, "GET", "/strategies");
   assert.equal(r1.status, 403);
   assert.equal(r1.body?.code, "AUTOTRADER_REQUIRED");
-  assert.equal(r1.body?.reason, "no_base");
+  assert.equal(r1.body?.reason, "no_addon");
   // Signing the agreement without paying is blocked too (POST /agreement isn't a read).
   assert.equal((await call(requireAutotrader, none, "POST", "/agreement")).status, 403);
 
@@ -88,7 +88,7 @@ test("member-bot endpoints need a base plan + the add-on", async () => {
   const addonOnly = await seedUser();
   await seedSub(addonOnly.id, "membership", "canceled");
   await seedSub(addonOnly.id, "autotrader", "active");
-  assert.equal((await call(requireAutotrader, addonOnly, "GET", "/strategies")).body?.reason, "no_base");
+  assert.equal((await call(requireAutotrader, addonOnly, "GET", "/strategies")).next, true, "the Auto Trader works without a base plan (standalone price)");
 
   const admin = await seedUser("admin");
   assert.equal((await call(requireAutotrader, admin, "GET", "/strategies")).next, true);
@@ -108,9 +108,9 @@ test("the add-on alone never unlocks base-plan content", async () => {
   assert.equal((await call(requireActiveSubscription as never, both)).next, true);
 });
 
-test("checkout: the add-on needs a base plan and can't be bought twice", async () => {
+test("checkout: the Auto Trader can be bought with or without a base plan, but not twice", async () => {
   const none = await seedUser();
-  assert.equal((await autotraderCheckoutBlock(none.id))?.code, "BASE_PLAN_REQUIRED");
+  assert.equal(await autotraderCheckoutBlock(none.id), null, "standalone purchase is allowed");
   const base = await seedUser();
   await seedSub(base.id, "signals", "trialing");
   assert.equal(await autotraderCheckoutBlock(base.id), null);
@@ -130,9 +130,11 @@ test("the member runner only proposes for members with access", async () => {
   await seedSub(paid.id, "autotrader", "active");
   const baseOnly = await seedUser();
   await seedSub(baseOnly.id, "membership", "active");
+  const standalone = await seedUser();
+  await seedSub(standalone.id, "autotrader", "active");
   const admin = await seedUser("admin");
   const nobody = await seedUser();
-  const allowed = await usersWithAccess([paid.id, baseOnly.id, admin.id, nobody.id]);
-  assert.deepEqual([...allowed].sort(), [paid.id, admin.id].sort());
+  const allowed = await usersWithAccess([paid.id, baseOnly.id, standalone.id, admin.id, nobody.id]);
+  assert.deepEqual([...allowed].sort(), [paid.id, standalone.id, admin.id].sort());
   assert.equal((await usersWithAccess([])).size, 0);
 });
