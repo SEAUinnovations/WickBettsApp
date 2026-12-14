@@ -10,6 +10,7 @@ import { useColors } from '@/hooks/useColors';
 import { Chips, GREEN, ORANGE, LIVE_RED, fmtPrice, s, type Api } from './shared';
 import { chartHref } from './chart/types';
 import { OptionEstimate } from './OptionEstimate';
+import { useActive } from '@/hooks/useActive';
 
 type Filter = 'all' | 'futures' | 'crypto' | 'options';
 
@@ -79,6 +80,7 @@ const smallPrice = (n: number | null) => (n === null ? '—' : n < 0.001 ? n.toE
  * active: which side is trading now, for the label.
  */
 export function TradesDashboardCard({ api, only, view: viewProp, active }: { api: Api; only?: 'futures' | 'crypto' | 'options'; view?: 'demo' | 'live'; active?: 'demo' | 'live' }) {
+  const visible = useActive();
   const colors = useColors();
   const router = useRouter();
   const [filterState, setFilter] = useState<Filter>(only ?? 'all');
@@ -117,11 +119,15 @@ export function TradesDashboardCard({ api, only, view: viewProp, active }: { api
 
   // With the TradeLocker stream on, positions come from memory: refresh every 3s.
   const streaming = (data as { streaming?: boolean } | null)?.streaming === true;
+  // In a trade: always poll at the fastest pace (even off screen) for the latest prices.
+  // Otherwise pause while not visible.
+  const inTrade = (data?.totals.open ?? 0) > 0;
   useEffect(() => {
+    if (!visible && !inTrade) return;
     void load();
-    const t = setInterval(() => void load(), streaming ? 3_000 : 15_000);
+    const t = setInterval(() => void load(), streaming || inTrade ? 3_000 : 15_000);
     return () => clearInterval(t);
-  }, [load, streaming]);
+  }, [load, streaming, visible, inTrade]);
 
   const tone = (n: number | null | undefined) => (n === null || n === undefined || n === 0 ? colors.mutedForeground : n > 0 ? GREEN : colors.destructive);
   const fxToday = (data?.today.genesisfx ?? []).reduce((s, a) => s + (a.todayPnl ?? 0), 0);

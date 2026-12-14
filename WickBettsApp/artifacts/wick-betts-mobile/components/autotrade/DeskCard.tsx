@@ -5,6 +5,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Text, View } from 'react-native';
 import { useColors } from '@/hooks/useColors';
 import { GREEN, fmtTime, s as ui, type Api } from './shared';
+import { useActive } from '@/hooks/useActive';
 
 interface Pos { bot: string; symbol: string; market: string; dir: 'long' | 'short'; live: boolean; at: number }
 interface Note { bot: string; kind: 'signal' | 'order' | 'close'; symbol: string; market: string; dir: 'long' | 'short' | null; reason: string; live: boolean; at: number }
@@ -12,14 +13,16 @@ interface Note { bot: string; kind: 'signal' | 'order' | 'close'; symbol: string
 const BOT: Record<string, string> = { genesisfx: 'Futures', tradovate: 'Futures · Tradovate', prop: 'Prop bot', options: 'Options', zerodte: 'Options · 0DTE' };
 
 export function DeskCard({ api }: { api: Api }) {
+  const active = useActive();
   const colors = useColors();
   const [d, setD] = useState<{ positions: Pos[]; notes: Note[] } | null>(null);
   const load = useCallback(() => api<{ positions: Pos[]; notes: Note[] }>('/desk').then(setD).catch(() => undefined), [api]);
   useEffect(() => {
+    if (!active) return; // paused while not visible
     void load();
     const id = setInterval(() => void load(), 30_000);
     return () => clearInterval(id);
-  }, [load]);
+  }, [load, active]);
   if (!d) return <Text style={[ui.small, { color: colors.mutedForeground }]}>Loading…</Text>;
   const byMarket = new Map<string, Pos[]>();
   for (const p of d.positions) byMarket.set(p.market, [...(byMarket.get(p.market) ?? []), p]);

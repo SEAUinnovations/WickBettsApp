@@ -8,6 +8,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { Btn, Chips, GREEN, ORANGE, s as ui, type Api, type Run } from './shared';
+import { useActive } from '@/hooks/useActive';
 
 type Plan = 'flex' | 'pro' | 'direct' | 'daily';
 type Phase = 'eval' | 'funded';
@@ -34,6 +35,7 @@ interface Pick {
 export function SignInPicker({ api, run, busy, termsAccepted, onNeedTerms, refreshKey }: {
   api: Api; run: Run; busy: string | null; termsAccepted: boolean; onNeedTerms: () => void; refreshKey: number;
 }) {
+  const active = useActive();
   const colors = useColors();
   const [pending, setPending] = useState<Pending[]>([]);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
@@ -41,6 +43,7 @@ export function SignInPicker({ api, run, busy, termsAccepted, onNeedTerms, refre
   const [result, setResult] = useState<string>('');
 
   useEffect(() => {
+    if (!active) return; // paused while not visible
     let alive = true;
     const load = () =>
       api<{ pending: Pending[] }>('/connect/pending')
@@ -68,7 +71,7 @@ export function SignInPicker({ api, run, busy, termsAccepted, onNeedTerms, refre
       clearInterval(t);
       clearTimeout(stop);
     };
-  }, [api, refreshKey]);
+  }, [api, refreshKey, active]);
 
   useEffect(() => {
     if (pending.length && !catalog) api<Catalog>('/prop/catalog').then(setCatalog).catch(() => undefined);

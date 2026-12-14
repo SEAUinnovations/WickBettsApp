@@ -12,9 +12,10 @@ import { playbookByKey } from "../services/autotrade/pipeline.js";
 import { dayTotals, gradeTrade, money, reviewTrade, type JournalEntry } from "../services/journal.js";
 import { rollUp, type ClosedPnl } from "../services/pnlPeriods.js";
 import { tradeStats } from "../services/tradeStats.js";
+import { responseCache } from "../middlewares/responseCache.js";
 
 const router = Router();
-router.use(requireAuth, requireAdmin);
+router.use(requireAuth, requireAdmin, responseCache());
 
 function validTz(tz: unknown): string {
   try {

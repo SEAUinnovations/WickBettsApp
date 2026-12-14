@@ -10,10 +10,11 @@ import { STANDARDS } from "../services/options/liveReadiness.js";
 import { clampParams, describeLane, HORIZON_LABEL, PROMOTION, STAGE_LABEL, type LaneParams } from "../services/alpaca/lanes.js";
 import { defaultWatchlist, groupOf, OPTIONS_WATCHLIST, WATCH_GROUP_LABEL, watchlist, watchlistIsCustom } from "../services/options/watchlist.js";
 import { affordability, estimateFor, loadBotWatchlist, saveBotWatchlist } from "../services/alpaca/lab.js";
+import { responseCache } from "../middlewares/responseCache.js";
 
 const router = Router();
 startOptionsLab();
-router.use(requireAuth, requireAdmin);
+router.use(requireAuth, requireAdmin, responseCache());
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const STAGE_ORDER: Record<string, number> = { proven: 0, paper: 1, study: 2, retired: 3 };

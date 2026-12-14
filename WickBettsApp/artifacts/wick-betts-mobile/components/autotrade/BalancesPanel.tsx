@@ -7,6 +7,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { GREEN, ORANGE, LIVE_RED, type Api } from './shared';
+import { useActive } from '@/hooks/useActive';
 
 export interface BalanceRow {
   key: string;
@@ -44,15 +45,17 @@ export interface LiveBalanceRow {
 }
 
 function useLiveBalances(api: Api, enabled: boolean) {
+  const active = useActive();
   const [rows, setRows] = useState<LiveBalanceRow[] | null>(null);
   const [error, setError] = useState('');
   const load = useCallback(() => api<{ rows: LiveBalanceRow[] }>('/autotrade/capital?view=live').then((r) => { setRows(r.rows); setError(''); }).catch((e) => setError((e as Error).message)), [api]);
   useEffect(() => {
+    if (!active) return; // paused while not visible
     if (!enabled) return;
     void load();
     const id = setInterval(() => void load(), 30_000);
     return () => clearInterval(id);
-  }, [load, enabled]);
+  }, [load, enabled, active]);
   return { rows, error };
 }
 
@@ -62,15 +65,17 @@ const money = (n: number) => `${n < 0 ? '−' : ''}$${Math.abs(n).toLocaleString
 
 /** enabled = false skips the request entirely (a member's Bot World has no admin capital). */
 export function useCapital(api: Api, enabled = true) {
+  const active = useActive();
   const [cap, setCap] = useState<Capital | null>(null);
   const [error, setError] = useState('');
   const load = useCallback(() => api<Capital>('/autotrade/capital').then((c) => { setCap(c); setError(''); }).catch((e) => setError((e as Error).message)), [api]);
   useEffect(() => {
+    if (!active) return; // paused while not visible
     if (!enabled) return;
     void load();
     const id = setInterval(() => void load(), 30_000);
     return () => clearInterval(id);
-  }, [load, enabled]);
+  }, [load, enabled, active]);
   return { cap, error, load };
 }
 

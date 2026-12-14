@@ -9,6 +9,7 @@ import Svg, { Circle, Line, Polyline, Text as SvgText } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { GREEN, ORANGE, s, type Api } from './shared';
+import { useActive } from '@/hooks/useActive';
 
 interface Stats { n: number; winRate: number; avgPct: number; profitFactor: number | null; days: number }
 interface Shadow {
@@ -28,16 +29,18 @@ const pct = (x: number) => `${x >= 0 ? '+' : ''}${x.toFixed(1)}%`;
 const line = (st?: Stats) => (st && st.n ? `${st.n} trades · ${Math.round(st.winRate * 100)}% wins · ${pct(st.avgPct)} avg · PF ${st.profitFactor === null ? '∞' : st.profitFactor.toFixed(2)}` : 'none yet');
 
 export function CryptoPlaybooks({ api }: { api: Api }) {
+  const active = useActive();
   const colors = useColors();
   const [d, setD] = useState<Snapshot | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [pick, setPick] = useState<string | null>(null);
   const load = useCallback(() => api<Snapshot>('/cryptobot/playbooks').then(setD).catch(() => undefined), [api]);
   useEffect(() => {
+    if (!active) return; // paused while not visible
     void load();
     const h = setInterval(() => void load(), 60_000);
     return () => clearInterval(h);
-  }, [load]);
+  }, [load, active]);
   if (!d) return null;
   return (
     <View>

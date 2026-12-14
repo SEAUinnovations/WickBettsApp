@@ -16,6 +16,7 @@ import { runZeroDteStudy, startZeroDteDesk, studyAllows } from "../services/robi
 import { ZERO_DTE, type Study } from "../services/robinhood/zeroDte.js";
 import { liveReadiness } from "../services/alpaca/lab.js";
 import { STANDARDS } from "../services/options/liveReadiness.js";
+import { responseCache } from "../middlewares/responseCache.js";
 
 const router = Router();
 startOptionsDesk();
@@ -49,7 +50,7 @@ router.get("/oauth/callback", async (req: Request, res: Response) => {
   }
 });
 
-router.use(requireAuth, requireAdmin);
+router.use(requireAuth, requireAdmin, responseCache());
 
 // GET /api/admin/robinhood — connection, settings, last run, proposals.
 router.get("/", async (_req: Request, res: Response) => {

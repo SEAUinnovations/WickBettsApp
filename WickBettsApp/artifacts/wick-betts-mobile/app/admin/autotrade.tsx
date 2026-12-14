@@ -48,6 +48,7 @@ import { SignInPicker } from '@/components/autotrade/SignInPicker';
 import { AccountsTradeCard } from '@/components/autotrade/AccountsTradeCard';
 import { CopyTradingCard, copyRoles, type CopyState } from '@/components/autotrade/CopyTradingCard';
 import { setSectionScroller } from '@/components/autotrade/sectionBus';
+import { useActive } from '@/hooks/useActive';
 
 interface Choice { id: string; accNum: string; name: string; currency: string | null; balance: number | null; connected?: boolean }
 
@@ -74,6 +75,7 @@ function eventTone(kind: string): 'purple' | 'green' | 'orange' | 'muted' {
 }
 
 export default function AdminAutotradeScreen() {
+  const active = useActive();
   // What the Futures / Options / Crypto panels show (null = follow that bot's mode).
   const [futuresView, setFuturesView] = useState<'demo' | 'live' | null>(null);
   const [optionsView, setOptionsView] = useState<'demo' | 'live' | null>(null);
@@ -143,11 +145,12 @@ export default function AdminAutotradeScreen() {
   }, [api, adminApi]);
 
   useEffect(() => {
+    if (!active) return; // paused while not visible
     if (!isAdmin) return;
     void load();
     const t = setInterval(() => void load(), 30_000);
     return () => clearInterval(t);
-  }, [isAdmin, load]);
+  }, [isAdmin, load, active]);
 
   const run: Run = async (key, fn) => {
     setBusy(key);
@@ -1207,13 +1210,15 @@ const styles = StyleSheet.create({
 
 /** Robinhood (options desk): sign in with Robinhood's own page; once signed in the button becomes Sign out. */
 function RobinhoodConnectRow({ adminApi, run, busy, armed, confirmTap }: { adminApi: Api; run: Run; busy: string | null; armed: string | null; confirmTap: ConfirmTap }) {
+  const active = useActive();
   const [st, setSt] = useState<{ connected: boolean; connectedAt: string | null; lastError: string | null } | null>(null);
   const load = useCallback(() => adminApi<{ connected: boolean; connectedAt: string | null; lastError: string | null }>('/robinhood').then(setSt).catch(() => setSt(null)), [adminApi]);
   useEffect(() => {
+    if (!active) return; // paused while not visible
     void load();
     const h = setInterval(() => void load(), 20_000);
     return () => clearInterval(h);
-  }, [load]);
+  }, [load, active]);
   const on = !!st?.connected;
   return (
     <BrokerRow

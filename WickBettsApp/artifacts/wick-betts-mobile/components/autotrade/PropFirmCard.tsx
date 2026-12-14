@@ -7,6 +7,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { useColors } from '@/hooks/useColors';
 import { Btn, Chips, Field, GREEN, Meter, Metric, ORANGE, Stepper, fmtTime, s as ui, type Api, type ConfirmTap, type Run } from './shared';
+import { useActive } from '@/hooks/useActive';
 
 type Plan = 'flex' | 'pro' | 'direct' | 'daily';
 type Phase = 'eval' | 'funded';
@@ -44,6 +45,7 @@ const WINDOW_TXT: Record<Status['window'], string> = { open: 'Trading', no_new_e
 const SYM: Record<string, string> = { NAS100: 'MNQ', SPX500: 'MES', US30: 'MYM', XAUUSD: 'MGC', XAGUSD: 'SIL' };
 
 export function PropFirmCard({ api, run, busy, confirmTap }: { api: Api; run: Run; busy: string | null; confirmTap: ConfirmTap }) {
+  const active = useActive();
   const colors = useColors();
   const [cat, setCat] = useState<Catalog | null>(null);
   const [accts, setAccts] = useState<PropAccount[] | null>(null);
@@ -61,10 +63,11 @@ export function PropFirmCard({ api, run, busy, confirmTap }: { api: Api; run: Ru
     if (l) setLanes(l);
   }, [api]);
   useEffect(() => {
+    if (!active) return; // paused while not visible
     void load();
     const h = setInterval(() => void load(), 20_000);
     return () => clearInterval(h);
-  }, [load]);
+  }, [load, active]);
   if (!cat || !accts) return <Text style={[ui.small, { color: colors.mutedForeground }]}>Loading…</Text>;
   const lucid = cat.firms[0]!;
 

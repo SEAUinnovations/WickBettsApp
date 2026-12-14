@@ -10,6 +10,7 @@ import { useColors } from '@/hooks/useColors';
 import { Btn, GREEN, ORANGE, s as ui, type Api, type Run } from './shared';
 import { AddToWatchlist } from './AddToWatchlist';
 import { type Readiness } from './LiveReadinessView';
+import { useActive } from '@/hooks/useActive';
 
 interface Stats { trades: number; winRate: number; expectancyUsd: number; expectancyR: number; winningWeeks: number; weeks: number; consistency: number; totalUsd: number; maxDrawdownUsd: number }
 type Horizon = '0dte' | 'day' | 'swing';
@@ -42,6 +43,7 @@ const money = (n: number) => `${n < 0 ? '−' : '+'}$${Math.abs(n).toFixed(0)}`;
 const r2 = (n: number) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}R`;
 
 export function OptionsLabCard({ adminApi, run, busy }: { adminApi: Api; run: Run; busy: string | null }) {
+  const active = useActive();
   const colors = useColors();
   const api: Api = useCallback(<T,>(p: string, m = 'GET', b?: unknown) => adminApi<T>(`/options-lab${p}`, m, b), [adminApi]);
   const [d, setD] = useState<Lab | null>(null);
@@ -53,10 +55,11 @@ export function OptionsLabCard({ adminApi, run, busy }: { adminApi: Api; run: Ru
   const [openLaneId, setOpenLaneId] = useState<string | null>(null);
   const load = useCallback(() => api<Lab>('').then((x) => { setD(x); setErr(''); }).catch((e) => setErr((e as Error).message)), [api]);
   useEffect(() => {
+    if (!active) return; // paused while not visible
     void load();
     const id = setInterval(() => void load(), 30_000);
     return () => clearInterval(id);
-  }, [load]);
+  }, [load, active]);
   const act = (key: string, path: string) => run(key, async () => {
     try { await api(path, 'POST'); } catch (e) { setErr((e as Error).message); throw e; } finally { await load(); }
   });
@@ -191,14 +194,16 @@ const when = (m: number, horizon?: Horizon) => (horizon === 'swing' && m > 16 * 
 const hhmm = (m: number) => { const h = Math.floor(m / 60); const mm = m % 60; return `${h > 12 ? h - 12 : h}:${String(mm).padStart(2, '0')}${h >= 12 ? 'pm' : 'am'}`; };
 
 function OpenTrade({ t, api, adminApi, lane }: { t: Trade; api: Api; adminApi: Api; lane: string }) {
+  const active = useActive();
   const colors = useColors();
   const [p, setP] = useState<Proj | null>(null);
   useEffect(() => {
+    if (!active) return; // paused while not visible
     const load = () => api<Proj>(`/projection/${t.id}`).then(setP).catch(() => undefined);
     void load();
     const id = setInterval(load, 15_000);
     return () => clearInterval(id);
-  }, [api, t.id]);
+  }, [api, t.id, active]);
   const entry = t.entryPrice ?? 0;
   return (
     <View style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 10, padding: 8, marginTop: 6 }}>

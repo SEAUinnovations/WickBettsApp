@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { useColors } from '@/hooks/useColors';
 import { GREEN, ORANGE, s as ui, type Api } from './shared';
+import { useActive } from '@/hooks/useActive';
 
 type P = { price: number; source: 'tradelocker' | 'oanda' | 'databento'; at: number; corrected: boolean } | null;
 interface Live {
@@ -16,15 +17,17 @@ const SRC: Record<string, string> = { tradelocker: 'GenesisFX', oanda: 'OANDA', 
 const fmt = (n: number) => (Math.abs(n) >= 1000 ? n.toFixed(1) : Math.abs(n) >= 10 ? n.toFixed(2) : n.toFixed(4));
 
 export function LivePricesStrip({ api }: { api: Api }) {
+  const active = useActive();
   const colors = useColors();
   const [d, setD] = useState<Live | null>(null);
   const [retrying, setRetrying] = useState(false);
   const load = useCallback(() => api<Live>('/autotrade/live').then(setD).catch(() => undefined), [api]);
   useEffect(() => {
+    if (!active) return; // paused while not visible
     void load();
     const id = setInterval(() => void load(), 5_000);
     return () => clearInterval(id);
-  }, [load]);
+  }, [load, active]);
   if (!d) return null;
   const rows = Object.entries(d.prices).filter(([, p]) => p !== null) as Array<[string, NonNullable<P>]>;
   const recent = d.breakouts.filter((b) => Date.now() - b.at < 30 * 60_000);

@@ -15,6 +15,7 @@ import * as WebBrowser from 'expo-web-browser';
 import Constants from 'expo-constants';
 import { configureNotifications } from '@/lib/pushSetup';
 import { API_BASE } from '@/lib/apiUrl';
+import { clearApiCache } from '@/lib/postqFetch';
 
 export type Plan = 'signals' | 'mentorship' | 'membership' | 'autotrader';
 
@@ -86,28 +87,37 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-async function fetchMe(token: string): Promise<AuthUser | null> {
+/**
+ * A failure that says nothing about who you are (rate limited, server down,
+ * no network): keep the session you have rather than treating it as signed out.
+ */
+const transient = (status: number) => status === 429 || status >= 500;
+
+/** undefined = couldn't tell right now (keep what we have); null = not a user. */
+async function fetchMe(token: string): Promise<AuthUser | null | undefined> {
   try {
     const res = await fetch(`${API_BASE}/auth/me`, {
       headers: { Authorization: `Bearer ${token}` },
     });
+    if (transient(res.status)) return undefined;
     if (!res.ok) return null;
     return (await res.json()) as AuthUser;
   } catch {
-    return null;
+    return undefined;
   }
 }
 
-async function fetchSubscription(token: string): Promise<AuthSubscription | null> {
+async function fetchSubscription(token: string): Promise<AuthSubscription | null | undefined> {
   try {
     const res = await fetch(`${API_BASE}/auth/subscription`, {
       headers: { Authorization: `Bearer ${token}` },
     });
+    if (transient(res.status)) return undefined;
     if (!res.ok) return null;
     const json = (await res.json()) as { subscription: AuthSubscription | null };
     return json.subscription;
   } catch {
-    return null;
+    return undefined;
   }
 }
 
@@ -229,29 +239,42 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    void (async () => {
+    let cancelled = false;
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    const load = async (attempt: number) => {
       setIsLoadingData(true);
       try {
         const token = await getTokenWithTimeout();
-        if (!token) return;
+        if (!token || cancelled) return;
 
         const [me, sub] = await Promise.all([
           fetchMe(token),
           fetchSubscription(token),
         ]);
+        if (cancelled) return;
 
-        setDbUser(me);
-        setSubscription(sub);
+        // A rate limit or outage keeps the session you have; only a real answer changes it.
+        if (me !== undefined) setDbUser(me);
+        if (sub !== undefined) setSubscription(sub);
+        if ((me === undefined || sub === undefined) && attempt < 6) {
+          retry = setTimeout(() => void load(attempt + 1), Math.min(60_000, 5_000 * 2 ** attempt));
+        }
 
         // Register push token after sign-in (fire-and-forget)
-        void registerPushToken(token);
+        if (attempt === 0) void registerPushToken(token);
       } finally {
-        setIsLoadingData(false);
+        if (!cancelled) setIsLoadingData(false);
       }
-    })();
+    };
+    void load(0);
+    return () => {
+      cancelled = true;
+      if (retry) clearTimeout(retry);
+    };
   }, [isLoaded, isSignedIn, getTokenWithTimeout]);
 
   const signOut = useCallback(async () => {
+    clearApiCache();
     await clerkSignOut();
     setDbUser(null);
     setSubscription(null);
@@ -276,7 +299,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!token) return;
     const [me, sub] = await Promise.all([fetchMe(token), fetchSubscription(token)]);
     if (me) setDbUser(me);
-    setSubscription(sub);
+    if (sub !== undefined) setSubscription(sub);
   }, [getToken]);
 
   const startCheckout = useCallback(

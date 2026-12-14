@@ -7,6 +7,7 @@ import { ActivityIndicator, Linking, Pressable, Text, View } from 'react-native'
 import { Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { Btn, Chips, Field, GREEN, ORANGE, fmtTime, s, type Api } from './shared';
+import { useActive } from '@/hooks/useActive';
 
 interface Score { rounds: number; wins: number; winRate: number; avgReturn: number; tStat: number | null; pnlSol: number; medianHoldMin: number | null; status: 'verified' | 'watching' | 'rejected'; why: string }
 interface Wallet { address: string; label: string | null; source: string | null; enabled: boolean; stats: Score | null; addedAt: string; checkedAt: string | null }
@@ -23,6 +24,7 @@ const short = (a: string) => `${a.slice(0, 4)}…${a.slice(-4)}`;
 const STATUS_TONE = { verified: 'green', watching: 'muted', rejected: 'orange' } as const;
 
 export function SmartMoneyPanel({ api }: { api: Api }) {
+  const active = useActive();
   const colors = useColors();
   const [view, setView] = useState<'wallets' | 'research'>('wallets');
   const [sm, setSm] = useState<SmartMoney | null>(null);
@@ -45,10 +47,11 @@ export function SmartMoneyPanel({ api }: { api: Api }) {
     }
   }, [api]);
   useEffect(() => {
+    if (!active) return; // paused while not visible
     void load();
     const id = setInterval(() => void load(), 30_000);
     return () => clearInterval(id);
-  }, [load]);
+  }, [load, active]);
 
   const act = async (fn: () => Promise<unknown>, done?: string) => {
     setBusy(true);

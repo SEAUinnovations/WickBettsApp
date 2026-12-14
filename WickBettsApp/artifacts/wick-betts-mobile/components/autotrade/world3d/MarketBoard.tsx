@@ -8,20 +8,23 @@ import Svg, { G, Rect, Text as SvgText } from 'react-native-svg';
 import type { Api } from '../shared';
 
 import { heatColor, squarify, type Board, type Stock } from './heatmap';
+import { useActive } from '@/hooks/useActive';
 export { heatColor, squarify };
 
 const sign = (n: number) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`;
 
 export function MarketBoard({ api, width, onClose }: { api: Api; width: number; onClose: () => void }) {
+  const active = useActive();
   const [b, setB] = useState<Board | null>(null);
   const [err, setErr] = useState('');
   const [tap, setTap] = useState<Stock | null>(null);
   const load = useCallback(() => api<Board>('/autotrade/market-board').then((x) => { setB(x); setErr(''); }).catch((e) => setErr((e as Error).message)), [api]);
   useEffect(() => {
+    if (!active) return; // paused while not visible
     void load();
     const id = setInterval(() => void load(), 120_000);
     return () => clearInterval(id);
-  }, [load]);
+  }, [load, active]);
 
   const W = Math.max(280, width - 24);
   const H = Math.round(W * 0.78);

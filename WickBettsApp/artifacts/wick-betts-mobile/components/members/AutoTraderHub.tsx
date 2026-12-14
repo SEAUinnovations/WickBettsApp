@@ -40,6 +40,7 @@ import {
 import { BotLookCard } from '@/components/ashheads/BotLook';
 import { BotWorld } from '@/components/autotrade/world3d/BotWorld';
 import { useMemberWorld } from '@/components/members/memberWorld';
+import { useActive } from '@/hooks/useActive';
 
 type Tab = 'orders' | 'strategies' | 'credits';
 const MARKETS = ['stocks', 'options', 'futures', 'crypto'] as const;
@@ -58,6 +59,7 @@ const BASE_PLANS: { plan: Plan; label: string; price: string; tier: AutotraderTi
 ];
 
 export default function AutoTraderHub() {
+  const active = useActive();
   const router = useRouter();
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -99,10 +101,11 @@ export default function AutoTraderHub() {
   );
 
   useEffect(() => {
+    if (!active) return; // paused while not visible
     if (!user) return;
     const id = setInterval(() => void loadMe(), 30_000);
     return () => clearInterval(id);
-  }, [user, loadMe]);
+  }, [user, loadMe, active]);
 
   const access = me?.access ?? null;
   const unlocked = !!access?.access;
@@ -499,6 +502,7 @@ const fmtLeft = (ms: number) => {
 };
 
 function Orders({ onChange }: { onChange: () => void }) {
+  const active = useActive();
   const colors = useColors();
   const api = useMemberApi();
   const now = useNow();
@@ -515,10 +519,11 @@ function Orders({ onChange }: { onChange: () => void }) {
   }, [api]);
 
   useEffect(() => {
+    if (!active) return; // paused while not visible
     void load();
     const id = setInterval(() => void load(), 20_000);
     return () => clearInterval(id);
-  }, [load]);
+  }, [load, active]);
 
   const act = async (id: string, action: 'approve' | 'reject' | 'close') => {
     setBusy(id + action);

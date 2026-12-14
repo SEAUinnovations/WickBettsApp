@@ -15,6 +15,7 @@ import { CandleChart } from '@/components/autotrade/chart/CandleChart';
 import { Chart3D } from '@/components/autotrade/chart/Chart3D';
 import { CHART_COLORS, LEVEL_COLOR, fmtChartPrice, type ChartData, type ChartTf } from '@/components/autotrade/chart/types';
 import type { Mood } from '@/components/autotrade/world3d/ashhead';
+import { useAppActive } from '@/hooks/useActive';
 
 const SYMBOLS = ['XAUUSD', 'XAGUSD', 'NAS100', 'US30', 'SPX500', 'GBPJPY', 'BTCUSD', 'ETHUSD', 'SOLUSD'] as const;
 const ZOOMS = [40, 80, 140, 220] as const;
@@ -32,6 +33,7 @@ export default function AdminChartScreen() {
   const [view, setView] = useState<'2d' | '3d'>('2d');
   const [zoom, setZoom] = useState<number>(80);
   const [paused, setPaused] = useState(false);
+  const appActive = useAppActive();
   const [data, setData] = useState<ChartData | null>(null);
   const [error, setError] = useState('');
   const [width, setWidth] = useState(360);
@@ -65,10 +67,10 @@ export default function AdminChartScreen() {
   }, [isAdmin, load]);
   useFocusEffect(
     useCallback(() => {
-      if (!isAdmin || paused) return undefined;
+      if (!isAdmin || paused || !appActive) return undefined;
       const id = setInterval(() => void load(), data?.pollMs ?? 5000);
       return () => clearInterval(id);
-    }, [isAdmin, paused, load, data?.pollMs]),
+    }, [isAdmin, paused, appActive, load, data?.pollMs]),
   );
 
   if (!isAdmin) {

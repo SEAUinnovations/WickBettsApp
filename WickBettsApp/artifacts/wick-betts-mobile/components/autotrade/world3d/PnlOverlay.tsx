@@ -7,6 +7,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import type { Api } from '../shared';
+import { useActive } from '@/hooks/useActive';
 
 const G = '#22C55E';
 const R = '#EF4444';
@@ -34,6 +35,7 @@ type Periods = Record<'day' | 'week' | 'month' | 'year' | 'all', { demo: Bucket;
 const PERIOD_LABEL: Array<[keyof Periods, string]> = [['day', 'Today'], ['week', 'This week'], ['month', 'This month'], ['year', 'This year'], ['all', 'All time']];
 
 export function PnlOverlay({ api, rows, today, mode = 'demo', defaultOpen = true, maxWidth = 236, maxHeight }: { api: Api; rows: DashRow[]; today: DashToday | null; mode?: 'demo' | 'live'; defaultOpen?: boolean; maxWidth?: number; maxHeight?: number }) {
+  const active = useActive();
   const [open, setOpen] = useState(defaultOpen);
   const [periods, setPeriods] = useState<Periods | null>(null);
   const loadPeriods = useCallback(async () => {
@@ -46,10 +48,11 @@ export function PnlOverlay({ api, rows, today, mode = 'demo', defaultOpen = true
     }
   }, [api]);
   useEffect(() => {
+    if (!active) return; // paused while not visible
     void loadPeriods();
     const id = setInterval(() => void loadPeriods(), 60_000);
     return () => clearInterval(id);
-  }, [loadPeriods]);
+  }, [loadPeriods, active]);
   const [month, setMonth] = useState<{ futures: Split; crypto: Split } | null>(null);
 
   const loadMonth = useCallback(async () => {
@@ -71,10 +74,11 @@ export function PnlOverlay({ api, rows, today, mode = 'demo', defaultOpen = true
     }
   }, [api]);
   useEffect(() => {
+    if (!active) return; // paused while not visible
     void loadMonth();
     const id = setInterval(() => void loadMonth(), 60_000);
     return () => clearInterval(id);
-  }, [loadMonth]);
+  }, [loadMonth, active]);
 
   const openSplit = (cat: 'futures' | 'crypto'): Split => {
     const s = { win: 0, loss: 0 };

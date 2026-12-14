@@ -9,6 +9,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useColors } from '@/hooks/useColors';
 import { AlertsCard } from './AlertsCard';
 import { GREEN, ORANGE, fmtTime, s, type Api, type Overview } from './shared';
+import { useActive } from '@/hooks/useActive';
 
 interface Note {
   id: string;
@@ -24,6 +25,7 @@ const SEEN_KEY = 'autotrade:notifications:seen';
 const ICON: Record<Note['source'], keyof typeof Ionicons.glyphMap> = { futures: 'trending-up', crypto: 'flash', analyst: 'sparkles', options: 'git-branch' };
 
 export function NotificationBell({ api, alerts, busy }: { api: Api; alerts: Overview['alerts'] | null; busy: string | null }) {
+  const active = useActive();
   const colors = useColors();
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<Note[]>([]);
@@ -44,10 +46,11 @@ export function NotificationBell({ api, alerts, busy }: { api: Api; alerts: Over
     }
   }, [api]);
   useEffect(() => {
+    if (!active) return; // paused while not visible
     void load();
     const t = setInterval(() => void load(), 30_000);
     return () => clearInterval(t);
-  }, [load]);
+  }, [load, active]);
 
   const unread = items.filter((n) => n.at > seen).length;
   const markSeen = () => {

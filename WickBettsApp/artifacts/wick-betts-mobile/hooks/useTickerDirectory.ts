@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { API_BASE } from '@/lib/apiUrl';
+import { useAppActive } from '@/hooks/useActive';
 
 export interface TickerEntry {
   shortName: string;
@@ -17,6 +18,7 @@ export type TickerSections = Record<string, Record<string, TickerEntry>>;
  * cache refreshes server-side.
  */
 export function useTickerDirectory() {
+  const active = useAppActive();
   const [sections, setSections] = useState<TickerSections>({});
   const [loading, setLoading] = useState(true);
 
@@ -34,10 +36,11 @@ export function useTickerDirectory() {
   }, []);
 
   useEffect(() => {
+    if (!active) return; // paused while not visible
     void fetch_();
     const interval = setInterval(() => void fetch_(), 15 * 60_000);
     return () => clearInterval(interval);
-  }, [fetch_]);
+  }, [fetch_, active]);
 
   return { sections, loading, refresh: fetch_ };
 }

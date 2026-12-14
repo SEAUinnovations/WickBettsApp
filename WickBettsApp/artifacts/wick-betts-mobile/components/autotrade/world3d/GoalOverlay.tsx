@@ -5,6 +5,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import type { Api } from '../shared';
+import { useActive } from '@/hooks/useActive';
 
 const G = '#22C55E';
 const R = '#EF4444';
@@ -51,6 +52,7 @@ const STATUS: Record<Assessment['status'], { label: string; color: string }> = {
 };
 
 export function GoalOverlay({ api, hidden, maxWidth = 268 }: { api: Api; hidden?: boolean; maxWidth?: number }) {
+  const active = useActive();
   const [open, setOpen] = useState(false);
   const [accounts, setAccounts] = useState<GoalAccount[]>([]);
   const [pick, setPick] = useState<string | null>(null);
@@ -72,10 +74,11 @@ export function GoalOverlay({ api, hidden, maxWidth = 268 }: { api: Api; hidden?
     }
   }, [api]);
   useEffect(() => {
+    if (!active) return; // paused while not visible
     void load();
     const id = setInterval(() => void load(), 30_000);
     return () => clearInterval(id);
-  }, [load]);
+  }, [load, active]);
 
   const acct = accounts.find((a) => a.accountId === pick) ?? null;
   const g = acct?.goal ?? null;

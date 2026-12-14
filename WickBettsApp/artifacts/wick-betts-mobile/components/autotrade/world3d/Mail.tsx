@@ -9,6 +9,7 @@ import { Image, Linking, Platform, Pressable, ScrollView, Switch, Text, View } f
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '@/context/AuthContext';
 import { API_BASE } from '@/lib/apiUrl';
+import { useActive } from '@/hooks/useActive';
 
 export interface Story {
   id: string;
@@ -32,6 +33,7 @@ const SEEN_BREAKING_KEY = 'botworld.breaking.seen';
 
 /** The mail, refreshed every 5 minutes. `locked` = this user has no plan with news. */
 export function useMail(enabled = true) {
+  const active = useActive();
   const { getToken } = useAuth();
   const [mail, setMail] = useState<MailData | null>(null);
   const [locked, setLocked] = useState(false);
@@ -57,11 +59,12 @@ export function useMail(enabled = true) {
     }
   }, [getToken]);
   useEffect(() => {
+    if (!active) return; // paused while not visible
     if (!enabled) return;
     void load();
     const id = setInterval(() => void load(), 5 * 60_000);
     return () => clearInterval(id);
-  }, [enabled, load]);
+  }, [enabled, load, active]);
 
   const newest = mail?.stories[0]?.id ?? null;
   const unread = !!newest && newest !== readId;

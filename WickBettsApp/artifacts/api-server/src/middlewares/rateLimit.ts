@@ -92,5 +92,6 @@ export function rateLimit({ max, windowMs, name }: RateLimitOptions) {
 //     latency-heavy external AI API (trade review, screenshot scanning) —
 //     these are the routes where abuse is both cheapest to trigger and
 //     most expensive to us.
-export const apiRateLimit = rateLimit({ name: "api", max: 300, windowMs: 5 * 60 * 1000 });
+// ~4 requests a second sustained: the app polls fast while a screen is open (and pauses when hidden).
+export const apiRateLimit = rateLimit({ name: "api", max: 1200, windowMs: 5 * 60 * 1000 });
 export const aiRateLimit = rateLimit({ name: "ai", max: 10, windowMs: 10 * 60 * 1000 });

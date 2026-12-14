@@ -10,6 +10,7 @@ import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { API_BASE } from '@/lib/apiUrl';
 import { Btn, Chips, Field, s as ui } from '@/components/autotrade/shared';
+import { useActive } from '@/hooks/useActive';
 
 type Grade = 'A' | 'B' | 'C' | 'D' | 'F';
 interface Entry {
@@ -75,6 +76,7 @@ const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart
 const price = (n: number | null) => (n === null ? '—' : Math.abs(n) < 0.001 ? n.toExponential(3) : n.toLocaleString('en-US', { maximumFractionDigits: Math.abs(n) >= 100 ? 2 : 5 }));
 
 export default function AdminJournalScreen() {
+  const active = useActive();
   const router = useRouter();
   const colors = useColors();
   const { getToken, user } = useAuth();
@@ -111,11 +113,12 @@ export default function AdminJournalScreen() {
   }, [getToken, month, tz]);
 
   useEffect(() => {
+    if (!active) return; // paused while not visible
     if (!isAdmin) return;
     void load();
     const id = setInterval(() => void load(), 60_000);
     return () => clearInterval(id);
-  }, [isAdmin, load]);
+  }, [isAdmin, load, active]);
 
   // Filter by bot, and recompute day totals for the filter.
   const entries = (data?.entries ?? []).filter((e) => source === 'all' || e.source === source);
