@@ -35,9 +35,10 @@ import { liveTradingAllowed, logEvent } from "../services/autotrade/runner.js";
 import { cryptoLiveAllowed, loadCryptoSettings, logCryptoEvent } from "../services/crypto/cryptoRunner.js";
 import { clearReadinessCache, labStatus, liveReadiness as optionsReadiness } from "../services/alpaca/lab.js";
 import { loadConnection } from "../services/robinhood/connection.js";
+import { responseCache } from "../middlewares/responseCache.js";
 
 const router = Router();
-router.use(requireAuth, requireAdmin);
+router.use(requireAuth, requireAdmin, responseCache());
 
 type BotStatus = SideReadiness & {
   bot: BotId;

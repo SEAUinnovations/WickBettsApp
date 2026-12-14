@@ -22,9 +22,10 @@ import { forceCloseLabTrade, openLabTrades } from "../services/alpaca/lab.js";
 import { accountKey, capitalRow, optionsCapital } from "../services/capital.js";
 import * as alpaca from "../services/alpaca/client.js";
 import { optionPaperTradesTable, type OptionPaperTrade } from "../lib/db.js";
+import { responseCache } from "../middlewares/responseCache.js";
 
 const router = Router();
-router.use(requireAuth, requireAdmin);
+router.use(requireAuth, requireAdmin, responseCache());
 
 // GET /api/admin/trades?filter=all|futures|crypto&view=live|demo
 // view: LIVE = live accounts and the live crypto wallet (real money); DEMO =

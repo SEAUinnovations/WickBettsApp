@@ -12,6 +12,7 @@ import { TradesDashboardCard } from '../TradesDashboardCard';
 import { LivePricesStrip } from '../LivePricesStrip';
 import { BreakingBanner, MailPanel, useMail } from './Mail';
 import type { DeskNote } from './desk';
+import { useActive } from '@/hooks/useActive';
 import { isTpExit, popAccount, POP_MS, type Pop } from './champagne';
 import { Image, PanResponder, Platform, Pressable, ScrollView, Text, View, type LayoutChangeEvent } from 'react-native';
 import { NavBall } from './NavBall';
@@ -40,7 +41,7 @@ const ART = {
 /** `paused`: stop animating (e.g. scrolled off screen) so the rest of the screen stays responsive. */
 /** `controls`: the bot control panel, opened from the power button (no separate card under the world). */
 /** `newspaper`: market context + AI analyst, opened by tapping the paper on the platform; `edition` changes when a new brief is out. */
-export function BotWorld({ data, api, paused, controls, controlTone, newspaper, edition, member = false }: {
+export function BotWorld({ data, api, paused: pausedProp, controls, controlTone, newspaper, edition, member = false }: {
   data: Omit<WorldData, 'trades'> | null; api: Api; paused?: boolean; controls?: React.ReactNode; controlTone?: 'on' | 'off' | 'idle';
   newspaper?: React.ReactNode; edition?: { id: string; headline: string } | null;
   /**
@@ -51,6 +52,9 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
    */
   member?: boolean;
 }) {
+  // Everything here (polling and the animation clock) stops while Bot World isn't on screen.
+  const visible = useActive();
+  const paused = !!pausedProp || !visible;
   const colors = useColors();
   const router = useRouter();
   const [open, setOpenState] = useState(true);
@@ -299,12 +303,14 @@ export function BotWorld({ data, api, paused, controls, controlTone, newspaper, 
       // keep the last good set
     }
   }, [api]);
+  // In a trade: keep the positions coming at the fastest pace, on screen or not.
+  const inTrade = trades.some((tr) => !tr.closed);
   useEffect(() => {
-    if (!open) return;
+    if (!open || (paused && !inTrade)) return;
     void loadTrades();
-    const id = setInterval(() => void loadTrades(), streaming ? 3_000 : 15_000);
+    const id = setInterval(() => void loadTrades(), streaming || inTrade ? 3_000 : 15_000);
     return () => clearInterval(id);
-  }, [open, loadTrades, streaming]);
+  }, [open, paused, inTrade, loadTrades, streaming]);
 
   /** Send an idle bot over to pick the paper up and read it (no one if everyone is busy). */
   const sendReader = useCallback((prefer?: string) => {

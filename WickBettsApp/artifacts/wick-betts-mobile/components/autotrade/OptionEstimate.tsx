@@ -7,6 +7,7 @@ import { ActivityIndicator, Text, View, useWindowDimensions } from 'react-native
 import Svg, { Circle, Line, Polyline, Rect, Text as SvgText } from 'react-native-svg';
 import { useColors } from '@/hooks/useColors';
 import { GREEN, s, type Api } from './shared';
+import { useActive } from '@/hooks/useActive';
 
 const RED = '#F87171';
 
@@ -26,12 +27,14 @@ const money = (v: number) => `${v >= 0 ? '+' : '−'}$${Math.abs(v).toFixed(0)}`
 const pct = (p: number) => `${Math.round(p * 100)}%`;
 
 export function OptionEstimate({ api, tradeId }: { api: Api; tradeId: string }) {
+  const active = useActive();
   const colors = useColors();
   const { width } = useWindowDimensions();
   const [e, setE] = useState<Estimate | null>(null);
   const [err, setErr] = useState('');
 
   useEffect(() => {
+    if (!active) return; // paused while not visible
     let alive = true;
     const load = () =>
       api<Estimate>(`/options-lab/trades/${encodeURIComponent(tradeId.replace(/^opt:/, ''))}/estimate`)
@@ -43,7 +46,7 @@ export function OptionEstimate({ api, tradeId }: { api: Api; tradeId: string }) 
       alive = false;
       clearInterval(h);
     };
-  }, [api, tradeId]);
+  }, [api, tradeId, active]);
 
   if (err) return <Text style={[s.small, { color: colors.destructive, marginTop: 6 }]}>{err}</Text>;
   if (!e) return <ActivityIndicator color={colors.primary} style={{ marginTop: 8 }} />;

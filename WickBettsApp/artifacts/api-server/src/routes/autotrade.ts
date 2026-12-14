@@ -96,6 +96,7 @@ import {
   rulesOf,
   runAutotradeTick,
 } from "../services/autotrade/runner.js";
+import { responseCache } from "../middlewares/responseCache.js";
 
 const router = Router();
 
@@ -202,7 +203,7 @@ router.get("/tradovate/oauth/callback", async (req: Request, res: Response) => {
   }
 });
 
-router.use(requireAuth, requireAdmin);
+router.use(requireAuth, requireAdmin, responseCache());
 // Prop firm bot (Lucid on Tradovate): setup, rule status, lanes.
 router.use("/prop", propFirmRouter);
 // Copy trading: leader account → follower accounts.

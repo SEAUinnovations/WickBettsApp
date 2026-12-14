@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { API_BASE } from '@/lib/apiUrl';
 import { useAuth } from '@/context/AuthContext';
+import { useAppActive } from '@/hooks/useActive';
 
 export interface NewsArticle {
   id: string;
@@ -15,6 +16,7 @@ export interface NewsArticle {
 }
 
 export function useNewsFeed() {
+  const active = useAppActive();
   const { getToken } = useAuth();
   const [articles, setArticles] = useState<NewsArticle[]>([]);
   const [loading, setLoading] = useState(true);
@@ -60,10 +62,11 @@ export function useNewsFeed() {
   }, [getToken]);
 
   useEffect(() => {
+    if (!active) return; // paused while not visible
     void fetch_();
     const interval = setInterval(() => void fetch_(), refreshIntervalMs);
     return () => clearInterval(interval);
-  }, [fetch_, refreshIntervalMs]);
+  }, [fetch_, refreshIntervalMs, active]);
 
   return { articles, loading, error, subscriptionRequired, lastFetch, refreshIntervalMs, refresh: fetch_ };
 }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { API_BASE } from '@/lib/apiUrl';
 import { useAuth } from '@/context/AuthContext';
+import { useAppActive } from '@/hooks/useActive';
 
 export interface QuoteItem {
   symbol: string;
@@ -24,6 +25,7 @@ interface MarketData {
 }
 
 export function useMarketData() {
+  const active = useAppActive();
   const { getToken } = useAuth();
   const [data, setData] = useState<MarketData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -63,10 +65,11 @@ export function useMarketData() {
   }, [getToken]);
 
   useEffect(() => {
+    if (!active) return; // paused while not visible
     void fetch_();
     const interval = setInterval(() => void fetch_(), refreshIntervalMs);
     return () => clearInterval(interval);
-  }, [fetch_, refreshIntervalMs]);
+  }, [fetch_, refreshIntervalMs, active]);
 
   return { data, loading, error, subscriptionRequired, refresh: fetch_ };
 }

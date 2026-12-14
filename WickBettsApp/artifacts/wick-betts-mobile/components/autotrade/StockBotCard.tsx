@@ -6,6 +6,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Text, View } from 'react-native';
 import { useColors } from '@/hooks/useColors';
 import { Btn, Chips, EnvToggle, Field, GREEN, Metric, ORANGE, LIVE_RED, fmtTime, s as ui, type Api, type ConfirmTap, type Run } from './shared';
+import { useActive } from '@/hooks/useActive';
 
 interface Settings {
   enabled: boolean;
@@ -58,6 +59,7 @@ const usd = (n: number | null | undefined) => (n === null || n === undefined || 
 const signed = (n: number | null | undefined) => (n === null || n === undefined ? '—' : `${n >= 0 ? '+' : '−'}$${Math.abs(n).toFixed(2)}`);
 
 export function StockBotCard({ adminApi, run, busy, confirmTap, armed }: { adminApi: Api; run: Run; busy: string | null; confirmTap: ConfirmTap; armed: string | null }) {
+  const visible = useActive();
   const colors = useColors();
   const api: Api = useCallback(<T,>(p: string, m = 'GET', b?: unknown) => adminApi<T>(`/stocks${p}`, m, b), [adminApi]);
   const [o, setO] = useState<Overview | null>(null);
@@ -66,10 +68,11 @@ export function StockBotCard({ adminApi, run, busy, confirmTap, armed }: { admin
   const [form, setForm] = useState<Record<string, string> | null>(null);
   const load = useCallback(() => api<Overview>('').then((x) => { setO(x); setErr(''); }).catch((e) => setErr((e as Error).message)), [api]);
   useEffect(() => {
+    if (!visible) return; // paused while not visible
     void load();
     const id = setInterval(() => void load(), 30_000);
     return () => clearInterval(id);
-  }, [load]);
+  }, [load, visible]);
 
   const act = (key: string, fn: () => Promise<unknown>) =>
     run(key, async () => {

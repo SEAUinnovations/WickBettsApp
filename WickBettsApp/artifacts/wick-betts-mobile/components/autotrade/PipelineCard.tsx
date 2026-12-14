@@ -8,6 +8,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { Btn, Chips, GREEN, ORANGE, fmtTime, s, type Api } from './shared';
+import { useActive } from '@/hooks/useActive';
 
 type Stage = 'learning' | 'probation' | 'active' | 'benched' | 'retired';
 
@@ -62,6 +63,7 @@ const STAGE_ORDER: Record<Stage, number> = { active: 0, probation: 1, learning: 
 const STAGE_LABEL: Record<Stage, string> = { active: 'ACTIVE', probation: 'PROBATION', learning: 'LEARNING', benched: 'BENCHED', retired: 'RETIRED' };
 
 export function PipelineCard({ api, accountId }: { api: Api; accountId: string }) {
+  const active = useActive();
   const colors = useColors();
   const router = useRouter();
   const [data, setData] = useState<PipelineResponse | null>(null);
@@ -82,10 +84,11 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
     }
   }, [api]);
   useEffect(() => {
+    if (!active) return; // paused while not visible
     void load();
     const id = setInterval(() => void load(), 30_000);
     return () => clearInterval(id);
-  }, [load]);
+  }, [load, active]);
 
   const acct = data?.accounts.find((a) => a.id === accountId);
   const names = new Map((data?.playbooks ?? []).map((p) => [p.key, p.name.includes('→') ? p.name : `${p.name} · ${p.timeframe}`]));

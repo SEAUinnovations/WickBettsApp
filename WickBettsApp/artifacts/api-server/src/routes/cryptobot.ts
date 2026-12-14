@@ -41,9 +41,10 @@ import {
   scannerStats,
   sellPosition,
 } from "../services/crypto/cryptoRunner.js";
+import { responseCache } from "../middlewares/responseCache.js";
 
 const router = Router();
-router.use(requireAuth, requireAdmin);
+router.use(requireAuth, requireAdmin, responseCache());
 
 const errMsg = (err: unknown) => (err instanceof Error ? err.message : String(err));
 

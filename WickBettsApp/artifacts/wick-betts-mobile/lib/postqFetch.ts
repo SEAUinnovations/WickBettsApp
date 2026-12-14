@@ -57,8 +57,57 @@ export interface SealedResult<T> {
   sealed: boolean;
 }
 
+// ── Client cache ────────────────────────────────────────────────────────────
+// Several components poll the same paths (the admin screen and Bot World both
+// read trades, capital, goals...). Identical GETs share one request while it's
+// in flight, and an answer is reused for GET_TTL_MS (shorter than the fastest
+// poll, so nothing gets slower). Any write clears it. A 429 starts a cool-down
+// during which GETs are answered from the last good copy instead of the server.
+const GET_TTL_MS = 1_500;
+const COOL_MS = 15_000;
+const cache = new Map<string, { at: number; res: SealedResult<unknown> }>();
+const inflight = new Map<string, Promise<SealedResult<unknown>>>();
+let coolUntil = 0;
+
+/** Forget every cached answer (sign-out, account switch). */
+export function clearApiCache(): void {
+  cache.clear();
+  inflight.clear();
+  coolUntil = 0;
+}
+
 /** JSON request to the API, sealed when the server supports PostQ. `url` is absolute. */
-export async function postqFetch<T>(url: string, init: { method?: string; token?: string | null; body?: unknown }, retried = false): Promise<SealedResult<T>> {
+export async function postqFetch<T>(url: string, init: { method?: string; token?: string | null; body?: unknown }): Promise<SealedResult<T>> {
+  const method = (init.method ?? 'GET').toUpperCase();
+  if (method !== 'GET') {
+    const r = await sendSealed<T>(url, init);
+    if (r.ok) cache.clear();
+    return r;
+  }
+  const now = Date.now();
+  const hit = cache.get(url);
+  if (hit && (now - hit.at < GET_TTL_MS || now < coolUntil)) return hit.res as SealedResult<T>;
+  if (now < coolUntil) return { ok: false, status: 429, json: { error: 'Too many requests. Try again shortly.' } as T, sealed: false };
+  const running = inflight.get(url);
+  if (running) return running as Promise<SealedResult<T>>;
+  const p = sendSealed<T>(url, init)
+    .then((r) => {
+      if (r.ok) {
+        cache.set(url, { at: Date.now(), res: r });
+        if (cache.size > 300) for (const [k, v] of cache) if (Date.now() - v.at > 60_000) cache.delete(k);
+      } else if (r.status === 429) {
+        coolUntil = Date.now() + COOL_MS;
+        const last = cache.get(url);
+        if (last) return last.res as SealedResult<T>;
+      }
+      return r;
+    })
+    .finally(() => inflight.delete(url));
+  inflight.set(url, p as Promise<SealedResult<unknown>>);
+  return p;
+}
+
+async function sendSealed<T>(url: string, init: { method?: string; token?: string | null; body?: unknown }, retried = false): Promise<SealedResult<T>> {
   const method = (init.method ?? 'GET').toUpperCase();
   const key = await loadKey();
   if (!key) {
@@ -92,7 +141,7 @@ export async function postqFetch<T>(url: string, init: { method?: string; token?
   if (res.ok) throw new Error('PostQ: the server answered a sealed request without sealing it; refusing the answer');
   if (!retried && (raw as { code?: string })?.code === 'transport_key_unknown') {
     await loadKey(true);
-    return postqFetch<T>(url, init, true);
+    return sendSealed<T>(url, init, true);
   }
   // Errors before the request was opened (bad envelope, rate limit) come back plain.
   return { ok: false, status: res.status, json: raw as T, sealed: false };
