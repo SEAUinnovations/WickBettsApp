@@ -614,25 +614,22 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
       {isLive && tradelocker ? (
         <View style={[ui.btnRow, { marginTop: 6 }]}>
           <Btn
-            label={armed === `copy-${a.id}` ? 'Tap again: copy & turn demo off' : busy === `copy-${a.id}` ? 'Copying…' : 'Copy lanes & risk from demo'}
+            label={armed === `copy-${a.id}` ? 'Tap again: copy & turn demo off' : busy === `copy-${a.id}` ? 'Copying…' : 'Copy risk settings from demo'}
             icon="copy-outline"
             disabled={busy !== null}
             onPress={() => confirmTap(`copy-${a.id}`, () => api(`/accounts/${a.id}/copy-from-demo`, 'POST', { turnDemoOff: true }))}
           />
           <Btn
-            label={armed === `sync-${a.id}` ? 'Tap again: update live lanes' : busy === `sync-${a.id}` ? 'Syncing…' : 'Sync lanes from demo'}
+            label={armed === `sync-${a.id}` ? 'Tap again: regrade lanes' : busy === `sync-${a.id}` ? 'Grading…' : 'Regrade lanes now'}
             icon="sync-outline"
             disabled={busy !== null}
             onPress={() => confirmTap(`sync-${a.id}`, () => api(`/accounts/${a.id}/sync-lanes`, 'POST'))}
           />
         </View>
       ) : null}
-      {isLive && tradelocker && a.lanesSyncedAt ? (
-        <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>Lanes last copied from demo {fmtTime(a.lanesSyncedAt)}.</Text>
-      ) : null}
       {isLive && tradelocker ? (
         <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>
-          Going live copies the demo's exact lanes, strategies and risk here and switches the demo bot off (it happens on its own when you flip Futures to LIVE or turn this account on). Live lanes then stay as copied. Turn the demo back on to try new lanes, and press Sync to bring its lane updates to live.
+          Live finds its own trades: it grades its own lanes on its own prices, using the real results of every bot (demo and live) as shared data, and benches a lane that loses here even if demo likes it. Going live copies only the demo's risk settings and switches the demo bot off; turn the demo back on to keep testing lanes.
         </Text>
       ) : null}
       {!a.enabled && isLive && !overview.runner.allowLive ? (
