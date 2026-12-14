@@ -68,8 +68,15 @@ export function accountFunds(x: {
   const auto = derived !== null && derived >= CREDIT_NOISE_USD ? Math.round(derived * 100) / 100 : null;
   const credit = manual ?? (reported !== null && reported > 0 ? reported : auto ?? 0);
   const creditSource = manual !== null ? "manual" : reported !== null && reported > 0 ? "broker" : auto !== null ? "auto" : "none";
-  const cashEquity = Math.max(0, x.equity - credit);
-  const cashBalance = openPnl !== null ? Math.max(0, x.equity - credit - openPnl) : x.balance !== null ? Math.max(0, Math.min(x.balance, cashEquity)) : null;
+  // Cash never exceeds what the broker shows as Balance (GenesisFX keeps credit out of it), so a typed
+  // credit that's a little low can't hand the bot money it doesn't have; a high one only shrinks cash.
+  const fromCredit = openPnl !== null ? x.equity - credit - openPnl : null;
+  const cashBalance =
+    fromCredit !== null && x.balance !== null ? Math.max(0, Math.min(x.balance, fromCredit))
+    : fromCredit !== null ? Math.max(0, fromCredit)
+    : x.balance !== null ? Math.max(0, Math.min(x.balance, x.equity - credit))
+    : null;
+  const cashEquity = Math.max(0, cashBalance !== null && openPnl !== null ? cashBalance + openPnl : x.equity - credit);
   let freeMargin = find(x.raw, FREE_MARGIN_KEYS);
   if (freeMargin === null) {
     const used = find(x.raw, USED_MARGIN_KEYS);
