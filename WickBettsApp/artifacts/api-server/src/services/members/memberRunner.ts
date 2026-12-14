@@ -30,6 +30,7 @@ import { autotraderAccess } from "../../lib/autotraderAccess.js";
 import { logger } from "../../lib/logger.js";
 import { sendExpoPush } from "../../utils/pushNotifications.js";
 import { fetchYahooIntervalBars } from "../intradayData.js";
+import { streamPrice, watchAlpaca } from "../alpaca/stream.js";
 import type { DailyBar } from "../technicalAnalysis.js";
 import { approvalCheck, pnlUsd, proposalTtlMs, splitClosed, walkPosition } from "./paper.js";
 import { evaluateRules, orderPreview, paperQuantity, TF_MS, validateRules, type MemberRules, type Timeframe, type VBar } from "./rules.js";
@@ -168,6 +169,10 @@ async function ownOrder(userId: string, id: string): Promise<MemberOrder | null>
 }
 
 async function latestPrice(symbol: string, tf: Timeframe): Promise<number | null> {
+  // Alpaca's real-time stream when it has this symbol (stocks, ETFs, crypto).
+  watchAlpaca([symbol]);
+  const live = streamPrice(symbol);
+  if (live) return live.price;
   // Approvals and manual closes want a fresh price: drop cached bars older than 15 seconds.
   const key = `${symbol}|${tf}|signal`;
   const hit = cache.get(key);

@@ -11,7 +11,7 @@ import * as alpaca from "../services/alpaca/client.js";
 import { streamsHub } from "../services/autotrade/streams.js";
 import { liveSnapshot } from "../services/autotrade/livePrices.js";
 import { oandaStreamStatus } from "../services/autotrade/oandaStream.js";
-import { breakouts } from "../services/autotrade/runner.js";
+import { breakouts, refreshBalance } from "../services/autotrade/runner.js";
 import { deskSnapshot } from "../services/deskBus.js";
 import { copyDemoToLive, HISTORY_DAYS, pipelineStatus, regradeSoon, syncLanesFromDemo } from "../services/autotrade/pipelineRunner.js";
 import { GRADING, PLAYBOOKS, REAL_RULES, SETTLE, realStats } from "../services/autotrade/pipeline.js";
@@ -679,6 +679,8 @@ router.post("/accounts", async (req: Request, res: Response) => {
   // Demo accounts chosen to trade start now; every account gets its strategy lanes graded.
   if (environment === "demo") await ensureDemoStarters().catch((err) => logger.warn(`[autotrade] demo starter failed: ${errMsg(err)}`));
   for (const row of added) if (row.environment === "live") regradeSoon(row);
+  // Show real balances on the new cards right away (no trading).
+  for (const row of added) void refreshBalance(row).catch(() => undefined);
   res.status(201).json({ account: added[0] ? publicAccount(added[0]) : null, accounts: added.map(publicAccount), note: notes.join("; ") || null });
 });
 
