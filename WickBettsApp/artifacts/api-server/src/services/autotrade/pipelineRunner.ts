@@ -340,6 +340,9 @@ export async function maybeRunPipeline(accounts: AutotradeAccount[]): Promise<vo
     if (acct.environment === "live" && !(acct as { propFirm?: string | null }).propFirm && acct.provider === "tradelocker") {
       if ((acct as { lanesSyncedAt?: Date | null }).lanesSyncedAt) continue;
       if (!(await laneSourceFor(acct))) continue;
+      // Never copied yet: copy now (no broker calls), don't wait for the 6-hour schedule.
+      void gradeAccount(acct);
+      return;
     }
     if (Date.now() - (lastGraded.get(acct.id) ?? 0) >= REGRADE_MS) {
       // Fire and forget: grading takes a while and the tick shouldn't wait.

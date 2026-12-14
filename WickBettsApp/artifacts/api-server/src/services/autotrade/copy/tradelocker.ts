@@ -10,7 +10,7 @@ import { logger } from "../../../lib/logger.js";
 import { notifyAdmins } from "../../../utils/adminAlerts.js";
 import { accountTradesIn, getBotMode } from "../../botMode.js";
 import { accountTradingEquity } from "../../capital.js";
-import { accountFunds, applyMarginCap, marginCapLots } from "../accountFunds.js";
+import { accountFunds, applyMarginCap, blownReason, marginCapLots } from "../accountFunds.js";
 import { effectiveRiskPct, resolveInstrument } from "../execution.js";
 import { RISK_LIMITS, checkEntry, sizePosition } from "../risk.js";
 import { clientFor, countTradesSince, liveTradingAllowed, logEvent, priceDigits, rulesOf } from "../runner.js";
@@ -72,7 +72,9 @@ async function copyOne(leader: AutotradeAccount, acct: AutotradeAccount, multipl
 
   if (state.equity === null) return skip("couldn't read the account's equity");
   const funds = accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, manualCredit: acct.tradeCreditUsd, leverage: acct.leverage });
-  // Real cash only: trade credit adds buying power, never risk.
+  // Real cash only: trade credit adds buying power, never risk. Cash gone = blown: no copies.
+  const blown = blownReason(funds);
+  if (blown) return skip(blown);
   const equity = await accountTradingEquity(acct, funds.cashEquity, state.balance !== null ? state.equity - state.balance : 0);
   const rules = rulesOf(acct);
   const today = new Date().toISOString().slice(0, 10);

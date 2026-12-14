@@ -18,7 +18,7 @@
 //   account.haltedReason        set by the daily loss limit or "Stop & flatten"
 
 import { accountDayStart, accountTradingEquity, clearResetHalts } from "../capital.js";
-import { accountFunds, applyMarginCap, DEFAULT_LEVERAGE, marginCapLots } from "./accountFunds.js";
+import { accountFunds, applyMarginCap, blownReason, DEFAULT_LEVERAGE, marginCapLots } from "./accountFunds.js";
 import { onBreakout, setLive, type Breakout } from "./livePrices.js";
 import { startOandaStream } from "./oandaStream.js";
 import { deskCheck, dirOf, report, syncAccount } from "../deskBus.js";
@@ -438,6 +438,13 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
       lastError: null,
     } as any)
     .where(eq(autotradeAccountsTable.id, acct.id));
+
+  // Cash gone = blown: leftover credit isn't money to trade with.
+  const blown = blownReason(funds);
+  if (blown && !acct.haltedReason) {
+    await haltAndFlatten(acct, blown);
+    return;
+  }
 
   if (!acct.haltedReason && dailyLossBreached(rules, equity, dayStartEquity)) {
     const dd = dailyDrawdownPct(equity, dayStartEquity).toFixed(2);

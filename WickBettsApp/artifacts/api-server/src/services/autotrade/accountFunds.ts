@@ -1,7 +1,9 @@
 // Pure: what an account really holds (accountFunds.test.ts).
 //
 // GenesisFX can add "trade credit" to a live account. Credit adds buying power
-// (margin) but can't be withdrawn, and losses come out of the real balance. So:
+// (margin) but can't be withdrawn, and losses come out of the real balance.
+// GenesisFX folds it into the balance (TradeLocker doesn't report it apart), so
+// the amount redeemed is entered per account (tradeCreditUsd). So:
 //   cash          = broker balance − credit       ← what we protect
 //   cash equity   = broker equity  − credit       ← what risk %, the daily loss
 //                                                   limit and goals work from
@@ -97,4 +99,16 @@ export function applyMarginCap(
   if (cap < minLot - 1e-9) return { ok: false, reason: `Not enough free margin for the minimum ${minLot} lots (margin, credit included, allows ${Math.max(0, cap).toFixed(2)})` };
   const lots = Number(cap.toFixed(6));
   return { ok: true, lots, riskAmount: (sizing.riskAmount * lots) / sizing.lots, note: `size cut from ${sizing.lots} to ${lots} lots by free margin` };
+}
+
+/**
+ * Blown: the real cash is gone. Whatever balance is left is trade credit,
+ * which isn't money to trade with, so the account halts and takes no more
+ * trades. Null when the account is fine.
+ */
+export function blownReason(f: Pick<AccountFunds, "cashEquity" | "credit">): string | null {
+  if (f.cashEquity > 0) return null;
+  return f.credit > 0
+    ? `Account blown: the cash is gone; the ${f.credit.toFixed(2)} left in the balance is trade credit only, so no more trades`
+    : "Account blown: no cash left, so no more trades";
 }
