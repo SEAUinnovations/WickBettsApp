@@ -80,6 +80,7 @@ import { currentGoal, effectiveMultiplier, refreshMultiplier } from "../services
 import { GOAL_RULES, GOAL_WINDOWS, WINDOW_LABEL, maxAllowedMultiplier, weekStartNY, windowEnd, type GoalWindow } from "../services/autotrade/goals.js";
 import { RISK_PROFILES, RISK_PROFILE_KEYS, profileOf } from "../services/autotrade/riskProfile.js";
 import { riskStateOf } from "../services/autotrade/autoRisk.js";
+import { manualStudy } from "../services/autotrade/manualEvidence.js";
 import { autotradeGoalsTable, autotradeAnalystReportsTable, cryptoEventsTable, optionProposalsTable } from "../lib/db.js";
 import { ANALYST_SLOTS } from "../services/autotrade/analyst.js";
 import {
@@ -1632,6 +1633,19 @@ router.post("/accounts/:id/auto-risk", async (req: Request, res: Response) => {
   await db.update(autotradeAccountsTable).set({ riskState: { ...rs, auto: on }, updatedAt: new Date() } as any).where(eq(autotradeAccountsTable.id, acct.id));
   await logEvent({ accountId: acct.id, kind: "settings", message: on ? "Auto risk on: risk, open trades and the session loss limit follow the cash" : "Auto risk off: the account's own risk settings apply" });
   res.json({ ok: true, auto: on });
+});
+
+// GET /api/admin/autotrade/manual-study — the latest study of trades opened by hand:
+// setups ranked by how often they're traded (services/autotrade/manualStudy.ts).
+router.get("/manual-study", (_req: Request, res: Response) => {
+  const s = manualStudy();
+  res.json(s ? { at: s.at, days: s.days, accounts: s.accounts, handTrades: s.handTrades, setups: s.setups, lanesWithEvidence: Object.keys(s.evidence).length } : { at: null });
+});
+
+// POST /api/admin/autotrade/manual-study/run — run the study now (takes a few minutes).
+router.post("/manual-study/run", (_req: Request, res: Response) => {
+  void import("../services/autotrade/manualStudy.js").then((m) => m.runManualStudy()).catch(() => undefined);
+  res.json({ ok: true, started: true });
 });
 
 // GET /api/admin/autotrade/desk — what the bots are telling each other:

@@ -6,6 +6,7 @@
 
 import { SCALP } from "./scalp.js";
 import { normalSpread } from "./spreadWatch.js";
+import { manualStudy } from "./manualEvidence.js";
 import { sessionTag, smaSeriesFrom, smaTag, volumeTags } from "./confluence.js";
 import { pickLaneSource, riskFieldsFrom, type RiskFields } from "./laneSource.js";
 import { candleTag } from "./candles.js";
@@ -352,6 +353,11 @@ async function pooledResults(acct: AutotradeAccount): Promise<{ all: Map<string,
     const r = t.risk && t.exit !== null ? ((t.side === "sell" ? -1 : 1) * (t.exit - t.entry)) / t.risk : null;
     (groups.get(k) ?? groups.set(k, []).get(k)!).push({ pnl: t.pnl, r });
     if (demoIds.has(t.accountId)) (demoGroups.get(k) ?? demoGroups.set(k, []).get(k)!).push({ pnl: t.pnl, r });
+  }
+  // Training: the owner's hand trades that a lane's signal matched count as evidence for that lane
+  // (shared pool only; demo proof still needs demo trades). Oldest first, like the rest.
+  for (const [k, rows] of Object.entries(manualStudy()?.evidence ?? {})) {
+    (groups.get(k) ?? groups.set(k, []).get(k)!).unshift(...rows);
   }
   const toStats = (m: Map<string, Array<{ pnl: number | null; r: number | null }>>) => new Map([...m].map(([k, rows]) => [k, realStats(rows, rows.length)]));
   return { all: toStats(groups), demo: toStats(demoGroups) };
