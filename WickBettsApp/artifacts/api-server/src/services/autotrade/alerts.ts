@@ -96,6 +96,23 @@ function alertForEvent(e: AlertableEvent, acct: Pick<AutotradeAccount, "id" | "l
         email: true,
         dedupeKey: `stop_adopted:${acct.id}:${e.symbol}:${e.stopLoss}`,
       };
+    case "hand_no_stop":
+      return {
+        level: "warning",
+        title: `${live ? "LIVE " : ""}Your ${sym}trade has no stop`.replace(/\s+/g, " ").trim(),
+        body: `${where}: ${e.message}`,
+        email: true,
+        ...(live ? { live: true } : {}),
+        dedupeKey: `hand_no_stop:${acct.id}:${e.symbol}:${e.entryPrice}`,
+      };
+    case "hand_stop_set":
+      return {
+        level: "warning",
+        title: `${live ? "LIVE " : ""}Safety stop added to your ${sym}trade`.replace(/\s+/g, " ").trim(),
+        body: `${where}: ${e.message}`,
+        email: true,
+        dedupeKey: `hand_stop_set:${acct.id}:${e.symbol}:${e.stopLoss}`,
+      };
     case "protect_failed":
       return {
         level: "critical",

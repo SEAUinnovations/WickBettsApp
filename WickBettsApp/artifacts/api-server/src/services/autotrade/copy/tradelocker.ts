@@ -4,6 +4,7 @@
 // so the follower's own protection (broker stop check, enforced stop,
 // break-even at 20%, trailing) looks after it like any other trade.
 
+import { knownOwner } from "../ownership.js";
 import { eq } from "drizzle-orm";
 import { db, autotradeAccountsTable, autotradeCopyLinksTable, type AutotradeAccount } from "../../../lib/db.js";
 import { logger } from "../../../lib/logger.js";
@@ -133,7 +134,7 @@ async function copyOne(leader: AutotradeAccount, acct: AutotradeAccount, multipl
     // No answer: look before deciding. Never send it again blind (that's how duplicates happen).
     if (timeout) {
       const after = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum, { fresh: true }).catch(() => null);
-      const landed = after?.find((p) => p.tradableInstrumentId === inst.ins.tradableInstrumentId && sideOf(p.side) === t.side && near(p.avgPrice, price, 0.01));
+      const landed = after?.find((p) => knownOwner(acct.id, p.id) !== "hand" && p.tradableInstrumentId === inst.ins.tradableInstrumentId && sideOf(p.side) === t.side && near(p.avgPrice, price, 0.01));
       if (landed) {
         await logEvent({ accountId: acct.id, kind: "order_placed", symbol: t.symbol, side: t.side, lots: landed.qty, entryPrice: landed.avgPrice, stopLoss: sl, takeProfit: tp, message: `[copy of ${leader.label}] broker was slow but the order filled: ${t.side.toUpperCase()} ${landed.qty} ${t.symbol} @ ${landed.avgPrice}, stop ${sl}` });
         await recordLink({ ...base, followerEntry: landed.avgPrice, stopLoss: sl, takeProfit: tp, qty: landed.qty, status: "open", reason: "confirmed after a slow broker answer" });
@@ -166,7 +167,8 @@ export async function mirrorTradeLockerClose(leader: AutotradeAccount, closed: {
       const client = clientFor(acct);
       const inst = await resolveInstrument(client, acct, l.symbol).catch(() => null);
       const positions = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum, { fresh: true });
-      const pos = positions.find((p) => (!inst || p.tradableInstrumentId === inst.ins.tradableInstrumentId) && sideOf(p.side) === l.side && l.followerEntry !== null && near(p.avgPrice, l.followerEntry, 0.01));
+      // Never a position the owner opened by hand on the follower account.
+      const pos = positions.find((p) => knownOwner(acct.id, p.id) !== "hand" && (!inst || p.tradableInstrumentId === inst.ins.tradableInstrumentId) && sideOf(p.side) === l.side && l.followerEntry !== null && near(p.avgPrice, l.followerEntry, 0.01));
       if (!pos) return closeLink(l.id);
       if (!mirror) return; // the copy runs on its own stop and target
       try {

@@ -21,7 +21,7 @@ import { accountDayStart, accountTradingEquity, clearResetHalts } from "../capit
 import { accountFunds, applyMarginCap, blownReason, creditChanged, DEFAULT_LEVERAGE, isCreditHalt, marginCapLots, openPnlOf, stateHasOpenPnl } from "./accountFunds.js";
 import { alpacaStreamStatus, startAlpacaStream } from "../alpaca/stream.js";
 import { insertUnmatched, trackCashFlows } from "./cashFlows.js";
-import { closedPositions, contractMismatch, fillPnl, fillsForPosition } from "./fills.js";
+import { closedPositions, contractMismatch, fillPnl, fillsForPosition, type HistoryOrder } from "./fills.js";
 import { normalSpread, recordSpread, wideSpreadCheck } from "./spreadWatch.js";
 import { scalpSpreadCheck } from "./scalp.js";
 import { onBreakout, setLive, type Breakout } from "./livePrices.js";
@@ -67,6 +67,7 @@ import { atr, closedBars, srZones, swingPivots, timeframeMs, type Bar, type Side
 import { detectThesis } from "./patterns.js";
 import { evaluateOrbRetest } from "./orb.js";
 import { emergencyStop, stopBreached, trailStop } from "./trailing.js";
+import { eventKey, forgetOwner, handModeFromEnv, handTradeAction, HAND_STOP_GRACE_MS, knownOwner, matchBotOrder, positionOwner, rememberOwner, type Owner } from "./ownership.js";
 import { mtfEntry, orbParams } from "./pipeline.js";
 import { SMA_TFS, SMA_TF_MS, maConfluence, maSeries, maStateAt, smaGate, smaSettings } from "./sma.js";
 
@@ -322,14 +323,19 @@ export function rulesOf(a: AutotradeAccount): RiskRules {
 
 // ── Flatten / halt ───────────────────────────────────────────────────────────
 
-/** Halts the account and closes every open position on it. */
-export async function haltAndFlatten(acct: AutotradeAccount, reason: string): Promise<void> {
+/**
+ * Halts the account and closes its positions. scope "all" (cash gone, or the
+ * admin's "Stop & flatten") closes everything; "bot" (the session loss limit)
+ * closes only the bot's own positions and leaves trades opened by hand open.
+ */
+export async function haltAndFlatten(acct: AutotradeAccount, reason: string, opts: { scope?: "all" | "bot" } = {}): Promise<void> {
   if (isTradovate(acct)) return flattenTradovate(acct, reason);
   await db
     .update(autotradeAccountsTable)
     .set({ haltedReason: reason, haltedAt: new Date(), updatedAt: new Date() })
     .where(eq(autotradeAccountsTable.id, acct.id));
   await logEvent({ accountId: acct.id, kind: "halt", message: reason });
+  if (opts.scope === "bot") return flattenBotPositions(acct);
   try {
     const res = await clientFor(acct).closeAllPositions(acct.brokerAccountId, acct.brokerAccNum);
     await logEvent({ accountId: acct.id, kind: "flatten", message: "Closed all positions", payload: res as any });
@@ -341,6 +347,41 @@ export async function haltAndFlatten(acct: AutotradeAccount, reason: string): Pr
       message: `Close-all FAILED, check the account in TradeLocker now: ${message}`,
     });
     throw err;
+  }
+}
+
+/** Closes the bot's own positions one by one; trades opened by hand (or not yet identified) stay open. */
+async function flattenBotPositions(acct: AutotradeAccount): Promise<void> {
+  const client = clientFor(acct);
+  const positions = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum, { fresh: true });
+  const events = await botOrderEvents(acct.id);
+  const owners = await ownersFor(acct, client, positions, events);
+  const closed: string[] = [];
+  const failed: string[] = [];
+  const kept: string[] = [];
+  for (const p of positions) {
+    const tracked = trailState.get(`${acct.id}:${p.id}`);
+    const owner = tracked ? (tracked.hand ? "hand" : "bot") : (owners.get(p.id)?.owner ?? "unknown");
+    const label = `${/sell|short/i.test(p.side) ? "short" : "long"} ${p.qty} @ ${p.avgPrice}`;
+    if (owner !== "bot") {
+      kept.push(label);
+      continue;
+    }
+    try {
+      await client.closePosition(acct.brokerAccNum, p.id);
+      closed.push(label);
+    } catch (err) {
+      if (alreadyClosed(err)) continue;
+      failed.push(`${label} (${err instanceof Error ? err.message : String(err)})`);
+    }
+  }
+  await logEvent({
+    accountId: acct.id,
+    kind: "flatten",
+    message: `Closed the bot's positions (${closed.length})${kept.length ? `; left ${kept.length} opened by hand: ${kept.join(", ")}` : ""}`,
+  });
+  if (failed.length) {
+    await logEvent({ accountId: acct.id, kind: "error", message: `Close FAILED for ${failed.join("; ")}: check the account in TradeLocker now` });
   }
 }
 
@@ -590,7 +631,7 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
 
   if (!acct.haltedReason && dailyLossBreached(rules, equity, dayStartEquity)) {
     const dd = dailyDrawdownPct(equity, dayStartEquity).toFixed(2);
-    await haltAndFlatten(acct, `Session loss limit hit: down ${dd}% this ${lossPeriodLabel(now)} (limit ${rules.maxDailyLossPct}%)`);
+    await haltAndFlatten(acct, `Session loss limit hit: down ${dd}% this ${lossPeriodLabel(now)} (limit ${rules.maxDailyLossPct}%)`, { scope: "bot" });
     return;
   }
   // Protect every open position (stop at the broker, stop enforced, trail) even while halted:
@@ -736,8 +777,16 @@ interface TrackedTrade {
   lastPrice: number | null;
   lastPl: number | null;
   trailed: boolean;
-  /** Not matched to one of the bot's orders: protected with an emergency stop. */
+  /** The bot's own position (tagged / recorded) whose order record is missing: protected with an emergency stop. */
   adopted?: boolean;
+  /** Opened by hand: the bot never closes it, never enforces a stop on it and never replaces the owner's stop. */
+  hand?: boolean;
+  /** When the bot first saw it (hand trades: start of the grace to set a stop). */
+  firstSeenMs?: number;
+  handAlerted?: boolean;
+  handStopTried?: boolean;
+  /** The bot order event matched to this position, so it can't be matched to another. */
+  botOrderKey?: string;
   /** Set once the bot closed it at market because price went through the stop. */
   enforcing?: boolean;
 }
@@ -745,6 +794,63 @@ const trailState = new Map<string, TrackedTrade>();
 /** Last time each account's broker stops were read over REST (the stream doesn't carry them). */
 const stopAudit = new Map<string, number>();
 const STOP_AUDIT_MS = 30_000;
+/** First time a position's owner couldn't be read from the broker's orders. */
+const unknownSince = new Map<string, number>();
+/** A position whose opening order still isn't in the broker's history after this is treated as a hand trade (left alone). */
+const UNKNOWN_OWNER_MS = 2 * 60_000;
+
+const ownerOrdersCache = new Map<string, { at: number; history: HistoryOrder[]; working: HistoryOrder[] }>();
+
+/** Bot order events (own lanes and copies) for this account, newest first. */
+async function botOrderEvents(acctId: string): Promise<any[]> {
+  return db
+    .select()
+    .from(autotradeEventsTable)
+    .where(and(eq(autotradeEventsTable.accountId, acctId), eq(autotradeEventsTable.kind, "order_placed")))
+    .orderBy(desc(autotradeEventsTable.createdAt))
+    .limit(300);
+}
+
+/**
+ * Owner of each position (ownership.ts): from the order that opened it, read
+ * from TradeLocker's orders (last 7 days plus working orders), matched against
+ * the bot's recorded order ids and its "wick-" tag. Cached per position.
+ */
+async function ownersFor(
+  acct: AutotradeAccount,
+  client: TradeLockerClient,
+  positions: TlPosition[],
+  events: any[],
+): Promise<Map<string, { owner: Owner; openingOrderIds: string[] }>> {
+  const out = new Map<string, { owner: Owner; openingOrderIds: string[] }>();
+  const todo = positions.filter((p) => {
+    const k = knownOwner(acct.id, p.id);
+    if (k) out.set(p.id, { owner: k, openingOrderIds: [] });
+    return !k;
+  });
+  if (!todo.length) return out;
+  const nowMs = Date.now();
+  // A position still unidentified is re-checked at most every 15s (TradeLocker sits behind Cloudflare's rate limits).
+  const cached = ownerOrdersCache.get(acct.id);
+  const brandNew = todo.some((p) => !unknownSince.has(`${acct.id}:${p.id}`));
+  let history: HistoryOrder[];
+  let working: HistoryOrder[];
+  if (cached && !brandNew && nowMs - cached.at < 15_000) ({ history, working } = cached);
+  else {
+    [history, working] = await Promise.all([
+      client.getOrdersHistory(acct.brokerAccountId, acct.brokerAccNum, { from: nowMs - 7 * 86_400_000, to: nowMs }).catch(() => [] as HistoryOrder[]),
+      client.getOpenOrders(acct.brokerAccountId, acct.brokerAccNum).catch(() => [] as HistoryOrder[]),
+    ]);
+    ownerOrdersCache.set(acct.id, { at: nowMs, history, working });
+  }
+  const botIds = new Set<string>(events.map((e: { brokerOrderId: string | null }) => e.brokerOrderId).filter((x: string | null): x is string => !!x));
+  for (const p of todo) {
+    const r = positionOwner(p.id, [...history, ...working], botIds);
+    rememberOwner(acct.id, p.id, r.owner);
+    out.set(p.id, r);
+  }
+  return out;
+}
 
 function roundPrice(p: number): number {
   const a = Math.abs(p);
@@ -774,13 +880,16 @@ async function trailOpenPositions(acct: AutotradeAccount, client: TradeLockerCli
   for (const [k, st] of trailState) {
     if (!k.startsWith(`${acct.id}:`) || liveKeys.has(k)) continue;
     trailState.delete(k);
+    forgetOwner(acct.id, k.slice(acct.id.length + 1));
     await journalClosedTrade(acct, k.slice(acct.id.length + 1), st).catch((err) =>
       logger.warn(`[autotrade] journal write failed: ${err instanceof Error ? err.message : String(err)}`),
     );
-    // Copy trading: a leader's close reaches its followers; a follower's own close settles its copy record.
-    void mirrorTradeLockerClose(acct, { symbol: st.symbol, side: st.side, entry: st.entry }).catch((err) => logger.warn(`[copy] mirror close: ${err instanceof Error ? err.message : String(err)}`));
+    // Copy trading: a leader's close reaches its followers (bot trades only; a hand trade closing never
+    // closes anyone's copies); a follower's own close settles its copy record.
+    if (!st.hand) void mirrorTradeLockerClose(acct, { symbol: st.symbol, side: st.side, entry: st.entry }).catch((err) => logger.warn(`[copy] mirror close: ${err instanceof Error ? err.message : String(err)}`));
     void settleFollowerLinks(acct, positions).catch(() => undefined);
   }
+  for (const k of unknownSince.keys()) if (k.startsWith(`${acct.id}:`) && !liveKeys.has(k)) unknownSince.delete(k);
   if (!positions.length) return;
 
   // Broker stops: REST every 30s (or now, when there's a position we haven't seen).
@@ -794,17 +903,17 @@ async function trailOpenPositions(acct: AutotradeAccount, client: TradeLockerCli
     }
   }
 
-  const orders = await db
-    .select()
-    .from(autotradeEventsTable)
-    .where(and(eq(autotradeEventsTable.accountId, acct.id), eq(autotradeEventsTable.kind, "order_placed")))
-    .orderBy(desc(autotradeEventsTable.createdAt))
-    .limit(200);
+  const orders = await botOrderEvents(acct.id);
   const instruments = await client.getInstruments(acct.brokerAccountId, acct.brokerAccNum);
+  // Who opened each new position: the bot or the owner's hand (ownership.ts).
+  const fresh = positions.filter((p) => !trailState.has(`${acct.id}:${p.id}`));
+  const owners = fresh.length ? await ownersFor(acct, client, fresh, orders) : new Map<string, { owner: Owner; openingOrderIds: string[] }>();
+  // Bot orders already matched to a position can't be matched to another.
+  const claimed = new Set<string>([...trailState.entries()].filter(([k, st]) => k.startsWith(`${acct.id}:`) && st.botOrderKey).map(([, st]) => st.botOrderKey!));
 
   for (const p of positions) {
     try {
-      await protectPosition(acct, client, p, orders, instruments);
+      await protectPosition(acct, client, p, orders, instruments, owners.get(p.id) ?? { owner: "unknown", openingOrderIds: [] }, claimed);
     } catch (err) {
       await logEvent({
         accountId: acct.id,
@@ -822,27 +931,121 @@ async function trailOpenPositions(acct: AutotradeAccount, client: TradeLockerCli
   );
 }
 
+/** Hand trades (ownership.ts handTradeAction): alert when there's no broker stop; in "guard" mode, after the grace, one wide safety stop. Never a close. */
+async function handleHandTrade(acct: AutotradeAccount, client: TradeLockerClient, p: TlPosition, st: TrackedTrade, ins: TlInstrument | undefined): Promise<void> {
+  const side = st.side;
+  let price = 0;
+  if (ins) {
+    const q = await client.getQuote(acct.brokerAccNum, ins).catch(() => null);
+    if (q) {
+      if (st.symbol) setLive(st.symbol, (q.bid + q.ask) / 2, "tradelocker");
+      price = side === "buy" ? q.bid : q.ask;
+      st.lastPrice = price;
+    }
+  }
+  st.lastPl = p.unrealizedPl;
+  st.best = side === "buy" ? Math.max(st.best, price || st.best) : Math.min(st.best, price || st.best);
+  // The owner set (or put back) a stop: a later removal gets a fresh alert.
+  if (p.hasStop === true) {
+    st.handAlerted = false;
+    st.handStopTried = false;
+    return;
+  }
+  const pct = Number(process.env.AUTOTRADE_EMERGENCY_STOP_PCT) > 0 ? Number(process.env.AUTOTRADE_EMERGENCY_STOP_PCT) : 1;
+  const graceSec = Number(process.env.AUTOTRADE_HAND_STOP_GRACE_SEC);
+  const mode = handModeFromEnv(process.env.AUTOTRADE_HAND_TRADES);
+  const nowMs = Date.now();
+  const act = handTradeAction({
+    mode,
+    hasStop: p.hasStop,
+    firstSeenMs: st.firstSeenMs ?? nowMs,
+    nowMs,
+    graceMs: graceSec > 0 ? graceSec * 1000 : HAND_STOP_GRACE_MS,
+    side,
+    price,
+    stopPct: pct,
+    alreadyAlerted: !!st.handAlerted,
+    alreadyTried: !!st.handStopTried,
+  });
+  const what = `${side === "buy" ? "long" : "short"} ${p.qty} ${st.symbol ?? ""} @ ${p.avgPrice}`.replace(/\s+/g, " ");
+  if (act.kind === "alert") {
+    st.handAlerted = true;
+    const grace = Math.round((graceSec > 0 ? graceSec : HAND_STOP_GRACE_MS / 1000));
+    await logEvent({
+      accountId: acct.id,
+      kind: "hand_no_stop",
+      symbol: st.symbol,
+      side,
+      entryPrice: p.avgPrice,
+      message:
+        mode === "guard"
+          ? `Your ${what} has no stop at the broker. The bot won't close it or change your stop. If there's still no stop in ${grace}s, it adds one safety stop ${pct}% from the price at that moment.`
+          : `Your ${what} has no stop at the broker. The bot won't touch it: set your stop.`,
+    });
+    return;
+  }
+  if (act.kind !== "set_stop") return;
+  st.handStopTried = true;
+  const stop = roundPrice(act.stop);
+  try {
+    await client.modifyPosition(acct.brokerAccNum, p.id, { stopLoss: stop });
+    st.stop = stop;
+    await logEvent({
+      accountId: acct.id,
+      kind: "hand_stop_set",
+      symbol: st.symbol,
+      side,
+      stopLoss: stop,
+      message: `Your ${what} still had no stop: safety stop set at ${stop} (${pct}% from ${roundPrice(price)}). Move or remove it at the broker as you like; the bot won't change it again or close the trade.`,
+    });
+    stopAudit.delete(acct.id); // confirm on the next pass
+  } catch (err) {
+    if (alreadyClosed(err)) return;
+    // Refused: tell the owner. Never close a hand trade.
+    await logEvent({
+      accountId: acct.id,
+      kind: "hand_no_stop",
+      symbol: st.symbol,
+      side,
+      entryPrice: p.avgPrice,
+      message: `Your ${what} has no stop and the broker refused a safety stop at ${stop} (${err instanceof Error ? err.message : String(err)}). The trade was left open: set your stop at the broker.`,
+    });
+  }
+}
+
 async function protectPosition(
   acct: AutotradeAccount,
   client: TradeLockerClient,
   p: TlPosition,
   orders: any[],
   instruments: TlInstrument[],
+  ownership: { owner: Owner; openingOrderIds: string[] },
+  claimed: Set<string>,
 ): Promise<void> {
   const key = `${acct.id}:${p.id}`;
   const side: Side = /sell|short/i.test(p.side) ? "sell" : "buy";
   const ins = instruments.find((i) => i.tradableInstrumentId === p.tradableInstrumentId);
   let st = trailState.get(key);
   if (!st) {
-    // Match the bot's order by side and fill price (within 0.5%).
-    const ev = orders.find(
-      (e: { side: string | null; entryPrice: number | null; stopLoss: number | null }) =>
-        e.entryPrice !== null &&
-        e.stopLoss !== null &&
-        (/sell|short/i.test(e.side ?? "") ? "sell" : "buy") === side &&
-        Math.abs(e.entryPrice - p.avgPrice) <= Math.abs(p.avgPrice) * 0.005,
-    );
-    if (ev && ev.stopLoss !== null && Math.abs(p.avgPrice - ev.stopLoss) > 0) {
+    const nowMs = Date.now();
+    const insSymbol = ins ? canonicalSymbol(ins.name) : null;
+    let owner = ownership.owner;
+    // The bot's order behind it: by the broker's order id, or (a just-placed order whose history
+    // hasn't landed) a recent unclaimed order on the same symbol and side. Never for a hand trade.
+    const ev = owner === "hand" ? null : matchBotOrder({ avgPrice: p.avgPrice, side: p.side, symbol: insSymbol }, orders, { openingOrderIds: ownership.openingOrderIds, claimed, nowMs });
+    if (owner === "unknown") {
+      if (ev) owner = "bot";
+      else {
+        // Not in the broker's orders yet: leave it alone. Still unknown after 2 minutes → the owner's own (hands off).
+        const since = unknownSince.get(key) ?? nowMs;
+        unknownSince.set(key, since);
+        if (nowMs - since < UNKNOWN_OWNER_MS) return;
+        owner = "hand";
+      }
+      rememberOwner(acct.id, p.id, owner);
+    }
+    unknownSince.delete(key);
+    if (owner === "bot" && ev && ev.stopLoss !== null && Math.abs(p.avgPrice - ev.stopLoss) > 0) {
       // The signal that led to the order, for the journal's "why".
       const [sig] = ev.strategyId
         ? await db
@@ -868,11 +1071,14 @@ async function protectPosition(
         lastPrice: null,
         lastPl: null,
         trailed: false,
+        firstSeenMs: nowMs,
+        botOrderKey: eventKey(ev),
       };
-    } else {
-      // Not one of the bot's orders (opened by hand, or its record is missing).
+      claimed.add(st.botOrderKey!);
+    } else if (owner === "bot") {
+      // The bot's own order (its tag / id is on the opening order) but its record is missing.
       // One with its own broker stop is left alone. Otherwise it gets an emergency stop,
-      // set at the broker when the broker shows none, and always enforced by the bot.
+      // set at the broker when the broker shows none, and enforced by the bot.
       if (p.hasStop === true) return;
       const stop = roundPrice(emergencyStop(side, p.avgPrice));
       st = {
@@ -883,15 +1089,16 @@ async function protectPosition(
         target: null,
         best: p.avgPrice,
         side,
-        symbol: ins?.name ?? null,
+        symbol: insSymbol ?? ins?.name ?? null,
         strategyId: null,
         lots: p.qty,
         openedAt: new Date(),
-        why: "Position the bot didn't open (or couldn't match): emergency stop",
+        why: "The bot's own order (tagged at the broker) with no record: emergency stop",
         lastPrice: null,
         lastPl: null,
         trailed: false,
         adopted: true,
+        firstSeenMs: nowMs,
       };
       await logEvent({
         accountId: acct.id,
@@ -899,11 +1106,37 @@ async function protectPosition(
         symbol: st.symbol,
         side,
         stopLoss: stop,
-        message: `${side === "buy" ? "Long" : "Short"} ${p.qty} ${st.symbol ?? p.tradableInstrumentId} @ ${p.avgPrice} isn't one of the bot's orders and ${p.hasStop === false ? "had NO stop at the broker" : "its broker stop couldn't be confirmed"}: emergency stop ${stop} (${process.env.AUTOTRADE_EMERGENCY_STOP_PCT || 1}% away) ${p.hasStop === false ? "set and " : ""}enforced by the bot`,
+        message: `${side === "buy" ? "Long" : "Short"} ${p.qty} ${st.symbol ?? p.tradableInstrumentId} @ ${p.avgPrice} is the bot's order but its record is missing and ${p.hasStop === false ? "it had NO stop at the broker" : "its broker stop couldn't be confirmed"}: emergency stop ${stop} (${process.env.AUTOTRADE_EMERGENCY_STOP_PCT || 1}% away) ${p.hasStop === false ? "set and " : ""}enforced by the bot`,
       });
+    } else {
+      // Opened by hand. The bot never closes it, never enforces a stop on it and never touches a stop
+      // the owner set. It's tracked only for the journal and, with no broker stop, an alert (and, after
+      // the grace period, one wide safety stop from the current price; see handleHandTrade).
+      const ref = roundPrice(emergencyStop(side, p.avgPrice)); // journal R reference only, never enforced
+      st = {
+        entry: p.avgPrice,
+        risk: Math.abs(p.avgPrice - ref),
+        initialStop: ref,
+        stop: ref,
+        target: null,
+        best: p.avgPrice,
+        side,
+        symbol: insSymbol ?? ins?.name ?? null,
+        strategyId: null,
+        lots: p.qty,
+        openedAt: new Date(),
+        why: "Opened by hand",
+        lastPrice: null,
+        lastPl: null,
+        trailed: false,
+        hand: true,
+        firstSeenMs: nowMs,
+      };
+      logger.info(`[autotrade] ${acct.label}: ${side} ${p.qty} ${st.symbol ?? p.tradableInstrumentId} @ ${p.avgPrice} opened by hand, the bot leaves it alone`);
     }
     trailState.set(key, st);
   }
+  if (st.hand) return handleHandTrade(acct, client, p, st, ins);
   if (st.enforcing) return; // a market close is already on its way
 
   // Current price (the side the position would close at).
@@ -1275,7 +1508,10 @@ async function journalClosedTrade(acct: AutotradeAccount, positionId: string, st
   let exit = last;
   let reason = "closed";
   const near = st.risk * 0.25;
-  if (dir * (st.stop - last) >= -near) {
+  // Hand trades: the bot doesn't know the owner's stop or target; the real fills replace this estimate.
+  if (st.hand) {
+    // exit stays the last price
+  } else if (dir * (st.stop - last) >= -near) {
     exit = st.stop;
     reason = st.trailed ? (dir * (st.stop - st.entry) > 0 ? "trailing stop (profit)" : "trailing stop") : "stop";
   } else if (st.target !== null && dir * (last - st.target) >= -near) {
@@ -1305,12 +1541,17 @@ async function journalClosedTrade(acct: AutotradeAccount, positionId: string, st
       currency: acct.currency,
       exitReason: reason,
       estimated: true,
-      why: (st.adopted ? `Opened by hand (not a bot order); the bot only added a stop. ${st.why}` : st.why).slice(0, 2000),
+      why: (st.hand
+        ? `Opened by hand; the bot left it alone${st.handStopTried ? " (it only added one safety stop when there was none)" : ""}.`
+        : st.adopted
+          ? `The bot's own order with no record; protected with an emergency stop. ${st.why}`
+          : st.why
+      ).slice(0, 2000),
       meta: {
         mfeR: (dir * (st.best - st.entry)) / st.risk,
         finalStop: st.stop,
         trailed: st.trailed,
-        manual: !!st.adopted,
+        manual: !!st.hand,
         // Account money per 1.00 price move for this position, from the broker's own open P&L (checks the contract size later).
         brokerPerUnit: st.lastPl !== null && st.lastPrice !== null && Math.abs(st.lastPrice - st.entry) > st.risk * 0.02 ? st.lastPl / (st.lastPrice - st.entry) : null,
       },

@@ -20,6 +20,8 @@ export interface HistoryOrder {
   type?: string;
   price?: number | null;
   stopPrice?: number | null;
+  /** Tag the order was sent with (the bot's start with "wick-"), when given. */
+  strategyId?: string | null;
 }
 
 export interface PositionFills {
@@ -57,6 +59,7 @@ export function parseHistoryRow(cols: string[], row: unknown[]): HistoryOrder {
     type: String(r.type ?? ""),
     price: num(r.price),
     stopPrice: num(r.stopPrice),
+    strategyId: r.strategyId === null || r.strategyId === undefined || r.strategyId === "" ? null : String(r.strategyId),
   };
 }
 
