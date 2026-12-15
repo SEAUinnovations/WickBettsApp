@@ -336,3 +336,34 @@ export async function foldUnmatchedIntoFlows(acct: AutotradeAccount, now = new D
     logger.info(`[autotrade] ${acct.label}: folded unmatched ${extra.toFixed(2)} into the hand-logged flow ${f.id}`);
   }
 }
+
+/**
+ * Corrects the amount of a deposit or withdrawal logged by hand. The totals follow; when it had
+ * already landed, the difference goes back into the cash as an "unmatched" line (the cash moved by
+ * the old amount) and the session start and risk peak move by it, so the books still match the cash.
+ */
+export async function editCashFlow(acct: AutotradeAccount, flowId: string, amount: number): Promise<{ ok: true } | { ok: false; error: string }> {
+  const [row] = (await db
+    .select({ id: autotradeEventsTable.id, payload: autotradeEventsTable.payload, accountId: autotradeEventsTable.accountId })
+    .from(autotradeEventsTable)
+    .where(and(eq(autotradeEventsTable.id, flowId), eq(autotradeEventsTable.kind, "cash_flow")))
+    .limit(1)) as Array<{ id: string; payload: FlowPayload | null; accountId: string }>;
+  const p = row?.payload;
+  if (!row || row.accountId !== acct.id || !p) return { ok: false, error: "Entry not found" };
+  if (p.source !== "manual" || p.matched) return { ok: false, error: "Only entries logged by hand can be edited" };
+  const amt = Math.round(amount * 100) / 100;
+  const signed = p.kind === "deposit" ? amt : -amt;
+  const diff = Math.round((signed - p.signed) * 100) / 100;
+  if (diff === 0) return { ok: true };
+  const a = acct as AutotradeAccount & { depositsUsd?: number | null; withdrawalsUsd?: number | null };
+  await db.update(autotradeAccountsTable).set(
+    (p.kind === "deposit" ? { depositsUsd: Math.round(((a.depositsUsd ?? 0) + diff) * 100) / 100 } : { withdrawalsUsd: Math.round(((a.withdrawalsUsd ?? 0) - diff) * 100) / 100 }) as any,
+  ).where(eq(autotradeAccountsTable.id, acct.id));
+  await markManualFlow(row.id, { ...p, amount: amt, signed, loggedAmount: p.loggedAmount ?? p.amount });
+  if (p.landed !== false) {
+    await insertUnmatched(acct, -diff, `Left over after the ${p.kind} was corrected from $${p.amount.toFixed(2)} to $${amt.toFixed(2)}.`);
+    await rebaseForCashFlow(acct, diff);
+  }
+  await logEvent({ accountId: acct.id, kind: "settings", message: `${p.kind === "deposit" ? "Deposit" : "Withdrawal"} corrected from $${p.amount.toFixed(2)} to $${amt.toFixed(2)}` });
+  return { ok: true };
+}

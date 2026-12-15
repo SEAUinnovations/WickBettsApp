@@ -12,7 +12,7 @@ import { streamsHub } from "../services/autotrade/streams.js";
 import { liveSnapshot } from "../services/autotrade/livePrices.js";
 import { oandaStreamStatus } from "../services/autotrade/oandaStream.js";
 import { breakouts, refreshBalance } from "../services/autotrade/runner.js";
-import { cashFlowHistory, recordCashFlow } from "../services/autotrade/cashFlows.js";
+import { cashFlowHistory, editCashFlow, recordCashFlow } from "../services/autotrade/cashFlows.js";
 import { deskSnapshot } from "../services/deskBus.js";
 import { copyDemoToLive, HISTORY_DAYS, pipelineStatus, regradeSoon, syncLanesFromDemo } from "../services/autotrade/pipelineRunner.js";
 import { GRADING, PLAYBOOKS, REAL_RULES, SETTLE, realStats } from "../services/autotrade/pipeline.js";
@@ -1644,6 +1644,83 @@ router.post("/accounts/:id/cash-flows", async (req: Request, res: Response) => {
       : r.status === "awaiting" ? "Logged. It isn't in the cash yet: the session start moves when it shows up (the bot waits up to 24 hours)."
       : `Logged.${acct.environment === "live" ? " The session start and risk peak moved with it, so it isn't counted as profit or loss." : ""}`;
     res.json({ ok: true, status: r.status, note, account: await loadAccount(acct.id) });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+// PATCH /api/admin/autotrade/accounts/:id/cash-flows/:flowId { amountUsd } — correct the amount of an
+// entry logged by hand (totals, session start and the cash lines follow).
+router.patch("/accounts/:id/cash-flows/:flowId", async (req: Request, res: Response) => {
+  const acct = await loadAccount(String(req.params.id));
+  if (!acct) {
+    res.status(404).json({ error: "Account not found" });
+    return;
+  }
+  const amount = Number(req.body?.amountUsd);
+  if (!(Number.isFinite(amount) && amount > 0 && amount <= 100_000_000)) {
+    res.status(400).json({ error: "Enter an amount above 0" });
+    return;
+  }
+  const r = await editCashFlow(acct, String(req.params.flowId), amount);
+  if (!r.ok) {
+    res.status(400).json({ error: r.error });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+// POST /api/admin/autotrade/transfers { from, to, amountUsd, note? } — an internal transfer, as on
+// GenesisFX's Internal Transfer page: "wallet" or an account id on each side, instant, no fee.
+// Out of an account = a withdrawal there; into an account = a deposit there. The money itself moves
+// in GenesisFX; this records it (each side counted once, the broker's figure stands).
+router.post("/transfers", async (req: Request, res: Response) => {
+  const from = String(req.body?.from ?? "");
+  const to = String(req.body?.to ?? "");
+  const amount = Number(req.body?.amountUsd);
+  const note = typeof req.body?.note === "string" && req.body.note.trim() ? req.body.note.trim() : null;
+  if (!from || !to || from === to) {
+    res.status(400).json({ error: "Pick two different accounts" });
+    return;
+  }
+  if (from === "wallet" && to === "wallet") {
+    res.status(400).json({ error: "Pick a trading account on one side" });
+    return;
+  }
+  if (!(Number.isFinite(amount) && amount > 0 && amount <= 100_000_000)) {
+    res.status(400).json({ error: "Enter an amount above 0" });
+    return;
+  }
+  const src = from === "wallet" ? null : await loadAccount(from);
+  const dst = to === "wallet" ? null : await loadAccount(to);
+  if ((from !== "wallet" && !src) || (to !== "wallet" && !dst)) {
+    res.status(404).json({ error: "Account not found" });
+    return;
+  }
+  const label = (a: AutotradeAccount | null) => (a ? a.label : "GenesisFX wallet");
+  const what = `Internal transfer ${label(src)} → ${label(dst)}${note ? `: ${note}` : ""}`;
+  try {
+    const out: Array<{ accountId: string; kind: "deposit" | "withdrawal"; status: string }> = [];
+    for (const [acct, kind] of [[src, "withdrawal"], [dst, "deposit"]] as const) {
+      if (!acct) continue;
+      let r = await recordCashFlow(acct, { kind, amount, note: what });
+      // Instant at GenesisFX: read the balance now, so it lands straight away.
+      if (r.status === "awaiting" && acct.provider !== "tradovate") {
+        const fresh = await loadAccount(acct.id);
+        if (fresh) await refreshBalance(fresh).catch(() => undefined);
+        const still = (await cashFlowHistory(acct.id, 10)).find((x) => x.id === r.id);
+        if (still && still.status !== "waiting for the cash") r = { ...r, status: "landed" };
+      }
+      out.push({ accountId: acct.id, kind, status: r.status });
+    }
+    const waiting = out.some((o) => o.status === "awaiting");
+    res.json({
+      ok: true,
+      sides: out,
+      note: waiting
+        ? "Logged. Not in the balance yet: it lands on the next balance read (about a minute), and the session start moves then."
+        : "Logged and in the balance. It never counts as profit or loss.",
+    });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
   }
