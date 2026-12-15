@@ -318,7 +318,7 @@ function learningSummary(graded: Array<{ lane: AutotradeStrategy; stage: Stage; 
     .map((g) => ({ g, r: pooledFor(g.lane) }))
     .filter((x): x is { g: (typeof graded)[number]; r: RealStats } => !!x.r && x.r.avgR !== null && (x.r.rCount ?? x.r.closed) >= REAL_RULES.minClosed)
     .sort((a, b) => b.r.avgR! - a.r.avgR!);
-  const name = (x: { g: { lane: AutotradeStrategy }; r: RealStats }) => `${x.g.lane.symbol} ${x.g.lane.name ?? x.g.lane.playbook} ${x.r.avgR! >= 0 ? "+" : ""}${x.r.avgR!.toFixed(2)}R/${x.r.rCount ?? x.r.closed}`;
+  const name = (x: { g: { lane: AutotradeStrategy }; r: RealStats }) => `${x.g.lane.symbol} ${x.g.lane.playbook} ${x.r.avgR! >= 0 ? "+" : ""}${x.r.avgR!.toFixed(2)}R/${x.r.rCount ?? x.r.closed}`;
   const best = scored[0];
   const worst = scored.at(-1);
   return `Learning: ${judged.length} lanes judged on real trades (${count(/proven with real trades/)} promoted, ${count(/real edge gone/)} demoted, ${count(/real trades losing|stopped working lately/)} benched)${best ? `; best ${name(best)}` : ""}${worst && worst !== best ? `; worst ${name(worst)}` : ""}`;
