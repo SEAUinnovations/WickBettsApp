@@ -117,3 +117,15 @@ test("aggressive: two losses halve it, drawdown cuts at 20/35%, halts at 50%", (
 test("aggressive still never goes above the account's own setting", () => {
   assert.equal(plan(190, { mode: "aggressive", settingPct: 5 }).riskPct, 5);
 });
+
+test("Dec 15: drawdown measured on closed cash, and the halt lifts once cash comes back", async () => {
+  const { autoRiskPlan, drawdownHaltLiftable } = await import("./autoRisk.js");
+  // Open hand trades swing equity, closed cash unchanged: no drawdown.
+  const p = autoRiskPlan({ cash: 265, ddCash: 394, peakCash: 394.38, lossesInARow: 0, settingPct: 2, settingSessionLossPct: 6, settingMaxOpen: 1 });
+  assert.equal(p.block, null);
+  assert.equal(drawdownHaltLiftable(265, 394.38), false, "still 32.7% down");
+  assert.equal(drawdownHaltLiftable(330, 394.38), true, "16% down: back to ½ size, halt lifts");
+  assert.equal(drawdownHaltLiftable(617, 394.38), true, "above the peak");
+  assert.equal(drawdownHaltLiftable(240, 394.38, "aggressive"), false, "aggressive: 39% down");
+  assert.equal(drawdownHaltLiftable(270, 394.38, "aggressive"), true, "aggressive: 31.5% down");
+});

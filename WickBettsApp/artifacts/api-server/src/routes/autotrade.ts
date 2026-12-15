@@ -1630,7 +1630,15 @@ router.post("/accounts/:id/cash-flows", async (req: Request, res: Response) => {
     return;
   }
   try {
-    const r = await recordCashFlow(acct, { kind, amount, note: typeof req.body?.note === "string" ? req.body.note : null });
+    let r = await recordCashFlow(acct, { kind, amount, note: typeof req.body?.note === "string" ? req.body.note : null });
+    // Read the broker's balance now, so the cash, risk, session start and goals show the move at once
+    // (an internal transfer to the wallet is usually already out of the account by the time it's logged).
+    if (r.status === "awaiting" && acct.provider !== "tradovate") {
+      const fresh = await loadAccount(acct.id);
+      if (fresh) await refreshBalance(fresh).catch(() => undefined);
+      const still = (await cashFlowHistory(acct.id, 10)).find((x) => x.id === r.id);
+      if (still && still.status !== "waiting for the cash") r = { ...r, status: "landed" };
+    }
     const note =
       r.status === "matched" ? "Already found in the cash balance: confirmed, not counted twice."
       : r.status === "awaiting" ? "Logged. It isn't in the cash yet: the session start moves when it shows up (the bot waits up to 24 hours)."
