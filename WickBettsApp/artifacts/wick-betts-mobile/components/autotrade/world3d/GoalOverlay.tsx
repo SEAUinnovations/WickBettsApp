@@ -51,11 +51,23 @@ const STATUS: Record<Assessment['status'], { label: string; color: string }> = {
   no_edge: { label: 'NO EDGE', color: R },
 };
 
-export function GoalOverlay({ api, hidden, maxWidth = 268 }: { api: Api; hidden?: boolean; maxWidth?: number }) {
+/** Default account for the goal card: LIVE when one is connected (or the side Bot World shows), then any on, then the first. */
+export function defaultGoalAccount(accounts: Pick<GoalAccount, 'accountId' | 'environment' | 'enabled'>[], prefer: 'demo' | 'live' = 'live'): string | null {
+  const side = accounts.filter((a) => a.environment === prefer);
+  return (side.find((a) => a.enabled) ?? side[0] ?? accounts.find((a) => a.environment === 'live') ?? accounts.find((a) => a.enabled) ?? accounts[0])?.accountId ?? null;
+}
+
+export function GoalOverlay({ api, hidden, maxWidth = 268, prefer = 'live' }: { api: Api; hidden?: boolean; maxWidth?: number; prefer?: 'demo' | 'live' }) {
   const active = useActive();
   const [open, setOpen] = useState(false);
   const [accounts, setAccounts] = useState<GoalAccount[]>([]);
-  const [pick, setPick] = useState<string | null>(null);
+  const [pick, setPickState] = useState<string | null>(null);
+  const picked = React.useRef(false);
+  const setPick = setPickState;
+  const choose = (id: string) => {
+    picked.current = true;
+    setPickState(id);
+  };
   const [draft, setDraft] = useState('');
   const [win, setWin] = useState<'week' | '2weeks' | 'month' | null>(null);
   const [auto, setAuto] = useState<number | null>(null);
@@ -68,11 +80,12 @@ export function GoalOverlay({ api, hidden, maxWidth = 268 }: { api: Api; hidden?
     try {
       const j = await api<{ accounts: GoalAccount[] }>('/autotrade/goals');
       setAccounts(j.accounts);
-      setPick((p) => p ?? (j.accounts.find((a) => a.enabled) ?? j.accounts[0])?.accountId ?? null);
+      // Until you pick one: follow the side shown (LIVE once a live account is connected).
+      if (!picked.current) setPick(defaultGoalAccount(j.accounts, prefer));
     } catch {
       /* keep last */
     }
-  }, [api]);
+  }, [api, prefer]);
   useEffect(() => {
     if (!active) return; // paused while not visible
     void load();
@@ -135,7 +148,7 @@ export function GoalOverlay({ api, hidden, maxWidth = 268 }: { api: Api; hidden?
       {accounts.length > 1 ? (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
           {accounts.map((x) => (
-            <Pressable key={x.accountId} onPress={() => setPick(x.accountId)} style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: x.accountId === pick ? '#38BDF8' : '#334155' }}>
+            <Pressable key={x.accountId} onPress={() => choose(x.accountId)} style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: x.accountId === pick ? '#38BDF8' : '#334155' }}>
               <Text style={{ color: x.accountId === pick ? '#38BDF8' : MUTED, fontSize: 10 }}>
                 {x.label} {x.environment === 'live' ? '(LIVE)' : ''}
               </Text>

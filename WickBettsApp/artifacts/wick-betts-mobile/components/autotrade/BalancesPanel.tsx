@@ -227,7 +227,6 @@ function LiveBalances({ rows, error, muted }: { rows: LiveBalanceRow[] | null; e
             </Text>
             <Text style={{ color: muted, fontSize: 11 }}>
               Cash {r.cashUsd !== null ? money(r.cashUsd) : '—'} · trade credit {r.creditUsd ? money(r.creditUsd) : '—'} · free margin {r.freeMarginUsd !== null ? money(r.freeMarginUsd) : '—'}
-              {r.botBalanceUsd ? ` · bot balance ${money(r.botBalanceUsd)}` : ''}
             </Text>
             {r.halted ? <Text style={{ color: '#F87171', fontSize: 11 }}>{r.halted}</Text> : null}
           </View>

@@ -619,6 +619,22 @@ async function historyBars(underlying: string, now: number): Promise<Bar5[]> {
 }
 
 let entryBusy = false;
+/**
+ * Why lanes didn't trade, counted per scan and logged every 10 minutes in the session
+ * ("[options-lab] funnel: …"), so a quiet bot always says where its lanes stop.
+ */
+const funnel = new Map<string, number>();
+let funnelLoggedAt = 0;
+const countSkip = (reason: string) => funnel.set(reason, (funnel.get(reason) ?? 0) + 1);
+function logFunnel(now: number, lanes: number): void {
+  if (now - funnelLoggedAt < 10 * 60_000) return;
+  funnelLoggedAt = now;
+  const top = [...funnel.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => `${k} ×${v}`).join(" | ");
+  logger.info(`[options-lab] funnel (10 min, ${lanes} lanes on the watchlist): ${top || "no scans"}`);
+  funnel.clear();
+}
+/** Short label for a recorded skip ("too big for the account: $…" → "too big for the account"). */
+const skipLabel = (why: string) => why.replace(/^skipped:\s*/, "").split(/[:(]/)[0]!.replace(/\d+(\.\d+)?%?/g, "N").trim().slice(0, 60);
 let exitBusy = false;
 
 /** Trading minutes from today's close to an expiry's close (weekdays only). */
@@ -722,6 +738,8 @@ async function recordEntry(l: OptionLane, p: LaneParams, day: string, side: "cal
     else capRun.openCost += cost;
   }
   const label = HORIZON_LABEL[p.horizon];
+  if (!pick || skip) countSkip(`entry: ${skipLabel(skip ?? `no ${side} under the price cap`)}`);
+  else countSkip("entry: order sent");
   if (!pick || skip) {
     await db.insert(optionPaperTradesTable).values({ id, laneId: l.id, day, underlying: l.underlying, contract: pick?.symbol ?? "-", side, status: "failed", exitReason: skip ?? `no ${side} at or under $${p.priceCap.toFixed(2)}`, features: features as any });
     return;
@@ -762,8 +780,13 @@ export async function paperEntries(now = Date.now()): Promise<void> {
     status.scansToday++;
     status.lastEntryScanAt = now;
     // Only tickers on the bot watchlist take new trades.
-    const all = ((await db.select().from(optionLanesTable).where(inArray(optionLanesTable.stage, ["paper", "proven"]))) as OptionLane[]).filter((l) => onWatchlist(l.underlying));
-    if (!all.length) return;
+    const staged = (await db.select().from(optionLanesTable).where(inArray(optionLanesTable.stage, ["paper", "proven"]))) as OptionLane[];
+    const all = staged.filter((l) => onWatchlist(l.underlying));
+    if (!all.length) {
+      countSkip(staged.length ? `no paper/proven lane on a watchlist ticker (${staged.length} lanes off the watchlist)` : "no lane at the paper or proven stage");
+      logFunnel(now, 0);
+      return;
+    }
     // With starting capital, lanes share one account: proven lanes first, then 0DTE (the priority), then by score.
     const rank = (l: OptionLane) => (l.stage === "proven" ? 0 : 2) + (paramsOf(l).horizon === "0dte" ? 0 : 1);
     const lanes = [...all].sort((a, b) => rank(a) - rank(b) || (b.score ?? 0) - (a.score ?? 0));
@@ -790,16 +813,25 @@ export async function paperEntries(now = Date.now()): Promise<void> {
     };
     const dailyCache = new Map<string, Bar5[]>();
     for (const l of lanes) {
-      if (tradedToday.has(l.id)) continue;
+      if (tradedToday.has(l.id)) {
+        countSkip("already traded today");
+        continue;
+      }
       const p = paramsOf(l);
       if (p.horizon === "swing") {
-        if (!swingTime || openLanes.has(l.id)) continue;
+        if (!swingTime || openLanes.has(l.id)) {
+          countSkip(openLanes.has(l.id) ? "swing: position open" : "swing: checks at 15:45 ET");
+          continue;
+        }
         const daily = dailyCache.get(l.underlying) ?? (await dailyBars(l.underlying, new Date(now).toISOString()).catch(() => [] as Bar5[]));
         dailyCache.set(l.underlying, daily);
         const last = daily.length - 1;
         if (last < 0 || nyDate(daily[last]!.t) !== day) continue;
         const sig = swingSignal(daily, last);
-        if (!sig) continue;
+        if (!sig) {
+          countSkip("swing: no 20-day breakout");
+          continue;
+        }
         tradedToday.add(l.id);
         const expiry = swingExpiry(day);
         const pick = nearest(await chainFor(l.underlying, expiry, sig.side), sig.side, sig.price, p.priceCap, sig.price * 0.005, MAX_OTM_PCT.swing);
@@ -814,9 +846,18 @@ export async function paperEntries(now = Date.now()): Promise<void> {
         continue;
       }
       // 0DTE and day trades: opening-range breakout.
-      if (p.horizon === "0dte" && !isExpiryDay(l.underlying, day)) continue;
-      if (minutes > p.cutoffMin) continue;
-      if ((failsToday.get(l.id) ?? 0) >= LAB.maxRetriesPerDay) continue;
+      if (p.horizon === "0dte" && !isExpiryDay(l.underlying, day)) {
+        countSkip("0DTE: not an expiry day for the ticker");
+        continue;
+      }
+      if (minutes > p.cutoffMin) {
+        countSkip("past the lane's entry cutoff");
+        continue;
+      }
+      if ((failsToday.get(l.id) ?? 0) >= LAB.maxRetriesPerDay) {
+        countSkip("used today's retries");
+        continue;
+      }
       const failedAt = lastFailMin.get(l.id);
       if (isGenesisSignal(p.signal)) {
         await genesisEntry(l, p, day, now, minutes, Math.max(OPTIONS_FIRST_ENTRY_MIN, failedAt !== undefined ? failedAt + 1 : 0), chainFor);
@@ -827,9 +868,15 @@ export async function paperEntries(now = Date.now()): Promise<void> {
       // own candle must be backed by volume and a strong close (flow.ts); Greeks never decide.
       const hist = await historyBars(l.underlying, now).catch(() => bars);
       const sig = confirmedOrb(bars, hist, p, Math.max(OPTIONS_FIRST_ENTRY_MIN, failedAt !== undefined ? failedAt + 1 : 0));
-      if (!sig) continue;
+      if (!sig) {
+        countSkip(bars.length ? "ORB: no confirmed breakout yet" : "ORB: no price bars (data source)");
+        continue;
+      }
       // Only act on a fresh signal (its candle closed in the last 10 minutes).
-      if (now - (bars[sig.index]!.t + 300_000) > 10 * 60_000) continue;
+      if (now - (bars[sig.index]!.t + 300_000) > 10 * 60_000) {
+        countSkip("ORB: breakout older than 10 min");
+        continue;
+      }
       tradedToday.add(l.id);
       const expiry = p.horizon === "0dte" ? day : nextExpiry(l.underlying, day);
       const cap = p.horizon === "0dte" ? Math.min(p.priceCap, MAX_ENTRY_PRICE) : p.priceCap;
@@ -857,8 +904,10 @@ export async function paperEntries(now = Date.now()): Promise<void> {
       const skip = lp.skip ?? (pick && proj && p.minReachPct && proj.reachProb * 100 < p.minReachPct ? `skipped: ${Math.round(proj.reachProb * 100)}% chance to reach the target by the time stop (lane needs ${p.minReachPct}%)` : undefined);
       await recordEntry(l, p, day, sig.side, pick, features, `${l.underlying} closed ${sig.side === "call" ? "above" : "below"} its ${p.orbMinutes}m range (${sig.rangeLow.toFixed(2)}–${sig.rangeHigh.toFixed(2)}). ${sig.flow.reason}.${lp.plan ? ` ${lp.plan.reason}.` : ""}`, skip);
     }
+    logFunnel(now, all.length);
   } catch (err) {
     status.lastError = err instanceof Error ? err.message : String(err);
+    countSkip(`error: ${status.lastError.slice(0, 60)}`);
     logger.warn(`[options-lab] entries: ${status.lastError}`);
   } finally {
     entryBusy = false;
@@ -882,12 +931,21 @@ async function genesisEntry(
   if (!isGenesisSignal(p.signal)) return;
   const hist = (await historyBars(l.underlying, now).catch(() => [] as Bar5[])).filter((b) => b.t + 300_000 <= now);
   const last = hist[hist.length - 1];
-  if (!last || nyDate(last.t) !== day) return;
+  if (!last || nyDate(last.t) !== day) {
+    countSkip(hist.length ? "playbook: no candle from today yet (data source)" : "playbook: no price bars (data source)");
+    return;
+  }
   const closeT = last.t + 300_000;
   // Fresh only: the candle closed in the last 2 minutes (entries run every minute).
-  if (now - closeT > 2 * 60_000 || nyMinutes(last.t) + 5 < earliestCloseMin) return;
+  if (now - closeT > 2 * 60_000 || nyMinutes(last.t) + 5 < earliestCloseMin) {
+    countSkip("playbook: waiting for the next 5m candle");
+    return;
+  }
   const idea = genesisIdea(p.signal, hist, l.underlying, closeT);
-  if (!idea) return;
+  if (!idea) {
+    countSkip("playbook: no setup on this candle");
+    return;
+  }
   const side: "call" | "put" = idea.side === "buy" ? "call" : "put";
   // The entry candle's tape (volume, order flow, close) feeds the probability model.
   const flow = flowConfirms(hist, last, side);

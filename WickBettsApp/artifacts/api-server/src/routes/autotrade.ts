@@ -12,6 +12,7 @@ import { streamsHub } from "../services/autotrade/streams.js";
 import { liveSnapshot } from "../services/autotrade/livePrices.js";
 import { oandaStreamStatus } from "../services/autotrade/oandaStream.js";
 import { breakouts, refreshBalance } from "../services/autotrade/runner.js";
+import { cashFlowHistory, recordCashFlow } from "../services/autotrade/cashFlows.js";
 import { deskSnapshot } from "../services/deskBus.js";
 import { copyDemoToLive, HISTORY_DAYS, pipelineStatus, regradeSoon, syncLanesFromDemo } from "../services/autotrade/pipelineRunner.js";
 import { GRADING, PLAYBOOKS, REAL_RULES, SETTLE, realStats } from "../services/autotrade/pipeline.js";
@@ -724,33 +725,15 @@ router.patch("/accounts/:id", async (req: Request, res: Response) => {
     riskPerTradeAmount = Number(b.riskPerTradeAmount);
     if (!(riskPerTradeAmount > 0 && riskPerTradeAmount <= 1_000_000)) problems.push("Risk per trade amount must be a positive number");
   }
-  // LIVE only: the bot's own balance on this account (null = whole broker balance).
-  // Separate from demo / paper capital; a demo reset never changes it.
-  let liveCapital: { liveCapitalUsd: number | null; liveCapitalSetAt: Date | null; dayStartEquity?: number; dayStartDate?: string } | null = null;
-  if (b.liveCapitalUsd !== undefined) {
-    if (acct.environment !== "live") problems.push("Bot balance here is for LIVE accounts. Demo accounts use Starting capital in Balances.");
-    else {
-      const parsed = parseLiveCapital(b.liveCapitalUsd);
-      if (!parsed.ok) problems.push(parsed.error);
-      else if (parsed.value !== (acct.liveCapitalUsd ?? null)) {
-        const now = new Date();
-        liveCapital = {
-          liveCapitalUsd: parsed.value,
-          liveCapitalSetAt: parsed.value === null ? null : now,
-          // The day restarts at the new balance so the daily loss limit isn't tripped by the change.
-          ...(parsed.value !== null ? { dayStartEquity: parsed.value, dayStartDate: lossPeriodKey(now) } : {}),
-        };
-      }
-    }
-  }
+  // Dec 15: no typed "bot balance" or trade credit. Risk follows the broker's real cash balance
+  // (credit read from the broker), so these fields are no longer accepted; old clients sending
+  // blank values are fine.
+  const liveCapital = null as Record<string, unknown> | null;
+  const blank = (v: unknown) => v === undefined || v === null || v === "";
+  if (!blank(b.liveCapitalUsd)) problems.push("Bot balance is no longer used: the bot risks from the account's real cash balance, read from the broker.");
+  if (!blank(b.tradeCreditUsd)) problems.push("Trade credit is now read from the broker only; it can't be typed in.");
   const notificationsEnabled = typeof b.notificationsEnabled === "boolean" ? b.notificationsEnabled : acct.notificationsEnabled;
-  // Trade credit (adds buying power, never risked): null/"" = read it from the broker.
-  let tradeCreditUsd = acct.tradeCreditUsd;
-  if (b.tradeCreditUsd === null || b.tradeCreditUsd === "") tradeCreditUsd = null;
-  else if (b.tradeCreditUsd !== undefined) {
-    tradeCreditUsd = Number(b.tradeCreditUsd);
-    if (!(Number.isFinite(tradeCreditUsd) && tradeCreditUsd >= 0 && tradeCreditUsd <= 10_000_000)) problems.push("Trade credit must be 0 or more (empty = read it from the broker)");
-  }
+  const tradeCreditUsd = acct.tradeCreditUsd;
   // Deposits / withdrawals (journal): editable when the automatic figure is off.
   const flows: Record<string, number> = {};
   for (const k of ["depositsUsd", "withdrawalsUsd"] as const) {
@@ -826,13 +809,6 @@ router.patch("/accounts/:id", async (req: Request, res: Response) => {
       accountId: acct.id,
       kind: "settings",
       message: `Funds: ${tradeCreditUsd === null ? "trade credit read from the broker" : `trade credit $${tradeCreditUsd.toLocaleString("en-US")} (never risked)`}, leverage 1:${leverage}`,
-    });
-  }
-  if (liveCapital) {
-    await logEvent({
-      accountId: acct.id,
-      kind: "settings",
-      message: liveCapital.liveCapitalUsd === null ? "Bot balance: whole broker balance" : `Bot balance set to $${liveCapital.liveCapitalUsd.toLocaleString("en-US")} (the bot trades at most this, plus its own P&L from now)`,
     });
   }
   if (!copiedFrom && b.riskProfile !== undefined && riskProfile !== profileOf((acct as { riskProfile?: string }).riskProfile)) {
@@ -1042,7 +1018,7 @@ router.get("/accounts/:id/risk-preview", async (req: Request, res: Response) => 
     const client = clientFor(acct);
     const state = await client.getAccountState(acct.brokerAccountId, acct.brokerAccNum);
     // Same money the bot risks: cash only (trade credit out), the live bot balance / demo capital applied.
-    const funds = state.equity !== null ? accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, manualCredit: acct.tradeCreditUsd, leverage: acct.leverage }) : null;
+    const funds = state.equity !== null ? accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, leverage: acct.leverage }) : null;
     const equity = funds ? await accountTradingEquity(acct, funds.cashEquity, openPnlOf(funds, state)) : acct.lastEquity ?? 0;
     const strategies = await db.select().from(autotradeStrategiesTable).where(eq(autotradeStrategiesTable.accountId, acct.id));
     const now = Date.now();
@@ -1622,6 +1598,49 @@ router.post("/capital/reset", async (req: Request, res: Response) => {
 
 // POST /api/admin/autotrade/accounts/:id/auto-risk { on: boolean } — the auto
 // risk engine (services/autotrade/autoRisk.ts) on or off for this account. On by default.
+// GET /api/admin/autotrade/accounts/:id/cash-flows — deposits and withdrawals, newest first
+// (found in the cash balance automatically, or logged by hand).
+router.get("/accounts/:id/cash-flows", async (req: Request, res: Response) => {
+  const acct = await loadAccount(String(req.params.id));
+  if (!acct) {
+    res.status(404).json({ error: "Account not found" });
+    return;
+  }
+  res.json({ rows: await cashFlowHistory(acct.id), depositsUsd: acct.depositsUsd ?? null, withdrawalsUsd: acct.withdrawalsUsd ?? null, cashUsd: acct.lastCashBalance ?? null });
+});
+
+// POST /api/admin/autotrade/accounts/:id/cash-flows { kind: "deposit" | "withdrawal", amountUsd, note? } —
+// log money moved in or out by hand, whatever the bot is doing. Counted once (a flow the cash
+// detector already found is confirmed, not added again); on live, the session start and the
+// auto-risk peak move with it so it's never counted as profit or loss.
+router.post("/accounts/:id/cash-flows", async (req: Request, res: Response) => {
+  const acct = await loadAccount(String(req.params.id));
+  if (!acct) {
+    res.status(404).json({ error: "Account not found" });
+    return;
+  }
+  const kind = req.body?.kind;
+  const amount = Number(req.body?.amountUsd);
+  if (kind !== "deposit" && kind !== "withdrawal") {
+    res.status(400).json({ error: "Pick deposit or withdrawal" });
+    return;
+  }
+  if (!(Number.isFinite(amount) && amount > 0 && amount <= 100_000_000)) {
+    res.status(400).json({ error: "Enter an amount above 0" });
+    return;
+  }
+  try {
+    const r = await recordCashFlow(acct, { kind, amount, note: typeof req.body?.note === "string" ? req.body.note : null });
+    const note =
+      r.status === "matched" ? "Already found in the cash balance: confirmed, not counted twice."
+      : r.status === "awaiting" ? "Logged. It isn't in the cash yet: the session start moves when it shows up (the bot waits up to 24 hours)."
+      : `Logged.${acct.environment === "live" ? " The session start and risk peak moved with it, so it isn't counted as profit or loss." : ""}`;
+    res.json({ ok: true, status: r.status, note, account: await loadAccount(acct.id) });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
 router.post("/accounts/:id/auto-risk", async (req: Request, res: Response) => {
   const acct = await loadAccount(String(req.params.id));
   if (!acct) {

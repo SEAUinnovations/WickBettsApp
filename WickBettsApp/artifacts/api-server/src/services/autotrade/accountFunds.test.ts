@@ -17,11 +17,15 @@ test("GenesisFX: credit is in equity, not the balance; found automatically", () 
   assert.equal(Math.round((open.cashBalance ?? 0) * 100) / 100, 194.11);
 });
 
-test("broker credit field and manual setting; no credit means cash = balance", () => {
+test("broker credit field; a typed credit is ignored; no credit means cash = balance", () => {
   const b = accountFunds({ balance: 1000, equity: 1150, raw: { credit: 100, openNetPnL: 50 }, manualCredit: null, leverage: 500 });
   assert.equal(b.creditSource, "broker");
   assert.equal(b.cashEquity, 1050);
-  assert.equal(accountFunds({ balance: 1000, equity: 1300, raw: { openNetPnL: 0 }, manualCredit: 250, leverage: 500 }).cashEquity, 1000, "manual credit too low: cash still capped at the broker balance");
+  // A typed credit is ignored: the broker's own figures decide (credit 300 auto, cash = the 1000 balance).
+  const typed = accountFunds({ balance: 1000, equity: 1300, raw: { openNetPnL: 0 }, manualCredit: 900, leverage: 500 });
+  assert.equal(typed.cashEquity, 1000, "a typed credit never shrinks or grows the cash");
+  assert.equal(typed.creditSource, "auto");
+  assert.equal(typed.credit, 300);
   const none = accountFunds({ balance: 1000, equity: 990, raw: { openNetPnL: -10 }, manualCredit: null, leverage: null });
   assert.equal(none.credit, 0);
   assert.equal(none.creditSource, "none");

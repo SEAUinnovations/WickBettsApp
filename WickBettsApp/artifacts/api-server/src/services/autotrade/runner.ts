@@ -20,7 +20,7 @@
 import { accountDayStart, accountTradingEquity, clearResetHalts } from "../capital.js";
 import { accountFunds, applyMarginCap, blownReason, creditChanged, DEFAULT_LEVERAGE, isCreditHalt, marginCapLots, openPnlOf, stateHasOpenPnl } from "./accountFunds.js";
 import { alpacaStreamStatus, startAlpacaStream } from "../alpaca/stream.js";
-import { insertUnmatched, trackCashFlows } from "./cashFlows.js";
+import { insertUnmatched, rebaseForCashFlow, trackCashFlows } from "./cashFlows.js";
 import { closedPositions, contractMismatch, fillPnl, fillsForPosition, type HistoryOrder } from "./fills.js";
 import { normalSpread, recordSpread, wideSpreadCheck } from "./spreadWatch.js";
 import { scalpSpreadCheck } from "./scalp.js";
@@ -536,7 +536,7 @@ export async function refreshBalance(acct: AutotradeAccount): Promise<void> {
   // Open P&L from the positions, so the credit (equity − balance − open P&L) is found even when the state doesn't list it.
   const positions = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum).catch(() => null);
   const openPnl = positions ? positions.reduce((a, p) => a + (p.unrealizedPl ?? 0), 0) : null;
-  const funds = accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, manualCredit: acct.tradeCreditUsd, leverage: acct.leverage, openPnl });
+  const funds = accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, leverage: acct.leverage, openPnl });
   const equity = await accountTradingEquity(acct, funds.cashEquity, openPnlOf(funds, state));
   await db
     .update(autotradeAccountsTable)
@@ -566,9 +566,20 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
   const openPnl = stateHasOpenPnl(state.raw)
     ? null
     : await client.getPositions(acct.brokerAccountId, acct.brokerAccNum).then((ps) => ps.reduce((a, p) => a + (p.unrealizedPl ?? 0), 0)).catch(() => null);
-  const funds = accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, manualCredit: acct.tradeCreditUsd, leverage: acct.leverage, openPnl });
-  // Demo accounts with starting capital (e.g. $500) size and pace from that; live from cash (or its own bot balance).
+  const funds = accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, leverage: acct.leverage, openPnl });
+  // Demo accounts with starting capital (e.g. $500) size and pace from that; live from the broker's cash, always.
   const equity = await accountTradingEquity(acct, funds.cashEquity, openPnlOf(funds, state));
+  // Dec 15: a typed "bot balance" or trade credit no longer applies on live. Clear them once and start the
+  // session from the real cash, so the switch doesn't show as a gain or loss.
+  if (acct.environment === "live" && (acct.liveCapitalUsd || (acct.tradeCreditUsd !== null && acct.tradeCreditUsd !== undefined))) {
+    const was = [acct.liveCapitalUsd ? `bot balance $${acct.liveCapitalUsd}` : null, acct.tradeCreditUsd !== null && acct.tradeCreditUsd !== undefined ? `trade credit $${acct.tradeCreditUsd}` : null].filter(Boolean).join(" and ");
+    await db.update(autotradeAccountsTable).set({ liveCapitalUsd: null, liveCapitalSetAt: null, tradeCreditUsd: null, dayStartEquity: equity, dayStartDate: lossPeriodKey(now) } as any).where(eq(autotradeAccountsTable.id, acct.id));
+    await logEvent({ accountId: acct.id, kind: "settings", message: `Typed ${was} cleared: risk now follows the broker's real cash balance (${funds.cashBalance?.toFixed(2) ?? "?"} cash, ${equity.toFixed(2)} with open P&L)` });
+    acct.liveCapitalUsd = null;
+    acct.tradeCreditUsd = null;
+    acct.dayStartEquity = equity;
+    acct.dayStartDate = lossPeriodKey(now);
+  }
   // Credit appeared, changed or went away: today's start moves with it, so taking credit out of
   // equity never counts as a trading loss (and a halt it caused is lifted).
   if (creditChanged(acct.lastCredit, funds.credit)) {
@@ -591,7 +602,7 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
     acct.haltedReason = null;
   }
   // Same-day capital resets start the day at the reset amount (capitalMath.dayStartFor).
-  const dayStartEquity = await accountDayStart(acct, today, equity);
+  let dayStartEquity = await accountDayStart(acct, today, equity);
   await db
     .update(autotradeAccountsTable)
     .set({
@@ -607,7 +618,16 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
     .where(eq(autotradeAccountsTable.id, acct.id));
 
   // Deposits / withdrawals for the journal (cash changes the trades don't explain).
-  await trackCashFlows(acct, funds.cashBalance, now).catch((err) => logger.warn(`[autotrade] cash flows for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`));
+  const flow = await trackCashFlows(acct, funds.cashBalance, now).catch((err) => {
+    logger.warn(`[autotrade] cash flows for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`);
+    return 0;
+  });
+  if (flow !== 0 && acct.environment === "live") {
+    // Money in or out isn't a trading result: the session start and the auto-risk peak move with it,
+    // so a withdrawal can't trip the loss limit or the drawdown halt, and a deposit doesn't show as profit.
+    acct.dayStartEquity = dayStartEquity;
+    dayStartEquity = (await rebaseForCashFlow(acct, flow)) ?? dayStartEquity;
+  }
 
   // Cash gone = blown: leftover credit isn't money to trade with.
   const blown = blownReason(funds);

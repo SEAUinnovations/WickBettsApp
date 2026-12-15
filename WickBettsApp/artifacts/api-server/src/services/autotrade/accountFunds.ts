@@ -38,9 +38,9 @@ function find(raw: Record<string, unknown>, keys: string[]): number | null {
 }
 
 export interface AccountFunds {
-  /** Trade credit in use (manual setting wins over what the broker reports). */
+  /** Trade credit, read from the broker (its credit field, or equity − balance − open P&L). Never typed in. */
   credit: number;
-  creditSource: "manual" | "broker" | "auto" | "none";
+  creditSource: "broker" | "auto" | "none";
   /** Open P&L used (broker's figure, or the positions' sum), null when unknown. */
   openPnl: number | null;
   cashBalance: number | null;
@@ -54,7 +54,8 @@ export function accountFunds(x: {
   balance: number | null;
   equity: number;
   raw: Record<string, unknown>;
-  manualCredit: number | null | undefined;
+  /** Ignored since Dec 15: risk follows the broker's own figures, never a typed credit. */
+  manualCredit?: number | null | undefined;
   leverage: number | null | undefined;
   /** Sum of open positions' P&L, when the caller has it (else read from the broker's state). */
   openPnl?: number | null;
@@ -62,14 +63,12 @@ export function accountFunds(x: {
   const leverage = x.leverage && x.leverage >= 1 ? x.leverage : DEFAULT_LEVERAGE;
   const reported = find(x.raw, CREDIT_KEYS);
   const openPnl = x.openPnl ?? find(x.raw, OPEN_PNL_KEYS);
-  const manual = x.manualCredit !== null && x.manualCredit !== undefined && x.manualCredit >= 0 ? x.manualCredit : null;
   // Auto: what equity holds beyond the balance and the open trades.
   const derived = x.balance !== null && openPnl !== null ? x.equity - x.balance - openPnl : null;
   const auto = derived !== null && derived >= CREDIT_NOISE_USD ? Math.round(derived * 100) / 100 : null;
-  const credit = manual ?? (reported !== null && reported > 0 ? reported : auto ?? 0);
-  const creditSource = manual !== null ? "manual" : reported !== null && reported > 0 ? "broker" : auto !== null ? "auto" : "none";
-  // Cash never exceeds what the broker shows as Balance (GenesisFX keeps credit out of it), so a typed
-  // credit that's a little low can't hand the bot money it doesn't have; a high one only shrinks cash.
+  const credit = reported !== null && reported > 0 ? reported : auto ?? 0;
+  const creditSource = reported !== null && reported > 0 ? "broker" : auto !== null ? "auto" : "none";
+  // Cash never exceeds what the broker shows as Balance (GenesisFX keeps credit out of it).
   const fromCredit = openPnl !== null ? x.equity - credit - openPnl : null;
   const cashBalance =
     fromCredit !== null && x.balance !== null ? Math.max(0, Math.min(x.balance, fromCredit))

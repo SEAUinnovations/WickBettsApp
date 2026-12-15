@@ -17,7 +17,7 @@ import { getBotMode } from "../services/botMode.js";
 import { streamsHub } from "../services/autotrade/streams.js";
 import { tradovateClientFor } from "../services/autotrade/tradovateRunner.js";
 import { FUTURES_ROOT, lastFuturesPrice } from "../services/autotrade/databento.js";
-import { categoryOf, summarize, type DashboardTrade } from "../services/tradesSummary.js";
+import { summarize, type DashboardTrade } from "../services/tradesSummary.js";
 import { forceCloseLabTrade, openLabTrades } from "../services/alpaca/lab.js";
 import { accountKey, capitalRow, optionsCapital } from "../services/capital.js";
 import * as alpaca from "../services/alpaca/client.js";
@@ -102,7 +102,9 @@ router.get("/", async (req: Request, res: Response) => {
           const notional = p.avgPrice * p.qty * (sym ? SYMBOL_SPECS[sym].defaultContractSize : 1);
           trades.push({
             id: `${a.id}:${p.id}`,
-            category: categoryOf(name),
+            // Everything a GenesisFX account trades is the Futures bot's, BTCUSD / ETHUSD / SOLUSD included
+            // ("crypto" is the pump.fun bot). Labelled by symbol, they vanished from the Futures panel.
+            category: "futures",
             source: "genesisfx",
             account: a.label,
             live: a.environment === "live",
@@ -225,7 +227,7 @@ router.get("/", async (req: Request, res: Response) => {
       return {
         id: `closed:${t.id}`,
         closed: true,
-        category: categoryOf(String(t.symbol)),
+        category: "futures" as const, // GenesisFX closes belong to the Futures bot, crypto CFDs included
         source: "genesisfx" as const,
         account: labelOf.get(t.accountId) ?? "GenesisFX",
         symbol: sym ?? t.symbol,

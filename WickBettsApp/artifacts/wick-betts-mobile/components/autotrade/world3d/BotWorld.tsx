@@ -711,7 +711,7 @@ export function BotWorld({ data, api, paused: pausedProp, controls, controlTone,
           {/* Panels stack top-left; collapsed by default on phones. */}
           <View style={{ position: 'absolute', left: 10, top: 10, bottom: 10, gap: 8, maxWidth: width - 70 }} pointerEvents="box-none">
             {member ? null : <PnlOverlay api={api} rows={trades} today={today} mode={view} defaultOpen={width >= 560} maxWidth={Math.min(236, width - 70)} maxHeight={Math.round(HEIGHT * 0.55)} />}
-            {member ? null : <GoalOverlay api={api} hidden={!!info} maxWidth={Math.min(268, width - 70)} />}
+            {member ? null : <GoalOverlay api={api} hidden={!!info} maxWidth={Math.min(268, width - 70)} prefer={view} />}
             {!member && cap?.rows.length && !info ? (
               <Pressable onPress={() => setShowBalances(true)} style={{ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: 'rgba(7,11,20,0.85)', borderWidth: 1, borderColor: '#334155' }}>
                 <Ionicons name="wallet-outline" size={13} color="#E2E8F0" />

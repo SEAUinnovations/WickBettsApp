@@ -183,17 +183,18 @@ export default function AdminJournalScreen() {
         {data?.accountStats?.length ? (
           <AccountStatsCard
             rows={data.accountStats}
-            onSave={async (accountId, body) => {
+            call={async (path, method = 'GET', body) => {
               const token = await getToken();
-              const res = await fetch(`${API_BASE}/admin/autotrade/accounts/${accountId}`, {
-                method: 'PATCH',
+              const res = await fetch(`${API_BASE}/admin/autotrade${path}`, {
+                method,
                 headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-                body: JSON.stringify(body),
+                ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
               });
               const j = (await res.json().catch(() => ({}))) as { error?: string };
               if (!res.ok) throw new Error(j.error ?? 'Could not save');
-              await load();
+              return j;
             }}
+            onChanged={() => void load()}
           />
         ) : null}
 
@@ -347,14 +348,45 @@ const styles = StyleSheet.create({
 });
 
 /** Trading statistics per account (all time), like the broker's dashboard, with deposits / withdrawals. */
-function AccountStatsCard({ rows, onSave }: {
+type CashFlowRow = { id: string; at: string; kind: 'deposit' | 'withdrawal'; amount: number; source: 'auto' | 'manual'; note: string | null; status: string };
+
+function AccountStatsCard({ rows, call, onChanged }: {
   rows: NonNullable<Journal['accountStats']>;
-  onSave: (accountId: string, body: { depositsUsd?: number; withdrawalsUsd?: number }) => Promise<void>;
+  call: (path: string, method?: 'GET' | 'POST' | 'PATCH', body?: unknown) => Promise<any>;
+  onChanged: () => void;
 }) {
   const colors = useColors();
   const [pick, setPick] = useState(rows.find((r) => r.live)?.accountId ?? rows[0]!.accountId);
   const [edit, setEdit] = useState<{ d: string; w: string } | null>(null);
   const [msg, setMsg] = useState('');
+  // Log a deposit / withdrawal by hand (counted once; on live it moves the session start, never P&L).
+  const [flow, setFlow] = useState<{ kind: 'deposit' | 'withdrawal'; amount: string; note: string } | null>(null);
+  const [flows, setFlows] = useState<CashFlowRow[] | null>(null);
+  const [saving, setSaving] = useState(false);
+  // The parent passes a new function each render: keep the latest in a ref so the history loads once per account.
+  const callRef = React.useRef(call);
+  callRef.current = call;
+  const loadFlows = useCallback(() => {
+    callRef.current(`/accounts/${pick}/cash-flows`).then((j: { rows: CashFlowRow[] }) => setFlows(j.rows ?? [])).catch(() => setFlows([]));
+  }, [pick]);
+  useEffect(() => { setFlows(null); loadFlows(); }, [loadFlows]);
+  const saveFlow = async () => {
+    if (!flow) return;
+    const amountUsd = Number(flow.amount);
+    if (!(amountUsd > 0)) { setMsg('Enter an amount above 0.'); return; }
+    setSaving(true);
+    try {
+      const j = (await call(`/accounts/${pick}/cash-flows`, 'POST', { kind: flow.kind, amountUsd, note: flow.note.trim() || null })) as { note?: string };
+      setMsg(j.note ?? 'Logged.');
+      setFlow(null);
+      loadFlows();
+      onChanged();
+    } catch (e) {
+      setMsg((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
   const r = rows.find((x) => x.accountId === pick) ?? rows[0]!;
   const s = r.stats;
   const plain = (n: number | null) => (n === null ? '—' : `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
@@ -388,18 +420,51 @@ function AccountStatsCard({ rows, onSave }: {
         ))}
       </View>
       <Text style={{ color: colors.mutedForeground, fontSize: 11, marginTop: 6 }}>
-        All time, from the bot's closed trades. Cash {plain(r.cashUsd)}{r.creditUsd ? ` · trade credit ${plain(r.creditUsd)}` : ''}. Deposits and withdrawals are found from cash changes the trades don't explain; fix them here if they're off.
+        All time, from the bot's closed trades. Cash {plain(r.cashUsd)}{r.creditUsd ? ` · trade credit ${plain(r.creditUsd)}` : ''}. Log deposits and withdrawals with the buttons (counted once, even if the bot also spots them in the cash). They never count as profit or loss.
       </Text>
+      {flow ? (
+        <View style={{ marginTop: 8, gap: 6 }}>
+          <Text style={{ color: flow.kind === 'deposit' ? GREEN : RED, fontFamily: 'Inter_700Bold', fontSize: 13 }}>
+            {flow.kind === 'deposit' ? 'Log a deposit' : 'Log a withdrawal'} · {r.account}{r.live ? ' (LIVE)' : ''}
+          </Text>
+          <Field label="Amount ($)" value={flow.amount} numeric onChange={(v) => setFlow({ ...flow, amount: v })} />
+          <Field label="Note (optional)" value={flow.note} onChange={(v) => setFlow({ ...flow, note: v })} />
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <Btn label={saving ? 'Saving…' : 'Save'} icon="save-outline" tone="go" disabled={saving} onPress={() => void saveFlow()} />
+            <Btn label="Cancel" icon="close" onPress={() => setFlow(null)} />
+          </View>
+        </View>
+      ) : (
+        <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+          <Btn label="Deposit" icon="arrow-down-circle-outline" tone="go" onPress={() => { setMsg(''); setFlow({ kind: 'deposit', amount: '', note: '' }); }} />
+          <Btn label="Withdrawal" icon="arrow-up-circle-outline" onPress={() => { setMsg(''); setFlow({ kind: 'withdrawal', amount: '', note: '' }); }} />
+        </View>
+      )}
+      {flows && flows.length ? (
+        <View style={{ marginTop: 8 }}>
+          <Text style={{ color: colors.mutedForeground, fontSize: 10, fontFamily: 'Inter_700Bold', letterSpacing: 1 }}>DEPOSITS & WITHDRAWALS</Text>
+          {flows.slice(0, 12).map((f) => (
+            <View key={f.id} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 4, borderBottomWidth: 1, borderBottomColor: colors.border }}>
+              <Text style={{ color: colors.mutedForeground, fontSize: 12, flex: 1 }} numberOfLines={1}>
+                {new Date(f.at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} · {f.source === 'manual' ? 'logged' : 'found'} · {f.status}{f.note ? ` · ${f.note}` : ''}
+              </Text>
+              <Text style={{ color: f.kind === 'deposit' ? GREEN : RED, fontFamily: 'Inter_700Bold', fontSize: 12 }}>
+                {f.kind === 'deposit' ? '+' : '−'}{plain(f.amount)}
+              </Text>
+            </View>
+          ))}
+        </View>
+      ) : flows ? <Text style={{ color: colors.mutedForeground, fontSize: 11, marginTop: 6 }}>No deposits or withdrawals logged yet.</Text> : null}
       {!edit ? (
         <Pressable onPress={() => setEdit({ d: r.depositsUsd !== null ? String(r.depositsUsd) : '', w: r.withdrawalsUsd !== null ? String(r.withdrawalsUsd) : '0' })} style={{ marginTop: 6 }}>
-          <Text style={{ color: colors.primary, fontSize: 12, fontFamily: 'Inter_600SemiBold' }}>Edit deposits / withdrawals</Text>
+          <Text style={{ color: colors.primary, fontSize: 12, fontFamily: 'Inter_600SemiBold' }}>Correct the totals</Text>
         </Pressable>
       ) : (
         <View style={{ marginTop: 6, gap: 6 }}>
           <Field label="Total deposits ($)" value={edit.d} numeric onChange={(v) => setEdit({ ...edit, d: v })} />
           <Field label="Total withdrawals ($)" value={edit.w} numeric onChange={(v) => setEdit({ ...edit, w: v })} />
           <View style={{ flexDirection: 'row', gap: 8 }}>
-            <Btn label="Save" icon="save-outline" tone="go" onPress={() => void onSave(r.accountId, { depositsUsd: Number(edit.d) || 0, withdrawalsUsd: Number(edit.w) || 0 }).then(() => { setEdit(null); setMsg('Saved.'); }).catch((e) => setMsg((e as Error).message))} />
+            <Btn label="Save" icon="save-outline" tone="go" onPress={() => void call(`/accounts/${r.accountId}`, 'PATCH', { depositsUsd: Number(edit.d) || 0, withdrawalsUsd: Number(edit.w) || 0 }).then(() => { setEdit(null); setMsg('Saved.'); onChanged(); }).catch((e) => setMsg((e as Error).message))} />
             <Btn label="Cancel" icon="close" onPress={() => setEdit(null)} />
           </View>
         </View>

@@ -73,7 +73,7 @@ async function copyOne(leader: AutotradeAccount, acct: AutotradeAccount, multipl
   if (!chk.ok) return skip(chk.reason);
 
   if (state.equity === null) return skip("couldn't read the account's equity");
-  const funds = accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, manualCredit: acct.tradeCreditUsd, leverage: acct.leverage });
+  const funds = accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, leverage: acct.leverage });
   // Real cash only: trade credit adds buying power, never risk. Cash gone = blown: no copies.
   const blown = blownReason(funds);
   if (blown) return skip(blown);
