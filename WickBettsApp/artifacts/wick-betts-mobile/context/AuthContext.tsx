@@ -12,6 +12,7 @@ import { Platform } from 'react-native';
 import { useAuth as useClerkAuth, useUser } from '@clerk/expo';
 import * as Notifications from 'expo-notifications';
 import * as WebBrowser from 'expo-web-browser';
+import * as Linking from 'expo-linking';
 import Constants from 'expo-constants';
 import { configureNotifications } from '@/lib/pushSetup';
 import { API_BASE } from '@/lib/apiUrl';
@@ -71,7 +72,7 @@ interface AuthContextValue {
    * Open the Stripe billing portal in an in-app browser, then refresh the
    * subscription once the browser closes.
    */
-  openBillingPortal: () => Promise<void>;
+  openBillingPortal: (opts?: { returnPath?: '/autotrader' | '/app/profile' }) => Promise<void>;
   /** Cancel the active subscription at period end (member keeps access until then). */
   cancelSubscription: () => Promise<void>;
   /** Undo a pending cancel-at-period-end. */
@@ -312,7 +313,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ plan, ...(opts?.interval ? { interval: opts.interval } : {}) }),
+        body: JSON.stringify({ plan, ...(opts?.interval ? { interval: opts.interval } : {}), ...(Platform.OS !== 'web' ? { fromApp: true } : {}) }),
       });
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
@@ -331,7 +332,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         return;
       }
-      await WebBrowser.openBrowserAsync(url);
+      if (plan === 'autotrader') {
+        // The Auto Trader's return page hands the member back to the app
+        // (app=1), which closes this window on the Auto Trader screen.
+        await WebBrowser.openAuthSessionAsync(url, Linking.createURL('autotrader'));
+      } else {
+        await WebBrowser.openBrowserAsync(url);
+      }
       // Refresh subscription state once the member returns from the browser
       await refreshSubscription();
     },
@@ -366,12 +373,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await WebBrowser.openBrowserAsync(url);
   }, [getToken]);
 
-  const openBillingPortal = useCallback(async () => {
+  const openBillingPortal = useCallback(async (opts?: { returnPath?: '/autotrader' | '/app/profile' }) => {
     const token = await getToken();
     if (!token) throw new Error('Not authenticated');
     const res = await fetch(`${API_BASE}/stripe/create-portal`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...(opts?.returnPath ? { returnPath: opts.returnPath } : {}), ...(Platform.OS !== 'web' ? { fromApp: true } : {}) }),
     });
     if (!res.ok) {
       const err = (await res.json().catch(() => ({}))) as { error?: string };
@@ -384,7 +392,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       return;
     }
-    await WebBrowser.openBrowserAsync(url);
+    if (opts?.returnPath === '/autotrader') await WebBrowser.openAuthSessionAsync(url, Linking.createURL('autotrader'));
+    else await WebBrowser.openBrowserAsync(url);
     await refreshSubscription();
   }, [getToken, refreshSubscription]);
 

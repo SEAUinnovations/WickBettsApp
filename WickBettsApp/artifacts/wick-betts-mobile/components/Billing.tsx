@@ -30,11 +30,11 @@ function useBillingActions() {
     }
   };
 
-  const runPortal = async () => {
+  const runPortal = async (returnPath?: '/autotrader' | '/app/profile') => {
     setError('');
     setLoading('portal');
     try {
-      await openBillingPortal();
+      await openBillingPortal(returnPath ? { returnPath } : undefined);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Something went wrong. Please try again.');
     } finally {
@@ -195,13 +195,13 @@ export function UpgradeMentorshipButton() {
 }
 
 /** "Manage billing" portal button for active subscribers. */
-export function ManageBillingButton() {
+export function ManageBillingButton({ returnPath }: { returnPath?: '/autotrader' | '/app/profile' } = {}) {
   const { loading, error, runPortal } = useBillingActions();
   return (
     <View style={styles.stack}>
       <Text style={styles.stripeNote}>Billing management opens through Stripe.</Text>
       <ActionButton
-        onPress={() => void runPortal()}
+        onPress={() => void runPortal(returnPath)}
         icon="card-outline"
         busy={loading === 'portal'}
         disabled={loading !== null}
