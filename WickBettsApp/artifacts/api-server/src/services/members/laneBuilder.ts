@@ -107,7 +107,7 @@ export async function runBuilder(userId: string, prompt: string, current: { id: 
   const cost = creditPricing().costs[kind];
   const jobId = randomUUID();
   const spent = await spendCredits(userId, cost, kind === "edit" ? "ai_edit" : "ai_create", jobId);
-  if (!spent.ok) return { ok: false, code: "insufficient_credits", message: `This needs ${cost} credits; you have ${spent.balance}.`, balance: spent.balance };
+  if (!spent.ok) return { ok: false, code: "insufficient_credits", message: "Out of credits. Top up to keep building.", balance: spent.balance };
   await db.insert(memberLaneJobsTable).values({ id: jobId, userId, kind, strategyId: current?.id ?? null, prompt: text, credits: cost });
 
   const finish = async (status: string, result: unknown, error: string | null) =>

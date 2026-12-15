@@ -34,7 +34,7 @@ import { hasAnthropicKey } from "../lib/anthropic.js";
 import { marketBoard } from "../services/marketBoard.js";
 import { playbookByKey } from "../services/autotrade/pipeline.js";
 import { AGREEMENT_TEXT, AGREEMENT_VERSION, agreementHash, validTypedName } from "../services/members/agreement.js";
-import { creditBalance, creditHistory, creditPricing, grantCredits } from "../services/members/credits.js";
+import { creditBalance, creditHistory, creditsFunded, creditPricing, grantCredits } from "../services/members/credits.js";
 import { runBuilder } from "../services/members/laneBuilder.js";
 import {
   approveOrder,
@@ -141,9 +141,10 @@ router.get("/market-board", async (_req, res) => {
 
 router.get("/me", async (req, res) => {
   const userId = uid(req);
-  const [r, credits, pending, open, subs] = await Promise.all([
+  const [r, credits, funded, pending, open, subs] = await Promise.all([
     readiness(userId),
     creditBalance(userId),
+    creditsFunded(userId),
     db.select({ id: memberOrdersTable.id }).from(memberOrdersTable).where(and(eq(memberOrdersTable.userId, userId), eq(memberOrdersTable.status, "pending"))),
     db.select({ id: memberOrdersTable.id }).from(memberOrdersTable).where(and(eq(memberOrdersTable.userId, userId), eq(memberOrdersTable.status, "open"))),
     db.select().from(subscriptionsTable).where(eq(subscriptionsTable.userId, userId)),
@@ -157,6 +158,7 @@ router.get("/me", async (req, res) => {
     agreement: { accepted: r.agreed, version: AGREEMENT_VERSION },
     ready: r.ready,
     credits,
+    creditsFunded: funded,
     pricing: creditPricing(),
     aiBuilder: hasAnthropicKey(),
     pendingOrders: pending.length,

@@ -64,6 +64,15 @@ export async function creditBalance(userId: string): Promise<number> {
   return Number(row?.total ?? 0);
 }
 
+/** Credits the member has been given in total: bought, granted, less any reversed payment. The meter's full mark. */
+export async function creditsFunded(userId: string): Promise<number> {
+  const [row] = await db
+    .select({ total: sql<number>`coalesce(sum(${memberCreditLedgerTable.delta}) filter (where ${memberCreditLedgerTable.reason} in ('purchase', 'admin_grant', 'stripe_reversal')), 0)::int` })
+    .from(memberCreditLedgerTable)
+    .where(eq(memberCreditLedgerTable.userId, userId));
+  return Math.max(0, Number(row?.total ?? 0));
+}
+
 export async function creditHistory(userId: string, limit = 50) {
   return db
     .select()

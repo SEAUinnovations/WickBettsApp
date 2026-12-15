@@ -85,6 +85,8 @@ export interface MemberMe {
   agreement: { accepted: boolean; version: string };
   ready: boolean;
   credits: number;
+  /** Credits bought or granted in total (the meter's full mark). */
+  creditsFunded?: number;
   pricing: { packs: CreditPack[]; costs: { create: number; edit: number } };
   aiBuilder: boolean;
   pendingOrders: number;

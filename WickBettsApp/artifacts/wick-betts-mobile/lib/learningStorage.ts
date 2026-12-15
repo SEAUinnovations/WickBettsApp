@@ -30,6 +30,8 @@ export interface LearningProgress {
   patternGame: { bestScore: number; bestStreak: number; plays: number };
   /** Last specialization the member had selected on the Learning hub — 'all' shows every track. */
   preferredSpecialization: Specialization | 'all';
+  /** The strategy picked on the learning path (lib/learningPath.ts), if any. */
+  pathStrategy: string | null;
 }
 
 const LEARNING_STORAGE_PREFIX = 'wb-learning-progress';
@@ -51,6 +53,7 @@ export function blankLearningProgress(): LearningProgress {
     riskDuelGame: { bestFinalEquityMultiple: 0, plays: 0 },
     patternGame: { bestScore: 0, bestStreak: 0, plays: 0 },
     preferredSpecialization: 'all',
+    pathStrategy: null,
   };
 }
 

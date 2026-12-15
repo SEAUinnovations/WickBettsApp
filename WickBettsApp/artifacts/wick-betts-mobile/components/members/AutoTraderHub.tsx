@@ -750,7 +750,7 @@ function Strategies({ me, onChange }: { me: MemberMe; onChange: () => void }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [questions, setQuestions] = useState<string[]>([]);
-  const cost = me.pricing.costs.create;
+  const [describing, setDescribing] = useState(false);
 
   const load = useCallback(async () => {
     const [a, b] = await Promise.all([
@@ -788,23 +788,56 @@ function Strategies({ me, onChange }: { me: MemberMe; onChange: () => void }) {
         router.push({ pathname: '/member-bot/strategy', params: { id: r.strategy.id } });
       } else if (r.reply.status === 'needs_info') {
         setQuestions(r.reply.questions ?? []);
-        setMsg('A few details are missing (no credits used). Add them to your description and try again.');
+        setMsg('Add these details and try again.');
       } else if (r.reply.status === 'refused') {
         setMsg(r.reply.reason ?? 'I can only translate rules you write yourself.');
-      } else setMsg("The builder couldn't turn that into blocks. No credits used; try rewording.");
+      } else setMsg("Couldn't build that. Try rewording it.");
     } catch (e) {
-      setMsg(e instanceof ApiError && e.status === 402 ? `${e.message} Buy credits in the Credits tab.` : e instanceof Error ? e.message : 'Failed');
+      setMsg(e instanceof ApiError && e.status === 402 ? 'Out of credits. Top up in the Credits tab.' : e instanceof Error ? e.message : 'Failed');
     } finally {
       setBusy(false);
     }
   };
 
+  const canBuild = me.agreement.accepted;
   return (
     <View>
       {msg ? <Text style={[ui.warn]}>{msg}</Text> : null}
+
+      <Text style={[ui.section, { color: colors.mutedForeground }]}>MAKE YOUR OWN</Text>
+      <View style={styles.makeRow}>
+        <Pressable onPress={() => router.push({ pathname: '/member-bot/strategy', params: { new: '1' } })} disabled={!canBuild} accessibilityRole="button"
+          style={[styles.makeBtn, { borderColor: colors.primary, backgroundColor: colors.secondary, opacity: canBuild ? 1 : 0.5 }]}>
+          <Ionicons name="construct-outline" size={22} color={colors.primary} />
+          <Text style={[styles.makeLabel, { color: colors.foreground }]}>Build</Text>
+          <Text style={[ui.small, { color: colors.mutedForeground }]}>Pick blocks</Text>
+        </Pressable>
+        <Pressable onPress={() => setDescribing((d) => !d)} disabled={!canBuild || !me.aiBuilder} accessibilityRole="button" accessibilityState={{ expanded: describing }}
+          style={[styles.makeBtn, { borderColor: describing ? colors.primary : colors.border, backgroundColor: describing ? colors.secondary : 'transparent', opacity: canBuild && me.aiBuilder ? 1 : 0.5 }]}>
+          <Ionicons name="sparkles-outline" size={22} color={colors.primary} />
+          <Text style={[styles.makeLabel, { color: colors.foreground }]}>Describe</Text>
+          <Text style={[ui.small, { color: colors.mutedForeground }]}>{me.aiBuilder ? 'In your words' : 'Coming soon'}</Text>
+        </Pressable>
+      </View>
+      {describing ? (
+        <Card style={{ marginTop: 10 }}>
+          <TextInput value={prompt} onChangeText={setPrompt} multiline maxLength={2000} autoFocus
+            placeholder="e.g. 15-minute bars. Buy when price closes above the first 30 minutes' high. Stop 1%, target 2R."
+            placeholderTextColor={colors.mutedForeground}
+            style={[ui.input, styles.promptBox, { color: colors.foreground, borderColor: colors.border, backgroundColor: colors.background }]} />
+          {questions.map((q) => <Text key={q} style={[ui.small, { color: colors.foreground }]}>• {q}</Text>)}
+          <View style={ui.btnRow}>
+            <Btn label={busy ? 'Building…' : 'Build it'} icon="sparkles-outline" onPress={build} tone="go"
+              disabled={busy || prompt.trim().length < 15} />
+          </View>
+          <CreditMeter me={me} />
+          <Text style={[styles.fine, { color: colors.mutedForeground }]}>Your rules, your words. It won't pick a strategy for you.</Text>
+        </Card>
+      ) : null}
+
       <Text style={[ui.section, { color: colors.mutedForeground }]}>MY STRATEGIES</Text>
       {mine === null ? <ActivityIndicator color={colors.primary} /> : null}
-      {mine?.length === 0 ? <Text style={[ui.small, { color: colors.mutedForeground }]}>None yet. Build one from blocks, describe your own rules to the AI builder, or copy a template below.</Text> : null}
+      {mine?.length === 0 ? <Text style={[ui.small, { color: colors.mutedForeground }]}>None yet.</Text> : null}
       {mine?.map((st) => (
         <Card key={st.id} style={{ marginTop: 8 }} onPress={() => router.push({ pathname: '/member-bot/strategy', params: { id: st.id } })}>
           <View style={ui.rowBetween}>
@@ -812,32 +845,13 @@ function Strategies({ me, onChange }: { me: MemberMe; onChange: () => void }) {
             <Tag tone={st.status === 'adopted' ? 'green' : 'muted'}>{st.status === 'adopted' ? 'adopted' : 'draft · review'}</Tag>
           </View>
           <Text style={[ui.small, { color: colors.mutedForeground }]}>
-            {st.origin === 'template' ? 'From a template' : st.origin === 'ai' ? 'From the AI builder' : 'Built from blocks'}
-            {st.placements?.length ? ` · ${st.placements.map((p) => p.symbol + (p.enabled ? '' : ' (paused)')).join(', ')}` : ' · no tickers yet'}
+            {st.placements?.length ? st.placements.map((p) => p.symbol + (p.enabled ? '' : ' (paused)')).join(', ') : 'No tickers yet'}
           </Text>
         </Card>
       ))}
       <View style={ui.btnRow}>
-        <Btn label="Build from blocks" icon="construct-outline" onPress={() => router.push({ pathname: '/member-bot/strategy', params: { new: '1' } })} disabled={!me.agreement.accepted} />
+        <Btn label="Learn a strategy" icon="school-outline" onPress={() => router.push('/learning' as never)} />
       </View>
-
-      <Text style={[ui.section, { color: colors.mutedForeground }]}>AI BUILDER · {cost} CREDITS PER LANE</Text>
-      <Card>
-        <Text style={[ui.small, { color: colors.mutedForeground }]}>
-          Write your own rules in plain words: timeframe, when to enter, your stop, and your target if you have one. The builder only translates what you write into blocks. It won't suggest strategies or what to trade. Questions back to you and failed runs cost nothing.
-        </Text>
-        <TextInput value={prompt} onChangeText={setPrompt} multiline maxLength={2000}
-          placeholder="e.g. On 15-minute bars, go long when price closes above the first 30 minutes' high with volume 1.5× the 20-bar average. Stop 1%, target 2R. Close by end of day."
-          placeholderTextColor={colors.mutedForeground}
-          style={[ui.input, styles.promptBox, { color: colors.foreground, borderColor: colors.border, backgroundColor: colors.background }]} />
-        {questions.map((q) => <Text key={q} style={[ui.small, { color: colors.foreground }]}>• {q}</Text>)}
-        <View style={ui.btnRow}>
-          <Btn label={busy ? 'Working…' : `Translate my rules (${cost} credits)`} icon="sparkles-outline" onPress={build}
-            disabled={busy || !me.aiBuilder || !me.agreement.accepted || prompt.trim().length < 15} />
-        </View>
-        {!me.aiBuilder ? <Text style={[ui.small, { color: colors.mutedForeground }]}>The AI builder isn't switched on yet.</Text> : null}
-        <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>You have {me.credits} credits.</Text>
-      </Card>
 
       <Text style={[ui.section, { color: colors.mutedForeground }]}>TEMPLATES · EXAMPLES TO MAKE YOUR OWN</Text>
       <Text style={[ui.small, { color: colors.mutedForeground }]}>
@@ -859,6 +873,26 @@ function Strategies({ me, onChange }: { me: MemberMe; onChange: () => void }) {
           <View style={ui.btnRow}><Btn label="Copy to my strategies" icon="copy-outline" onPress={() => copy(t)} disabled={busy || !me.agreement.accepted} /></View>
         </Card>
       ))}
+    </View>
+  );
+}
+
+/** Credits left out of everything bought: a fuel gauge, no per-request prices. */
+function CreditMeter({ me, big }: { me: MemberMe; big?: boolean }) {
+  const colors = useColors();
+  const full = Math.max(me.credits, me.creditsFunded ?? 0, 1);
+  const share = Math.max(0, Math.min(1, me.credits / full));
+  const low = share < 0.2;
+  const tone = me.credits === 0 ? colors.destructive : low ? '#F59E0B' : colors.primary;
+  return (
+    <View style={{ marginTop: big ? 4 : 10 }} accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: full, now: me.credits }} accessibilityLabel="Credits left">
+      <View style={ui.rowBetween}>
+        <Text style={[big ? ui.cardTitle : ui.small, { color: colors.foreground }]}>{me.credits} credits left</Text>
+        {me.creditsFunded ? <Text style={[ui.small, { color: colors.mutedForeground }]}>of {me.creditsFunded}</Text> : null}
+      </View>
+      <View style={[styles.meterTrack, { backgroundColor: colors.border, height: big ? 10 : 6 }]}>
+        <View style={[styles.meterFill, { backgroundColor: tone, width: `${Math.round(share * 100)}%` }]} />
+      </View>
     </View>
   );
 }
@@ -896,16 +930,13 @@ function Credits({ me, justBought, onChange }: { me: MemberMe; justBought: boole
     <View>
       {msg ? <Text style={ui.warn}>{msg}</Text> : null}
       <Card style={{ marginTop: 10 }}>
-        <Text style={[ui.cardTitle, { color: colors.foreground }]}>{me.credits} credits</Text>
-        <Text style={[ui.small, { color: colors.mutedForeground }]}>
-          A new lane costs {me.pricing.costs.create} credits; an edit costs {me.pricing.costs.edit}. Clarifying questions and failed runs are free. Credits are non-refundable once used.
-        </Text>
+        <CreditMeter me={me} big />
         <View style={ui.btnRow}>
           {me.pricing.packs.map((p) => (
             <Btn key={p.id} label={`${p.credits} credits · ${usd(p.usdCents / 100)}`} icon="card-outline" onPress={() => buy(p)} disabled={busy} />
           ))}
         </View>
-        <Text style={[styles.fine, { color: colors.mutedForeground }]}>Secure checkout opens in Stripe.</Text>
+        <Text style={[styles.fine, { color: colors.mutedForeground }]}>Secure checkout opens in Stripe. Credits are non-refundable once used.</Text>
       </Card>
       <Text style={[ui.section, { color: colors.mutedForeground }]}>HISTORY</Text>
       {history.length === 0 ? <Text style={[ui.small, { color: colors.mutedForeground }]}>No credit activity yet.</Text> : null}
@@ -920,6 +951,11 @@ function Credits({ me, justBought, onChange }: { me: MemberMe; justBought: boole
 }
 
 const styles = StyleSheet.create({
+  makeRow: { flexDirection: 'row', gap: 10 },
+  makeBtn: { flex: 1, borderWidth: 1.5, borderRadius: 14, alignItems: 'center', justifyContent: 'center', paddingVertical: 16, gap: 4, minHeight: 100 },
+  makeLabel: { fontSize: 16, fontFamily: 'Inter_700Bold' },
+  meterTrack: { borderRadius: 999, overflow: 'hidden', marginTop: 6 },
+  meterFill: { height: '100%', borderRadius: 999 },
   priceCard: { borderWidth: 1.5, borderRadius: 14, padding: 14, marginTop: 12, gap: 8 },
   bigPrice: { fontSize: 34, fontFamily: 'Inter_700Bold', letterSpacing: -1 },
   disclosure: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start', minHeight: 44 },
