@@ -104,7 +104,7 @@ export default function AdminMentorshipScreen() {
           <Ionicons name="shield-outline" size={30} color={colors.mutedForeground} />
           <Text style={[styles.gateTitle, { color: colors.foreground }]}>Admin only</Text>
           <Text style={[styles.gateText, { color: colors.mutedForeground }]}>This room is not accessible to members.</Text>
-          <Pressable onPress={() => router.back()} style={[styles.gateButton, { borderColor: colors.border }]} accessibilityRole="button">
+          <Pressable onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)'))} style={[styles.gateButton, { borderColor: colors.border }]} accessibilityRole="button">
             <Text style={[styles.gateButtonText, { color: colors.primary }]}>Go back</Text>
           </Pressable>
         </View>
@@ -116,7 +116,7 @@ export default function AdminMentorshipScreen() {
     <View style={[styles.root, { backgroundColor: colors.background }]}>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <View style={styles.topBar}>
-          <Pressable onPress={() => router.back()} style={styles.backButton} accessibilityRole="button">
+          <Pressable onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)'))} style={styles.backButton} accessibilityRole="button">
             <Ionicons name="arrow-back" size={21} color={colors.foreground} />
           </Pressable>
           <View>
