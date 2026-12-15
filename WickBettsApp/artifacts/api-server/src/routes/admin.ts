@@ -8,6 +8,7 @@ import { pickPrimarySubscription } from "../lib/subscriptionUtils.js";
 import { aiRateLimit } from "../middlewares/rateLimit.js";
 import { sendMentorshipRequestConfirmed, sendMentorshipDeclined } from "../utils/emailNotifications.js";
 import { REFERRAL_HOLD_DAYS } from "../lib/referralConfig.js";
+import { listAutotraderSubscribers } from "../lib/autotraderSubscribers.js";
 import { runSignalScan } from "../services/signalScanner.js";
 
 const router = Router();
@@ -285,6 +286,16 @@ router.patch("/mentorship-requests/:id", requireAuth, requireAdmin, async (req: 
 // second lookup per row. This is also where the daily-limit fraud guard
 // (docs/referral-program-plan.md) surfaces anything it held for manual
 // review: those rows carry `status: "pending"` and `fraudFlag: true`.
+// Auto Trader subscribers, live from Stripe: status, tier, trial end, renewal, MRR.
+router.get("/autotrader-subscribers", requireAuth, requireAdmin, async (_req: Request, res: Response) => {
+  try {
+    res.json(await listAutotraderSubscribers());
+  } catch (err) {
+    logger.error(err, "Auto Trader subscribers list failed");
+    res.status(500).json({ error: "Could not read subscribers from Stripe" });
+  }
+});
+
 router.get("/referrals", requireAuth, requireAdmin, async (_req: Request, res: Response) => {
   try {
     const referrals = await db.select().from(referralsTable).orderBy(desc(referralsTable.createdAt));

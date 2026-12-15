@@ -19,6 +19,8 @@ const testEntries = {
   "clerk.test": path.resolve(artifactDir, "src/routes/clerk.test.ts"),
   "stripe.test": path.resolve(artifactDir, "src/routes/stripe.test.ts"),
   "checkout-urls.test": path.resolve(artifactDir, "src/lib/checkoutUrls.test.ts"),
+  "billing-emails.test": path.resolve(artifactDir, "src/lib/billingEmails.test.ts"),
+  "autotrader-subscribers.test": path.resolve(artifactDir, "src/lib/autotraderSubscribers.test.ts"),
   "response-cache.test": path.resolve(artifactDir, "src/middlewares/responseCache.test.ts"),
   // Pure unit tests (no DB) for the admin auto-trader's risk manager + strategy
   "autotrade-risk.test": path.resolve(artifactDir, "src/services/autotrade/risk.test.ts"),

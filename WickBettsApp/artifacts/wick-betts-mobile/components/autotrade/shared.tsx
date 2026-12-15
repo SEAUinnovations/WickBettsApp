@@ -361,7 +361,7 @@ export function Chips<T extends string>({ options, value, onChange, labels }: {
       {options.map((o) => {
         const on = o === value;
         return (
-          <Pressable key={o} onPress={() => onChange(o)} style={[s.chip, { borderColor: on ? colors.primary : colors.border, backgroundColor: on ? colors.secondary : 'transparent' }]} accessibilityRole="button">
+          <Pressable key={o} onPress={() => onChange(o)} style={[s.chip, { borderColor: on ? colors.primary : colors.border, backgroundColor: on ? colors.secondary : 'transparent' }]} accessibilityRole="button" accessibilityState={{ selected: on }} hitSlop={6}>
             <Text style={[s.chipText, { color: on ? colors.primary : colors.mutedForeground }]}>{labels?.[o] ?? o}</Text>
           </Pressable>
         );
@@ -437,10 +437,10 @@ export const s = StyleSheet.create({
   field: { marginTop: 8 },
   fieldLabel: { fontSize: 10, fontFamily: 'Inter_600SemiBold', marginBottom: 4 },
   input: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, fontFamily: 'Inter_400Regular' },
-  btn: { flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9 },
-  btnText: { fontSize: 12, fontFamily: 'Inter_600SemiBold' },
+  btn: { flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9, minHeight: 44, flexShrink: 1 },
+  btnText: { fontSize: 12, fontFamily: 'Inter_600SemiBold', flexShrink: 1 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 },
-  chip: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 11, paddingVertical: 6 },
+  chip: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6, minHeight: 34, justifyContent: 'center' },
   chipText: { fontSize: 11, fontFamily: 'Inter_600SemiBold' },
   stepper: { flex: 1, minWidth: 110 },
   stepperRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderWidth: 1, borderRadius: 10 },
