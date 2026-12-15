@@ -435,7 +435,7 @@ export default function AdminAutotradeScreen() {
               };
               const list = fut.filter((a) => a.environment === shown);
               return fut.length && on('futures-accounts') ? (
-                <Collapsible id="futures-accounts" title="Futures · GenesisFX accounts" summary={`demo ${sum('demo')} · live ${sum('live')}`}>
+                <Collapsible id="futures-accounts" title="Futures · GenesisFX accounts" summary={`${shown} ${sum(shown)}`}>
                   <EnvToggle value={shown} onChange={setFuturesView} active={modeStatus?.mode ?? 'demo'} />
                   <LivePricesStrip api={adminApi} />
                   <TradesDashboardCard api={adminApi} only="futures" view={shown} active={modeStatus?.mode ?? 'demo'} />
@@ -492,12 +492,17 @@ export default function AdminAutotradeScreen() {
               <Text style={[ui.small, { color: ORANGE }]}>The server has no encryption key for broker passwords: set CLERK_SECRET_KEY or AUTOTRADE_ENCRYPTION_KEY in Railway.</Text>
             ) : null}
 
-            {on('activity') ? (
-            <Collapsible id="activity" title="Activity" summary={`${data.events.length} recent`}>
-            {data.events.length === 0 ? (
-              <Text style={[ui.small, { color: colors.mutedForeground }]}>Nothing yet.</Text>
+            {on('activity') ? (() => {
+            // Only the selected side's activity: viewing LIVE hides everything from demo accounts.
+            const viewEnv = futuresView ?? (data.accounts.some((x) => x.environment === 'live' && !(x as { propFirm?: string | null }).propFirm) ? 'live' : modeStatus?.mode ?? 'demo');
+            const envOf = new Map(data.accounts.map((a) => [a.id, a.environment === 'live' ? 'live' : 'demo']));
+            const events = data.events.filter((e) => !envOf.has(e.accountId) || envOf.get(e.accountId) === viewEnv);
+            return (
+            <Collapsible id="activity" title={`Activity · ${viewEnv === 'live' ? 'LIVE' : 'DEMO'}`} summary={`${events.length} recent`}>
+            {events.length === 0 ? (
+              <Text style={[ui.small, { color: colors.mutedForeground }]}>Nothing yet on {viewEnv === 'live' ? 'live' : 'demo'}.</Text>
             ) : (
-              data.events.map((e) => {
+              events.map((e) => {
                 // Bots working together (desk decisions) stand out in cyan; Bot World animates them too.
                 const desk = isDeskEvent(e.message);
                 return (
@@ -517,7 +522,8 @@ export default function AdminAutotradeScreen() {
               })
             )}
             </Collapsible>
-            ) : null}
+            );
+            })() : null}
           </>
         )}
       </ScrollView>

@@ -481,17 +481,17 @@ export function EnvToggle({ value, onChange, liveLabel = 'LIVE · real money', d
               style={{ paddingHorizontal: 12, paddingVertical: 5, borderRadius: 999, borderWidth: 1, borderColor: on ? tint : colors.border, backgroundColor: on ? `${tint}22` : 'transparent' }}>
               <Text style={{ color: on ? tint : colors.mutedForeground, fontSize: 12, fontFamily: 'Inter_700Bold' }}>
                 {v === 'live' ? liveLabel : demoLabel}
-                {active ? <Text style={{ color: active === v ? tint : colors.mutedForeground, fontFamily: active === v ? 'Inter_700Bold' : 'Inter_400Regular' }}>{active === v ? '  ● TRADING' : '  idle'}</Text> : null}
+                {active === v ? <Text style={{ color: tint, fontFamily: 'Inter_700Bold' }}>  ● TRADING</Text> : null}
               </Text>
             </Pressable>
           );
         })}
       </View>
-      {active ? (
+      {active && value === active ? (
         <Text style={{ color: active === 'live' ? LIVE_RED : GREEN, fontSize: 12, fontFamily: 'Inter_700Bold', marginTop: 6 }}>
           {active === 'live' ? '● LIVE is active: taking real-money trades.' : '● DEMO is active: taking paper trades.'}
           <Text style={{ color: colors.mutedForeground, fontFamily: 'Inter_400Regular' }}>
-            {value === active ? ' You are viewing it.' : ` You are viewing ${value.toUpperCase()}, which is idle.`} Change which side trades at Mode.
+            {' '}Change which side trades at Mode.
           </Text>
         </Text>
       ) : null}
