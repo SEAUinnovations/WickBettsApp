@@ -167,7 +167,7 @@ export default function AdminJournalScreen() {
     <View style={[styles.root, { backgroundColor: colors.background }]}>
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <View style={styles.topBar}>
-          <Pressable onPress={() => router.back()} style={styles.back} accessibilityRole="button" accessibilityLabel="Back">
+          <Pressable onPress={() => (router.canGoBack() ? router.back() : router.replace('/admin/autotrade'))} style={styles.back} accessibilityRole="button" accessibilityLabel="Back">
             <Ionicons name="arrow-back" size={21} color={colors.foreground} />
           </Pressable>
           <View style={{ flex: 1 }}>

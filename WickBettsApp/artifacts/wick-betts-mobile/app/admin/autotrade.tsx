@@ -206,7 +206,7 @@ export default function AdminAutotradeScreen() {
         <View style={styles.gate}>
           <Ionicons name="shield-outline" size={30} color={colors.mutedForeground} />
           <Text style={[styles.gateTitle, { color: colors.foreground }]}>Admin only</Text>
-          <Btn label="Go back" onPress={() => router.back()} />
+          <Btn label="Go back" onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)'))} />
         </View>
       </View>
     );
@@ -219,7 +219,7 @@ export default function AdminAutotradeScreen() {
       <ScrollView ref={scrollRef} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag" onScroll={onScroll} scrollEventThrottle={200}>
         <View style={styles.topBar}>
-          <Pressable onPress={() => router.back()} style={styles.backButton} accessibilityRole="button">
+          <Pressable onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)'))} style={styles.backButton} accessibilityRole="button">
             <Ionicons name="arrow-back" size={21} color={colors.foreground} />
           </Pressable>
           <View style={{ flex: 1 }}>
