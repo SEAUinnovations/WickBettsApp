@@ -17,6 +17,7 @@ import {
   type Specialization,
 } from '@/lib/learningData';
 import { blankLearningProgress, loadLearningProgress, saveLearningProgress, type LearningProgress } from '@/lib/learningStorage';
+import { LearningPath } from '@/components/learning/LearningPath';
 
 export default function LearningScreen() {
   const router = useRouter();
@@ -206,13 +207,11 @@ export default function LearningScreen() {
     <Screen contentStyle={styles.content}>
       {backRow}
 
-      <View style={[styles.hero, { backgroundColor: colors.secondary, borderColor: colors.border }]}>
-        <Text style={[styles.heroEyebrow, { color: colors.primary }]}>THE ACADEMY</Text>
-        <Text style={[styles.heroTitle, { color: colors.foreground }]}>Learn to trade,{'\n'}one level at a time.</Text>
-        <Text style={[styles.heroBody, { color: colors.mutedForeground }]}>
-          Beginner to expert, gamified. Read the fundamentals, master candlesticks, and prove it in the arcade.
-        </Text>
-      </View>
+      <LearningPath
+        progress={progress}
+        onPick={(id) => setProgress((prev) => ({ ...prev, pathStrategy: id }))}
+        openModule={openModule}
+      />
 
       <Card style={styles.statsCard}>
         <View style={styles.statsRow}>

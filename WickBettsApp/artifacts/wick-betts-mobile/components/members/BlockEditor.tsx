@@ -62,6 +62,16 @@ export function emptyRules(): RulesForm {
   return { timeframe: null, direction: null, entry: [], stop: null, tp: null, timeExitBars: '', closeBeforeSessionEnd: false };
 }
 
+/** A strategy's block layout (kinds only), every value empty for the member to fill in. */
+export function starterRules(b: { entry: string[]; stop: string; tp: string | null }): RulesForm {
+  return {
+    ...emptyRules(),
+    entry: b.entry.map((kind) => ({ kind, v: {} })),
+    stop: { kind: b.stop, v: {} },
+    tp: b.tp ? { kind: b.tp, v: {} } : null,
+  };
+}
+
 /** Server rules JSON → form (strings). */
 export function rulesToForm(r: Record<string, unknown>): RulesForm {
   const str = (v: unknown): Val => (v === undefined || v === null ? null : String(v));

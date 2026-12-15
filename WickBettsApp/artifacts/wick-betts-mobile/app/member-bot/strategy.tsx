@@ -11,18 +11,21 @@ import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { Btn, Metric, s as ui, GREEN } from '@/components/autotrade/shared';
 import { ApiError, SIMULATED_NOTE, useMemberApi, type Backtest, type MemberMe, type MemberStrategy } from '@/components/members/api';
-import { BlockEditor, emptyRules, formToRules, rulesToForm, type RulesForm } from '@/components/members/BlockEditor';
+import { BlockEditor, emptyRules, formToRules, rulesToForm, starterRules, type RulesForm } from '@/components/members/BlockEditor';
+import { strategyById } from '@/lib/learningPath';
 
 export default function MemberStrategyScreen() {
   const router = useRouter();
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const api = useMemberApi();
-  const { id, new: isNew } = useLocalSearchParams<{ id?: string; new?: string }>();
+  const { id, new: isNew, starter } = useLocalSearchParams<{ id?: string; new?: string; starter?: string }>();
   const [st, setSt] = useState<MemberStrategy | null>(null);
   const [me, setMe] = useState<MemberMe | null>(null);
-  const [name, setName] = useState('');
-  const [form, setForm] = useState<RulesForm>(emptyRules());
+  // From the Academy path: that strategy's blocks, laid out with every value empty.
+  const fromPath = !id ? strategyById(starter) : null;
+  const [name, setName] = useState(fromPath ? `My ${fromPath.name}`.slice(0, 60) : '');
+  const [form, setForm] = useState<RulesForm>(fromPath?.bot ? starterRules(fromPath.bot) : emptyRules());
   const [dirty, setDirty] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [msg, setMsg] = useState('');
@@ -112,8 +115,8 @@ export default function MemberStrategyScreen() {
         setAiEdit('');
         await load();
         setMsg('Updated. Review and adopt it again to trade it.');
-      } else if (r.reply.status === 'needs_info') setMsg(`Missing details (no credits used): ${(r.reply.questions ?? []).join(' ')}`);
-      else setMsg(r.reply.reason ?? "Couldn't apply that change. No credits used.");
+      } else if (r.reply.status === 'needs_info') setMsg(`Add these details: ${(r.reply.questions ?? []).join(' ')}`);
+      else setMsg(r.reply.reason ?? "Couldn't apply that change. Try rewording it.");
     });
 
   const archive = () => run('archive', async () => { await api(`/members/strategies/${st!.id}/archive`, 'POST'); router.back(); });
@@ -158,8 +161,7 @@ export default function MemberStrategyScreen() {
 
         {st && !isTemplate && me ? (
           <Card style={{ marginTop: 12 }}>
-            <Text style={[ui.cardTitle, { color: colors.foreground }]}>Change it in your words · {me.pricing.costs.edit} credits</Text>
-            <Text style={[ui.small, { color: colors.mutedForeground }]}>Describe the change you want; the AI builder applies only that change.</Text>
+            <Text style={[ui.cardTitle, { color: colors.foreground }]}>Change it in your words</Text>
             <TextInput value={aiEdit} onChangeText={setAiEdit} multiline maxLength={2000} placeholder="e.g. Only take trades between 10:00 and 15:00, and make the stop 1.5%."
               placeholderTextColor={colors.mutedForeground} style={[ui.input, styles.promptBox, { color: colors.foreground, borderColor: colors.border, backgroundColor: colors.background }]} />
             <View style={ui.btnRow}><Btn label="Apply change" icon="sparkles-outline" onPress={aiChange} disabled={!!busy || !me.aiBuilder || aiEdit.trim().length < 15} /></View>
