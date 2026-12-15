@@ -11,6 +11,7 @@ import { autotraderAccess, liveBase } from "../lib/autotraderAccess.js";
 import { getStripe, resolvePriceId, PRICE_SIGNALS, PRICE_AUTOTRADER, PRICE_MENTORSHIP, PRICE_MEMBERSHIP } from "../lib/stripeClient.js";
 import { AUTOTRADER_TRIAL_DAYS, parseInterval, tierForBasePlan, type AutotraderTier, type PriceTable } from "../lib/autotraderPricing.js";
 import { loadAutotraderPrices, syncAutotraderTier } from "../lib/autotraderBilling.js";
+import { checkoutReturnUrls, portalReturnUrl } from "../lib/checkoutUrls.js";
 import { syncSubscriptionsFromStripe, resolvePlanForSubscription, type ProductPlan } from "../lib/subscriptionSync.js";
 import { maybeRecordReferralConversion, clawBackReferralIfAny, ensureAmbassadorCoupon, applyAmbassadorRewardIfEligible } from "../lib/referrals.js";
 
@@ -181,6 +182,7 @@ router.post("/create-checkout", requireAuth, async (req: Request, res: Response)
       discounts = [{ coupon: coupon.id }];
     }
 
+    const returnUrls = checkoutReturnUrls(appOrigin, plan as ProductPlan, (req.body as { fromApp?: unknown }).fromApp === true);
     const session = await stripe.checkout.sessions.create({
       mode: "subscription",
       customer: customerId,
@@ -194,8 +196,8 @@ router.post("/create-checkout", requireAuth, async (req: Request, res: Response)
         },
         ...(autotrader?.trialDays ? { trial_period_days: autotrader.trialDays } : {}),
       },
-      success_url: `${appOrigin}/?checkout=success`,
-      cancel_url: `${appOrigin}/?checkout=cancelled`,
+      success_url: returnUrls.success,
+      cancel_url: returnUrls.cancel,
     });
     if (!session.url) {
       res.status(500).json({ error: "Stripe did not return a checkout URL" });
@@ -365,7 +367,7 @@ router.post(
   try {
     const session = await stripe.billingPortal.sessions.create({
       customer: user.stripeCustomerId,
-      return_url: `${appOrigin}/app/profile`,
+      return_url: portalReturnUrl(appOrigin, (req.body as { returnPath?: unknown } | undefined)?.returnPath, (req.body as { fromApp?: unknown } | undefined)?.fromApp === true),
     });
     res.json({ url: session.url });
   } catch (err) {

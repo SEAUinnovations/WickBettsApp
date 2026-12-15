@@ -8,7 +8,7 @@
 // The server enforces all of it (lib/autotraderAccess.ts); this screen explains it.
 // Paper trading only; every order waits for the member. The admin console is separate.
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -65,7 +65,7 @@ export default function AutoTraderHub() {
   const insets = useSafeAreaInsets();
   const { user } = useAuth();
   const api = useMemberApi();
-  const params = useLocalSearchParams<{ credits?: string; checkout?: string }>();
+  const params = useLocalSearchParams<{ credits?: string; checkout?: string; app?: string }>();
   const [me, setMe] = useState<MemberMe | null>(null);
   const [tab, setTab] = useState<Tab>(params.credits ? 'credits' : 'orders');
   const [error, setError] = useState('');
@@ -109,6 +109,16 @@ export default function AutoTraderHub() {
 
   const access = me?.access ?? null;
   const unlocked = !!access?.access;
+  const justPaid = params.checkout === 'success';
+  const confirming = usePaymentConfirm(justPaid, unlocked, api, loadMe);
+  const handBack = Platform.OS === 'web' && params.app === '1';
+
+  // Opened from the phone app's checkout or billing window: send the member
+  // back to the app, which closes that window on this screen.
+  useEffect(() => {
+    if (!handBack || typeof window === 'undefined') return;
+    window.location.href = appReturnLink(params.checkout);
+  }, [handBack, params.checkout]);
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background, paddingTop: insets.top }]}>
@@ -125,8 +135,10 @@ export default function AutoTraderHub() {
       <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 60 + insets.bottom }}>
         {loading && !me ? <ActivityIndicator color={colors.primary} /> : null}
         {error ? <Text style={[ui.error, { color: colors.destructive }]}>{error}</Text> : null}
+        {handBack ? <HandBackCard checkout={params.checkout} /> : null}
         {me ? (
           <>
+            {justPaid && unlocked ? <WelcomeCard ready={me.ready} /> : null}
             <BotWorld member data={world.data} api={world.api} />
 
             {isAdmin ? (
@@ -140,7 +152,7 @@ export default function AutoTraderHub() {
             ) : null}
 
             {!unlocked && access && !access.access ? (
-              <Paywall access={access} checkoutReady={checkoutReady && prices?.ready !== false} prices={prices} justPaid={params.checkout === 'success'} onRefresh={loadMe} />
+              <Paywall access={access} checkoutReady={checkoutReady && prices?.ready !== false} prices={prices} returned={params.checkout === 'success' ? confirming : params.checkout === 'cancelled' ? 'cancelled' : null} onRefresh={loadMe} />
             ) : null}
 
             {unlocked ? (
@@ -180,6 +192,65 @@ export default function AutoTraderHub() {
   );
 }
 
+// ── Coming back from Stripe ────────────────────────────────────────────────
+
+type Confirming = 'waiting' | 'slow' | 'done';
+
+/**
+ * After a paid checkout the webhook usually lands within seconds. Until the
+ * Auto Trader unlocks, sync with Stripe and reload every 2 s, for up to 30 s.
+ */
+function usePaymentConfirm(justPaid: boolean, unlocked: boolean, api: ReturnType<typeof useMemberApi>, reload: () => Promise<void>): Confirming {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!justPaid || unlocked) return;
+    const started = Date.now();
+    const id = setInterval(() => {
+      if (Date.now() - started > 30_000) {
+        setSlow(true);
+        clearInterval(id);
+        return;
+      }
+      void api('/auth/autotrader-access').catch(() => undefined).finally(() => void reload());
+    }, 2_000);
+    return () => clearInterval(id);
+  }, [justPaid, unlocked, api, reload]);
+  return unlocked ? 'done' : slow ? 'slow' : 'waiting';
+}
+
+/** The phone app's link to this screen, with the checkout result. */
+function appReturnLink(checkout?: string): string {
+  return `wick-betts-mobile://autotrader${checkout === 'success' || checkout === 'cancelled' ? `?checkout=${checkout}` : ''}`;
+}
+
+function HandBackCard({ checkout }: { checkout?: string }) {
+  const colors = useColors();
+  return (
+    <Card style={{ marginBottom: 12 }}>
+      <Text style={[ui.cardTitle, { color: colors.foreground }]}>{checkout === 'success' ? 'Payment received' : 'Back to the app'}</Text>
+      <Text style={[ui.small, { color: colors.mutedForeground }]}>If the WickBetts app didn't open by itself, tap below.</Text>
+      <View style={ui.btnRow}>
+        <Btn label="Open the WickBetts app" icon="phone-portrait-outline" tone="go" onPress={() => { if (typeof window !== 'undefined') window.location.href = appReturnLink(checkout); }} />
+      </View>
+    </Card>
+  );
+}
+
+function WelcomeCard({ ready }: { ready: boolean }) {
+  const colors = useColors();
+  return (
+    <Card style={{ marginBottom: 12, borderColor: GREEN, borderWidth: 1 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+        <Ionicons name="checkmark-circle" size={22} color={GREEN} />
+        <Text style={[ui.cardTitle, { color: colors.foreground, flex: 1 }]}>You're in. The Auto Trader is unlocked.</Text>
+      </View>
+      <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>
+        {ready ? 'Pick a strategy under Strategies and your bot starts proposing paper trades.' : 'Finish the short setup below: your markets, your risk level and the member agreement. Then pick a strategy.'}
+      </Text>
+    </Card>
+  );
+}
+
 // ── Paywall: the Auto Trader, priced by the member's plan ─────────────────
 
 /** "$99/mo" for a tier and interval, or null when prices aren't loaded. */
@@ -188,19 +259,40 @@ function tierPrice(prices: AddonPrices | null, tier: AutotraderTier, interval: B
   return p ? formatAddonPrice(p) : null;
 }
 
-function Paywall({ access, checkoutReady, prices, justPaid, onRefresh }: {
-  access: Extract<MemberAccess, { access: false }>; checkoutReady: boolean; prices: AddonPrices | null; justPaid: boolean; onRefresh: () => void;
+/** "$198" saved by paying yearly instead of 12 months, or null. */
+function yearlySaving(prices: AddonPrices | null, tier: AutotraderTier): string | null {
+  const m = prices?.tiers?.[tier]?.month;
+  const y = prices?.tiers?.[tier]?.year;
+  if (!m || !y || m.currency !== y.currency) return null;
+  const saved = m.unitAmount * 12 - y.unitAmount;
+  if (saved <= 0) return null;
+  return formatAddonPrice({ unitAmount: saved, currency: y.currency, interval: null });
+}
+
+/** The buy button: says exactly what happens, e.g. "Start 14-day free trial, then $99/mo". */
+function buyLabel(lapsed: boolean, trialDays: number, price: string | null): string {
+  if (lapsed) return price ? `Restart the Auto Trader · ${price}` : 'Restart the Auto Trader';
+  if (trialDays) return price ? `Start ${trialDays}-day free trial, then ${price}` : `Start ${trialDays}-day free trial`;
+  return price ? `Start the Auto Trader · ${price}` : 'Start the Auto Trader';
+}
+
+function Paywall({ access, checkoutReady, prices, returned, onRefresh }: {
+  access: Extract<MemberAccess, { access: false }>; checkoutReady: boolean; prices: AddonPrices | null;
+  returned: Confirming | 'cancelled' | null; onRefresh: () => void;
 }) {
   const colors = useColors();
   const { startCheckout } = useAuth();
   const [busy, setBusy] = useState<Plan | null>(null);
   const [msg, setMsg] = useState('');
   const [billing, setBilling] = useState<BillingInterval>('month');
+  const [allPrices, setAllPrices] = useState(false);
+  const router = useRouter();
   const tier = tierForBasePlan(access.base?.plan);
   const paymentProblem = access.reason === 'lapsed' && (access.status === 'past_due' || access.status === 'unpaid');
   const firstTime = access.reason === 'no_addon' && !access.addon;
   const trialDays = firstTime ? prices?.trialDays ?? 0 : 0;
   const myPrice = tierPrice(prices, tier, billing);
+  const yearSaving = yearlySaving(prices, tier);
 
   const buy = async (plan: Plan) => {
     setMsg('');
@@ -230,21 +322,44 @@ function Paywall({ access, checkoutReady, prices, justPaid, onRefresh }: {
     <Card style={{ marginBottom: 12 }}>
       <Text style={[styles.paywallTitle, { color: colors.foreground }]}>{headline}</Text>
       <Text style={[ui.small, { color: colors.mutedForeground, fontSize: 13, lineHeight: 19 }]}>{sub}</Text>
-      {justPaid ? <Text style={[ui.small, { color: GREEN, marginTop: 6 }]}>Thanks! If you just paid, this unlocks as soon as Stripe confirms (usually a few seconds).</Text> : null}
+      {returned === 'waiting' ? (
+        <View style={[styles.notice, { borderColor: GREEN }]}>
+          <ActivityIndicator color={GREEN} size="small" />
+          <Text style={[ui.small, { color: colors.foreground, flex: 1 }]}>Payment received. Confirming with Stripe; this usually takes a few seconds.</Text>
+        </View>
+      ) : returned === 'slow' ? (
+        <View style={[styles.notice, { borderColor: colors.border }]}>
+          <Ionicons name="time-outline" size={18} color={colors.mutedForeground} />
+          <Text style={[ui.small, { color: colors.foreground, flex: 1 }]}>Stripe is taking longer than usual. Your payment is safe; this page unlocks as soon as it confirms.</Text>
+          <Btn label="Check again" icon="refresh-outline" onPress={onRefresh} />
+        </View>
+      ) : returned === 'cancelled' ? (
+        <View style={[styles.notice, { borderColor: colors.border }]}>
+          <Ionicons name="information-circle-outline" size={18} color={colors.mutedForeground} />
+          <Text style={[ui.small, { color: colors.foreground, flex: 1 }]}>Checkout cancelled. No charge was made; start again whenever you're ready.</Text>
+        </View>
+      ) : null}
 
-      <Text style={[ui.section, { color: colors.mutedForeground }]}>AUTO TRADER PRICE</Text>
-      <Chips options={['month', 'year'] as const} value={billing} onChange={setBilling} labels={{ month: 'Monthly', year: 'Yearly (2 months free)' }} />
-      {(['standalone', 'membership', 'signals'] as const).map((t) => {
-        const mine = t === tier;
-        return (
-          <View key={t} style={[styles.priceRow, { borderColor: mine ? colors.primary : colors.border }]}>
-            <Text style={[styles.featureTitle, { color: mine ? colors.foreground : colors.mutedForeground, flex: 1 }]}>
-              {TIER_LABEL[t]}{mine ? ' · your price' : ''}
-            </Text>
-            <Text style={[styles.featureTitle, { color: mine ? colors.primary : colors.mutedForeground }]}>{tierPrice(prices, t, billing) ?? '—'}</Text>
-          </View>
-        );
-      })}
+      <View style={[styles.priceCard, { borderColor: colors.primary }]}>
+        <Text style={[ui.section, { color: colors.mutedForeground, marginTop: 0 }]}>YOUR PRICE · {TIER_LABEL[tier].toUpperCase()}</Text>
+        <Text style={[styles.bigPrice, { color: colors.foreground }]} numberOfLines={1} adjustsFontSizeToFit>{myPrice ?? '—'}</Text>
+        <Chips options={['month', 'year'] as const} value={billing} onChange={setBilling}
+          labels={{ month: 'Monthly', year: yearSaving ? `Yearly · save ${yearSaving}` : 'Yearly' }} />
+      </View>
+      <Pressable onPress={() => setAllPrices((v) => !v)} style={styles.disclosure} accessibilityRole="button" accessibilityState={{ expanded: allPrices }}>
+        <Text style={[ui.small, { color: colors.primary }]}>{allPrices ? 'Hide other prices' : 'See all prices'}</Text>
+        <Ionicons name={allPrices ? 'chevron-up' : 'chevron-down'} size={14} color={colors.primary} />
+      </Pressable>
+      {allPrices
+        ? (['standalone', 'membership', 'signals'] as const).map((t) => (
+            <View key={t} style={[styles.priceRow, { borderColor: t === tier ? colors.primary : colors.border }]}>
+              <Text style={[styles.featureTitle, { color: t === tier ? colors.foreground : colors.mutedForeground, flex: 1 }]} numberOfLines={1}>
+                {TIER_LABEL[t]}{t === tier ? ' · you' : ''}
+              </Text>
+              <Text style={[styles.featureTitle, { color: t === tier ? colors.primary : colors.mutedForeground }]}>{tierPrice(prices, t, billing) ?? '—'}</Text>
+            </View>
+          ))
+        : null}
       {trialDays ? (
         <Text style={[ui.small, { color: GREEN, marginTop: 6 }]}>
           First {trialDays} days free. Test your bot on paper before you pay; cancel before day {trialDays} and you're not charged.
@@ -272,7 +387,7 @@ function Paywall({ access, checkoutReady, prices, justPaid, onRefresh }: {
           <>
             <View style={ui.btnRow}>
               <Btn
-                label={busy === 'autotrader' ? 'Opening checkout…' : `${access.reason === 'lapsed' ? 'Restart' : trialDays ? `Start ${trialDays}-day free trial` : 'Start'} the Auto Trader${myPrice ? ` · ${myPrice}` : ''}`}
+                label={busy === 'autotrader' ? 'Opening secure checkout…' : buyLabel(access.reason === 'lapsed', trialDays, myPrice)}
                 icon="flash-outline" tone="go" onPress={() => void buy('autotrader')} disabled={busy !== null} />
             </View>
             {!access.base ? (
@@ -291,7 +406,10 @@ function Paywall({ access, checkoutReady, prices, justPaid, onRefresh }: {
           <Text style={[ui.small, { color: colors.mutedForeground }]}>Auto Trader checkout isn't switched on in this environment yet.</Text>
         )}
         {msg ? <Text style={[ui.error, { color: colors.destructive }]}>{msg}</Text> : null}
-        <Text style={[styles.fine, { color: colors.mutedForeground }]}>Secure checkout by Stripe. The price is shown before you pay. Cancel any time.</Text>
+        <Text style={[styles.fine, { color: colors.mutedForeground }]}>
+          Secure checkout by Stripe. {trialDays ? `No charge for ${trialDays} days; ` : ''}cancel any time from this page. Trading involves risk of loss and the bot can lose money.{' '}
+          <Text style={{ color: colors.primary }} onPress={() => router.push('/legal')} accessibilityRole="link">Terms and risk disclosure</Text>
+        </Text>
       </View>
     </Card>
   );
@@ -358,6 +476,7 @@ function AddonBilling({ access, onChange }: { access: Extract<MemberAccess, { ac
       <Text style={[ui.small, { color: colors.mutedForeground }]}>
         {access.cancelAtPeriodEnd ? `Ends ${ends ?? 'at the end of this period'}. Your plan stays active.` : `Active${ends ? ` · renews ${ends}` : ''}. Billed separately from your plan.`}
       </Text>
+      <ManageBillingButton returnPath="/autotrader" />
       <View style={ui.btnRow}>
         {access.cancelAtPeriodEnd ? (
           <Btn label="Keep the Auto Trader" icon="refresh-outline" onPress={() => void act('/stripe/resume-subscription')} disabled={busy} tone="go" />
@@ -786,6 +905,10 @@ function Credits({ me, justBought, onChange }: { me: MemberMe; justBought: boole
 }
 
 const styles = StyleSheet.create({
+  priceCard: { borderWidth: 1.5, borderRadius: 14, padding: 14, marginTop: 12, gap: 8 },
+  bigPrice: { fontSize: 34, fontFamily: 'Inter_700Bold', letterSpacing: -1 },
+  disclosure: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start', minHeight: 44 },
+  notice: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderRadius: 10, padding: 10, marginTop: 10, flexWrap: 'wrap' },
   priceRow: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9, marginTop: 6 },
   root: { flex: 1 },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 8 },
