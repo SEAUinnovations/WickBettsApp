@@ -15,6 +15,7 @@
 //   active    → proven edge; trades at full risk (demo and live)
 //   benched   → edge gone or never there; stops trading, keeps being graded
 
+import { scalpEvaluator } from "./scalp.js";
 import { CANDLE_EVALUATOR } from "./candles.js";
 import { confluenceStats, type ConfluenceKey, type ConfluenceStat, type Tags } from "./confluence.js";
 import {
@@ -36,7 +37,7 @@ import { trailStop } from "./trailing.js";
 export interface Playbook {
   key: string;
   name: string;
-  type: "smc_confluence" | "ema_cross" | "mtf_pattern" | "orb_retest" | "candle_confluence";
+  type: "smc_confluence" | "ema_cross" | "mtf_pattern" | "orb_retest" | "candle_confluence" | "scalp";
   /** Timeframe the runner trades on (the entry timeframe for mtf_pattern). */
   timeframe: "5m" | "15m" | "1H";
   /** mtf_pattern: timeframe the chart-pattern thesis comes from. */
@@ -68,6 +69,8 @@ export const PLAYBOOKS: Playbook[] = [
   { key: "candles_1h", name: "Candles at key levels", type: "candle_confluence", timeframe: "1H", rewardRiskRatio: 2 },
   { key: "smc_15m", name: "S/R + FVG + RSI", type: "smc_confluence", timeframe: "15m", rewardRiskRatio: 2 },
   { key: "smc_1h", name: "S/R + FVG + RSI", type: "smc_confluence", timeframe: "1H", rewardRiskRatio: 2 },
+  // 5m trend-pullback scalp in each market's busiest hours (scalp.ts): tight stop, 1.2R target.
+  { key: "scalp_5m", name: "Trend pullback scalp", type: "scalp", timeframe: "5m", rewardRiskRatio: 1.2 },
   {
     key: "ema_15m",
     name: "EMA 9/21 trend cross",
@@ -99,6 +102,7 @@ export function evaluatorForPlaybook(pb: Playbook, symbol = ""): { evaluate: (ba
     return { evaluate: (b) => evaluateOrbRetest(b, symbol, p), warmup: 60, window: 150 };
   }
   if (pb.type === "candle_confluence") return CANDLE_EVALUATOR;
+  if (pb.type === "scalp") return scalpEvaluator(symbol);
   if (pb.type === "smc_confluence") {
     const p = smcParamsFrom({}, "both");
     const warmup = smcWarmup(p);
