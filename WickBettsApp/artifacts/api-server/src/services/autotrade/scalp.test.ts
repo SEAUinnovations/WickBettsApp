@@ -94,3 +94,39 @@ test("backtest: the pipeline replays the scalp lane and grades it", async () => 
   const stats = gradeLane(trades, bars.at(-1)!.t);
   assert.ok(typeof stageFor(stats).stage === "string");
 });
+
+test("scalp spread rules: share of stop, net R after costs, normal spread on live", async () => {
+  const { scalpSpreadCheck } = await import("./scalp.js");
+  // Stop 1.0, target 1.2: spread 0.05 is fine.
+  assert.equal(scalpSpreadCheck({ spread: 0.05, stopDistance: 1, targetDistance: 1.2 }).ok, true);
+  // Spread 0.15 = 15% of the stop: too much for a scalp (every bot allows 15%).
+  assert.equal(scalpSpreadCheck({ spread: 0.15, stopDistance: 1, targetDistance: 1.2 }).ok, false);
+  // Spread 0.1 = 10% of the stop but after costs (1.2-0.1)/(1+0.1) = 1.0R: just passes.
+  assert.equal(scalpSpreadCheck({ spread: 0.1, stopDistance: 1, targetDistance: 1.2 }).ok, true);
+  // Live: needs a known normal spread, and no more than 1.3× it.
+  assert.equal(scalpSpreadCheck({ spread: 0.05, stopDistance: 1, targetDistance: 1.2, live: true, normalSpread: null }).ok, false);
+  assert.equal(scalpSpreadCheck({ spread: 0.05, stopDistance: 1, targetDistance: 1.2, live: true, normalSpread: 0.03 }).ok, false);
+  assert.equal(scalpSpreadCheck({ spread: 0.05, stopDistance: 1, targetDistance: 1.2, live: true, normalSpread: 0.045 }).ok, true);
+  // The SOLUSD case from Dec 14: 0.16 stop inside a ~0.4 spread.
+  assert.equal(scalpSpreadCheck({ spread: 0.4, stopDistance: 0.16, targetDistance: 0.19 }).ok, false);
+});
+
+test("backtest skips scalps the spread doesn't allow", async () => {
+  const pb = playbookByKey("scalp_5m")!;
+  const bars: Bar[] = [];
+  let p = 100;
+  const start = Date.parse("2026-11-02T13:30:00Z");
+  for (let d = 0; d < 10; d++) {
+    for (let k = 0; k < 42; k++) {
+      const t = start + d * 86_400_000 + k * M5;
+      const leg = k % 14;
+      const o = p;
+      p += leg < 10 ? 0.12 : -0.25;
+      bars.push({ t, o, h: Math.max(o, p) + 0.04, l: Math.min(o, p) - 0.04, c: p });
+    }
+  }
+  const cheap = await simulateLane(bars, pb, { spread: 0.01, symbol: "NAS100" });
+  const costly = await simulateLane(bars, pb, { spread: 5, symbol: "NAS100" });
+  assert.ok(cheap.length > 0);
+  assert.equal(costly.length, 0, "a spread wider than 10% of every stop allows no scalps");
+});

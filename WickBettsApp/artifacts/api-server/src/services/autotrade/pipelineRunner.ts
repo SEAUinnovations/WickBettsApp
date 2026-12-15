@@ -4,6 +4,8 @@
 // qualified lane per symbol at the risk its stage allows. The normal runner
 // then trades the enabled rows exactly as before.
 
+import { SCALP } from "./scalp.js";
+import { normalSpread } from "./spreadWatch.js";
 import { sessionTag, smaSeriesFrom, smaTag, volumeTags } from "./confluence.js";
 import { pickLaneSource, riskFieldsFrom, type RiskFields } from "./laneSource.js";
 import { candleTag } from "./candles.js";
@@ -167,9 +169,11 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     // Lanes a LIVE account once copied from its demo carry the demo's grade: they're graded fresh here.
     const copied = (l: AutotradeStrategy) => /same as demo/i.test(l.stageReason ?? "");
     // Retired lanes are done: never graded or backtested again (unless the retirement was copied from demo).
-    const live = lanes.filter((l) => (l.stage !== "retired" || copied(l)) && playbookByKey(l.playbook ?? ""));
+    // Scalp lanes graded under older scalp rules (retired ones too) are backtested again.
+    const staleScalp = (l: AutotradeStrategy) => l.playbook === "scalp_5m" && ((l.stats as { scalpVersion?: number } | null)?.scalpVersion ?? 1) < SCALP.version;
+    const live = lanes.filter((l) => (l.stage !== "retired" || copied(l) || staleScalp(l)) && playbookByKey(l.playbook ?? ""));
     // Settled lanes keep their stored backtest; only real trades move them (a copied backtest doesn't count).
-    const storedOf = (l: AutotradeStrategy) => (copied(l) ? null : ((l.stats as (LaneStats & { settled?: boolean; historyDays?: number }) | null) ?? null));
+    const storedOf = (l: AutotradeStrategy) => (copied(l) || staleScalp(l) ? null : ((l.stats as (LaneStats & { settled?: boolean; historyDays?: number }) | null) ?? null));
     // Settled lanes without a confluence study get one more backtest to measure it.
     const settledLane = (l: AutotradeStrategy) => storedOf(l)?.settled === true && !!storedOf(l)?.confluence;
     for (const lane of live.filter(settledLane)) {
@@ -192,6 +196,10 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
       } catch {
         /* no quote: grade without spread */
       }
+      // The market's typical spread (median of the last 24h, spreadWatch.ts) when known: one quote
+      // at grading time can be an off-hours spread far wider than the hours the lanes trade.
+      const typical = normalSpread(`${acct.id}:${sym}`);
+      if (typical !== null && typical > 0) spread = typical;
       for (const tf of ["5m", "15m", "1H"] as const) {
         const tfLanes = symLanes.filter((l) => playbookByKey(l.playbook ?? "")?.timeframe === tf);
         if (!tfLanes.length) continue;
@@ -250,7 +258,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
           stage: g.stage,
           stageReason: why,
           stats: g.stats
-            ? ({ ...g.stats, realOrders: realOrders.get(g.lane.id) ?? 0, version: GRADING.version, settled: g.settled === true, historyDays: g.historyDays ?? null } as any)
+            ? ({ ...g.stats, realOrders: realOrders.get(g.lane.id) ?? 0, version: GRADING.version, settled: g.settled === true, historyDays: g.historyDays ?? null, ...(g.lane.playbook === "scalp_5m" ? { scalpVersion: SCALP.version } : {}) } as any)
             : g.lane.stats,
           gradedAt: new Date(),
           enabled: on,

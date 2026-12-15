@@ -15,6 +15,8 @@ import { atr, ema, type Bar, type Side, type TradeIdea } from "./strategy.js";
 import { canonicalSymbol, SYMBOL_SPECS, type CanonSymbol } from "./symbols.js";
 
 export const SCALP = {
+  /** Bump when the scalp rules change: scalp lanes (retired ones too) are backtested again. */
+  version: 2,
   fast: 20,
   slow: 50,
   atrPeriod: 14,
@@ -102,6 +104,38 @@ export function evaluateScalp(bars: Bar[], symbol = ""): TradeIdea | null {
     barTime: bar.t,
     reason: `Scalp: ${side === "buy" ? "uptrend" : "downtrend"} (EMA${SCALP.fast} ${side === "buy" ? "above" : "below"} EMA${SCALP.slow}), pullback to EMA${SCALP.fast}, momentum bar ${side === "buy" ? "closed above" : "closed below"} the prior bar; stop past the pullback, target ${SCALP.rr}R`,
   };
+}
+
+/**
+ * Spread rules for scalps (Dec 14: live spreads erased the FX scalp edge). A scalp's stop is
+ * tight, so the spread is a large share of every trade:
+ *   spread ≤ 10% of the stop distance           (every bot: 15%)
+ *   spread ≤ 1.3× this market's normal spread    (every bot: 2×); live only, and the normal must be known
+ *   after costs the trade still pays ≥ 1.0R      ((target − spread) / (stop + spread))
+ */
+export const SCALP_SPREAD = { maxOfStop: 0.1, maxOfNormal: 1.3, minNetR: 1.0 } as const;
+
+export function scalpSpreadCheck(x: { spread: number; stopDistance: number; targetDistance: number; normalSpread?: number | null; live?: boolean }): { ok: true } | { ok: false; reason: string } {
+  const { spread, stopDistance: stop, targetDistance: target } = x;
+  if (!(stop > 0)) return { ok: false, reason: "Scalp: no stop distance" };
+  if (!(spread >= 0)) return { ok: true };
+  const fmt = (n: number) => Number(n.toPrecision(3)).toString();
+  if (spread > stop * SCALP_SPREAD.maxOfStop) {
+    return { ok: false, reason: `Scalp: spread ${fmt(spread)} is ${Math.round((spread / stop) * 100)}% of the ${fmt(stop)} stop (max ${SCALP_SPREAD.maxOfStop * 100}%), skipped` };
+  }
+  const net = (target - spread) / (stop + spread);
+  if (net < SCALP_SPREAD.minNetR - 1e-9) {
+    return { ok: false, reason: `Scalp: after the spread it pays ${net.toFixed(2)}R (needs ${SCALP_SPREAD.minNetR}R), skipped` };
+  }
+  if (x.live) {
+    if (x.normalSpread === null || x.normalSpread === undefined || !(x.normalSpread > 0)) {
+      return { ok: false, reason: "Scalp: this market's normal spread isn't known yet (needs ~20 minutes of readings), skipped" };
+    }
+    if (spread > x.normalSpread * SCALP_SPREAD.maxOfNormal) {
+      return { ok: false, reason: `Scalp: spread ${fmt(spread)} is ${(spread / x.normalSpread).toFixed(1)}× its normal ${fmt(x.normalSpread)} (max ${SCALP_SPREAD.maxOfNormal}×), skipped` };
+    }
+  }
+  return { ok: true };
 }
 
 export function scalpEvaluator(symbol: string): { evaluate: (bars: Bar[]) => TradeIdea | null; warmup: number; window: number } {
