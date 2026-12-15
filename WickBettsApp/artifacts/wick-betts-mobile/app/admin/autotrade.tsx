@@ -37,6 +37,8 @@ import { PipelineCard } from '@/components/autotrade/PipelineCard';
 import { Collapsible } from '@/components/autotrade/Collapsible';
 import { OptionsDeskCard } from '@/components/autotrade/OptionsDeskCard';
 import { StockBotCard } from '@/components/autotrade/StockBotCard';
+import { BotTabs, sectionOn, useBotTab, type BotTab } from '@/components/autotrade/BotTabs';
+import { onOpenSection, openSection } from '@/components/autotrade/sectionBus';
 import { PropFirmCard } from '@/components/autotrade/PropFirmCard';
 import { OptionsLabCard } from '@/components/autotrade/OptionsLabCard';
 import { BotWatchlistPicker } from '@/components/autotrade/BotWatchlistPicker';
@@ -80,6 +82,21 @@ export default function AdminAutotradeScreen() {
   const [futuresView, setFuturesView] = useState<'demo' | 'live' | null>(null);
   const [optionsView, setOptionsView] = useState<'demo' | 'live' | null>(null);
   const [cryptoView, setCryptoView] = useState<'demo' | 'live' | null>(null);
+  // Top tabs: All / Futures / Crypto / Options. Each shows only its bot's sections.
+  const [tab, setTab] = useBotTab();
+  const on = (id: string) => sectionOn(tab, id);
+  // The setup guide jumps to sections by id: if this tab hides it, switch to All, then jump.
+  const tabRef = useRef<BotTab>(tab);
+  tabRef.current = tab;
+  useEffect(
+    () =>
+      onOpenSection((id) => {
+        if (sectionOn(tabRef.current, id)) return;
+        setTab('all');
+        setTimeout(() => openSection(id), 250);
+      }),
+    [setTab],
+  );
   const router = useRouter();
   const colors = useColors();
   const { getToken, user } = useAuth();
@@ -217,7 +234,7 @@ export default function AdminAutotradeScreen() {
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
       <ScrollView ref={scrollRef} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="on-drag" onScroll={onScroll} scrollEventThrottle={200}>
+        keyboardDismissMode="on-drag" onScroll={onScroll} scrollEventThrottle={200} stickyHeaderIndices={[1]}>
         <View style={styles.topBar}>
           <Pressable onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)'))} style={styles.backButton} accessibilityRole="button">
             <Ionicons name="arrow-back" size={21} color={colors.foreground} />
@@ -228,6 +245,8 @@ export default function AdminAutotradeScreen() {
           </View>
           <NotificationBell api={api} alerts={data?.alerts ?? null} busy={busy} />
         </View>
+        {/* Pinned while scrolling: which bot's sections show. */}
+        <BotTabs api={adminApi} tab={tab} onChange={setTab} />
 
         <Collapsible id="mode" title="Mode · demo / live per bot" summary={modeSummary(modeStatus)?.text ?? null}
           summaryColor={modeSummary(modeStatus)?.anyLive ? LIVE_RED : GREEN}>
@@ -267,18 +286,28 @@ export default function AdminAutotradeScreen() {
               summaryColor={setup && setup.guides.every((g) => g.ready) ? GREEN : undefined}>
               <SetupGuide api={api} adminApi={adminApi} run={run} busy={busy} refreshKey={tick} onTerms={needTerms} onState={setSetup} />
             </Collapsible>
+            {tab === 'all' ? (
+              // Every bot's open and closed trades in one list (filter chips inside narrow it).
+              <TradesDashboardCard api={adminApi} active={modeStatus?.mode ?? 'demo'} />
+            ) : null}
+            {on('signin') ? (
             <Collapsible id="signin" title="Sign in with Tradovate · Lucid accounts" defaultOpen>
               <SignInPicker api={api} run={run} busy={busy} termsAccepted={termsAccepted} onNeedTerms={needTerms} refreshKey={tick} />
               <TradovateConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} connected={data.accounts.filter((a) => (a as { provider?: string }).provider === 'tradovate')} />
             </Collapsible>
+            ) : null}
+            {on('accounts') ? (
             <Collapsible id="accounts" title="Accounts the bots can trade" summary={`${data.accounts.filter((a) => a.enabled).length} of ${data.accounts.length} trading`}>
               <AccountsTradeCard accounts={data.accounts} api={api} run={run} busy={busy} armed={armed} confirmTap={confirmTap} allowLive={Boolean(r?.allowLive)}
                 termsAccepted={termsAccepted} onNeedTerms={needTerms} roles={copyRoles(copy)} mode={modeStatus?.mode ?? 'demo'} />
             </Collapsible>
+            ) : null}
+            {on('copy') ? (
             <Collapsible id="copy" title="Copy trading · leader → followers" defaultOpen={false}
               summary={copy ? `${copy.groups.filter((g) => g.enabled).length} on` : null}>
               <CopyTradingCard api={api} run={run} busy={busy} armed={armed} confirmTap={confirmTap} termsAccepted={termsAccepted} onNeedTerms={needTerms} refreshKey={tick} onState={setCopy} />
             </Collapsible>
+            ) : null}
             <View onLayout={(e) => { worldBox.current = { y: e.nativeEvent.layout.y, h: e.nativeEvent.layout.height }; }}>
             <BotWorld
               api={adminApi}
@@ -319,6 +348,7 @@ export default function AdminAutotradeScreen() {
               }}
             />
             </View>
+            {on('capital') ? (
             <Collapsible id="capital" title="Capital & risk · every bot">
               <BalancesPanel api={adminApi} theme="app" />
               {(() => {
@@ -345,10 +375,14 @@ export default function AdminAutotradeScreen() {
                 );
               })()}
             </Collapsible>
+            ) : null}
+            {on('prop') ? (
             <Collapsible id="prop" title="Prop firm bot · Lucid" defaultOpen={false}
               summary={(() => { const n = data.accounts.filter((x) => (x as { propFirm?: string | null }).propFirm).length; return n ? `${n} account${n === 1 ? '' : 's'}` : null; })()}>
               <PropFirmCard api={api} run={run} busy={busy} confirmTap={confirmTap} />
             </Collapsible>
+            ) : null}
+            {on('crypto') ? (
             <Collapsible id="crypto" title="Crypto bot"
               summary={crypto ? `${crypto.settings.enabled ? 'on' : 'off'} · ${crypto.settings.mode === 'live' ? 'LIVE' : 'paper'} · today ${crypto.today.pnlSol >= 0 ? '+' : '−'}${Math.abs(crypto.today.pnlSol).toFixed(3)} SOL` : null}
               summaryColor={crypto ? (crypto.today.pnlSol >= 0 ? GREEN : colors.destructive) : undefined}>
@@ -358,13 +392,19 @@ export default function AdminAutotradeScreen() {
               <CryptoBotCard data={crypto} api={adminApi} run={run} busy={busy} armed={armed} confirmTap={confirmTap}
                 view={cryptoView ?? (crypto?.settings.walletConnected || crypto?.settings.mode === 'live' ? 'live' : 'demo')} />
             </Collapsible>
+            ) : null}
+            {on('watchlist') ? (
             <Collapsible id="watchlist" title="Bot watchlist · tickers the bots search">
               <BotWatchlistPicker adminApi={adminApi} run={run} busy={busy} />
             </Collapsible>
+            ) : null}
             {/* One options bot: the lab learns on Alpaca paper; the desk trades Robinhood once the lab's record unlocks live. */}
+            {on('stocks') ? (
             <Collapsible id="stocks" title="Stock bot · Robinhood" defaultOpen={false}>
               <StockBotCard adminApi={adminApi} run={run} busy={busy} confirmTap={confirmTap} armed={armed} />
             </Collapsible>
+            ) : null}
+            {on('options') ? (
             <Collapsible id="options" title="Options bot" defaultOpen={false}
               summary={(modeStatus?.bots?.options?.mode ?? 'demo') === 'live' ? 'LIVE · Robinhood' : 'demo · Alpaca paper lab'}>
               {/* DEMO: the lab learns on Alpaca paper. LIVE: the desk trades Robinhood once the lab's record unlocks it. */}
@@ -383,6 +423,7 @@ export default function AdminAutotradeScreen() {
               <Text style={[ui.section, { color: colors.mutedForeground }]}>OPTIONS THAT FIT YOUR BALANCE</Text>
               <AffordabilityCard adminApi={adminApi} run={run} busy={busy} />
             </Collapsible>
+            ) : null}
 
             {/* Futures: demo and live accounts in one section; the toggle picks which to show. */}
             {(() => {
@@ -393,7 +434,7 @@ export default function AdminAutotradeScreen() {
                 return list.length ? fmtMoney(list.reduce((x, a) => x + (a.lastEquity ?? 0), 0), list[0]!.currency) : '—';
               };
               const list = fut.filter((a) => a.environment === shown);
-              return fut.length ? (
+              return fut.length && on('futures-accounts') ? (
                 <Collapsible id="futures-accounts" title="Futures · GenesisFX accounts" summary={`demo ${sum('demo')} · live ${sum('live')}`}>
                   <EnvToggle value={shown} onChange={setFuturesView} active={modeStatus?.mode ?? 'demo'} />
                   <LivePricesStrip api={adminApi} />
@@ -420,7 +461,7 @@ export default function AdminAutotradeScreen() {
               ) : null;
             })()}
 
-            {data.accounts.filter((a) => (a as { propFirm?: string | null }).propFirm).map((a) => (
+            {!on('prop-accounts') ? null : data.accounts.filter((a) => (a as { propFirm?: string | null }).propFirm).map((a) => (
               <Collapsible key={a.id} id={`acct-${a.id}`} title={`${a.label} · ${a.environment === 'live' ? 'LIVE' : 'demo'}`}
                 summary={a.lastEquity !== null ? fmtMoney(a.lastEquity, a.currency) : null}>
               <AccountCard
@@ -439,16 +480,19 @@ export default function AdminAutotradeScreen() {
               </Collapsible>
             ))}
 
+            {on('connect') ? (
             <Collapsible id="connect" title="Connect brokers" defaultOpen={data.accounts.length === 0}
               summary={`${data.accounts.length} connected`}>
               <ConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} connected={data.accounts.filter((a) => (a as { provider?: string }).provider !== 'tradovate')} />
               <RobinhoodConnectRow adminApi={adminApi} run={run} busy={busy} armed={armed} confirmTap={confirmTap} />
               <AlpacaRow adminApi={adminApi} />
             </Collapsible>
+            ) : null}
             {r && !r.encryptionKeySet ? (
               <Text style={[ui.small, { color: ORANGE }]}>The server has no encryption key for broker passwords: set CLERK_SECRET_KEY or AUTOTRADE_ENCRYPTION_KEY in Railway.</Text>
             ) : null}
 
+            {on('activity') ? (
             <Collapsible id="activity" title="Activity" summary={`${data.events.length} recent`}>
             {data.events.length === 0 ? (
               <Text style={[ui.small, { color: colors.mutedForeground }]}>Nothing yet.</Text>
@@ -473,6 +517,7 @@ export default function AdminAutotradeScreen() {
               })
             )}
             </Collapsible>
+            ) : null}
           </>
         )}
       </ScrollView>
@@ -766,7 +811,7 @@ function RiskExample({ account: a, rules, maxPct }: { account: Account; rules: R
 
 const SERIES_LABEL: Record<string, string> = {
   NAS100: 'Nasdaq 100', SPX500: 'S&P 500', US30: 'Dow 30', XAUUSD: 'Gold', XAGUSD: 'Silver', GBPJPY: 'GBP/JPY', EURUSD: 'EUR/USD', GBPUSD: 'GBP/USD', USDJPY: 'USD/JPY', AUDUSD: 'AUD/USD', USDCAD: 'USD/CAD', USDCHF: 'USD/CHF', NZDUSD: 'NZD/USD',
-  BTCUSD: 'Bitcoin', ETHUSD: 'Ethereum', SOLUSD: 'Solana', VIX: 'VIX', DXY: 'Dollar index', US10Y: '10-yr yield', USDJPY: 'USD/JPY',
+  BTCUSD: 'Bitcoin', ETHUSD: 'Ethereum', SOLUSD: 'Solana', VIX: 'VIX', DXY: 'Dollar index', US10Y: '10-yr yield',
 };
 
 /** Which free API is feeding each series, and how fresh it is. */
