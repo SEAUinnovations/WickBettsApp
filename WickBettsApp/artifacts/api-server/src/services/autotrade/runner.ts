@@ -1820,6 +1820,9 @@ export function startAutotradeRunner(): void {
   setTimeout(() => void clearCreditHalts().catch((err) => logger.warn(`[autotrade] credit halt check: ${err instanceof Error ? err.message : String(err)}`)), 8_000);
   if (started) return;
   started = true;
+  startMemoryWatch();
+  // Daily study of the owner's hand trades (manualStudy.ts): setups ranked, lane evidence for training.
+  void import("./manualStudy.js").then((m) => m.startManualStudy()).catch(() => undefined);
   logger.info(
     { intervalMs: TICK_MS, enabled: autotradeEnabled(), allowLive: liveTradingAllowed() },
     "[autotrade] runner started",
