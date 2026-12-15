@@ -169,9 +169,21 @@ function cacheTtlMs(path: string, query?: Record<string, string | number>): numb
   if (path.endsWith("/positions")) return 12_000;
   if (path === "/trade/quotes") return 3_000;
   if (path === "/auth/jwt/all-accounts") return 60_000;
-  if (path === "/trade/history") return historyTtlMs(String(query?.resolution ?? ""));
+  if (path === "/trade/history") {
+    // Only recent windows (the live chart and the bot's ticks) are worth caching. Old ranges
+    // fetched for grading are huge (up to 15,000 bars) and never asked for twice: caching them
+    // held gigabytes and crashed the server (Dec 14).
+    const to = Number(query?.to ?? 0);
+    if (!Number.isFinite(to) || to < Date.now() - 15 * 60_000) return 0;
+    const from = Number(query?.from ?? 0);
+    if (Number.isFinite(from) && from > 0 && to - from > 3 * 86_400_000) return 0;
+    return historyTtlMs(String(query?.resolution ?? ""));
+  }
   return 0;
 }
+
+/** Most cached GET responses kept per client; expired ones are dropped first. */
+const GET_CACHE_MAX = 150;
 
 function historyTtlMs(resolution: string): number {
   const m = /^(\d+)([mHDW])$/.exec(resolution);
@@ -642,7 +654,7 @@ export class TradeLockerClient {
     const p = this.callFresh(method, path, opts)
       .then((val) => {
         this.getCache.set(key, { at: Date.now(), val });
-        if (this.getCache.size > 500) this.getCache.delete(this.getCache.keys().next().value as string);
+        this.pruneCache();
         return val;
       })
       .catch((err) => {
@@ -653,6 +665,28 @@ export class TradeLockerClient {
       .finally(() => this.getInflight.delete(key));
     this.getInflight.set(key, p);
     return p;
+  }
+
+  /** Entries and rough size (JSON characters) of the GET cache, for the memory watch. */
+  cacheStats(): { entries: number; approxChars: number } {
+    let chars = 0;
+    for (const v of this.getCache.values()) {
+      try {
+        chars += JSON.stringify(v.val)?.length ?? 0;
+      } catch {
+        /* skip */
+      }
+    }
+    return { entries: this.getCache.size, approxChars: chars };
+  }
+
+  /** Drops entries past any use (5× the longest TTL), then the oldest, down to GET_CACHE_MAX. */
+  private pruneCache(): void {
+    const now = Date.now();
+    if (this.getCache.size > GET_CACHE_MAX / 2) {
+      for (const [k, v] of this.getCache) if (now - v.at > 25 * 60_000) this.getCache.delete(k);
+    }
+    while (this.getCache.size > GET_CACHE_MAX) this.getCache.delete(this.getCache.keys().next().value as string);
   }
 
   private async callFresh(

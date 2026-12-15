@@ -119,6 +119,30 @@ export function loginKeyOf(acct: Pick<AutotradeAccount, "environment" | "server"
 }
 
 /** Cached per login; rebuilt if the saved password changes. */
+/**
+ * Memory watch (Dec 14: the server ran out of memory). Every 2 minutes: process memory
+ * and the TradeLocker GET caches; a warning when the heap passes 2 GB.
+ */
+let memWatch: ReturnType<typeof setInterval> | null = null;
+export function startMemoryWatch(): void {
+  if (memWatch) return;
+  memWatch = setInterval(() => {
+    const m = process.memoryUsage();
+    const mb = (n: number) => Math.round(n / 1_048_576);
+    let entries = 0;
+    let chars = 0;
+    for (const { client } of clients.values()) {
+      const c = client.cacheStats();
+      entries += c.entries;
+      chars += c.approxChars;
+    }
+    const line = `[memory] rss ${mb(m.rss)} MB, heap ${mb(m.heapUsed)}/${mb(m.heapTotal)} MB, external ${mb(m.external)} MB, buffers ${mb(m.arrayBuffers)} MB; TradeLocker caches ${entries} entries ≈ ${Math.round(chars / 1_048_576)} MB of JSON across ${clients.size} clients`;
+    if (m.heapUsed > 2 * 1024 ** 3) logger.warn(line);
+    else logger.info(line);
+  }, 120_000);
+  memWatch.unref?.();
+}
+
 export function clientFor(acct: AutotradeAccount): TradeLockerClient {
   if (isTradovate(acct)) throw new Error(`${acct.label} is a Tradovate account (use tradovateClientFor)`);
   const login = loginKeyOf(acct);
