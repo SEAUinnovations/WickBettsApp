@@ -492,6 +492,7 @@ function AddonBilling({ access, onChange }: { access: Extract<MemberAccess, { ac
         {access.cancelAtPeriodEnd ? `Ends ${ends ?? 'at the end of this period'}. Your plan stays active.` : `Active${ends ? ` · renews ${ends}` : ''}. Billed separately from your plan.`}
       </Text>
       <ManageBillingButton returnPath="/autotrader" />
+      {!access.cancelAtPeriodEnd ? <YearlySwitch onChange={onChange} /> : null}
       <View style={ui.btnRow}>
         {access.cancelAtPeriodEnd ? (
           <Btn label="Keep the Auto Trader" icon="refresh-outline" onPress={() => void act('/stripe/resume-subscription')} disabled={busy} tone="go" />
@@ -502,6 +503,70 @@ function AddonBilling({ access, onChange }: { access: Extract<MemberAccess, { ac
       </View>
       {msg ? <Text style={[ui.error, { color: colors.destructive }]}>{msg}</Text> : null}
     </Card>
+  );
+}
+
+type YearlyQuote =
+  | { canSwitch: false; interval: 'month' | 'year' | null; error?: string }
+  | { canSwitch: true; interval: 'month'; yearly: { unitAmount: number; currency: string }; dueNow: number; trialEndsAt: string | null };
+
+/** Monthly → yearly for the Auto Trader. Says exactly what is charged before the member confirms. */
+function YearlySwitch({ onChange }: { onChange: () => void }) {
+  const colors = useColors();
+  const api = useMemberApi();
+  const [quote, setQuote] = useState<YearlyQuote | null>(null);
+  const [armed, setArmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  const [done, setDone] = useState('');
+
+  useEffect(() => {
+    void api<YearlyQuote>('/stripe/autotrader/yearly-quote').then(setQuote).catch(() => undefined);
+  }, [api]);
+
+  if (done) return <Text style={[ui.small, { color: GREEN, marginTop: 10 }]}>{done}</Text>;
+  if (!quote) return null;
+  if (!quote.canSwitch) return quote.interval === 'year' ? <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 10 }]}>Billed yearly.</Text> : null;
+
+  const yearly = formatAddonPrice({ ...quote.yearly, interval: 'year' });
+  const money = (cents: number) => formatAddonPrice({ unitAmount: cents, currency: quote.yearly.currency, interval: null });
+  const trialEnd = quote.trialEndsAt ? new Date(quote.trialEndsAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : null;
+  const what = quote.dueNow > 0
+    ? `You'll pay ${money(quote.dueNow)} today (${yearly}, less the unused part of this month). Renews yearly from today.`
+    : trialEnd
+      ? `No charge now. Your trial still ends ${trialEnd}, then it's ${yearly}.`
+      : `No charge now. Then ${yearly}.`;
+
+  const go = async () => {
+    setBusy(true);
+    setMsg('');
+    try {
+      const r = await api<{ ok: true; charged: number }>('/stripe/autotrader/switch-to-yearly', 'POST', {});
+      setDone(r.charged > 0 ? `You're on yearly. ${money(r.charged)} charged.` : `You're on yearly.`);
+      onChange();
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : 'Could not switch');
+      setArmed(false);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <View style={{ marginTop: 10 }}>
+      <Text style={[ui.small, { color: colors.mutedForeground }]}>{armed ? what : `Switch to yearly: ${yearly}.`}</Text>
+      <View style={ui.btnRow}>
+        {armed ? (
+          <>
+            <Btn label={busy ? 'Switching…' : quote.dueNow > 0 ? `Pay ${money(quote.dueNow)} and switch` : 'Switch to yearly'} icon="checkmark-circle-outline" tone="go" onPress={() => void go()} disabled={busy} />
+            <Btn label="Not now" onPress={() => setArmed(false)} disabled={busy} />
+          </>
+        ) : (
+          <Btn label="Switch to yearly" icon="calendar-outline" onPress={() => setArmed(true)} />
+        )}
+      </View>
+      {msg ? <Text style={[ui.error, { color: colors.destructive }]}>{msg}</Text> : null}
+    </View>
   );
 }
 

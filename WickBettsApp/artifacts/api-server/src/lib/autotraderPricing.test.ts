@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AUTOTRADER_LIST_PRICES, fallbackTable, lookupKeyFor, parseInterval, parseLookupKey, tierForBasePlan } from "./autotraderPricing.js";
+import { AUTOTRADER_LIST_PRICES, fallbackTable, lookupKeyFor, parseInterval, parseLookupKey, tierForBasePlan, yearlySwitchRule } from "./autotraderPricing.js";
 
 test("the base plan sets the Auto Trader price; the discount stops at Signals", () => {
   assert.equal(tierForBasePlan(null), "standalone");
@@ -39,4 +39,18 @@ test("fallback table has every tier and interval, without Stripe ids", () => {
   const t = fallbackTable();
   assert.equal(t.signals.year.unitAmount, 79000);
   assert.equal(t.standalone.month.priceId, null);
+});
+
+test("switching to yearly: free during the trial, charged now (with credit) after it, refused otherwise", () => {
+  assert.deepEqual(yearlySwitchRule({ status: "trialing", interval: "month", cancelAtPeriodEnd: false }), { ok: true, proration: "none", chargesNow: false });
+  assert.deepEqual(yearlySwitchRule({ status: "active", interval: "month", cancelAtPeriodEnd: false }), { ok: true, proration: "always_invoice", chargesNow: true });
+  const reason = (s: Parameters<typeof yearlySwitchRule>[0]) => {
+    const r = yearlySwitchRule(s);
+    return r.ok ? null : r.reason;
+  };
+  assert.equal(reason({ status: "active", interval: "year", cancelAtPeriodEnd: false }), "already_yearly");
+  assert.equal(reason({ status: "active", interval: "month", cancelAtPeriodEnd: true }), "cancelling");
+  assert.equal(reason({ status: "past_due", interval: "month", cancelAtPeriodEnd: false }), "payment_problem");
+  assert.equal(reason({ status: "unpaid", interval: "month", cancelAtPeriodEnd: false }), "payment_problem");
+  assert.equal(reason({ status: "canceled", interval: "month", cancelAtPeriodEnd: false }), "not_active");
 });

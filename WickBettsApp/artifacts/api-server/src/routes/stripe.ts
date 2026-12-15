@@ -10,7 +10,7 @@ import { pickPrimarySubscription } from "../lib/subscriptionUtils.js";
 import { autotraderAccess, liveBase } from "../lib/autotraderAccess.js";
 import { getStripe, resolvePriceId, PRICE_SIGNALS, PRICE_AUTOTRADER, PRICE_MENTORSHIP, PRICE_MEMBERSHIP } from "../lib/stripeClient.js";
 import { AUTOTRADER_TRIAL_DAYS, parseInterval, tierForBasePlan, type AutotraderTier, type PriceTable } from "../lib/autotraderPricing.js";
-import { loadAutotraderPrices, syncAutotraderTier } from "../lib/autotraderBilling.js";
+import { autotraderYearlyQuote, loadAutotraderPrices, switchAutotraderToYearly, syncAutotraderTier } from "../lib/autotraderBilling.js";
 import { checkoutReturnUrls, portalReturnUrl } from "../lib/checkoutUrls.js";
 import { onPaymentFailed, onTrialWillEnd } from "../lib/billingEmails.js";
 import { syncSubscriptionsFromStripe, resolvePlanForSubscription, type ProductPlan } from "../lib/subscriptionSync.js";
@@ -464,6 +464,27 @@ router.post("/resume-subscription", requireAuth, async (req: Request, res: Respo
     logger.error(err, "Stripe subscription resume failed");
     res.status(500).json({ error: "Failed to resume subscription. Please try again." });
   }
+});
+
+// ── Auto Trader: switch from monthly to yearly ────────────────────────────────
+// Done in the app, not the Stripe billing page: the billing page would offer
+// every Auto Trader price, including tiers the member doesn't qualify for.
+router.get("/autotrader/yearly-quote", requireAuth, async (req: Request, res: Response) => {
+  try {
+    res.json(await autotraderYearlyQuote(req.dbUser!.id));
+  } catch (err) {
+    logger.error(err, "Auto Trader yearly quote failed");
+    res.status(500).json({ error: "Couldn't load the yearly price." });
+  }
+});
+
+router.post("/autotrader/switch-to-yearly", requireAuth, async (req: Request, res: Response) => {
+  const r = await switchAutotraderToYearly(req.dbUser!.id);
+  if (!r.ok) {
+    res.status(r.status).json({ error: r.error });
+    return;
+  }
+  res.json({ ok: true, charged: r.charged });
 });
 
 // ── POST /api/stripe/webhook ───────────────────────────────────────────────────

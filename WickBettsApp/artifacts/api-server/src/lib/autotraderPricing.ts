@@ -61,3 +61,23 @@ export function fallbackTable(): PriceTable {
   }
   return t;
 }
+
+/**
+ * Whether a member's Auto Trader can move from monthly to yearly, and how
+ * Stripe should bill the move. During the free trial nothing is charged and
+ * the yearly price starts when the trial ends. Otherwise the member pays the
+ * yearly price now, less a credit for the unused part of the month
+ * (Stripe restarts the billing period whenever the interval changes).
+ */
+export type YearlySwitch =
+  | { ok: true; proration: "none" | "always_invoice"; chargesNow: boolean }
+  | { ok: false; reason: "already_yearly" | "cancelling" | "payment_problem" | "not_active"; error: string };
+
+export function yearlySwitchRule(s: { status: string; interval: BillingInterval; cancelAtPeriodEnd: boolean }): YearlySwitch {
+  if (s.interval === "year") return { ok: false, reason: "already_yearly", error: "Your Auto Trader is already billed yearly." };
+  if (s.status === "past_due" || s.status === "unpaid" || s.status === "incomplete")
+    return { ok: false, reason: "payment_problem", error: "Update your card first: your last Auto Trader payment didn't go through." };
+  if (s.status !== "active" && s.status !== "trialing") return { ok: false, reason: "not_active", error: "No active Auto Trader to switch." };
+  if (s.cancelAtPeriodEnd) return { ok: false, reason: "cancelling", error: "Your Auto Trader is set to end. Keep it first, then switch to yearly." };
+  return s.status === "trialing" ? { ok: true, proration: "none", chargesNow: false } : { ok: true, proration: "always_invoice", chargesNow: true };
+}
