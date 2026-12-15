@@ -2119,6 +2119,7 @@ let lastStatusLogAt = 0;
 export function startAutotradeRunner(): void {
   // A capital reset that raced a tick could trip a fake daily-loss halt: clear those (once, at start).
   setTimeout(() => void clearResetHalts().then((names) => names.forEach((n) => logger.info(`[autotrade] ${n}: false halt from the capital reset cleared`))).catch(() => undefined), 5_000);
+  setTimeout(() => void import("./cashFlows.js").then((m) => m.repairDec15Transfers()).catch((err) => logger.warn(`[autotrade] Dec 15 transfer repair: ${err instanceof Error ? err.message : String(err)}`)), 12_000);
   setTimeout(() => void clearCreditHalts().catch((err) => logger.warn(`[autotrade] credit halt check: ${err instanceof Error ? err.message : String(err)}`)), 8_000);
   if (started) return;
   started = true;

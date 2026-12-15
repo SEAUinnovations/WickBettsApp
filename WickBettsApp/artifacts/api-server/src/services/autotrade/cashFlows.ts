@@ -326,10 +326,15 @@ export async function foldUnmatchedIntoFlows(acct: AutotradeAccount, now = new D
     await markManualFlow(f.id, { ...p, amount: Math.abs(signed), signed, loggedAmount: p.loggedAmount ?? p.amount });
     await db.delete(autotradeTradesTable).where(eq(autotradeTradesTable.id, line.id));
     const fresh = (await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.id, acct.id)).limit(1)) as AutotradeAccount[];
-    const a = (fresh[0] ?? acct) as AutotradeAccount & { depositsUsd?: number | null; withdrawalsUsd?: number | null };
-    await db.update(autotradeAccountsTable).set(
-      (p.signed < 0 ? { withdrawalsUsd: Math.round(((a.withdrawalsUsd ?? 0) - extra) * 100) / 100 } : { depositsUsd: Math.round(((a.depositsUsd ?? 0) + extra) * 100) / 100 }) as any,
-    ).where(eq(autotradeAccountsTable.id, acct.id));
+    const a = (fresh[0] ?? acct) as AutotradeAccount & { depositsUsd?: number | null; withdrawalsUsd?: number | null; flowsAtBaselineUsd?: number | null; cashBaselineUsd?: number | null };
+    // The unmatched line had already moved the detector's baseline past this cash drop, so the
+    // baseline's flow mark moves with the totals: otherwise the detector sees the folded amount as
+    // new money the other way (Dec 15: a phantom $108.02 "deposit").
+    await db.update(autotradeAccountsTable).set({
+      ...(p.signed < 0 ? { withdrawalsUsd: Math.round(((a.withdrawalsUsd ?? 0) - extra) * 100) / 100 } : { depositsUsd: Math.round(((a.depositsUsd ?? 0) + extra) * 100) / 100 }),
+      ...(a.flowsAtBaselineUsd !== null && a.flowsAtBaselineUsd !== undefined ? { flowsAtBaselineUsd: Math.round((a.flowsAtBaselineUsd + extra) * 100) / 100 } : {}),
+      pendingCashFlow: null,
+    } as any).where(eq(autotradeAccountsTable.id, acct.id));
     // The line had counted as a trading result: take it back out of the session start and the peak.
     if (now.getTime() - lt < 6 * 3_600_000) await rebaseForCashFlow(acct, extra);
     await logEvent({ accountId: acct.id, kind: "settings", message: `${p.signed < 0 ? "Withdrawal" : "Deposit"} logged as $${(p.loggedAmount ?? p.amount).toFixed(2)} is $${Math.abs(signed).toFixed(2)}: the unmatched ${extra < 0 ? "−" : "+"}$${Math.abs(extra).toFixed(2)} line after it was the rest of the same transfer, not a trading result` });
@@ -386,4 +391,55 @@ export async function netFlowsSince(accountId: string, since: Date): Promise<num
     if (at >= since.getTime()) sum += p.signed;
   }
   return Math.round(sum * 100) / 100;
+}
+
+/**
+ * One-time repair (Dec 15, WICKBOT), run once at start and marked done:
+ *  - removes the phantom "Deposit $108.02" the detector booked after the fold (fold didn't move the
+ *    baseline), with the totals, the baseline mark, the risk peak and the goals it moved;
+ *  - the hand entry logged as $50 (a test of the button) becomes the real internal transfer, $150.97;
+ *    the other $7.05 of that cash drop was a hand trade closing, so it goes back as its own cash line.
+ * Leaves deposits at the $194.11 actually deposited and withdrawals at $150.97.
+ */
+export async function repairDec15Transfers(): Promise<void> {
+  const accounts = ((await db.select().from(autotradeAccountsTable)) as AutotradeAccount[]).filter((a) => a.label === "WICKBOT" && a.environment === "live");
+  for (const acct of accounts) {
+    const done = (await db
+      .select({ id: autotradeEventsTable.id })
+      .from(autotradeEventsTable)
+      .where(and(eq(autotradeEventsTable.accountId, acct.id), eq(autotradeEventsTable.kind, "repair"), eq(autotradeEventsTable.message, "dec15-transfers")))
+      .limit(1)) as Array<{ id: string }>;
+    if (done.length) continue;
+    const day = (await db
+      .select({ id: autotradeEventsTable.id, payload: autotradeEventsTable.payload, at: autotradeEventsTable.createdAt })
+      .from(autotradeEventsTable)
+      .where(and(eq(autotradeEventsTable.accountId, acct.id), eq(autotradeEventsTable.kind, "cash_flow"), gte(autotradeEventsTable.createdAt, new Date("2026-12-15T22:30:00Z"))))) as Array<{ id: string; payload: FlowPayload | null; at: Date }>;
+    const phantoms = day.filter((r) => r.payload?.source === "auto" && r.payload.kind === "deposit" && Math.abs(r.payload.amount - 108.02) < 0.01);
+    for (const ph of phantoms) {
+      const fresh = ((await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.id, acct.id)).limit(1)) as AutotradeAccount[])[0]!;
+      const a = fresh as AutotradeAccount & { depositsUsd?: number | null; flowsAtBaselineUsd?: number | null };
+      const rs = riskStateOf((fresh as { riskState?: unknown }).riskState);
+      await db.delete(autotradeEventsTable).where(eq(autotradeEventsTable.id, ph.id));
+      await db.update(autotradeAccountsTable).set({
+        depositsUsd: Math.round(((a.depositsUsd ?? 0) - 108.02) * 100) / 100,
+        ...(a.flowsAtBaselineUsd !== null && a.flowsAtBaselineUsd !== undefined ? { flowsAtBaselineUsd: Math.round((a.flowsAtBaselineUsd - 108.02) * 100) / 100 } : {}),
+        ...(rs.peakCash ? { riskState: { ...rs, peakCash: Math.max(0, Math.round((rs.peakCash - 108.02) * 100) / 100) } } : {}),
+        pendingCashFlow: null,
+      } as any).where(eq(autotradeAccountsTable.id, acct.id));
+      await db
+        .update(autotradeGoalsTable)
+        .set({ startEquity: sql`greatest(0, ${autotradeGoalsTable.startEquity} - 108.02)`, updatedAt: new Date() } as any)
+        .where(and(eq(autotradeGoalsTable.accountId, acct.id), isNotNull(autotradeGoalsTable.startEquity), or(isNull(autotradeGoalsTable.endsAt), gt(autotradeGoalsTable.endsAt, new Date()))));
+    }
+    const entry = day.find((r) => r.payload?.source === "manual" && r.payload.kind === "withdrawal" && r.payload.loggedAmount === 50);
+    if (entry && Math.abs((entry.payload!.amount ?? 0) - 150.97) >= 0.01) {
+      const fresh = ((await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.id, acct.id)).limit(1)) as AutotradeAccount[])[0]!;
+      await editCashFlow(fresh, entry.id, 150.97);
+      const [cur] = (await db.select({ payload: autotradeEventsTable.payload }).from(autotradeEventsTable).where(eq(autotradeEventsTable.id, entry.id)).limit(1)) as Array<{ payload: FlowPayload }>;
+      if (cur) await markManualFlow(entry.id, { ...cur.payload, note: "Internal transfer WICKBOT → GenesisFX wallet ($150.97). The $50 entry was a test of the button." });
+    }
+    await db.insert(autotradeEventsTable).values({ id: randomUUID(), accountId: acct.id, kind: "repair", message: "dec15-transfers" } as any);
+    await logEvent({ accountId: acct.id, kind: "settings", message: `Dec 15 transfers repaired: removed ${phantoms.length} phantom $108.02 deposit; the withdrawal is the $150.97 internal transfer; the other $7.05 is a cash line (a hand trade closing).` });
+    logger.info(`[autotrade] ${acct.label}: Dec 15 transfers repaired`);
+  }
 }
