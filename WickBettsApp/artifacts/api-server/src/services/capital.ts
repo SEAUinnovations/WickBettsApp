@@ -62,15 +62,9 @@ export async function accountTradingEquity(
   brokerEquity: number,
   openPnl: number | null,
 ): Promise<number> {
-  if (acct.environment === "live") {
-    // LIVE: the account's own bot balance (if set), never the demo capital.
-    if (!acct.liveCapitalUsd || !acct.liveCapitalSetAt) return brokerEquity;
-    const [r] = (await db
-      .select({ pnl: sql<number>`coalesce(sum(${autotradeTradesTable.pnl}), 0)` })
-      .from(autotradeTradesTable)
-      .where(and(eq(autotradeTradesTable.accountId, acct.id), gte(autotradeTradesTable.openedAt, acct.liveCapitalSetAt)))) as Array<{ pnl: number }>;
-    return liveTradingEquity(brokerEquity, acct.liveCapitalUsd, Number(r?.pnl ?? 0), openPnl ?? 0);
-  }
+  // LIVE: the broker's real cash plus open P&L, always. No typed "bot balance", no deposit
+  // figure: risk, the session loss limit and goals follow what the account actually holds (Dec 15).
+  if (acct.environment === "live") return brokerEquity;
   const row = await capitalRow(accountKey(acct.id));
   if (!row) return brokerEquity;
   const [r] = (await db

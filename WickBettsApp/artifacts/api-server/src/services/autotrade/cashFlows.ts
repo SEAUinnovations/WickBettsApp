@@ -49,9 +49,13 @@ export function cashFlowStep(state: FlowState, cash: number, realizedSinceBaseli
     : { kind: "withdrawal", amount, depositsUsd: deposits, withdrawalsUsd: Math.round((withdrawals + amount) * 100) / 100 };
 }
 
-/** Applies one read of the account's cash balance. */
-export async function trackCashFlows(acct: AutotradeAccount, cash: number | null, now = new Date()): Promise<void> {
-  if (cash === null || !Number.isFinite(cash)) return;
+/**
+ * Applies one read of the account's cash balance. Returns the deposit (+) or
+ * withdrawal (−) it confirmed, so the caller can move the session start and the
+ * risk peak with it (money moved in or out is never a trading gain or loss); else 0.
+ */
+export async function trackCashFlows(acct: AutotradeAccount, cash: number | null, now = new Date()): Promise<number> {
+  if (cash === null || !Number.isFinite(cash)) return 0;
   const a = acct as AutotradeAccount & { cashBaselineUsd?: number | null; cashBaselineAt?: Date | null; flowsAtBaselineUsd?: number | null; depositsUsd?: number | null; withdrawalsUsd?: number | null; pendingCashFlow?: { amount: number; at: number } | null };
   let realized = 0;
   if (a.cashBaselineAt) {
@@ -77,18 +81,20 @@ export async function trackCashFlows(acct: AutotradeAccount, cash: number | null
           .where(and(eq(autotradeTradesTable.accountId, acct.id), gte(autotradeTradesTable.closedAt, since)))) as Array<{ id: string; estimated: boolean; closedAt: Date }>)
       : [];
     // A close still waiting for its real fills (they usually arrive within a minute or two): wait for them.
-    if (closedSince.some((t) => t.estimated && now.getTime() - new Date(t.closedAt).getTime() < 15 * 60_000)) return;
+    if (closedSince.some((t) => t.estimated && now.getTime() - new Date(t.closedAt).getTime() < 15 * 60_000)) return 0;
     if (closedSince.length) {
       // The bot traded since the last check: a gap its trades' real fills don't explain is fees, swaps or
       // trades it didn't record, not a deposit or withdrawal. Shown as its own line; trades keep their real results.
       await insertUnmatched(acct, signed, "Cash moved this much more than the recorded trades explain: fees, swaps, or trades the bot didn't record.", now);
       const flows = (a.depositsUsd ?? 0) - (a.withdrawalsUsd ?? 0);
       await set({ cashBaselineUsd: cash, cashBaselineAt: new Date(now.getTime() + 1), flowsAtBaselineUsd: flows, pendingCashFlow: null });
-      return;
+      return 0;
     }
     await set({ depositsUsd: step.depositsUsd, withdrawalsUsd: step.withdrawalsUsd, pendingCashFlow: null });
-    await logEvent({ accountId: acct.id, kind: "settings", message: `${step.kind === "deposit" ? "Deposit" : "Withdrawal"} of $${step.amount.toFixed(2)} seen in the cash balance` });
+    await logEvent({ accountId: acct.id, kind: "settings", message: `${step.kind === "deposit" ? "Deposit" : "Withdrawal"} of $${step.amount.toFixed(2)} seen in the cash balance: the session start and the risk peak move with it, so it isn't counted as profit or loss` });
+    return signed;
   }
+  return 0;
 }
 
 /**

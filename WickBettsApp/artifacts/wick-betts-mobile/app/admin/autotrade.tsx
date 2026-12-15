@@ -563,7 +563,7 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
       </View>
 
       <View style={[ui.btnRow, { marginTop: 12 }]}>
-        <Metric label={isLive && a.liveCapitalUsd ? 'Bot equity' : 'Equity'} value={fmtMoney(a.lastEquity, a.currency)} />
+        <Metric label={isLive ? 'Equity (cash + open P&L)' : 'Equity'} value={fmtMoney(a.lastEquity, a.currency)} />
         <Metric label="This session" value={dd === null ? '—' : `${dd >= 0 ? '+' : ''}${dd.toFixed(2)}%`} tone={dd === null ? undefined : dd >= 0 ? 'good' : 'bad'} />
         <Metric label="Last check" value={fmtTime(a.lastTickAt)} />
       </View>
@@ -571,14 +571,14 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
       {tradelocker ? (
         <View style={[ui.btnRow, { marginTop: 6 }]}>
           <Metric label="Balance (cash)" value={fmtMoney(a.lastCashBalance ?? null, a.currency)} />
-          <Metric label={a.tradeCreditUsd === null || a.tradeCreditUsd === undefined ? 'Trade credit (auto)' : 'Trade credit (set)'} value={fmtMoney(a.lastCredit ?? 0, a.currency)} />
+          <Metric label="Trade credit (from broker)" value={fmtMoney(a.lastCredit ?? 0, a.currency)} />
           <Metric label="Free margin" value={fmtMoney(a.lastMarginAvailable ?? null, a.currency)} />
           <Metric label="Leverage" value={`1:${a.leverage ?? 500}`} />
         </View>
       ) : null}
-      {isLive && a.liveCapitalUsd ? (
+      {isLive ? (
         <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>
-          Bot balance {fmtMoney(a.liveCapitalUsd, a.currency)}: the bot trades at most this (plus its own P&L since you set it), never more than your cash.
+          Risk is sized from this account's real cash balance at the broker (trade credit never counts). Deposits and withdrawals move the session start, so they never count as profit or loss.
         </Text>
       ) : null}
 
@@ -657,7 +657,7 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
       {tradelocker ? (
         <>
           <Disclosure
-            label={isLive ? 'BOT BALANCE, CREDIT & MARGIN (THIS LIVE ACCOUNT ONLY)' : 'CREDIT & MARGIN'}
+            label={isLive ? 'LEVERAGE (THIS LIVE ACCOUNT ONLY)' : 'LEVERAGE'}
             open={showFunds}
             onToggle={() => {
               if (!showFunds)
@@ -671,14 +671,6 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
           />
           {showFunds ? (
             <>
-              {isLive ? (
-                <Field label="Bot balance ($)" hint="blank = all your cash" value={funds.liveCapitalUsd} numeric
-                  onChange={(v) => setFunds((f) => ({ ...f, liveCapitalUsd: v }))}
-                  help="How much of this live account's cash the bot sizes from. Separate from demo: the demo Starting capital never changes it." />
-              ) : null}
-              <Field label="Trade credit ($)" hint={`blank = auto${a.lastCredit ? ` (now ${fmtMoney(a.lastCredit, a.currency)})` : ''}`} value={funds.tradeCreditUsd} numeric
-                onChange={(v) => setFunds((f) => ({ ...f, tradeCreditUsd: v }))}
-                help="Auto = equity − balance − open P&L, since GenesisFX shows credit inside equity (its Credit field reads 0). Type an amount to override, or clear it to go back to auto. The bot never risks credit: risk % and the daily loss limit use your cash. Free margin includes it, so it still adds size." />
               <Field label="Leverage (1:x)" hint="GenesisFX default 500" value={funds.leverage} numeric
                 onChange={(v) => setFunds((f) => ({ ...f, leverage: v }))}
                 help="Free margin (credit included) caps order size; risk still comes from cash." />
@@ -693,12 +685,10 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
                     setFundsMsg('');
                     try {
                       const r = await api<{ account: Account | null; note?: string | null }>(`/accounts/${a.id}`, 'PATCH', {
-                        ...(isLive ? { liveCapitalUsd: funds.liveCapitalUsd.trim() === '' ? null : Number(funds.liveCapitalUsd) } : {}),
-                        tradeCreditUsd: funds.tradeCreditUsd.trim() === '' ? null : Number(funds.tradeCreditUsd),
                         leverage: Number(funds.leverage) || 500,
                       });
                       const acc = r?.account;
-                      setFundsMsg(r?.note ?? (acc ? `Saved. Balance (cash) ${fmtMoney(acc.lastCashBalance ?? null, a.currency)} · trade credit ${fmtMoney(acc.lastCredit ?? 0, a.currency)}${acc.tradeCreditUsd === null || acc.tradeCreditUsd === undefined ? ' (auto)' : ''}.` : 'Saved.'));
+                      setFundsMsg(r?.note ?? (acc ? `Saved. Balance (cash) ${fmtMoney(acc.lastCashBalance ?? null, a.currency)} · trade credit ${fmtMoney(acc.lastCredit ?? 0, a.currency)} (from the broker).` : 'Saved.'));
                     } catch (e) {
                       setFundsMsg((e as Error).message);
                       throw e;

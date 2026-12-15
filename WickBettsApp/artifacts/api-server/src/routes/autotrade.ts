@@ -724,33 +724,15 @@ router.patch("/accounts/:id", async (req: Request, res: Response) => {
     riskPerTradeAmount = Number(b.riskPerTradeAmount);
     if (!(riskPerTradeAmount > 0 && riskPerTradeAmount <= 1_000_000)) problems.push("Risk per trade amount must be a positive number");
   }
-  // LIVE only: the bot's own balance on this account (null = whole broker balance).
-  // Separate from demo / paper capital; a demo reset never changes it.
-  let liveCapital: { liveCapitalUsd: number | null; liveCapitalSetAt: Date | null; dayStartEquity?: number; dayStartDate?: string } | null = null;
-  if (b.liveCapitalUsd !== undefined) {
-    if (acct.environment !== "live") problems.push("Bot balance here is for LIVE accounts. Demo accounts use Starting capital in Balances.");
-    else {
-      const parsed = parseLiveCapital(b.liveCapitalUsd);
-      if (!parsed.ok) problems.push(parsed.error);
-      else if (parsed.value !== (acct.liveCapitalUsd ?? null)) {
-        const now = new Date();
-        liveCapital = {
-          liveCapitalUsd: parsed.value,
-          liveCapitalSetAt: parsed.value === null ? null : now,
-          // The day restarts at the new balance so the daily loss limit isn't tripped by the change.
-          ...(parsed.value !== null ? { dayStartEquity: parsed.value, dayStartDate: lossPeriodKey(now) } : {}),
-        };
-      }
-    }
-  }
+  // Dec 15: no typed "bot balance" or trade credit. Risk follows the broker's real cash balance
+  // (credit read from the broker), so these fields are no longer accepted; old clients sending
+  // blank values are fine.
+  const liveCapital = null as Record<string, unknown> | null;
+  const blank = (v: unknown) => v === undefined || v === null || v === "";
+  if (!blank(b.liveCapitalUsd)) problems.push("Bot balance is no longer used: the bot risks from the account's real cash balance, read from the broker.");
+  if (!blank(b.tradeCreditUsd)) problems.push("Trade credit is now read from the broker only; it can't be typed in.");
   const notificationsEnabled = typeof b.notificationsEnabled === "boolean" ? b.notificationsEnabled : acct.notificationsEnabled;
-  // Trade credit (adds buying power, never risked): null/"" = read it from the broker.
-  let tradeCreditUsd = acct.tradeCreditUsd;
-  if (b.tradeCreditUsd === null || b.tradeCreditUsd === "") tradeCreditUsd = null;
-  else if (b.tradeCreditUsd !== undefined) {
-    tradeCreditUsd = Number(b.tradeCreditUsd);
-    if (!(Number.isFinite(tradeCreditUsd) && tradeCreditUsd >= 0 && tradeCreditUsd <= 10_000_000)) problems.push("Trade credit must be 0 or more (empty = read it from the broker)");
-  }
+  const tradeCreditUsd = acct.tradeCreditUsd;
   // Deposits / withdrawals (journal): editable when the automatic figure is off.
   const flows: Record<string, number> = {};
   for (const k of ["depositsUsd", "withdrawalsUsd"] as const) {
@@ -826,13 +808,6 @@ router.patch("/accounts/:id", async (req: Request, res: Response) => {
       accountId: acct.id,
       kind: "settings",
       message: `Funds: ${tradeCreditUsd === null ? "trade credit read from the broker" : `trade credit $${tradeCreditUsd.toLocaleString("en-US")} (never risked)`}, leverage 1:${leverage}`,
-    });
-  }
-  if (liveCapital) {
-    await logEvent({
-      accountId: acct.id,
-      kind: "settings",
-      message: liveCapital.liveCapitalUsd === null ? "Bot balance: whole broker balance" : `Bot balance set to $${liveCapital.liveCapitalUsd.toLocaleString("en-US")} (the bot trades at most this, plus its own P&L from now)`,
     });
   }
   if (!copiedFrom && b.riskProfile !== undefined && riskProfile !== profileOf((acct as { riskProfile?: string }).riskProfile)) {
@@ -1042,7 +1017,7 @@ router.get("/accounts/:id/risk-preview", async (req: Request, res: Response) => 
     const client = clientFor(acct);
     const state = await client.getAccountState(acct.brokerAccountId, acct.brokerAccNum);
     // Same money the bot risks: cash only (trade credit out), the live bot balance / demo capital applied.
-    const funds = state.equity !== null ? accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, manualCredit: acct.tradeCreditUsd, leverage: acct.leverage }) : null;
+    const funds = state.equity !== null ? accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, leverage: acct.leverage }) : null;
     const equity = funds ? await accountTradingEquity(acct, funds.cashEquity, openPnlOf(funds, state)) : acct.lastEquity ?? 0;
     const strategies = await db.select().from(autotradeStrategiesTable).where(eq(autotradeStrategiesTable.accountId, acct.id));
     const now = Date.now();
