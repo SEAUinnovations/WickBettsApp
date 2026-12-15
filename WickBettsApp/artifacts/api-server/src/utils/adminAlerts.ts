@@ -32,6 +32,28 @@ import { logger } from "../lib/logger.js";
 import { sendExpoPush, type PushResult } from "./pushNotifications.js";
 import { sendAdminAlertEmail, type EmailSection } from "./emailNotifications.js";
 import { emailRoute } from "./emailBudget.js";
+import { nyRegularSession } from "./marketHours.js";
+import { sql } from "drizzle-orm";
+
+/** True the first time a key is claimed within `windowMs`, across restarts (admin_alert_log). */
+export async function claimOnce(key: string, windowMs: number): Promise<boolean> {
+  return claimEmail(`once:${key}`, windowMs);
+}
+
+/** True if this key's email may go now (and records it); false if it went within the cooldown. */
+async function claimEmail(key: string, cooldownMs: number): Promise<boolean> {
+  try {
+    const res = (await db.execute(sql`
+      insert into admin_alert_log (key, sent_at) values (${key}, now())
+      on conflict (key) do update set sent_at = now()
+      where admin_alert_log.sent_at < now() - (${cooldownMs} * interval '1 millisecond')
+      returning key`)) as unknown as { rows?: unknown[] } | unknown[];
+    const rows = Array.isArray(res) ? res : (res.rows ?? []);
+    return rows.length > 0;
+  } catch {
+    return true; // table missing or DB hiccup: fall back to the in-memory cooldown
+  }
+}
 
 export type AlertLevel = "critical" | "warning" | "info";
 
@@ -54,6 +76,11 @@ export interface AdminAlert {
   dedupeKey?: string;
   /** Skip the cooldown (e.g. a deliberate test). */
   force?: boolean;
+  /**
+   * Only deliver (push and email) during the US regular session, weekdays 9:30–16:00 ET:
+   * for alerts about things that can only happen then (options trades).
+   */
+  nySessionOnly?: boolean;
   /**
    * The bot account this is about. Its notifications switch can mute it
    * (critical LIVE alerts always send; utils/alertMute.ts).
@@ -168,6 +195,9 @@ export async function sendAdminAlert(alert: AdminAlert): Promise<AlertDelivery> 
     if (alert.accountId && !alert.force && isMuted(alert, await muteInfo(alert.accountId).catch(() => null))) {
       return { ...empty, skipped: "notifications off for this account" };
     }
+    if (alert.nySessionOnly && !alert.force && !nyRegularSession()) {
+      return { ...empty, skipped: "outside the New York session" };
+    }
     const key = `${alert.level}:${alert.dedupeKey ?? alert.title}`;
     const now = Date.now();
     const prev = lastSent.get(key);
@@ -193,7 +223,10 @@ export async function sendAdminAlert(alert: AdminAlert): Promise<AlertDelivery> 
       alert.level !== "info" ||
       process.env.ADMIN_ALERT_EMAIL_INFO === "true" ||
       (alert.email === true && process.env.ADMIN_ALERT_EMAIL_PLANS !== "false");
-    const route = emailWanted && emails.length ? emailRoute(alert, emailBudgetLeft(), emails.length, dailyMax()) : "skip";
+    let route = emailWanted && emails.length ? emailRoute(alert, emailBudgetLeft(), emails.length, dailyMax()) : "skip";
+    // The in-memory cooldown resets on every restart: an email with the same key is sent once
+    // per cooldown across restarts too (admin_alert_log).
+    if (route !== "skip" && !alert.force && !(await claimEmail(key, COOLDOWN_MS[alert.level]))) route = "skip";
     if (route === "digest") queueDigest(alert);
     const email = { recipients: route === "now" ? emails.length : 0, sent: 0, errors: [] as string[] };
     if (route === "now") {

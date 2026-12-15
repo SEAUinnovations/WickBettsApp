@@ -399,6 +399,8 @@ export async function saveProposal(action: "open" | "close", symbol: string, dat
     title: `Options ${action === "open" ? "trade" : "exit"} to approve: ${String(data.contract)}`,
     body: action === "open" ? `${data.quantity}× at ≤ $${data.limitPrice} (max loss $${data.maxLossUsd}). ${String(data.reason ?? "")}` : `Sell to close ${data.quantity}× at ≥ $${data.limitPrice}: ${String(data.reason)}`,
     dedupeKey: `option:${id}`,
+    // Options trade only in the New York session: no proposals pinging you outside it.
+    nySessionOnly: true,
   });
 }
 
@@ -461,7 +463,7 @@ export async function executeProposal(id: string): Promise<{ placed: boolean; de
   const placed = j.placed === true;
   if (placed) report({ bot, accountId: "robinhood", live: true, kind: p.action === "open" ? "order" : "close", symbol: p.symbol, dir: optDir, reason: String(d.reason ?? d.contract).slice(0, 200) });
   await db.update(optionProposalsTable).set({ status: placed ? "placed" : "failed", result: { ...j, raw: r.text.slice(0, 800) } as any, decidedAt: new Date() }).where(eq(optionProposalsTable.id, id));
-  notifyAdmins({ level: placed ? "info" : "warning", title: `Options ${placed ? (p.action === "open" ? "BUY placed" : "SELL TO CLOSE placed") : "order not placed"}: ${d.quantity}× ${d.contract}`, body: `${d.limitPrice ? `Limit $${d.limitPrice}. ` : ""}${String(j.detail ?? r.text).slice(0, 300)}`, email: true, live: true, dedupeKey: `option-exec:${id}` });
+  notifyAdmins({ level: placed ? "info" : "warning", title: `Options ${placed ? (p.action === "open" ? "BUY placed" : "SELL TO CLOSE placed") : "order not placed"}: ${d.quantity}× ${d.contract}`, body: `${d.limitPrice ? `Limit $${d.limitPrice}. ` : ""}${String(j.detail ?? r.text).slice(0, 300)}`, email: true, live: true, dedupeKey: `option-exec:${id}`, nySessionOnly: true });
   return { placed, detail: String(j.detail ?? "") };
 }
 

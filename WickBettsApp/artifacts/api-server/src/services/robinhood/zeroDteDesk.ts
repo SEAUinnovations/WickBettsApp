@@ -116,7 +116,7 @@ export async function zeroDteTick(now = new Date()): Promise<void> {
         ? { ok: true, why: ready.summary }
         : { ok: false, why: ready?.summary ?? "0DTE: live locked until the paper record can be checked." };
     if (!gate.ok) {
-      notifyAdmins({ level: "info", title: `0DTE ${sig.side === "call" ? "call" : "put"} signal skipped`, body: `SPX broke the opening range ${sig.side === "call" ? "up" : "down"} at ${fmt(sig.closeMin)} ET, but: ${gate.why}`, dedupeKey: `0dte-skip:${today}` });
+      notifyAdmins({ level: "info", title: `0DTE ${sig.side === "call" ? "call" : "put"} signal skipped`, body: `SPX broke the opening range ${sig.side === "call" ? "up" : "down"} at ${fmt(sig.closeMin)} ET, but: ${gate.why}`, dedupeKey: `0dte-skip:${today}`, nySessionOnly: true });
       return;
     }
     await proposeEntry(sig, today, settings);
@@ -165,12 +165,12 @@ async function proposeEntry(sig: NonNullable<ReturnType<typeof orbSignal>>, toda
     .sort((a, b) => Math.abs(a.strike - spot) - Math.abs(b.strike - spot));
   const pick = ok[0];
   if (!pick) {
-    notifyAdmins({ level: "info", title: "0DTE signal: no contract under the cap", body: `No ${z.underlying} ${sig.side} expiring today with an ask ≤ $${z.priceCap.toFixed(2)}. ${j.note ?? ""}`.trim(), dedupeKey: `0dte-none:${today}` });
+    notifyAdmins({ level: "info", title: "0DTE signal: no contract under the cap", body: `No ${z.underlying} ${sig.side} expiring today with an ask ≤ $${z.priceCap.toFixed(2)}. ${j.note ?? ""}`.trim(), dedupeKey: `0dte-none:${today}`, nySessionOnly: true });
     return;
   }
   const desk = deskCheck({ bot: "zerodte", accountId: "robinhood", live: true, symbol: z.underlying, dir: sig.side === "call" ? "long" : "short" });
   if (!desk.ok) {
-    notifyAdmins({ level: "info", title: "0DTE signal skipped: desk conflict", body: desk.reason, dedupeKey: `0dte-desk:${today}` });
+    notifyAdmins({ level: "info", title: "0DTE signal skipped: desk conflict", body: desk.reason, dedupeKey: `0dte-desk:${today}`, nySessionOnly: true });
     return;
   }
   const minsLeft = ZERO_DTE.closeMin - nyClock(new Date()).minutes;
