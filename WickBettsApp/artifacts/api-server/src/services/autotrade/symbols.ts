@@ -51,7 +51,7 @@ export const FX_MAJORS: CanonSymbol[] = ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD",
  */
 export const DEMO_PROOF_SYMBOLS: CanonSymbol[] = [...FX_MAJORS];
 /** Playbooks a LIVE account trades only after the demo has proven the lane (same rule). */
-export const DEMO_PROOF_PLAYBOOKS: string[] = ["scalp_5m"];
+export const DEMO_PROOF_PLAYBOOKS: string[] = ["scalp_5m", "asia_reversal_5m"];
 export const CRYPTO_SYMBOLS: CanonSymbol[] = ["BTCUSD", "ETHUSD", "SOLUSD"];
 
 /** Crypto trades around the clock, weekends included. */
