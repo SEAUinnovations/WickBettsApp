@@ -434,6 +434,20 @@ export class TradeLockerClient {
    * GET /trade/accounts/{id}/ordersHistory. Columns from ordersHistoryConfig
    * (docs' order when the config doesn't list them). Used for real fills.
    */
+  /**
+   * Working orders (incl. each position's stop-loss and take-profit orders):
+   * GET /trade/accounts/{id}/orders. Columns from ordersConfig (docs' order when missing).
+   */
+  async getOpenOrders(accountId: string, accNum: string): Promise<HistoryOrder[]> {
+    const [json, cfgCols] = await Promise.all([
+      this.call("GET", `/trade/accounts/${accountId}/orders`, { accNum }),
+      this.columns(accNum, "ordersConfig").catch(() => [] as string[]),
+    ]);
+    const cols = cfgCols.length ? cfgCols : DEFAULT_ORDER_HISTORY_COLUMNS;
+    const rows: unknown[][] = json?.d?.orders ?? [];
+    return rows.filter(Array.isArray).map((row) => parseHistoryRow(cols, row));
+  }
+
   async getOrdersHistory(accountId: string, accNum: string, range: { from: number; to: number }): Promise<HistoryOrder[]> {
     const [json, cfgCols] = await Promise.all([
       this.call("GET", `/trade/accounts/${accountId}/ordersHistory`, { accNum, query: { from: Math.floor(range.from), to: Math.ceil(range.to) } }),

@@ -66,3 +66,36 @@ test("a zero avgPrice is unknown, not a fill at 0", () => {
   ];
   assert.equal(fillsForPosition(h, "S"), null);
 });
+
+test("broker stop and target for a position, from its own open orders", async () => {
+  const { brokerLevels, parseHistoryRow, DEFAULT_ORDER_HISTORY_COLUMNS: C } = await import("./fills.js");
+  // id, instr, route, qty, side, type, status, filledQty, avgPrice, price, stopPrice, ..., positionId at 16
+  const order = (id: string, type: string, price: string, stopPrice: string, pos: string) =>
+    parseHistoryRow(C, [id, "1", "1", "0.01", "sell", type, "New", "0", "0", price, stopPrice, "GTC", null, "0", "0", "false", pos, null, null, null, null, ""]);
+  const orders = [
+    order("SL1", "stop", "0", "3671.54", "P1"),
+    order("TP1", "limit", "3716.23", "0", "P1"),
+    order("SL2", "stop", "0", "3669.36", "P2"),
+    order("TP2", "limit", "3715.74", "0", "P2"),
+  ];
+  assert.deepEqual(brokerLevels({ id: "P1", raw: { stopLossId: "SL1", takeProfitId: "TP1" } }, orders), { stop: 3671.54, target: 3716.23 });
+  // No ids on the row: found by the position's own orders.
+  assert.deepEqual(brokerLevels({ id: "P2", raw: {} }, orders), { stop: 3669.36, target: 3715.74 });
+  assert.deepEqual(brokerLevels({ id: "P3", raw: { stopLossId: "0" } }, orders), { stop: null, target: null });
+});
+
+test("chart levels use each position's broker stop, not the bot's last order", async () => {
+  const { futuresOverlay } = await import("../chartData.js");
+  const events = [{ kind: "order_placed", side: "buy", lots: 0.01, entryPrice: 3713.46, stopLoss: 3701.6, takeProfit: 3741.81, message: "x", createdAt: 1 }];
+  const open = [
+    { side: "long" as const, qty: 0.01, avgPrice: 3678.46, unrealizedPl: 1, stop: 3671.54, target: 3716.23 },
+    { side: "long" as const, qty: 0.01, avgPrice: 3673.34, unrealizedPl: 2, stop: 3669.36, target: 3715.74 },
+  ];
+  const { levels } = futuresOverlay(events, open, []);
+  const prices = levels.map((l) => l.price);
+  assert.ok(!prices.includes(3701.6) && !prices.includes(3741.81));
+  assert.ok(prices.includes(3671.54) && prices.includes(3669.36) && prices.includes(3716.23));
+  // Broker levels unknown: an old order at a different entry isn't used either.
+  const guess = futuresOverlay(events, [{ side: "long", qty: 0.01, avgPrice: 3678.46, unrealizedPl: 1 }], []);
+  assert.equal(guess.levels.length, 1);
+});
