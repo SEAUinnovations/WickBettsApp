@@ -211,7 +211,7 @@ export function TradesDashboardCard({ api, only, view: viewProp, active }: { api
                   <Text style={[s.small, { color: colors.mutedForeground }]}>{a.account} · live balance (cash, trade credit out)</Text>
                   <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 16 }}>
                     {a.equity !== null ? `$${a.equity.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}
-                    <Text style={{ color: tone(a.todayPnl), fontSize: 12 }}> {money(a.todayPnl)} today</Text>
+                    <Text style={{ color: tone(a.todayPnl), fontSize: 12 }}> {money(a.todayPnl)} this session (transfers excluded)</Text>
                   </Text>
                   <Text style={[s.small, { color: colors.mutedForeground }]}>
                     Cash {a.cashBalance !== null && a.cashBalance !== undefined ? `$${a.cashBalance.toFixed(2)}` : '—'} · credit {a.credit ? `$${a.credit.toFixed(2)}` : '—'} · free margin {a.freeMargin !== null && a.freeMargin !== undefined ? `$${a.freeMargin.toFixed(2)}` : '—'}

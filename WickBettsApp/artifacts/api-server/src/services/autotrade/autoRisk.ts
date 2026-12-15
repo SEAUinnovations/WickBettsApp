@@ -247,6 +247,17 @@ export interface RiskState {
   auto?: boolean;
   peakCash?: number;
   peakAt?: string;
+  /**
+   * Live session start as read from the broker, never edited afterwards: the session's P&L is
+   * equity − startEquity − deposits/withdrawals since `at`, recomputed every pass from the
+   * recorded transfers, so money moved in or out can never make a session look negative.
+   */
+  session?: { key: string; startEquity: number; at: string };
+}
+
+/** Session start that money moved in or out doesn't touch: the raw start plus the net transfers since. Pure. */
+export function sessionStartWithFlows(startEquity: number, netFlowsSince: number): number {
+  return Math.round((startEquity + netFlowsSince) * 100) / 100;
 }
 
 export function riskStateOf(v: unknown): RiskState {

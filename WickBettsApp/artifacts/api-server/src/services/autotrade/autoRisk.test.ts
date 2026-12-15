@@ -129,3 +129,10 @@ test("Dec 15: drawdown measured on closed cash, and the halt lifts once cash com
   assert.equal(drawdownHaltLiftable(240, 394.38, "aggressive"), false, "aggressive: 39% down");
   assert.equal(drawdownHaltLiftable(270, 394.38, "aggressive"), true, "aggressive: 31.5% down");
 });
+
+test("Dec 15: a $150.97 transfer out is not a losing session", async () => {
+  const { sessionStartWithFlows } = await import("./autoRisk.js");
+  const start = sessionStartWithFlows(919.25, -150.97);
+  assert.equal(start, 768.28);
+  assert.equal(Number((768.28 - start).toFixed(2)), 0, "equity 768.28 after the transfer: session flat, not −100.97");
+});
