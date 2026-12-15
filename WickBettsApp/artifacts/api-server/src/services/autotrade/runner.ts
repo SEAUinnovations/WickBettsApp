@@ -549,7 +549,9 @@ export async function refreshBalance(acct: AutotradeAccount): Promise<void> {
       ...(creditChanged(acct.lastCredit, funds.credit) ? { dayStartEquity: equity, dayStartDate: lossPeriodKey(new Date()) } : {}),
     } as any)
     .where(eq(autotradeAccountsTable.id, acct.id));
-  await trackCashFlows(acct, funds.cashBalance);
+  const flow = await trackCashFlows(acct, funds.cashBalance);
+  // Same as a trading pass: money in or out moves the session start, the risk peak and the goals.
+  if (flow !== 0) await rebaseForCashFlow(acct, flow);
 }
 
 async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionName | null = activeSession(now)): Promise<void> {

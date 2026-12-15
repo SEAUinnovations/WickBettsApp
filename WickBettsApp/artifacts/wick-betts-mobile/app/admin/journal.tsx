@@ -370,6 +370,16 @@ function AccountStatsCard({ rows, call, onChanged }: {
     callRef.current(`/accounts/${pick}/cash-flows`).then((j: { rows: CashFlowRow[] }) => setFlows(j.rows ?? [])).catch(() => setFlows([]));
   }, [pick]);
   useEffect(() => { setFlows(null); loadFlows(); }, [loadFlows]);
+  // While a logged flow waits for the broker's cash, re-check every 30s and refresh the balances
+  // shown elsewhere once it lands.
+  const waitingFlow = !!flows?.some((f) => f.status === 'waiting for the cash');
+  const onChangedRef = React.useRef(onChanged);
+  onChangedRef.current = onChanged;
+  useEffect(() => {
+    if (!waitingFlow) return;
+    const t = setInterval(loadFlows, 30_000);
+    return () => { clearInterval(t); onChangedRef.current(); };
+  }, [waitingFlow, loadFlows]);
   const saveFlow = async () => {
     if (!flow) return;
     const amountUsd = Number(flow.amount);
