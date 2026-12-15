@@ -143,7 +143,9 @@ async function sessionsFor(underlying: string, count: number, horizon: "0dte" | 
       for (const x of syms) if (ob[x.sym]?.length) options[x.sym] = { strike: x.strike, type: x.type, bars: ob[x.sym]! };
       hit = { bars, options };
       if (Object.keys(options).length) dayCache.set(key, hit);
-      if (dayCache.size > 400) dayCache.delete(dayCache.keys().next().value!);
+      // Kept small: each day holds a strike window of option bars, and 400 of them filled ~6 GB
+      // and crashed the server (Dec 14). The cache is also cleared after every backtest run.
+      if (dayCache.size > 40) dayCache.delete(dayCache.keys().next().value!);
     }
     if (Object.keys(hit.options).length) out.push({ date, ...hit, history: reg.filter((b) => nyDate(b.t) <= date) });
   }
@@ -183,7 +185,7 @@ async function swingSetupsFor(underlying: string): Promise<SwingSetup[]> {
       for (const x of syms) if (ob[x.sym]?.length) options[x.sym] = { strike: x.strike, type: sig.side, expiry, bars: ob[x.sym]! };
       hit = { signal: { date: sig.date, side: sig.side, price: sig.price }, options };
       if (Object.keys(options).length) swingCache.set(key, hit);
-      if (swingCache.size > 3000) swingCache.delete(swingCache.keys().next().value!);
+      if (swingCache.size > 300) swingCache.delete(swingCache.keys().next().value!);
     }
     if (Object.keys(hit.options).length) out.push(hit);
   }
@@ -321,6 +323,16 @@ const paramsOf = (l: OptionLane): LaneParams => clampParams(l.params as Partial<
 
 /** Backtests the given lanes (default: study lanes, and others older than a week). */
 export async function backtestLanes(only?: string[]): Promise<number> {
+  try {
+    return await backtestLanesInner(only);
+  } finally {
+    // The option-bar caches only help within one run; between runs they are just memory.
+    dayCache.clear();
+    swingCache.clear();
+  }
+}
+
+async function backtestLanesInner(only?: string[]): Promise<number> {
   const lanes = (await db.select().from(optionLanesTable).where(ne(optionLanesTable.stage, "retired"))).filter((l: OptionLane) => {
     if (only) return only.includes(l.id);
     // Tickers off the watchlist aren't re-studied (their lanes are kept for when they come back).
