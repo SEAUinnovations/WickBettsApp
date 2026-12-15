@@ -4,8 +4,10 @@
 // Admin-only (requireAuth + requireAdmin).
 
 import { Router, type Request, type Response } from "express";
-import { and, desc, eq, gte, lte } from "drizzle-orm";
-import { db, autotradeAccountsTable, autotradeStrategiesTable, autotradeTradesTable, cryptoPositionsTable, optionPaperTradesTable } from "../lib/db.js";
+import { randomUUID } from "node:crypto";
+import { and, desc, eq, gte, inArray, lte } from "drizzle-orm";
+import { db, autotradeAccountsTable, autotradeEventsTable, autotradeStrategiesTable, autotradeTradesTable, cryptoPositionsTable, optionPaperTradesTable } from "../lib/db.js";
+import { buildSessionReview, type ReviewTrade } from "../services/sessionReview.js";
 import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
 import { EXITS } from "../services/crypto/strategy.js";
 import { playbookByKey } from "../services/autotrade/pipeline.js";
@@ -192,6 +194,60 @@ router.get("/", async (req: Request, res: Response) => {
     creditUsd: a.lastCredit ?? null,
   }));
   const days = dayTotals(entries, tz);
+
+  // Deposits, withdrawals and internal transfers in range (kept apart from P&L), per day.
+  const dayKey = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" });
+  const flowRows = (await db
+    .select({ id: autotradeEventsTable.id, accountId: autotradeEventsTable.accountId, payload: autotradeEventsTable.payload, at: autotradeEventsTable.createdAt })
+    .from(autotradeEventsTable)
+    .where(and(eq(autotradeEventsTable.kind, "cash_flow"), gte(autotradeEventsTable.createdAt, new Date(from.getTime() - 86_400_000)), lte(autotradeEventsTable.createdAt, to)))) as Array<{ id: string; accountId: string; payload: any; at: Date }>;
+  const cashFlows = flowRows
+    .filter((r) => r.payload && (r.payload.kind === "deposit" || r.payload.kind === "withdrawal") && !(r.payload.source === "manual" && r.payload.matched))
+    .map((r) => {
+      const a = acctById.get(r.accountId) as any;
+      const at = new Date(r.payload.landedAt ?? r.at);
+      return { id: r.id, at: at.toISOString(), day: dayKey.format(at), account: a?.label ?? "GenesisFX", live: a?.environment === "live", kind: r.payload.kind as "deposit" | "withdrawal", amount: Number(r.payload.amount), source: r.payload.source as "auto" | "manual", note: r.payload.note ?? null, waiting: r.payload.landed === false };
+    })
+    .filter((f) => new Date(f.at) >= from && new Date(f.at) <= to)
+    .sort((a, b) => b.at.localeCompare(a.at));
+
+  // Halts and resumes, for the session reviews.
+  const haltRows = (await db
+    .select({ accountId: autotradeEventsTable.accountId, kind: autotradeEventsTable.kind, message: autotradeEventsTable.message, at: autotradeEventsTable.createdAt })
+    .from(autotradeEventsTable)
+    .where(and(inArray(autotradeEventsTable.kind, ["halt", "resume"]), gte(autotradeEventsTable.createdAt, from), lte(autotradeEventsTable.createdAt, to)))) as Array<{ accountId: string; kind: "halt" | "resume"; message: string; at: Date }>;
+
+  // Your own notes, one per day (latest wins).
+  const noteRows = (await db
+    .select({ payload: autotradeEventsTable.payload, at: autotradeEventsTable.createdAt })
+    .from(autotradeEventsTable)
+    .where(and(eq(autotradeEventsTable.kind, "journal_note"), gte(autotradeEventsTable.createdAt, new Date(from.getTime() - 3 * 86_400_000))))
+    .orderBy(autotradeEventsTable.createdAt)) as Array<{ payload: any; at: Date }>;
+  const notes: Record<string, { live: string; demo: string }> = {};
+  for (const n of noteRows) if (n.payload?.date) notes[n.payload.date] = { ...(notes[n.payload.date] ?? { live: "", demo: "" }), [n.payload.env === "demo" ? "demo" : "live"]: String(n.payload.text ?? "") };
+
+  // Daily session review, live and demo apart, for every day with trades, transfers or halts.
+  const tradeById = new Map((trades as any[]).map((t) => [t.id, t]));
+  const reviewTrades = new Map<string, ReviewTrade[]>();
+  for (const e of entries) {
+    const t = tradeById.get(e.id);
+    const k = dayKey.format(new Date(e.closedAt));
+    const rt: ReviewTrade = { account: e.account, live: e.live, symbol: e.symbol, pnlUsd: e.pnlUsd, r: e.r, holdMinutes: e.holdMinutes, exitReason: e.exitReason, hand: !!t && (/by hand/i.test(String(t.why ?? "")) || t.meta?.hand === true || t.meta?.owner === "hand"), adjust: !!t && t.side === "adjust", grade: e.grade };
+    reviewTrades.set(k, [...(reviewTrades.get(k) ?? []), rt]);
+  }
+  const reviewDays = new Set<string>([...reviewTrades.keys(), ...cashFlows.map((f) => f.day), ...haltRows.map((h) => dayKey.format(new Date(h.at)))]);
+  const reviews: Record<string, { live: ReturnType<typeof buildSessionReview>; demo: ReturnType<typeof buildSessionReview> }> = {};
+  for (const d of reviewDays) {
+    const evs = (live: boolean) =>
+      haltRows
+        .filter((h) => dayKey.format(new Date(h.at)) === d && ((acctById.get(h.accountId) as any)?.environment === "live") === live)
+        .map((h) => ({ account: (acctById.get(h.accountId) as any)?.label ?? "GenesisFX", kind: h.kind, message: h.message }));
+    const fl = cashFlows.filter((f) => f.day === d && !f.waiting).map((f) => ({ account: f.account, live: f.live, kind: f.kind, amount: f.amount }));
+    reviews[d] = {
+      live: buildSessionReview({ date: d, live: true, trades: reviewTrades.get(d) ?? [], flows: fl, events: evs(true) }),
+      demo: buildSessionReview({ date: d, live: false, trades: reviewTrades.get(d) ?? [], flows: fl, events: evs(false) }),
+    };
+  }
   const wins = entries.filter((e) => (e.pnlUsd ?? e.r ?? 0) > 0).length;
   const grades = Object.fromEntries((["A", "B", "C", "D", "F"] as const).map((g) => [g, entries.filter((e) => e.grade === g).length]));
   res.json({
@@ -202,6 +258,9 @@ router.get("/", async (req: Request, res: Response) => {
     days,
     stats: rangeStats,
     accountStats,
+    cashFlows,
+    reviews,
+    notes,
     totals: {
       trades: entries.length,
       wins,
@@ -209,6 +268,26 @@ router.get("/", async (req: Request, res: Response) => {
       grades,
     },
   });
+});
+
+// POST /api/admin/journal/notes { date: "YYYY-MM-DD", env: "live" | "demo", text } — your own note for a
+// trading day, shown under that day's session review (the latest note wins).
+router.post("/notes", async (req: Request, res: Response) => {
+  const date = String(req.body?.date ?? "");
+  const env = req.body?.env === "demo" ? "demo" : "live";
+  const text = typeof req.body?.text === "string" ? req.body.text.slice(0, 4000) : "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    res.status(400).json({ error: "Bad date" });
+    return;
+  }
+  const accounts = (await db.select({ id: autotradeAccountsTable.id, environment: autotradeAccountsTable.environment }).from(autotradeAccountsTable)) as Array<{ id: string; environment: string }>;
+  const owner = accounts.find((a) => (env === "live" ? a.environment === "live" : a.environment !== "live")) ?? accounts[0];
+  if (!owner) {
+    res.status(400).json({ error: "Connect an account first" });
+    return;
+  }
+  await db.insert(autotradeEventsTable).values({ id: randomUUID(), accountId: owner.id, kind: "journal_note", message: `Journal note for ${date}`, payload: { date, env, text } } as any);
+  res.json({ ok: true });
 });
 
 export default router;
