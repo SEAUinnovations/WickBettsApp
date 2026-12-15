@@ -367,3 +367,23 @@ export async function editCashFlow(acct: AutotradeAccount, flowId: string, amoun
   await logEvent({ accountId: acct.id, kind: "settings", message: `${p.kind === "deposit" ? "Deposit" : "Withdrawal"} corrected from $${p.amount.toFixed(2)} to $${amt.toFixed(2)}` });
   return { ok: true };
 }
+
+/**
+ * Net deposits (+) and withdrawals (−) that reached the cash since `since`: automatic ones, and hand-logged
+ * ones once landed (at the time they landed). A hand entry that confirmed an automatic one isn't counted twice.
+ */
+export async function netFlowsSince(accountId: string, since: Date): Promise<number> {
+  const rows = (await db
+    .select({ payload: autotradeEventsTable.payload, at: autotradeEventsTable.createdAt })
+    .from(autotradeEventsTable)
+    .where(and(eq(autotradeEventsTable.accountId, accountId), eq(autotradeEventsTable.kind, "cash_flow"), gte(autotradeEventsTable.createdAt, new Date(since.getTime() - 2 * 86_400_000))))) as Array<{ payload: FlowPayload | null; at: Date }>;
+  let sum = 0;
+  for (const r of rows) {
+    const p = r.payload;
+    if (!p || (p.kind !== "deposit" && p.kind !== "withdrawal")) continue;
+    if (p.source === "manual" && (p.matched || p.landed === false)) continue;
+    const at = new Date(p.landedAt ?? r.at).getTime();
+    if (at >= since.getTime()) sum += p.signed;
+  }
+  return Math.round(sum * 100) / 100;
+}

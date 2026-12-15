@@ -20,7 +20,7 @@
 import { accountDayStart, accountTradingEquity, clearResetHalts } from "../capital.js";
 import { accountFunds, applyMarginCap, blownReason, creditChanged, DEFAULT_LEVERAGE, isCreditHalt, marginCapLots, openPnlOf, stateHasOpenPnl } from "./accountFunds.js";
 import { alpacaStreamStatus, startAlpacaStream } from "../alpaca/stream.js";
-import { foldUnmatchedIntoFlows, insertUnmatched, rebaseForCashFlow, trackCashFlows } from "./cashFlows.js";
+import { foldUnmatchedIntoFlows, insertUnmatched, netFlowsSince, rebaseForCashFlow, trackCashFlows } from "./cashFlows.js";
 import { closedPositions, contractMismatch, fillPnl, fillsForPosition, type HistoryOrder } from "./fills.js";
 import { normalSpread, recordSpread, wideSpreadCheck } from "./spreadWatch.js";
 import { scalpSpreadCheck } from "./scalp.js";
@@ -30,7 +30,7 @@ import { deskCheck, dirOf, report, syncAccount } from "../deskBus.js";
 import { confluenceGate, volumeTags, type Tags } from "./confluence.js";
 import { candleTag } from "./candles.js";
 import { RISK_PROFILES, floorRisk, profileOf } from "./riskProfile.js";
-import { AUTO_LIMITS, marketMinCheck, autoOn, autoRiskPlan, costedStop, drawdownHaltLiftable, lossesInARow, nextPeak, riskStateOf, spreadCheck, type AutoRiskPlan } from "./autoRisk.js";
+import { AUTO_LIMITS, marketMinCheck, autoOn, autoRiskPlan, costedStop, drawdownHaltLiftable, sessionStartWithFlows, lossesInARow, nextPeak, riskStateOf, spreadCheck, type AutoRiskPlan } from "./autoRisk.js";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import {
@@ -609,6 +609,20 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
   }
   // Same-day capital resets start the day at the reset amount (capitalMath.dayStartFor).
   let dayStartEquity = await accountDayStart(acct, today, equity);
+  // Live: the session start is the broker's equity when the session began, plus every deposit or
+  // withdrawal since, recomputed each pass from the recorded transfers. Transfers never make a session
+  // negative (or positive), whatever order they land in, and a stale write can't stick.
+  if (acct.environment === "live") {
+    const rs = riskStateOf((acct as { riskState?: unknown }).riskState);
+    let sess = rs.session;
+    if (!sess || sess.key !== today || creditChanged(acct.lastCredit, funds.credit)) {
+      sess = { key: today, startEquity: equity, at: now.toISOString() };
+      const next = { ...rs, session: sess };
+      await db.update(autotradeAccountsTable).set({ riskState: next } as any).where(eq(autotradeAccountsTable.id, acct.id));
+      (acct as { riskState?: unknown }).riskState = next;
+    }
+    dayStartEquity = sessionStartWithFlows(sess.startEquity, await netFlowsSince(acct.id, new Date(sess.at)));
+  }
   await db
     .update(autotradeAccountsTable)
     .set({
@@ -630,10 +644,18 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
   });
   await foldUnmatchedIntoFlows(acct, now).catch((err) => logger.warn(`[autotrade] fold cash lines for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`));
   if (flow !== 0 && acct.environment === "live") {
-    // Money in or out isn't a trading result: the session start and the auto-risk peak move with it,
-    // so a withdrawal can't trip the loss limit or the drawdown halt, and a deposit doesn't show as profit.
-    acct.dayStartEquity = dayStartEquity;
-    dayStartEquity = (await rebaseForCashFlow(acct, flow)) ?? dayStartEquity;
+    // Money in or out isn't a trading result: the auto-risk peak and goals move with it (rebase), and
+    // the session start is recomputed from the recorded transfers, so a withdrawal can't trip the loss
+    // limit or the drawdown halt, and a deposit doesn't show as profit.
+    await rebaseForCashFlow(acct, flow);
+  }
+  if (acct.environment === "live") {
+    const sess = riskStateOf((acct as { riskState?: unknown }).riskState).session;
+    if (sess) {
+      dayStartEquity = sessionStartWithFlows(sess.startEquity, await netFlowsSince(acct.id, new Date(sess.at)));
+      await db.update(autotradeAccountsTable).set({ dayStartEquity } as any).where(eq(autotradeAccountsTable.id, acct.id));
+      acct.dayStartEquity = dayStartEquity;
+    }
   }
 
   // Cash gone = blown: leftover credit isn't money to trade with.
