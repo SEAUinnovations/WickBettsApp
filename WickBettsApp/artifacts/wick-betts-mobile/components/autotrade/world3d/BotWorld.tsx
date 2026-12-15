@@ -291,10 +291,22 @@ export function BotWorld({ data, api, paused: pausedProp, controls, controlTone,
     };
   }, [open, paused, loadWatch, member]);
 
+  // Which side the world shows: DEMO or LIVE. Opens on the side the Futures bot trades (LIVE once a
+  // live account is on) and can be switched, so a demo bot still trading while Futures is LIVE shows up.
+  // Without this the server picked the Futures mode and demo trades never appeared here.
+  const [viewPick, setViewPick] = useState<'demo' | 'live' | null>(null);
+  const view: 'demo' | 'live' = member ? data?.mode ?? 'demo' : viewPick ?? data?.mode ?? 'demo';
+  const pickView = (v: 'demo' | 'live') => {
+    if (v === view) return;
+    setTrades([]);
+    setRecent([]);
+    setViewPick(v);
+  };
+
   // Live trades for the orbs and coins.
   const loadTrades = useCallback(async () => {
     try {
-      const r = await api<{ rows: WorldTrade[]; recent?: WorldTrade[]; today?: DashToday; streaming?: boolean }>('/trades?filter=all');
+      const r = await api<{ rows: WorldTrade[]; recent?: WorldTrade[]; today?: DashToday; streaming?: boolean }>(member ? '/trades?filter=all' : `/trades?filter=all&view=${view}`);
       setStreaming(r.streaming === true);
       setTrades(r.rows);
       setRecent(r.recent ?? []);
@@ -302,7 +314,7 @@ export function BotWorld({ data, api, paused: pausedProp, controls, controlTone,
     } catch {
       // keep the last good set
     }
-  }, [api]);
+  }, [api, member, view]);
   // In a trade: keep the positions coming at the fastest pace, on screen or not.
   const inTrade = trades.some((tr) => !tr.closed);
   useEffect(() => {
@@ -315,11 +327,11 @@ export function BotWorld({ data, api, paused: pausedProp, controls, controlTone,
   /** Send an idle bot over to pick the paper up and read it (no one if everyone is busy). */
   const sendReader = useCallback((prefer?: string) => {
     if (!data) return;
-    const free = idleBots({ mode: data.mode, accounts: data.accounts, crypto: data.crypto, options: options ?? null, member: data.member ?? null });
+    const free = idleBots({ mode: view, accounts: data.accounts, crypto: data.crypto, options: options ?? null, member: data.member ?? null });
     if (!free.length) return;
     const bot = prefer && free.includes(prefer) ? prefer : free[Math.floor(Math.random() * free.length)]!;
     setReader({ bot, start: tNow.current });
-  }, [data, options]);
+  }, [data, options, view]);
   // Idle bots wander over to read the paper now and then (more often when there's a new edition).
   useEffect(() => {
     if (!open || paused) return;
@@ -474,7 +486,7 @@ export function BotWorld({ data, api, paused: pausedProp, controls, controlTone,
     reader,
   };
   const capital = cap?.rows.map((r) => ({ key: r.key, pnlPct: r.pnlPct, pnlUsd: r.pnlUsd })) ?? null;
-  const world = data ? { ...data, trades, recent, options, news, watchlist: watch, prop, capital, board, desk: deskNotes.current, pops: pops.current } : null;
+  const world = data ? { ...data, mode: view, trades, recent, options, news, watchlist: watch, prop, capital, board, desk: deskNotes.current, pops: pops.current } : null;
   const town = style === 'town';
   // Time of day from this device's clock: sky, sun / moon, lights.
   const sky = skyAt(new Date());
@@ -488,7 +500,7 @@ export function BotWorld({ data, api, paused: pausedProp, controls, controlTone,
   const items = scene ? buildDrawList(scene.shapes, camera, { color: town ? sky.fog : '#070B14', near: cam.current.dist - 8, far: cam.current.dist + (town ? 34 : 24) }, night) : [];
   const info: Info | null = selected && scene ? scene.info[selected] ?? null : null;
 
-  const mode = data?.mode ?? 'demo';
+  const mode = view;
   const glow = MODE_COLOR[mode];
   const select = (id?: string) => {
     lastTouch.current = Date.now();
@@ -623,7 +635,24 @@ export function BotWorld({ data, api, paused: pausedProp, controls, controlTone,
           <Text style={[s.small, { color: colors.mutedForeground }]}>Drag or use the ball to orbit · scroll or pinch to zoom · arrows slide · tap anything</Text>
         </View>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <Tag tone={mode === 'live' ? 'red' : 'green'}>{member ? 'PAPER' : mode === 'live' ? 'LIVE' : 'DEMO'}</Tag>
+          {member ? (
+            <Tag tone="green">PAPER</Tag>
+          ) : (
+            (['demo', 'live'] as const).map((v) => {
+              const on = view === v;
+              const tint = MODE_COLOR[v];
+              const trading = data?.mode === v;
+              return (
+                <Pressable key={v} onPress={() => pickView(v)} accessibilityRole="radio" accessibilityState={{ selected: on }} hitSlop={4}
+                  accessibilityLabel={`Show ${v === 'live' ? 'LIVE' : 'DEMO'} trades${trading ? ' (trading now)' : ''}`}
+                  style={{ paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: on ? tint : colors.border, backgroundColor: on ? `${tint}22` : 'transparent' }}>
+                  <Text style={{ color: on ? tint : colors.mutedForeground, fontSize: 11, fontFamily: 'Inter_700Bold' }}>
+                    {trading ? '● ' : ''}{v === 'live' ? 'LIVE' : 'DEMO'}
+                  </Text>
+                </Pressable>
+              );
+            })
+          )}
           <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={16} color={colors.mutedForeground} />
         </View>
       </Pressable>
@@ -681,7 +710,7 @@ export function BotWorld({ data, api, paused: pausedProp, controls, controlTone,
           </View>
           {/* Panels stack top-left; collapsed by default on phones. */}
           <View style={{ position: 'absolute', left: 10, top: 10, bottom: 10, gap: 8, maxWidth: width - 70 }} pointerEvents="box-none">
-            {member ? null : <PnlOverlay api={api} rows={trades} today={today} mode={data?.mode ?? 'demo'} defaultOpen={width >= 560} maxWidth={Math.min(236, width - 70)} maxHeight={Math.round(HEIGHT * 0.55)} />}
+            {member ? null : <PnlOverlay api={api} rows={trades} today={today} mode={view} defaultOpen={width >= 560} maxWidth={Math.min(236, width - 70)} maxHeight={Math.round(HEIGHT * 0.55)} />}
             {member ? null : <GoalOverlay api={api} hidden={!!info} maxWidth={Math.min(268, width - 70)} />}
             {!member && cap?.rows.length && !info ? (
               <Pressable onPress={() => setShowBalances(true)} style={{ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: 'rgba(7,11,20,0.85)', borderWidth: 1, borderColor: '#334155' }}>
@@ -743,7 +772,7 @@ export function BotWorld({ data, api, paused: pausedProp, controls, controlTone,
                 <Ionicons name="close" size={18} color="#94A3B8" />
               </Pressable>
               <LivePricesStrip api={api} />
-              <TradesDashboardCard api={api} active={data?.mode === 'live' ? 'live' : 'demo'} />
+              <TradesDashboardCard api={api} view={view} active={data?.mode === 'live' ? 'live' : 'demo'} />
             </ScrollView>
           ) : null}
           {showBoard ? (
