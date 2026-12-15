@@ -2124,6 +2124,8 @@ export function startAutotradeRunner(): void {
   if (started) return;
   started = true;
   startMemoryWatch();
+  // Daily trading session review after the NY close (sessionReviewRunner.ts): journal + push/email.
+  void import("../sessionReviewRunner.js").then((m) => m.startSessionReviews()).catch(() => undefined);
   // Daily study of the owner's hand trades (manualStudy.ts): setups ranked, lane evidence for training.
   void import("./manualStudy.js").then((m) => m.startManualStudy()).catch(() => undefined);
   logger.info(

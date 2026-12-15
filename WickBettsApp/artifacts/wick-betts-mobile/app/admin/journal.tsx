@@ -49,7 +49,14 @@ interface Journal {
   stats?: Stats;
   /** All-time statistics per broker account, with deposits / withdrawals. */
   accountStats?: Array<{ accountId: string; account: string; live: boolean; stats: Stats; depositsUsd: number | null; withdrawalsUsd: number | null; cashUsd: number | null; creditUsd: number | null }>;
+  /** Deposits, withdrawals and internal transfers (never P&L). */
+  cashFlows?: Array<{ id: string; at: string; day: string; account: string; live: boolean; kind: 'deposit' | 'withdrawal'; amount: number; source: 'auto' | 'manual'; note: string | null; waiting: boolean }>;
+  /** Daily session review per day, live and demo apart. */
+  reviews?: Record<string, { live: SessionReview; demo: SessionReview }>;
+  /** Your own note per day. */
+  notes?: Record<string, { live: string; demo: string }>;
 }
+interface SessionReview { date: string; live: boolean; headline: string; pnlUsd: number; trades: number; wins: number; lines: string[]; transfers: string[]; lessons: string[] }
 interface Stats {
   totalTrades: number;
   winRate: number;
@@ -143,6 +150,8 @@ export default function AdminJournalScreen() {
     return entries.filter((e) => f.format(new Date(e.closedAt)) === day);
   }, [entries, day, tz]);
 
+  const flowDays = new Set((data?.cashFlows ?? []).filter((f) => (env === 'live' ? f.live : !f.live)).map((f) => f.day));
+
   if (!isAdmin) {
     return (
       <View style={[styles.root, { backgroundColor: colors.background, alignItems: 'center', justifyContent: 'center' }]}>
@@ -235,6 +244,7 @@ export default function AdminJournalScreen() {
                   accessibilityLabel={`${d.toDateString()}${t ? `, ${t.trades} trades, ${usd(t.pnl)}` : ', no trades'}`}>
                   <View style={[styles.cellInner, { backgroundColor: t ? `${bg}2E` : 'transparent', borderColor: selected ? colors.primary : t ? bg : colors.border, borderWidth: selected ? 2 : 1 }]}>
                     <Text style={{ color: k === today ? colors.primary : colors.foreground, fontSize: 11, fontFamily: k === today ? 'Inter_700Bold' : 'Inter_500Medium' }}>{d.getDate()}</Text>
+                    {flowDays.has(k) ? <Ionicons name="swap-horizontal" size={9} color={colors.primary} /> : null}
                     {t ? (
                       <>
                         <Text style={{ color: bg, fontSize: 10, fontFamily: 'Inter_700Bold' }} numberOfLines={1}>{compactUsd(t.pnl)}</Text>
@@ -253,6 +263,24 @@ export default function AdminJournalScreen() {
           {new Date(`${day}T12:00:00`).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' }).toUpperCase()}
           {days[day] ? ` · ${usd(days[day]!.pnl)} · ${days[day]!.wins}/${days[day]!.trades} won` : ''}
         </Text>
+        <SessionReviewCard
+          day={day}
+          env={env}
+          review={data?.reviews?.[day]?.[env] ?? null}
+          flows={(data?.cashFlows ?? []).filter((f) => f.day === day && (env === 'live' ? f.live : !f.live))}
+          note={data?.notes?.[day]?.[env] ?? ''}
+          save={async (text) => {
+            const token = await getToken();
+            const res = await fetch(`${API_BASE}/admin/journal/notes`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+              body: JSON.stringify({ date: day, env, text }),
+            });
+            const j = (await res.json().catch(() => ({}))) as { error?: string };
+            if (!res.ok) throw new Error(j.error ?? 'Could not save');
+            await load();
+          }}
+        />
         {dayEntries.length === 0 ? (
           <Text style={[ui.small, { color: colors.mutedForeground }]}>No trades closed this day.</Text>
         ) : (
@@ -562,5 +590,69 @@ function MoveMoney({ rows, pick, call, onDone }: {
       )}
       {err ? <Text style={{ color: RED, fontSize: 12 }}>{err}</Text> : null}
     </View>
+  );
+}
+
+/** The day's trading session review (auto), its transfers (never P&L), and your own note. */
+function SessionReviewCard({ day, env, review, flows, note, save }: {
+  day: string;
+  env: 'demo' | 'live';
+  review: SessionReview | null;
+  flows: NonNullable<Journal['cashFlows']>;
+  note: string;
+  save: (text: string) => Promise<void>;
+}) {
+  const colors = useColors();
+  const [text, setText] = useState(note);
+  const [editing, setEditing] = useState(false);
+  const [msg, setMsg] = useState('');
+  useEffect(() => { setText(note); setEditing(false); setMsg(''); }, [note, day, env]);
+  if (!review && !flows.length && !note && !editing) {
+    return (
+      <Pressable onPress={() => setEditing(true)} style={{ marginTop: 4 }}>
+        <Text style={{ color: colors.primary, fontSize: 12, fontFamily: 'Inter_600SemiBold' }}>Add a note for this day</Text>
+      </Pressable>
+    );
+  }
+  return (
+    <Card style={{ marginTop: 8 }}>
+      <Text style={{ color: colors.mutedForeground, fontSize: 10, fontFamily: 'Inter_700Bold', letterSpacing: 1 }}>SESSION REVIEW · {env === 'live' ? 'LIVE' : 'DEMO'}</Text>
+      {review ? (
+        <>
+          <Text style={{ color: review.pnlUsd > 0 ? GREEN : review.pnlUsd < 0 ? RED : colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 14, marginTop: 2 }}>{review.headline}</Text>
+          {review.lines.map((l, i) => <Text key={i} style={[ui.small, { color: colors.foreground }]}>• {l}</Text>)}
+          {review.lessons.length ? <Text style={[styles.label, { color: colors.mutedForeground }]}>LESSONS</Text> : null}
+          {review.lessons.map((l, i) => <Text key={`l${i}`} style={[ui.small, { color: colors.foreground }]}>• {l}</Text>)}
+        </>
+      ) : null}
+      {flows.length ? (
+        <>
+          <Text style={[styles.label, { color: colors.mutedForeground }]}>TRANSFERS (NOT P&L)</Text>
+          {flows.map((f) => (
+            <View key={f.id} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 2 }}>
+              <Text style={[ui.small, { color: colors.mutedForeground, flex: 1 }]} numberOfLines={2}>
+                {new Date(f.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })} · {f.account} · {f.kind === 'deposit' ? 'deposit' : 'withdrawal'}{f.waiting ? ' (waiting for the cash)' : ''}{f.note ? ` · ${f.note}` : ''}
+              </Text>
+              <Text style={{ color: f.kind === 'deposit' ? GREEN : RED, fontFamily: 'Inter_700Bold', fontSize: 12 }}>{f.kind === 'deposit' ? '+' : '−'}${f.amount.toFixed(2)}</Text>
+            </View>
+          ))}
+        </>
+      ) : null}
+      <Text style={[styles.label, { color: colors.mutedForeground }]}>YOUR NOTE</Text>
+      {editing ? (
+        <>
+          <Field label="What went well, what to change" value={text} onChange={setText} />
+          <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
+            <Btn label="Save note" icon="save-outline" tone="go" onPress={() => void save(text).then(() => { setEditing(false); setMsg('Saved.'); }).catch((e) => setMsg((e as Error).message))} />
+            <Btn label="Cancel" icon="close" onPress={() => { setText(note); setEditing(false); }} />
+          </View>
+        </>
+      ) : (
+        <Pressable onPress={() => setEditing(true)}>
+          <Text style={[ui.small, { color: note ? colors.foreground : colors.primary }]}>{note || 'Add a note for this session'}</Text>
+        </Pressable>
+      )}
+      {msg ? <Text style={[ui.small, { color: colors.mutedForeground }]}>{msg}</Text> : null}
+    </Card>
   );
 }
