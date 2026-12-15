@@ -20,7 +20,7 @@
 import { accountDayStart, accountTradingEquity, clearResetHalts } from "../capital.js";
 import { accountFunds, applyMarginCap, blownReason, creditChanged, DEFAULT_LEVERAGE, isCreditHalt, marginCapLots, openPnlOf, stateHasOpenPnl } from "./accountFunds.js";
 import { alpacaStreamStatus, startAlpacaStream } from "../alpaca/stream.js";
-import { insertUnmatched, rebaseForCashFlow, trackCashFlows } from "./cashFlows.js";
+import { foldUnmatchedIntoFlows, insertUnmatched, rebaseForCashFlow, trackCashFlows } from "./cashFlows.js";
 import { closedPositions, contractMismatch, fillPnl, fillsForPosition, type HistoryOrder } from "./fills.js";
 import { normalSpread, recordSpread, wideSpreadCheck } from "./spreadWatch.js";
 import { scalpSpreadCheck } from "./scalp.js";
@@ -30,7 +30,7 @@ import { deskCheck, dirOf, report, syncAccount } from "../deskBus.js";
 import { confluenceGate, volumeTags, type Tags } from "./confluence.js";
 import { candleTag } from "./candles.js";
 import { RISK_PROFILES, floorRisk, profileOf } from "./riskProfile.js";
-import { AUTO_LIMITS, marketMinCheck, autoOn, autoRiskPlan, costedStop, lossesInARow, nextPeak, riskStateOf, spreadCheck, type AutoRiskPlan } from "./autoRisk.js";
+import { AUTO_LIMITS, marketMinCheck, autoOn, autoRiskPlan, costedStop, drawdownHaltLiftable, lossesInARow, nextPeak, riskStateOf, spreadCheck, type AutoRiskPlan } from "./autoRisk.js";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import {
@@ -282,9 +282,12 @@ function checkDataHealth() {
  * The auto risk plan for this pass (autoRisk.ts), or null when the engine is off.
  * Tracks the peak cash and keeps the latest plan on the account for the app.
  */
-async function autoPlanFor(acct: AutotradeAccount, cash: number, rules: RiskRules): Promise<AutoRiskPlan | null> {
+async function autoPlanFor(acct: AutotradeAccount, cash: number, rules: RiskRules, closedCash: number | null = null): Promise<AutoRiskPlan | null> {
   const st = riskStateOf((acct as { riskState?: unknown }).riskState);
   if (!autoOn(st) || !(cash > 0)) return null;
+  // The peak and the drawdown follow the closed cash, not open P&L: a run of open hand trades
+  // swinging up and back no longer sets a peak the account never banked, or halts it.
+  const ddCash = closedCash !== null && closedCash > 0 ? closedCash : cash;
   const recent = await db
     .select({ pnl: autotradeTradesTable.pnl })
     .from(autotradeTradesTable)
@@ -292,9 +295,10 @@ async function autoPlanFor(acct: AutotradeAccount, cash: number, rules: RiskRule
     .where(and(eq(autotradeTradesTable.accountId, acct.id), sql`${autotradeTradesTable.side} <> 'adjust'`))
     .orderBy(desc(autotradeTradesTable.closedAt))
     .limit(10);
-  const peak = nextPeak(st.peakCash, cash);
+  const peak = nextPeak(st.peakCash, ddCash);
   const plan = autoRiskPlan({
     cash,
+    ddCash,
     peakCash: peak,
     lossesInARow: lossesInARow(recent.map((r: { pnl: number | null }) => r.pnl).reverse()),
     settingPct: floorRisk(effectiveRiskPct(acct, null, cash), (acct as { riskProfile?: string }).riskProfile, RISK_LIMITS.maxRiskPerTradePct),
@@ -624,6 +628,7 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
     logger.warn(`[autotrade] cash flows for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`);
     return 0;
   });
+  await foldUnmatchedIntoFlows(acct, now).catch((err) => logger.warn(`[autotrade] fold cash lines for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`));
   if (flow !== 0 && acct.environment === "live") {
     // Money in or out isn't a trading result: the session start and the auto-risk peak move with it,
     // so a withdrawal can't trip the loss limit or the drawdown halt, and a deposit doesn't show as profit.
@@ -639,11 +644,22 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
   }
 
   // Auto risk engine: risk %, open trades and the session loss limit follow the cash (autoRisk.ts).
-  const auto = await autoPlanFor(acct, equity, rules).catch((err) => {
+  const auto = await autoPlanFor(acct, equity, rules, funds.cashBalance).catch((err) => {
     logger.warn(`[autotrade] auto risk for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`);
     return null;
   });
   if (auto) rules = { ...rules, maxDailyLossPct: auto.sessionLossPct, maxOpenPositions: Math.max(1, auto.maxOpen) };
+  // A drawdown halt lifts by itself once the cash has come back (e.g. hand trades won it back).
+  if (auto && acct.haltedReason && /^Auto risk: down/.test(acct.haltedReason)) {
+    const rs = riskStateOf((acct as { riskState?: unknown }).riskState);
+    const closed = funds.cashBalance !== null && funds.cashBalance > 0 ? funds.cashBalance : equity;
+    const mode = profileOf((acct as { riskProfile?: string }).riskProfile) === "aggressive" ? "aggressive" : "standard";
+    if (drawdownHaltLiftable(closed, rs.peakCash, mode)) {
+      await db.update(autotradeAccountsTable).set({ haltedReason: null, haltedAt: null, updatedAt: now } as any).where(eq(autotradeAccountsTable.id, acct.id));
+      await logEvent({ accountId: acct.id, kind: "resume", message: `Halt lifted: cash is back to ${closed.toFixed(2)} (peak ${(rs.peakCash ?? 0).toFixed(2)}), so the drawdown halt no longer applies` });
+      acct.haltedReason = null;
+    }
+  }
   // Down 30% from the peak cash: halt (open trades stay protected) until you clear it, which starts a new peak.
   if (auto?.block && !acct.haltedReason) {
     await db.update(autotradeAccountsTable).set({ haltedReason: auto.block, haltedAt: now, updatedAt: now } as any).where(eq(autotradeAccountsTable.id, acct.id));

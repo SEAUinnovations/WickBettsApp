@@ -156,6 +156,8 @@ export interface AutoRiskPlan {
 
 export function autoRiskPlan(x: {
   cash: number;
+  /** Closed cash (no open P&L) the drawdown is measured on; defaults to `cash`. */
+  ddCash?: number | null;
   peakCash: number | null | undefined;
   lossesInARow: number;
   /** The account's own risk % setting (after its profile): the engine never goes above it. */
@@ -171,7 +173,7 @@ export function autoRiskPlan(x: {
   const m = MODES[mode];
   const tier = tierFor(x.cash, mode);
   const base = Math.min(tier.riskPct, x.settingPct > 0 ? x.settingPct : tier.riskPct, m.maxRiskPct);
-  const dd = drawdownPct(x.cash, x.peakCash);
+  const dd = drawdownPct(x.ddCash ?? x.cash, x.peakCash);
   const ddF = drawdownFactor(dd, mode);
   const stF = streakFactor(x.lossesInARow, mode);
   const riskPct = round2(base * ddF * stF);
@@ -255,4 +257,13 @@ export const autoOn = (s: RiskState) => s.auto !== false;
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
+}
+
+/**
+ * A drawdown halt lifts on its own once the closed cash is back to no worse than
+ * ½ size (standard: under 20% down; aggressive: under 35%), e.g. after hand trades
+ * win the money back. Pure; autoRisk.test.ts.
+ */
+export function drawdownHaltLiftable(cash: number, peak: number | null | undefined, mode: AutoMode = "standard"): boolean {
+  return drawdownFactor(drawdownPct(cash, peak), mode) >= 0.5;
 }

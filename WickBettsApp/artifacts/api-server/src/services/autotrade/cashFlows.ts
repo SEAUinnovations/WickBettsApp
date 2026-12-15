@@ -15,8 +15,8 @@ import { db, autotradeAccountsTable, autotradeEventsTable, autotradeGoalsTable, 
 import { logger } from "../../lib/logger.js";
 import { riskStateOf } from "./autoRisk.js";
 import { logEvent } from "./runner.js";
-import { awaitingLanding, awaitingStep, clearlyMoneyMoved, flowThreshold, manualFlowLanded, matchesAuto, matchesAutoLoose, unexplainedCash, type FlowPayload } from "./cashFlowMath.js";
-export { awaitingLanding, awaitingStep, clearlyMoneyMoved, flowThreshold, manualFlowLanded, matchesAuto, matchesAutoLoose, unexplainedCash };
+import { awaitingLanding, awaitingStep, flowThreshold, manualFlowLanded, matchesAuto, matchesAutoLoose, unexplainedCash, type FlowPayload } from "./cashFlowMath.js";
+export { awaitingLanding, awaitingStep, flowThreshold, manualFlowLanded, matchesAuto, matchesAutoLoose, unexplainedCash };
 
 import type { FlowState } from "./cashFlowMath.js";
 export type { FlowState };
@@ -109,16 +109,13 @@ export async function trackCashFlows(acct: AutotradeAccount, cash: number | null
     const since = a.cashBaselineAt;
     const closedSince = since
       ? ((await db
-          .select({ id: autotradeTradesTable.id, estimated: autotradeTradesTable.estimated, closedAt: autotradeTradesTable.closedAt, pnl: autotradeTradesTable.pnl, side: autotradeTradesTable.side })
+          .select({ id: autotradeTradesTable.id, estimated: autotradeTradesTable.estimated, closedAt: autotradeTradesTable.closedAt })
           .from(autotradeTradesTable)
-          .where(and(eq(autotradeTradesTable.accountId, acct.id), gte(autotradeTradesTable.closedAt, since)))) as Array<{ id: string; estimated: boolean; closedAt: Date; pnl: number | null; side: string }>)
+          .where(and(eq(autotradeTradesTable.accountId, acct.id), gte(autotradeTradesTable.closedAt, since)))) as Array<{ id: string; estimated: boolean; closedAt: Date }>)
       : [];
     // A close still waiting for its real fills (they usually arrive within a minute or two): wait for them.
     if (closedSince.some((t) => t.estimated && now.getTime() - new Date(t.closedAt).getTime() < 15 * 60_000)) return 0;
-    // A move far bigger than everything the trades since the check made or lost is money moved in or
-    // out (a deposit, or an internal transfer to the wallet), not fees or a missed trade.
-    const gross = closedSince.filter((t) => t.side !== "adjust").reduce((x, t) => x + Math.abs(t.pnl ?? 0), 0);
-    if (closedSince.length && !clearlyMoneyMoved(step.amount, gross)) {
+    if (closedSince.length) {
       // The bot traded since the last check: a gap its trades' real fills don't explain is fees, swaps or
       // trades it didn't record, not a deposit or withdrawal. Shown as its own line; trades keep their real results.
       await insertUnmatched(acct, signed, "Cash moved this much more than the recorded trades explain: fees, swaps, or trades the bot didn't record.", now);
@@ -292,4 +289,50 @@ export async function cashFlowHistory(accountId: string, limit = 50): Promise<Ar
       note: r.payload!.note ?? null,
       status: r.payload!.source === "auto" ? (r.payload!.confirmedBy ? "found, confirmed" : "found in the cash") : r.payload!.landed === false ? "waiting for the cash" : r.payload!.loggedAmount !== undefined ? `logged as $${r.payload!.loggedAmount.toFixed(2)}, broker moved $${r.payload!.amount.toFixed(2)}` : "logged",
     }));
+}
+
+/**
+ * A deposit or withdrawal logged by hand, with an "unmatched" cash line of the same sign booked
+ * soon after it (the old code, or a log typed with the wrong amount): that line is the rest of the
+ * same transfer, not a trading result. Folded into the entry and the totals, the line removed, and the
+ * session start and risk peak moved by it. Only when no trade closed around it and the line is 15+
+ * minutes old (the history scan has had its chance to explain it with real trades).
+ */
+export async function foldUnmatchedIntoFlows(acct: AutotradeAccount, now = new Date()): Promise<void> {
+  const since = new Date(now.getTime() - 48 * 3_600_000);
+  const flows = (await db
+    .select({ id: autotradeEventsTable.id, payload: autotradeEventsTable.payload, at: autotradeEventsTable.createdAt })
+    .from(autotradeEventsTable)
+    .where(and(eq(autotradeEventsTable.accountId, acct.id), eq(autotradeEventsTable.kind, "cash_flow"), gte(autotradeEventsTable.createdAt, since)))) as Array<{ id: string; payload: FlowPayload | null; at: Date }>;
+  const manual = flows.filter((f) => f.payload?.source === "manual" && f.payload.landed !== false && !f.payload.matched);
+  if (!manual.length) return;
+  const trades = (await db
+    .select({ id: autotradeTradesTable.id, pnl: autotradeTradesTable.pnl, side: autotradeTradesTable.side, closedAt: autotradeTradesTable.closedAt, meta: autotradeTradesTable.meta })
+    .from(autotradeTradesTable)
+    .where(and(eq(autotradeTradesTable.accountId, acct.id), gte(autotradeTradesTable.closedAt, since)))) as Array<{ id: string; pnl: number | null; side: string; closedAt: Date; meta: Record<string, unknown> | null }>;
+  for (const f of manual) {
+    const p = f.payload!;
+    const t0 = new Date(f.at).getTime();
+    const line = trades.find((t) => {
+      const at = new Date(t.closedAt).getTime();
+      return t.side === "adjust" && t.meta?.unmatched === true && !t.meta?.folded && Math.sign(t.pnl ?? 0) === Math.sign(p.signed) && at >= t0 - 5 * 60_000 && at <= t0 + 60 * 60_000 && now.getTime() - at >= 15 * 60_000;
+    });
+    if (!line) continue;
+    const lt = new Date(line.closedAt).getTime();
+    const tradedNear = trades.some((t) => t.side !== "adjust" && Math.abs(new Date(t.closedAt).getTime() - lt) <= 30 * 60_000 && new Date(t.closedAt).getTime() >= t0 - 30 * 60_000);
+    if (tradedNear) continue;
+    const extra = Math.round((line.pnl ?? 0) * 100) / 100;
+    const signed = Math.round((p.signed + extra) * 100) / 100;
+    await markManualFlow(f.id, { ...p, amount: Math.abs(signed), signed, loggedAmount: p.loggedAmount ?? p.amount });
+    await db.delete(autotradeTradesTable).where(eq(autotradeTradesTable.id, line.id));
+    const fresh = (await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.id, acct.id)).limit(1)) as AutotradeAccount[];
+    const a = (fresh[0] ?? acct) as AutotradeAccount & { depositsUsd?: number | null; withdrawalsUsd?: number | null };
+    await db.update(autotradeAccountsTable).set(
+      (p.signed < 0 ? { withdrawalsUsd: Math.round(((a.withdrawalsUsd ?? 0) - extra) * 100) / 100 } : { depositsUsd: Math.round(((a.depositsUsd ?? 0) + extra) * 100) / 100 }) as any,
+    ).where(eq(autotradeAccountsTable.id, acct.id));
+    // The line had counted as a trading result: take it back out of the session start and the peak.
+    if (now.getTime() - lt < 6 * 3_600_000) await rebaseForCashFlow(acct, extra);
+    await logEvent({ accountId: acct.id, kind: "settings", message: `${p.signed < 0 ? "Withdrawal" : "Deposit"} logged as $${(p.loggedAmount ?? p.amount).toFixed(2)} is $${Math.abs(signed).toFixed(2)}: the unmatched ${extra < 0 ? "−" : "+"}$${Math.abs(extra).toFixed(2)} line after it was the rest of the same transfer, not a trading result` });
+    logger.info(`[autotrade] ${acct.label}: folded unmatched ${extra.toFixed(2)} into the hand-logged flow ${f.id}`);
+  }
 }

@@ -67,7 +67,3 @@ export function matchesAutoLoose(p: FlowPayload | null, kind: "deposit" | "withd
   return !!p && p.source === "auto" && p.kind === kind && !p.confirmedBy && p.amount >= amount && !!at && now.getTime() - new Date(at).getTime() <= 86_400_000;
 }
 
-/** With trades closed since the last check: a cash move at least $50 and 5× their gross P&L is money moved, not trading. Pure. */
-export function clearlyMoneyMoved(amount: number, grossClosedPnl: number): boolean {
-  return Math.abs(amount) >= Math.max(50, 5 * grossClosedPnl);
-}

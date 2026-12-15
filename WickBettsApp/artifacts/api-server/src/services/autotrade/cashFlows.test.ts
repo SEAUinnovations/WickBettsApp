@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { awaitingLanding, awaitingStep, clearlyMoneyMoved, manualFlowLanded, matchesAuto, matchesAutoLoose, unexplainedCash } from "./cashFlowMath.js";
+import { awaitingLanding, awaitingStep, manualFlowLanded, matchesAuto, matchesAutoLoose, unexplainedCash } from "./cashFlowMath.js";
 
 // Deposits / withdrawals logged by hand (Journal → Deposit / Withdrawal).
 
@@ -56,9 +56,3 @@ test("a smaller hand entry confirms a bigger automatic one from the last 24h", (
   assert.equal(matchesAutoLoose(auto, "deposit", 50, new Date("2026-12-15T23:05:00Z"), now), false);
 });
 
-test("transfers far bigger than the trades since the check are money moved, not trading", () => {
-  assert.equal(clearlyMoneyMoved(319.03, 27.6), true, "deposit with two small gold losses closed");
-  assert.equal(clearlyMoneyMoved(-150.97, 0), true);
-  assert.equal(clearlyMoneyMoved(-57, 19), false, "missed SOLUSD loss: fees / trades, not a withdrawal");
-  assert.equal(clearlyMoneyMoved(-8.14, 0), false);
-});
