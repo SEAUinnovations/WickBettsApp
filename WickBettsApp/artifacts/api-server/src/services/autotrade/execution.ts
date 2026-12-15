@@ -2,6 +2,7 @@
 // so all three size and evaluate trades the same way.
 
 import { CANDLE_EVALUATOR } from "./candles.js";
+import { scalpEvaluator } from "./scalp.js";
 import type { AutotradeAccount, AutotradeStrategy } from "../../lib/db.js";
 import type { TlInstrument, TradeLockerClient } from "./tradelocker.js";
 import {
@@ -29,6 +30,7 @@ export interface Evaluator {
 
 export function evaluatorFor(s: AutotradeStrategy): Evaluator {
   if (s.type === "candle_confluence") return CANDLE_EVALUATOR;
+  if (s.type === "scalp") return scalpEvaluator(s.symbol);
   if (s.type === "smc_confluence") {
     const p = smcParamsFrom(s.params, s.direction);
     const warmup = smcWarmup(p);
