@@ -20,7 +20,7 @@
 import { accountDayStart, accountTradingEquity, clearResetHalts } from "../capital.js";
 import { accountFunds, applyMarginCap, blownReason, creditChanged, DEFAULT_LEVERAGE, isCreditHalt, marginCapLots, openPnlOf, stateHasOpenPnl } from "./accountFunds.js";
 import { alpacaStreamStatus, startAlpacaStream } from "../alpaca/stream.js";
-import { insertUnmatched, trackCashFlows } from "./cashFlows.js";
+import { insertUnmatched, rebaseForCashFlow, trackCashFlows } from "./cashFlows.js";
 import { closedPositions, contractMismatch, fillPnl, fillsForPosition, type HistoryOrder } from "./fills.js";
 import { normalSpread, recordSpread, wideSpreadCheck } from "./spreadWatch.js";
 import { scalpSpreadCheck } from "./scalp.js";
@@ -625,12 +625,8 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
   if (flow !== 0 && acct.environment === "live") {
     // Money in or out isn't a trading result: the session start and the auto-risk peak move with it,
     // so a withdrawal can't trip the loss limit or the drawdown halt, and a deposit doesn't show as profit.
-    dayStartEquity = Math.max(0, dayStartEquity + flow);
-    const rs = riskStateOf((acct as { riskState?: unknown }).riskState);
-    const next = rs.peakCash !== null && rs.peakCash !== undefined ? { ...rs, peakCash: Math.max(0, rs.peakCash + flow) } : rs;
-    await db.update(autotradeAccountsTable).set({ dayStartEquity, riskState: next } as any).where(eq(autotradeAccountsTable.id, acct.id));
-    (acct as { riskState?: unknown }).riskState = next;
     acct.dayStartEquity = dayStartEquity;
+    dayStartEquity = (await rebaseForCashFlow(acct, flow)) ?? dayStartEquity;
   }
 
   // Cash gone = blown: leftover credit isn't money to trade with.

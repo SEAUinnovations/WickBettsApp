@@ -12,6 +12,7 @@ import { streamsHub } from "../services/autotrade/streams.js";
 import { liveSnapshot } from "../services/autotrade/livePrices.js";
 import { oandaStreamStatus } from "../services/autotrade/oandaStream.js";
 import { breakouts, refreshBalance } from "../services/autotrade/runner.js";
+import { cashFlowHistory, recordCashFlow } from "../services/autotrade/cashFlows.js";
 import { deskSnapshot } from "../services/deskBus.js";
 import { copyDemoToLive, HISTORY_DAYS, pipelineStatus, regradeSoon, syncLanesFromDemo } from "../services/autotrade/pipelineRunner.js";
 import { GRADING, PLAYBOOKS, REAL_RULES, SETTLE, realStats } from "../services/autotrade/pipeline.js";
@@ -1597,6 +1598,49 @@ router.post("/capital/reset", async (req: Request, res: Response) => {
 
 // POST /api/admin/autotrade/accounts/:id/auto-risk { on: boolean } — the auto
 // risk engine (services/autotrade/autoRisk.ts) on or off for this account. On by default.
+// GET /api/admin/autotrade/accounts/:id/cash-flows — deposits and withdrawals, newest first
+// (found in the cash balance automatically, or logged by hand).
+router.get("/accounts/:id/cash-flows", async (req: Request, res: Response) => {
+  const acct = await loadAccount(String(req.params.id));
+  if (!acct) {
+    res.status(404).json({ error: "Account not found" });
+    return;
+  }
+  res.json({ rows: await cashFlowHistory(acct.id), depositsUsd: acct.depositsUsd ?? null, withdrawalsUsd: acct.withdrawalsUsd ?? null, cashUsd: acct.lastCashBalance ?? null });
+});
+
+// POST /api/admin/autotrade/accounts/:id/cash-flows { kind: "deposit" | "withdrawal", amountUsd, note? } —
+// log money moved in or out by hand, whatever the bot is doing. Counted once (a flow the cash
+// detector already found is confirmed, not added again); on live, the session start and the
+// auto-risk peak move with it so it's never counted as profit or loss.
+router.post("/accounts/:id/cash-flows", async (req: Request, res: Response) => {
+  const acct = await loadAccount(String(req.params.id));
+  if (!acct) {
+    res.status(404).json({ error: "Account not found" });
+    return;
+  }
+  const kind = req.body?.kind;
+  const amount = Number(req.body?.amountUsd);
+  if (kind !== "deposit" && kind !== "withdrawal") {
+    res.status(400).json({ error: "Pick deposit or withdrawal" });
+    return;
+  }
+  if (!(Number.isFinite(amount) && amount > 0 && amount <= 100_000_000)) {
+    res.status(400).json({ error: "Enter an amount above 0" });
+    return;
+  }
+  try {
+    const r = await recordCashFlow(acct, { kind, amount, note: typeof req.body?.note === "string" ? req.body.note : null });
+    const note =
+      r.status === "matched" ? "Already found in the cash balance: confirmed, not counted twice."
+      : r.status === "awaiting" ? "Logged. It isn't in the cash yet: the session start moves when it shows up (the bot waits up to 24 hours)."
+      : `Logged.${acct.environment === "live" ? " The session start and risk peak moved with it, so it isn't counted as profit or loss." : ""}`;
+    res.json({ ok: true, status: r.status, note, account: await loadAccount(acct.id) });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
 router.post("/accounts/:id/auto-risk", async (req: Request, res: Response) => {
   const acct = await loadAccount(String(req.params.id));
   if (!acct) {

@@ -10,18 +10,16 @@
 // the first deposit.
 
 import { randomUUID } from "node:crypto";
-import { and, eq, gte, sql } from "drizzle-orm";
-import { db, autotradeAccountsTable, autotradeTradesTable, type AutotradeAccount } from "../../lib/db.js";
+import { and, desc, eq, gte, sql } from "drizzle-orm";
+import { db, autotradeAccountsTable, autotradeEventsTable, autotradeTradesTable, type AutotradeAccount } from "../../lib/db.js";
+import { logger } from "../../lib/logger.js";
+import { riskStateOf } from "./autoRisk.js";
 import { logEvent } from "./runner.js";
+import { awaitingStep, flowThreshold, manualFlowLanded, matchesAuto, unexplainedCash, type FlowPayload } from "./cashFlowMath.js";
+export { awaitingStep, flowThreshold, manualFlowLanded, matchesAuto, unexplainedCash };
 
-export interface FlowState {
-  baselineUsd: number | null;
-  /** deposits − withdrawals at the baseline; null = the baseline cash (first read). */
-  flowsAtBaselineUsd?: number | null;
-  depositsUsd: number | null;
-  withdrawalsUsd: number | null;
-  pending: { amount: number; at: number } | null;
-}
+import type { FlowState } from "./cashFlowMath.js";
+export type { FlowState };
 
 export type FlowStep =
   | { kind: "init"; baselineUsd: number; depositsUsd: number; withdrawalsUsd: number; flowsAtBaselineUsd: number }
@@ -65,8 +63,26 @@ export async function trackCashFlows(acct: AutotradeAccount, cash: number | null
       .where(and(eq(autotradeTradesTable.accountId, acct.id), gte(autotradeTradesTable.closedAt, a.cashBaselineAt)))) as Array<{ pnl: number }>;
     realized = Number(r?.pnl ?? 0);
   }
-  const step = cashFlowStep({ baselineUsd: a.cashBaselineUsd ?? null, flowsAtBaselineUsd: a.flowsAtBaselineUsd ?? null, depositsUsd: a.depositsUsd ?? null, withdrawalsUsd: a.withdrawalsUsd ?? null, pending: a.pendingCashFlow ?? null }, cash, realized, now.getTime());
+  const state: FlowState = { baselineUsd: a.cashBaselineUsd ?? null, flowsAtBaselineUsd: a.flowsAtBaselineUsd ?? null, depositsUsd: a.depositsUsd ?? null, withdrawalsUsd: a.withdrawalsUsd ?? null, pending: a.pendingCashFlow ?? null };
   const set = (v: Record<string, unknown>) => db.update(autotradeAccountsTable).set(v as any).where(eq(autotradeAccountsTable.id, acct.id));
+  // Deposits / withdrawals logged by hand before the money showed up: hold until the cash catches up,
+  // then hand back the amount so the session start and risk peak move at that moment.
+  const waiting = await awaitingManualFlows(acct.id, now);
+  if (waiting.length) {
+    const sum = waiting.reduce((x, w) => x + w.signed, 0);
+    const st = awaitingStep(unexplainedCash(state, cash, realized), sum, cash);
+    if (st === "wait") {
+      if (state.pending) await set({ pendingCashFlow: null });
+      return 0;
+    }
+    if (st === "landed") {
+      for (const w of waiting) await markManualFlow(w.id, { ...w.payload, landed: true, landedAt: now.toISOString() });
+      if (state.pending) await set({ pendingCashFlow: null });
+      logger.info(`[autotrade] ${acct.label}: hand-logged cash flow of ${sum.toFixed(2)} now in the cash`);
+      return sum;
+    }
+  }
+  const step = cashFlowStep(state, cash, realized, now.getTime());
   if (step.kind === "init") await set({ cashBaselineUsd: step.baselineUsd, cashBaselineAt: now, flowsAtBaselineUsd: step.flowsAtBaselineUsd, depositsUsd: step.depositsUsd, withdrawalsUsd: step.withdrawalsUsd, pendingCashFlow: null });
   else if (step.kind === "pending") await set({ pendingCashFlow: step.pending });
   else if (step.kind === "none") {
@@ -91,7 +107,7 @@ export async function trackCashFlows(acct: AutotradeAccount, cash: number | null
       return 0;
     }
     await set({ depositsUsd: step.depositsUsd, withdrawalsUsd: step.withdrawalsUsd, pendingCashFlow: null });
-    await logEvent({ accountId: acct.id, kind: "settings", message: `${step.kind === "deposit" ? "Deposit" : "Withdrawal"} of $${step.amount.toFixed(2)} seen in the cash balance: the session start and the risk peak move with it, so it isn't counted as profit or loss` });
+    await logEvent({ accountId: acct.id, kind: "cash_flow", payload: { source: "auto", kind: step.kind, amount: step.amount, signed }, message: `${step.kind === "deposit" ? "Deposit" : "Withdrawal"} of $${step.amount.toFixed(2)} seen in the cash balance: the session start and the risk peak move with it, so it isn't counted as profit or loss` });
     return signed;
   }
   return 0;
@@ -137,4 +153,115 @@ export async function insertUnmatched(acct: AutotradeAccount, amount: number, wh
     closedAt: now,
   } as any);
   await logEvent({ accountId: acct.id, kind: "settings", message: `Unmatched cash change ${amount >= 0 ? "+" : "−"}$${Math.abs(amount).toFixed(2)}: ${why}` });
+}
+
+// ── Deposits and withdrawals logged by hand (Journal → Deposit / Withdrawal) ──
+
+
+/** How long a hand-logged flow waits for the cash before the detector takes over again. */
+const AWAIT_MS = 24 * 3_600_000;
+
+async function awaitingManualFlows(accountId: string, now: Date): Promise<Array<{ id: string; signed: number; payload: FlowPayload }>> {
+  const rows = (await db
+    .select({ id: autotradeEventsTable.id, payload: autotradeEventsTable.payload })
+    .from(autotradeEventsTable)
+    .where(and(eq(autotradeEventsTable.accountId, accountId), eq(autotradeEventsTable.kind, "cash_flow"), gte(autotradeEventsTable.createdAt, new Date(now.getTime() - AWAIT_MS))))) as Array<{ id: string; payload: FlowPayload | null }>;
+  return rows.filter((r) => r.payload?.source === "manual" && r.payload.landed === false).map((r) => ({ id: r.id, signed: r.payload!.signed, payload: r.payload! }));
+}
+
+async function markManualFlow(id: string, payload: FlowPayload): Promise<void> {
+  await db.update(autotradeEventsTable).set({ payload } as any).where(eq(autotradeEventsTable.id, id));
+}
+
+/**
+ * Moves the live session start and the auto-risk peak by a deposit (+) or
+ * withdrawal (−): money in or out is never a trading gain or loss, so a
+ * withdrawal can't trip the loss limit or the drawdown halt.
+ */
+export async function rebaseForCashFlow(acct: AutotradeAccount, signed: number): Promise<number | null> {
+  if (signed === 0 || acct.environment !== "live") return acct.dayStartEquity ?? null;
+  const dayStartEquity = acct.dayStartEquity !== null && acct.dayStartEquity !== undefined ? Math.max(0, acct.dayStartEquity + signed) : null;
+  const rs = riskStateOf((acct as { riskState?: unknown }).riskState);
+  const next = rs.peakCash !== null && rs.peakCash !== undefined ? { ...rs, peakCash: Math.max(0, rs.peakCash + signed) } : rs;
+  await db.update(autotradeAccountsTable).set({ ...(dayStartEquity !== null ? { dayStartEquity } : {}), riskState: next } as any).where(eq(autotradeAccountsTable.id, acct.id));
+  (acct as { riskState?: unknown }).riskState = next;
+  if (dayStartEquity !== null) acct.dayStartEquity = dayStartEquity;
+  return dayStartEquity;
+}
+
+/**
+ * Logs a deposit or withdrawal by hand. Returns:
+ *  matched  – the detector already caught it: that record is confirmed, nothing counted twice;
+ *  landed   – already in the cash: counted now, session start and risk peak moved;
+ *  awaiting – not in the cash yet: counted now; the session start moves when it shows up.
+ */
+export async function recordCashFlow(
+  acct: AutotradeAccount,
+  x: { kind: "deposit" | "withdrawal"; amount: number; note?: string | null },
+  now = new Date(),
+): Promise<{ status: "matched" | "landed" | "awaiting"; id: string }> {
+  const amount = Math.round(x.amount * 100) / 100;
+  const signed = x.kind === "deposit" ? amount : -amount;
+  const note = x.note?.trim() ? x.note.trim().slice(0, 200) : null;
+  const id = randomUUID();
+  const label = `${x.kind === "deposit" ? "Deposit" : "Withdrawal"} of $${amount.toFixed(2)}`;
+  const recent = (await db
+    .select({ id: autotradeEventsTable.id, payload: autotradeEventsTable.payload })
+    .from(autotradeEventsTable)
+    .where(and(eq(autotradeEventsTable.accountId, acct.id), eq(autotradeEventsTable.kind, "cash_flow"), gte(autotradeEventsTable.createdAt, new Date(now.getTime() - 3 * 86_400_000))))
+    .orderBy(desc(autotradeEventsTable.createdAt))) as Array<{ id: string; payload: FlowPayload | null }>;
+  const auto = recent.find((r) => matchesAuto(r.payload, x.kind, amount));
+  if (auto) {
+    await markManualFlow(auto.id, { ...auto.payload!, confirmedBy: id });
+    await db.insert(autotradeEventsTable).values({ id, accountId: acct.id, kind: "cash_flow", message: `${label} logged by hand (matches the one found in the cash balance)${note ? `: ${note}` : ""}`, payload: { source: "manual", kind: x.kind, amount, signed, note, landed: true, matched: auto.id } satisfies FlowPayload });
+    return { status: "matched", id };
+  }
+  const a = acct as AutotradeAccount & { cashBaselineUsd?: number | null; cashBaselineAt?: Date | null; flowsAtBaselineUsd?: number | null; depositsUsd?: number | null; withdrawalsUsd?: number | null };
+  let realized = 0;
+  if (a.cashBaselineAt) {
+    const [r] = (await db
+      .select({ pnl: sql<number>`coalesce(sum(${autotradeTradesTable.pnl}), 0)` })
+      .from(autotradeTradesTable)
+      .where(and(eq(autotradeTradesTable.accountId, acct.id), gte(autotradeTradesTable.closedAt, a.cashBaselineAt)))) as Array<{ pnl: number }>;
+    realized = Number(r?.pnl ?? 0);
+  }
+  const cash = acct.lastCashBalance ?? null;
+  const before = cash === null ? null : unexplainedCash({ baselineUsd: a.cashBaselineUsd ?? null, flowsAtBaselineUsd: a.flowsAtBaselineUsd ?? null, depositsUsd: a.depositsUsd ?? null, withdrawalsUsd: a.withdrawalsUsd ?? null, pending: null }, cash, realized);
+  const landed = cash === null ? true : manualFlowLanded(before, signed, cash);
+  const deposits = (a.depositsUsd ?? 0) + (x.kind === "deposit" ? amount : 0);
+  const withdrawals = (a.withdrawalsUsd ?? 0) + (x.kind === "withdrawal" ? amount : 0);
+  await db.update(autotradeAccountsTable).set({ depositsUsd: Math.round(deposits * 100) / 100, withdrawalsUsd: Math.round(withdrawals * 100) / 100, pendingCashFlow: null } as any).where(eq(autotradeAccountsTable.id, acct.id));
+  await db.insert(autotradeEventsTable).values({
+    id,
+    accountId: acct.id,
+    kind: "cash_flow",
+    message: `${label} logged by hand${landed ? "" : " (not in the cash yet: the session start moves when it shows up)"}${note ? `: ${note}` : ""}`,
+    payload: { source: "manual", kind: x.kind, amount, signed, note, landed } satisfies FlowPayload,
+  });
+  if (landed) await rebaseForCashFlow(acct, signed);
+  logger.info(`[autotrade] ${acct.label}: ${label} logged by hand (${landed ? "in the cash" : "awaiting"})`);
+  return { status: landed ? "landed" : "awaiting", id };
+}
+
+/** Deposits and withdrawals for an account, newest first (found automatically or logged by hand). */
+export async function cashFlowHistory(accountId: string, limit = 50): Promise<Array<{ id: string; at: string; kind: "deposit" | "withdrawal"; amount: number; source: "auto" | "manual"; note: string | null; status: string }>> {
+  const rows = (await db
+    .select({ id: autotradeEventsTable.id, at: autotradeEventsTable.createdAt, payload: autotradeEventsTable.payload, message: autotradeEventsTable.message })
+    .from(autotradeEventsTable)
+    .where(and(eq(autotradeEventsTable.accountId, accountId), eq(autotradeEventsTable.kind, "cash_flow")))
+    .orderBy(desc(autotradeEventsTable.createdAt))
+    .limit(limit)) as Array<{ id: string; at: Date; payload: FlowPayload | null; message: string }>;
+  return rows
+    .filter((r) => r.payload && (r.payload.kind === "deposit" || r.payload.kind === "withdrawal"))
+    // A hand entry that confirmed an automatic one is shown once (the automatic one, marked confirmed).
+    .filter((r) => !(r.payload!.source === "manual" && r.payload!.matched))
+    .map((r) => ({
+      id: r.id,
+      at: new Date(r.at).toISOString(),
+      kind: r.payload!.kind,
+      amount: r.payload!.amount,
+      source: r.payload!.source,
+      note: r.payload!.note ?? null,
+      status: r.payload!.source === "auto" ? (r.payload!.confirmedBy ? "found, confirmed" : "found in the cash") : r.payload!.landed === false ? "waiting for the cash" : "logged",
+    }));
 }
