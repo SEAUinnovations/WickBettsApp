@@ -15,7 +15,7 @@
 //   active    → proven edge; trades at full risk (demo and live)
 //   benched   → edge gone or never there; stops trading, keeps being graded
 
-import { scalpEvaluator } from "./scalp.js";
+import { scalpEvaluator, scalpSpreadCheck } from "./scalp.js";
 import { CANDLE_EVALUATOR } from "./candles.js";
 import { confluenceStats, type ConfluenceKey, type ConfluenceStat, type Tags } from "./confluence.js";
 import {
@@ -151,6 +151,11 @@ export async function simulateLane(
     const window = bars.slice(Math.max(0, i + 1 - ev.window), i + 1);
     const idea = ev.evaluate(window);
     if (!idea || idea.barTime <= lastSignalBar || idea.stopDistance <= 0) {
+      i++;
+      continue;
+    }
+    // Scalps are only taken when the spread allows them, in backtests as live.
+    if (pb.type === "scalp" && !scalpSpreadCheck({ spread: opts.spread, stopDistance: idea.stopDistance, targetDistance: idea.targetDistance ?? idea.stopDistance * pb.rewardRiskRatio }).ok) {
       i++;
       continue;
     }

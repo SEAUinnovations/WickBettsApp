@@ -22,7 +22,8 @@ import { accountFunds, applyMarginCap, blownReason, creditChanged, DEFAULT_LEVER
 import { alpacaStreamStatus, startAlpacaStream } from "../alpaca/stream.js";
 import { insertUnmatched, trackCashFlows } from "./cashFlows.js";
 import { closedPositions, contractMismatch, fillPnl, fillsForPosition } from "./fills.js";
-import { recordSpread, wideSpreadCheck } from "./spreadWatch.js";
+import { normalSpread, recordSpread, wideSpreadCheck } from "./spreadWatch.js";
+import { scalpSpreadCheck } from "./scalp.js";
 import { onBreakout, setLive, type Breakout } from "./livePrices.js";
 import { startOandaStream } from "./oandaStream.js";
 import { deskCheck, dirOf, report, syncAccount } from "../deskBus.js";
@@ -1527,6 +1528,14 @@ async function tickStrategy(
   if (!ws.ok) {
     await logEvent({ ...base, kind: "risk_block", message: ws.reason, entryPrice: entry, stopLoss, takeProfit });
     return false;
+  }
+  // Scalps: stricter spread rules (spread ≤ 10% of the stop, ≤ 1.3× normal, ≥ 1R after costs).
+  if (strat.type === "scalp") {
+    const ss = scalpSpreadCheck({ spread, stopDistance: idea.stopDistance, targetDistance, normalSpread: normalSpread(spreadKey), live: true });
+    if (!ss.ok) {
+      await logEvent({ ...base, kind: "risk_block", message: ss.reason, entryPrice: entry, stopLoss, takeProfit });
+      return false;
+    }
   }
   const floored = floorRisk(riskPct * sizeMultiplier, (acct as { riskProfile?: string }).riskProfile, RISK_LIMITS.maxRiskPerTradePct);
   // Auto risk: never above the engine's %, still scaled down by the market context (never up by goals or profile floors).
