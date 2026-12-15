@@ -204,9 +204,12 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
           if (/rate/i.test(msg)) throw err;
           continue;
         }
+        // One confluence tagger per symbol and timeframe (it only depends on the bars).
+        const tag = laneTagger(bars, TF_MS[tf]);
         for (const lane of tfLanes) {
           const pb = playbookByKey(lane.playbook ?? "")!;
-          const tag = laneTagger(bars, TF_MS[tf]);
+          // Let web requests and the trading loop run between backtests.
+          await new Promise((r) => setImmediate(r));
           const trades = pb.type === "mtf_pattern" ? await simulateMtfLane(bars, pb, { spread, symbol: sym, tag }) : await simulateLane(bars, pb, { spread, symbol: sym, tag });
           const stats = gradeLane(trades, now);
           const graded0 = withReal(stageFor(stats), lane, stats.avgR);
