@@ -435,6 +435,18 @@ export default function ProfileScreen() {
             <Ionicons name="chevron-forward" size={16} color={colors.mutedForeground} />
           </Pressable>
         ) : null}
+        {isAdmin ? (
+          <Pressable
+            onPress={() => router.push('/admin/subscribers')}
+            style={styles.accountRow}
+            accessibilityRole="button"
+          >
+            <Ionicons name="card-outline" size={19} color={colors.primary} />
+            <Text style={[styles.accountText, { color: colors.foreground }]}>Auto Trader subscribers</Text>
+            <Tag>ADMIN</Tag>
+            <Ionicons name="chevron-forward" size={16} color={colors.mutedForeground} />
+          </Pressable>
+        ) : null}
         <Pressable
           onPress={handleSignOut}
           disabled={signingOut}

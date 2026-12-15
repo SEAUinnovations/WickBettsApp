@@ -99,13 +99,13 @@ async function sendBatch(emails: EmailPayload[]): Promise<void> {
   }
 }
 
-function escapeHtml(s: string): string {
+export function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!,
   );
 }
 
-function wrapHtml(title: string, bodyHtml: string, ctaLabel: string, ctaPath: string): string {
+export function wrapHtml(title: string, bodyHtml: string, ctaLabel: string, ctaPath: string, footer = "You're receiving this because email alerts are enabled in your Wick Betts notification settings."): string {
   return `<!doctype html>
 <html>
   <body style="margin:0;padding:0;background:#0b0f14;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;">
@@ -123,7 +123,7 @@ function wrapHtml(title: string, bodyHtml: string, ctaLabel: string, ctaPath: st
             </div>
           </td></tr>
           <tr><td style="padding:16px 28px 24px 28px;border-top:1px solid #1f2833;">
-            <div style="color:#6b7684;font-size:12px;">You're receiving this because email alerts are enabled in your Wick Betts notification settings.</div>
+            <div style="color:#6b7684;font-size:12px;">${escapeHtml(footer)}</div>
           </td></tr>
         </table>
       </td></tr>

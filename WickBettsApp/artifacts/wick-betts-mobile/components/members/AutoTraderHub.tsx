@@ -8,7 +8,7 @@
 // The server enforces all of it (lib/autotraderAccess.ts); this screen explains it.
 // Paper trading only; every order waits for the member. The admin console is separate.
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -122,7 +122,7 @@ export default function AutoTraderHub() {
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background, paddingTop: insets.top }]}>
-      <View style={styles.headerRow}>
+      <View style={[styles.headerRow, styles.column]}>
         <Pressable onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)'))} style={styles.back} accessibilityRole="button" accessibilityLabel="Back">
           <Ionicons name="arrow-back" size={21} color={colors.foreground} />
         </Pressable>
@@ -132,8 +132,9 @@ export default function AutoTraderHub() {
         </View>
         {me ? <Tag tone={unlocked ? (me.ready ? 'green' : 'orange') : 'muted'}>{unlocked ? (me.ready ? 'ON' : 'SETUP') : 'LOCKED'}</Tag> : null}
       </View>
-      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 60 + insets.bottom }}>
-        {loading && !me ? <ActivityIndicator color={colors.primary} /> : null}
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <ScrollView contentContainerStyle={[styles.column, { padding: 16, paddingBottom: 60 + insets.bottom }]} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+        {loading && !me ? <HubSkeleton /> : null}
         {error ? <Text style={[ui.error, { color: colors.destructive }]}>{error}</Text> : null}
         {handBack ? <HandBackCard checkout={params.checkout} /> : null}
         {me ? (
@@ -188,6 +189,19 @@ export default function AutoTraderHub() {
           </>
         ) : null}
       </ScrollView>
+      </KeyboardAvoidingView>
+    </View>
+  );
+}
+
+/** Placeholder blocks while the Auto Trader loads, so the page doesn't sit blank. */
+function HubSkeleton() {
+  const colors = useColors();
+  return (
+    <View accessibilityLabel="Loading your Auto Trader" style={{ gap: 12 }}>
+      {[180, 120, 220].map((h, i) => (
+        <View key={i} style={{ height: h, borderRadius: 14, backgroundColor: colors.secondary, opacity: 0.6 }} />
+      ))}
     </View>
   );
 }
@@ -369,17 +383,6 @@ function Paywall({ access, checkoutReady, prices, returned, onRefresh }: {
         Bots trade paper money first and only qualify for live trading after they pass their test. Credits for the AI strategy builder are bought separately.
       </Text>
 
-      <Text style={[ui.section, { color: colors.mutedForeground }]}>WHAT'S INCLUDED</Text>
-      {FEATURES.map((f) => (
-        <View key={f.title} style={styles.featureRow}>
-          <Ionicons name={f.icon} size={20} color={colors.primary} />
-          <View style={{ flex: 1 }}>
-            <Text style={[styles.featureTitle, { color: colors.foreground }]}>{f.title}</Text>
-            <Text style={[ui.small, { color: colors.mutedForeground }]}>{f.body}</Text>
-          </View>
-        </View>
-      ))}
-
       <View style={{ marginTop: 12, gap: 8 }}>
         {paymentProblem ? (
           <ManageBillingButton />
@@ -411,6 +414,18 @@ function Paywall({ access, checkoutReady, prices, returned, onRefresh }: {
           <Text style={{ color: colors.primary }} onPress={() => router.push('/legal')} accessibilityRole="link">Terms and risk disclosure</Text>
         </Text>
       </View>
+
+      <Text style={[ui.section, { color: colors.mutedForeground }]}>WHAT'S INCLUDED</Text>
+      {FEATURES.map((f) => (
+        <View key={f.title} style={styles.featureRow}>
+          <Ionicons name={f.icon} size={20} color={colors.primary} />
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.featureTitle, { color: colors.foreground }]}>{f.title}</Text>
+            <Text style={[ui.small, { color: colors.mutedForeground }]}>{f.body}</Text>
+          </View>
+        </View>
+      ))}
+
     </Card>
   );
 }
@@ -912,7 +927,8 @@ const styles = StyleSheet.create({
   priceRow: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9, marginTop: 6 },
   root: { flex: 1 },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 8 },
-  back: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
+  back: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
+  column: { width: '100%', maxWidth: 720, alignSelf: 'center' },
   eyebrow: { fontSize: 10, fontFamily: 'Inter_700Bold', letterSpacing: 1.3 },
   title: { fontSize: 24, fontFamily: 'Inter_700Bold', letterSpacing: -0.5 },
   metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },

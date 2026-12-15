@@ -12,6 +12,7 @@ import { getStripe, resolvePriceId, PRICE_SIGNALS, PRICE_AUTOTRADER, PRICE_MENTO
 import { AUTOTRADER_TRIAL_DAYS, parseInterval, tierForBasePlan, type AutotraderTier, type PriceTable } from "../lib/autotraderPricing.js";
 import { loadAutotraderPrices, syncAutotraderTier } from "../lib/autotraderBilling.js";
 import { checkoutReturnUrls, portalReturnUrl } from "../lib/checkoutUrls.js";
+import { onPaymentFailed, onTrialWillEnd } from "../lib/billingEmails.js";
 import { syncSubscriptionsFromStripe, resolvePlanForSubscription, type ProductPlan } from "../lib/subscriptionSync.js";
 import { maybeRecordReferralConversion, clawBackReferralIfAny, ensureAmbassadorCoupon, applyAmbassadorRewardIfEligible } from "../lib/referrals.js";
 
@@ -646,6 +647,13 @@ router.post(
           }
           break;
         }
+        // Member billing emails (once per invoice / per trial).
+        case "invoice.payment_failed":
+          await onPaymentFailed(event.data.object as Stripe.Invoice);
+          break;
+        case "customer.subscription.trial_will_end":
+          await onTrialWillEnd(event.data.object as Stripe.Subscription);
+          break;
         // Referral clawback (docs/referral-program-plan.md): if the charge
         // behind a referred subscription's first payment is later refunded
         // or disputed, reverse any $5 credit already issued for it. Looked
