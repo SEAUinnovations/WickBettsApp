@@ -40,6 +40,7 @@ import {
 } from "./sectors.js";
 import type { CanonSymbol } from "./symbols.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
+import { nyRegularSession } from "../../utils/marketHours.js";
 import { ideaSections } from "./tradePlan.js";
 
 /** Current market-context bias for a CFD symbol, or null if no fresh snapshot. Passed in to avoid a module cycle. */
@@ -230,6 +231,8 @@ const alertedIdeas = new Map<string, string>();
 export function alertNewIdeas(scan: SectorScan): void {
   if (process.env.AUTOTRADE_ALERT_OPTIONS_IDEAS === "false") return;
   const today = new Date(scan.at).toISOString().slice(0, 10);
+  // Outside the New York session nothing is sent and nothing is marked as alerted.
+  if (!nyRegularSession()) return;
   const fresh = scan.ideas.filter((i) => alertedIdeas.get(`${i.ticker}:${i.direction}`) !== today);
   if (!fresh.length) return;
   for (const i of fresh) alertedIdeas.set(`${i.ticker}:${i.direction}`, today);
@@ -241,6 +244,8 @@ export function alertNewIdeas(scan: SectorScan): void {
     sections: ideaSections(fresh, scan.headline, 8),
     email: true,
     dedupeKey: `ideas:${today}:${fresh.map((i) => i.contract).join(",")}`,
+    // Options only trade in the New York session: ideas outside it wait (the scan repeats in session).
+    nySessionOnly: true,
   });
 }
 

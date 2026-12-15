@@ -22,7 +22,7 @@ import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, ne } from "drizzle-orm";
 import { botWatchlistsTable, db, optionLanesTable, optionPaperTradesTable, type BotWatchlist, type OptionLane, type OptionPaperTrade } from "../../lib/db.js";
 import { logger } from "../../lib/logger.js";
-import { notifyAdmins } from "../../utils/adminAlerts.js";
+import { claimOnce, notifyAdmins } from "../../utils/adminAlerts.js";
 import { nyClock } from "../autotrade/sessions.js";
 import { nyDate, nyMinutes, OPTIONS_FIRST_ENTRY_MIN, orbSignal, sessionBars, type Bar5 } from "../robinhood/zeroDte.js";
 import * as alpaca from "./client.js";
@@ -407,7 +407,7 @@ export async function learn(): Promise<{ promoted: number; retired: number; born
     if (next.stage !== l.stage) {
       if (next.stage === "proven") promoted++;
       if (next.stage === "retired") retired++;
-      notifyAdmins({ level: next.stage === "proven" ? "info" : "info", title: `Options lab: ${describeLane(l.underlying, paramsOf(l))} → ${STAGE_LABEL[next.stage]}`, body: next.why, dedupeKey: `lab-stage:${l.id}:${next.stage}` });
+      notifyAdmins({ level: next.stage === "proven" ? "info" : "info", title: `Options lab: ${describeLane(l.underlying, paramsOf(l))} → ${STAGE_LABEL[next.stage]}`, body: next.why, dedupeKey: `lab-stage:${l.id}:${next.stage}`, nySessionOnly: true });
     }
     await db.update(optionLanesTable).set({ stage: next.stage, paper: paper as any, score: blendedScore(bt, paper), note: next.why, updatedAt: new Date() }).where(eq(optionLanesTable.id, l.id));
   }
@@ -729,13 +729,13 @@ async function recordEntry(l: OptionLane, p: LaneParams, day: string, side: "cal
   if (isModelContract(pick.symbol)) {
     // SPX: no index option data or fills on Alpaca, so the fill is simulated at the modeled ask.
     await db.insert(optionPaperTradesTable).values({ id, laneId: l.id, day, underlying: l.underlying, contract: pick.symbol, side, qty: LAB.qty, status: "open", entryOrderId: "model", entryPrice: pick.ask, features: { ...features, model: true } as any });
-    notifyAdmins({ level: "info", title: `Paper ${label} buy (model): ${pick.symbol} @ $${pick.ask.toFixed(2)}`, body: `${describeLane(l.underlying, p)}. ${why}`, email: process.env.ALPACA_LAB_EMAIL_EACH === "true", dedupeKey: `lab-buy:${id}` });
+    notifyAdmins({ level: "info", title: `Paper ${label} buy (model): ${pick.symbol} @ $${pick.ask.toFixed(2)}`, body: `${describeLane(l.underlying, p)}. ${why}`, email: process.env.ALPACA_LAB_EMAIL_EACH === "true", dedupeKey: `lab-buy:${id}`, nySessionOnly: true });
     return;
   }
   try {
     const o = await alpaca.placeOrder({ symbol: pick.symbol, qty: LAB.qty, side: "buy", limitPrice: pick.ask, clientId: `lab-${id}` });
     await db.insert(optionPaperTradesTable).values({ id, laneId: l.id, day, underlying: l.underlying, contract: pick.symbol, side, qty: LAB.qty, status: "open", entryOrderId: o.id, entryPrice: o.filledAvgPrice, features: features as any });
-    notifyAdmins({ level: "info", title: `Paper ${label} buy: ${pick.symbol} @ ≤$${pick.ask.toFixed(2)}`, body: `${describeLane(l.underlying, p)}. ${why}`, email: process.env.ALPACA_LAB_EMAIL_EACH === "true", dedupeKey: `lab-buy:${id}` });
+    notifyAdmins({ level: "info", title: `Paper ${label} buy: ${pick.symbol} @ ≤$${pick.ask.toFixed(2)}`, body: `${describeLane(l.underlying, p)}. ${why}`, email: process.env.ALPACA_LAB_EMAIL_EACH === "true", dedupeKey: `lab-buy:${id}`, nySessionOnly: true });
   } catch (err) {
     await db.insert(optionPaperTradesTable).values({ id, laneId: l.id, day, underlying: l.underlying, contract: pick.symbol, side, status: "failed", exitReason: (err instanceof Error ? err.message : String(err)).slice(0, 200), features: features as any });
   }
@@ -965,7 +965,7 @@ export async function paperExits(now = Date.now()): Promise<void> {
       if (o.filledAvgPrice !== null && o.filledQty > 0) {
         const pnl = (o.filledAvgPrice - (t.entryPrice ?? 0)) * 100 * t.qty;
         await db.update(optionPaperTradesTable).set({ status: "closed", exitPrice: o.filledAvgPrice, pnlUsd: Math.round(pnl * 100) / 100, closedAt: new Date() }).where(eq(optionPaperTradesTable.id, t.id));
-        notifyAdmins({ level: pnl >= 0 ? "info" : "warning", title: `Paper ${HORIZON_LABEL[(lanes.has(t.laneId) ? paramsOf(lanes.get(t.laneId)!) : clampParams({})).horizon]} ${pnl >= 0 ? "win" : "loss"}: ${t.contract} ${pnl >= 0 ? "+" : "−"}$${Math.abs(pnl).toFixed(0)}`, body: `${t.exitReason}: in $${(t.entryPrice ?? 0).toFixed(2)}, out $${o.filledAvgPrice.toFixed(2)}.`, email: process.env.ALPACA_LAB_EMAIL_EACH === "true", dedupeKey: `lab-exit:${t.id}` });
+        notifyAdmins({ level: pnl >= 0 ? "info" : "warning", title: `Paper ${HORIZON_LABEL[(lanes.has(t.laneId) ? paramsOf(lanes.get(t.laneId)!) : clampParams({})).horizon]} ${pnl >= 0 ? "win" : "loss"}: ${t.contract} ${pnl >= 0 ? "+" : "−"}$${Math.abs(pnl).toFixed(0)}`, body: `${t.exitReason}: in $${(t.entryPrice ?? 0).toFixed(2)}, out $${o.filledAvgPrice.toFixed(2)}.`, email: process.env.ALPACA_LAB_EMAIL_EACH === "true", dedupeKey: `lab-exit:${t.id}`, nySessionOnly: true });
       }
     }
     // 3. Decide exits for filled, not-yet-exiting trades.
@@ -1193,7 +1193,7 @@ export function startOptionsLab(): void {
       status.keyCheck = `paper trading ${trade}, market data ${data}; ${alpaca.keyShape()}`;
       logger.info(`[options-lab] keys: ${status.keyCheck}`);
       if (trade !== "accepted" || data !== "accepted") {
-        notifyAdmins({ level: "warning", title: "Options lab: Alpaca keys not working", body: `${status.keyCheck}. Both values must come from the same Regenerate on the PAPER dashboard.`, dedupeKey: "alpaca-keys" });
+        notifyAdmins({ level: "warning", title: "Options lab: Alpaca keys not working", body: `${status.keyCheck}. Both values must come from the same Regenerate on the PAPER dashboard.`, dedupeKey: "alpaca-keys", nySessionOnly: true });
         return;
       }
       const any = await db.select({ id: optionLanesTable.id }).from(optionLanesTable).where(ne(optionLanesTable.stage, "retired")).limit(1).catch(() => [{ id: "?" }]);
@@ -1229,7 +1229,8 @@ export async function runLearn(): Promise<{ promoted: number; retired: number; b
     // Kept up with: a weekday where paper lanes were ready but the lab made no tries at all gets flagged.
     const tries = (await db.select({ id: optionPaperTradesTable.id }).from(optionPaperTradesTable).where(eq(optionPaperTradesTable.day, day))) as Array<{ id: string }>;
     const ready = lanes.filter((l) => (l.stage === "paper" || l.stage === "proven") && onWatchlist(l.underlying));
-    if (ready.length && tries.length === 0) {
+    // The day's notes go out once a day (restarts re-run this), in the app only: no email.
+    if (ready.length && tries.length === 0 && (await claimOnce(`lab-idle:${day}`, 36 * 3_600_000))) {
       notifyAdmins({
         level: "warning",
         title: "Options lab took no trades today",
@@ -1238,15 +1239,13 @@ export async function runLearn(): Promise<{ promoted: number; retired: number; b
           (status.scansToday === 0
             ? "The lab never scanned: check the Alpaca paper keys and that the server ran during market hours."
             : "No lane got a fresh signal before its cutoff, or every 0DTE lane's ticker had no expiry today. If this repeats, check the bot watchlist and the lanes' cutoffs."),
-        email: true,
         dedupeKey: `lab-idle:${day}`,
       });
     }
-    notifyAdmins({
+    if (await claimOnce(`lab-day:${day}`, 36 * 3_600_000)) notifyAdmins({
       level: "info",
       title: `Options lab day: ${todays.length} paper trades, ${pnl >= 0 ? "+" : "−"}$${Math.abs(pnl).toFixed(0)}`,
       body: `${lanes.filter((l) => l.stage === "proven").length} proven, ${lanes.filter((l) => l.stage === "paper").length} paper, ${lanes.filter((l) => l.stage === "study").length} in study. Tonight: ${r.promoted} promoted, ${r.retired} retired, ${r.born} new variants.`,
-      email: true,
       dedupeKey: `lab-day:${day}`,
     });
     status.lastError = null;
