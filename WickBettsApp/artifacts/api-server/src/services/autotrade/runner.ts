@@ -1629,6 +1629,7 @@ const STRATEGY_LABELS: Record<string, string> = {
   smc_confluence: "Support/resistance + fair value gap + RSI confluence",
   candle_confluence: "Candlestick pattern at a key level, confirmed",
   scalp: "Trend pullback scalp (5m, busiest hours)",
+  level_reversal: "Asia key-level reversal (the owner's own setup)",
 };
 
 /** Nearest support/resistance zones (2+ touches) around a price, from the strategy's bars. */

@@ -15,6 +15,7 @@
 //   active    → proven edge; trades at full risk (demo and live)
 //   benched   → edge gone or never there; stops trading, keeps being graded
 
+import { LEVEL_REVERSAL_EVALUATOR } from "./levelReversal.js";
 import { scalpEvaluator, scalpSpreadCheck } from "./scalp.js";
 import { CANDLE_EVALUATOR } from "./candles.js";
 import { confluenceStats, type ConfluenceKey, type ConfluenceStat, type Tags } from "./confluence.js";
@@ -37,7 +38,7 @@ import { trailStop } from "./trailing.js";
 export interface Playbook {
   key: string;
   name: string;
-  type: "smc_confluence" | "ema_cross" | "mtf_pattern" | "orb_retest" | "candle_confluence" | "scalp";
+  type: "smc_confluence" | "ema_cross" | "mtf_pattern" | "orb_retest" | "candle_confluence" | "scalp" | "level_reversal";
   /** Timeframe the runner trades on (the entry timeframe for mtf_pattern). */
   timeframe: "5m" | "15m" | "1H";
   /** mtf_pattern: timeframe the chart-pattern thesis comes from. */
@@ -71,6 +72,8 @@ export const PLAYBOOKS: Playbook[] = [
   { key: "smc_1h", name: "S/R + FVG + RSI", type: "smc_confluence", timeframe: "1H", rewardRiskRatio: 2 },
   // 5m trend-pullback scalp in each market's busiest hours (scalp.ts): tight stop, 1.2R target.
   { key: "scalp_5m", name: "Trend pullback scalp", type: "scalp", timeframe: "5m", rewardRiskRatio: 1.2 },
+  // The owner's own most frequent hand trade (manualStudy.ts): a key-level reversal in the Asia session (levelReversal.ts).
+  { key: "asia_reversal_5m", name: "Asia level reversal (owner's setup)", type: "level_reversal", timeframe: "5m", rewardRiskRatio: 3 },
   {
     key: "ema_15m",
     name: "EMA 9/21 trend cross",
@@ -103,6 +106,7 @@ export function evaluatorForPlaybook(pb: Playbook, symbol = ""): { evaluate: (ba
   }
   if (pb.type === "candle_confluence") return CANDLE_EVALUATOR;
   if (pb.type === "scalp") return scalpEvaluator(symbol);
+  if (pb.type === "level_reversal") return LEVEL_REVERSAL_EVALUATOR;
   if (pb.type === "smc_confluence") {
     const p = smcParamsFrom({}, "both");
     const warmup = smcWarmup(p);
