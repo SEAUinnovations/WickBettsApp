@@ -153,6 +153,12 @@ export interface OpenFuturesPosition {
   qty: number;
   avgPrice: number;
   unrealizedPl: number | null;
+  /**
+   * Stop and target the broker holds for this position (TradeLocker's open orders).
+   * undefined: couldn't read them; null: the broker has none.
+   */
+  stop?: number | null;
+  target?: number | null;
 }
 
 const sideOf = (s: string | null | undefined): "long" | "short" => (/sell|short/i.test(s ?? "") ? "short" : "long");
@@ -176,13 +182,25 @@ export function futuresOverlay(events: FuturesEvent[], open: OpenFuturesPosition
   }
   const levels: ChartLevel[] = [];
   for (const pos of open) {
-    levels.push({ price: pos.avgPrice, kind: "entry", label: `${pos.side === "long" ? "Long" : "Short"} ${pos.qty} @ ${fmt(pos.avgPrice)}` });
-    const last = [...sorted].reverse().find((e) => e.kind === "order_placed" && sideOf(e.side) === pos.side);
-    // A trailing-stop move after that order replaces the original stop.
+    const name = `${pos.side === "long" ? "Long" : "Short"} ${pos.qty} @ ${fmt(pos.avgPrice)}`;
+    levels.push({ price: pos.avgPrice, kind: "entry", label: name });
+    if (pos.stop !== undefined || pos.target !== undefined) {
+      // The broker's own stop and target for this position (what will actually fire).
+      if (pos.stop) {
+        const away = pos.side === "long" ? pos.stop >= pos.avgPrice : pos.stop <= pos.avgPrice;
+        levels.push({ price: pos.stop, kind: away ? "trail" : "stop", label: `${away ? "Stop (locked in)" : "Stop"} ${fmt(pos.stop)} · ${name}` });
+      } else if (pos.stop === null) {
+        levels.push({ price: pos.avgPrice, kind: "stop", label: `No stop at the broker · ${name}` });
+      }
+      if (pos.target) levels.push({ price: pos.target, kind: "target", label: `Target ${fmt(pos.target)} · ${name}` });
+      continue;
+    }
+    // Broker levels unknown: use the bot's order for this position only (same side, entry within 0.2%).
+    const last = [...sorted].reverse().find((e) => e.kind === "order_placed" && sideOf(e.side) === pos.side && e.entryPrice !== null && Math.abs(e.entryPrice - pos.avgPrice) / pos.avgPrice < 0.002);
     const trail = last ? [...sorted].reverse().find((e) => e.kind === "trail" && e.stopLoss !== null && e.createdAt >= last.createdAt && sideOf(e.side) === pos.side) : undefined;
-    if (trail?.stopLoss) levels.push({ price: trail.stopLoss, kind: "trail", label: `Trailing stop ${fmt(trail.stopLoss)}` });
-    else if (last?.stopLoss) levels.push({ price: last.stopLoss, kind: "stop", label: `Stop ${fmt(last.stopLoss)}` });
-    if (last?.takeProfit) levels.push({ price: last.takeProfit, kind: "target", label: `Target ${fmt(last.takeProfit)}` });
+    if (trail?.stopLoss) levels.push({ price: trail.stopLoss, kind: "trail", label: `Trailing stop ${fmt(trail.stopLoss)} · ${name}` });
+    else if (last?.stopLoss) levels.push({ price: last.stopLoss, kind: "stop", label: `Stop ${fmt(last.stopLoss)} · ${name}` });
+    if (last?.takeProfit) levels.push({ price: last.takeProfit, kind: "target", label: `Target ${fmt(last.takeProfit)} · ${name}` });
   }
   return { markers, levels };
 }

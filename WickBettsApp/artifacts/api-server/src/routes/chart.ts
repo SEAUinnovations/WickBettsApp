@@ -6,6 +6,7 @@
 //             position and its sell events, levels from the exit rules.
 // Mounted at /api/admin/chart behind requireAuth + requireAdmin.
 
+import { brokerLevels } from "../services/autotrade/fills.js";
 import { livePrice } from "../services/autotrade/livePrices.js";
 import { Router, type Request, type Response } from "express";
 import { and, asc, desc, eq, gte, inArray } from "drizzle-orm";
@@ -155,8 +156,12 @@ router.get("/futures", async (req: Request, res: Response) => {
         const client = clientFor(acct);
         const ins = await client.findCanonical(acct.brokerAccountId, acct.brokerAccNum, sym);
         const positions = ins ? (await client.getPositions(acct.brokerAccountId, acct.brokerAccNum)).filter((p) => p.tradableInstrumentId === ins.tradableInstrumentId) : [];
+        // The broker's own stop and target per position (not the bot's last order for the symbol).
+        const orders = positions.length ? await client.getOpenOrders(acct.brokerAccountId, acct.brokerAccNum).catch(() => null) : null;
+        if (positions.length && !orders) notes.push("Couldn't read the broker's stop and target orders; levels shown from the bot's orders.");
         for (const p of positions) {
-          open.push({ side: /sell|short/i.test(p.side) ? "short" : "long", qty: p.qty, avgPrice: p.avgPrice, unrealizedPl: p.unrealizedPl });
+          const lv = orders ? brokerLevels(p, orders) : null;
+          open.push({ side: /sell|short/i.test(p.side) ? "short" : "long", qty: p.qty, avgPrice: p.avgPrice, unrealizedPl: p.unrealizedPl, ...(lv ? { stop: lv.stop, target: lv.target } : {}) });
           if (p.unrealizedPl !== null) {
             pnl += p.unrealizedPl;
             havePnl = true;

@@ -16,6 +16,10 @@ export interface HistoryOrder {
   isOpen: boolean | null;
   /** ms since epoch, when known. */
   lastModified: number | null;
+  /** Order type (market, limit, stop…), limit price and stop price, when given. */
+  type?: string;
+  price?: number | null;
+  stopPrice?: number | null;
 }
 
 export interface PositionFills {
@@ -50,6 +54,28 @@ export function parseHistoryRow(cols: string[], row: unknown[]): HistoryOrder {
     avgPrice: num(r.avgPrice),
     isOpen: open === true || open === "true" ? true : open === false || open === "false" ? false : null,
     lastModified: num(r.lastModified),
+    type: String(r.type ?? ""),
+    price: num(r.price),
+    stopPrice: num(r.stopPrice),
+  };
+}
+
+/**
+ * The stop and target TradeLocker actually holds for an open position, from its
+ * open orders: the orders named by the position's stopLossId / takeProfitId, or
+ * else the position's own stop and limit orders. Null when there is none.
+ */
+export function brokerLevels(position: { id: string; raw: Record<string, unknown> }, openOrders: HistoryOrder[]): { stop: number | null; target: number | null } {
+  const idOf = (v: unknown) => (v === null || v === undefined || v === "" || v === 0 || v === "0" ? null : String(v));
+  const slId = idOf(position.raw.stopLossId);
+  const tpId = idOf(position.raw.takeProfitId);
+  const mine = openOrders.filter((o) => o.positionId === position.id);
+  const pos = (n: number | null | undefined) => (n !== null && n !== undefined && n > 0 ? n : null);
+  const sl = (slId ? openOrders.find((o) => o.id === slId) : undefined) ?? mine.find((o) => /stop/i.test(o.type ?? ""));
+  const tp = (tpId ? openOrders.find((o) => o.id === tpId) : undefined) ?? mine.find((o) => /limit/i.test(o.type ?? "") && !/stop/i.test(o.type ?? ""));
+  return {
+    stop: sl ? pos(sl.stopPrice) ?? pos(sl.price) : null,
+    target: tp ? pos(tp.price) ?? pos(tp.stopPrice) : null,
   };
 }
 
