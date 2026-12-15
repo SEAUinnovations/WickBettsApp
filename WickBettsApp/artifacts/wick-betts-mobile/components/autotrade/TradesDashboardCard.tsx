@@ -235,6 +235,19 @@ export function TradesDashboardCard({ api, only, view: viewProp, active }: { api
             </View>
           ) : null}
 
+          {only ? (() => {
+            // A bot's own panel shows only its trades: say where the account's other open trades are,
+            // so a panel reading "0 open" never hides trades that are running elsewhere.
+            const bc = data.totals.byCategory;
+            const others = (['futures', 'crypto', 'options'] as const)
+              .filter((c) => c !== only && (bc[c]?.open ?? 0) > 0)
+              .map((c) => `${bc[c]!.open} open ${c} trade${bc[c]!.open === 1 ? '' : 's'} (${money(bc[c]!.unrealizedUsd)})`);
+            return others.length ? (
+              <Text style={[s.small, { color: colors.primary, marginTop: 8 }]}>
+                {view === 'live' ? 'LIVE' : 'DEMO'} also has {others.join(' and ')}: see the {others.length === 1 && bc.futures.open ? 'Futures' : 'other bots\''} panel.
+              </Text>
+            ) : null;
+          })() : null}
           {data.rows.length === 0 ? (
             <Text style={[s.small, { color: colors.mutedForeground, marginTop: 10 }]}>
               No open {filter === 'all' ? '' : `${filter} `}trades. Tap a trade to watch it on the chart.
