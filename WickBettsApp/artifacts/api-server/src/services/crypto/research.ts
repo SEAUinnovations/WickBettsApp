@@ -14,7 +14,7 @@ import { db, cryptoResearchTable, cryptoTrackedWalletsTable } from "../../lib/db
 import { base58Decode } from "./solana.js";
 import { backfillWallet } from "./walletTracker.js";
 import { rumorBlockReason } from "./rumorRules.js";
-import { hasAnthropicKey, extractJson } from "../../lib/anthropic.js";
+import { assertClaudeAvailable, claudePause, extractJson, hasAnthropicKey, noteClaudeFailure } from "../../lib/anthropic.js";
 import { logger } from "../../lib/logger.js";
 
 const API_URL = "https://api.anthropic.com/v1/messages";
@@ -35,6 +35,7 @@ interface WebAnswer {
 async function askWithWebSearch(system: string, user: string, maxSearches: number, maxTokens = 3000): Promise<WebAnswer> {
   const key = process.env.ANTHROPIC_API_KEY?.trim();
   if (!key) throw new Error("ANTHROPIC_API_KEY is not set");
+  assertClaudeAvailable();
   const res = await fetch(API_URL, {
     method: "POST",
     headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" },
@@ -48,7 +49,11 @@ async function askWithWebSearch(system: string, user: string, maxSearches: numbe
     signal: AbortSignal.timeout(180_000),
   });
   const body = (await res.json().catch(() => null)) as { content?: any[]; error?: { message?: string } } | null;
-  if (!res.ok) throw new Error(`Claude API ${res.status}: ${body?.error?.message ?? res.statusText}`);
+  if (!res.ok) {
+    const msg = body?.error?.message ?? res.statusText;
+    noteClaudeFailure(res.status, msg, Number(res.headers.get("retry-after")) || null);
+    throw new Error(`Claude API ${res.status}: ${msg}`);
+  }
   const blocks = body?.content ?? [];
   const sources = new Map<string, Source>();
   for (const b of blocks) {
@@ -104,11 +109,17 @@ export async function runDigest(): Promise<{ id: string } | null> {
   }
 }
 
-/** Runs the digest at most once a day. */
-export async function maybeRunDigest(): Promise<void> {
-  if (!hasAnthropicKey()) return;
+/** A failed digest waits this long before trying again (it used to retry every tick). */
+export const DIGEST_RETRY_MS = 60 * 60_000;
+let lastDigestAttempt = 0;
+
+/** Runs the digest at most once a day; after a failure, at most once an hour. */
+export async function maybeRunDigest(now = Date.now()): Promise<void> {
+  if (!hasAnthropicKey() || claudePause(now)) return;
+  if (now - lastDigestAttempt < DIGEST_RETRY_MS) return;
   const [last] = await db.select({ at: cryptoResearchTable.createdAt }).from(cryptoResearchTable).where(eq(cryptoResearchTable.kind, "digest")).orderBy(desc(cryptoResearchTable.createdAt)).limit(1);
-  if (last && Date.now() - new Date(last.at).getTime() < 24 * 3_600_000) return;
+  if (last && now - new Date(last.at).getTime() < 24 * 3_600_000) return;
+  lastDigestAttempt = now;
   void runDigest();
 }
 

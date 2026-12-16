@@ -7,6 +7,8 @@
 // SMA / volume / market-context gates, risk % sizing, daily loss limit,
 // weekly goal multiplier, trailing stop from the first profit, journal.
 
+import { restoreFrom } from "./restoreOpen.js";
+import { entryChecks } from "./entryChecks.js";
 import { approvalChart } from "./approvalChart.js";
 import { needsHuman, requestApproval, staleReason, waitFor } from "./tradeApprovals.js";
 import { accountDayStart, accountTradingEquity } from "../capital.js";
@@ -123,6 +125,33 @@ export function trackedTradovateInfo(key: string): { laneId: string | null; why:
   return t ? { laneId: t.laneId, why: t.why, basis: t.basis ?? null } : null;
 }
 const lastSignal = new Map<string, number>(); // `${acctId}:${laneId}` → bar time
+
+// ── Open trades survive restarts (Dec 16) ────────────────────────────────────
+// Tracked trades lived only in memory: after a deploy, open positions lost their
+// trailing stop and their closes were never journaled (so learning never saw them).
+// Saved on the account row (prop_state.tradovateOpen; Tradovate bot accounts don't
+// use prop_state otherwise) and picked back up for positions still open at the broker.
+const lastSaved = new Map<string, string>();
+
+function trackedOf(accountId: string): Tracked[] {
+  return [...tracked.entries()].filter(([k]) => k.startsWith(`${accountId}:`)).map(([, t]) => t);
+}
+
+function restoreTracked(acct: AutotradeAccount, positions: TvPosition[]): void {
+  const saved = ((acct as { propState?: unknown }).propState as { tradovateOpen?: unknown } | null)?.tradovateOpen;
+  const n = restoreFrom(saved, positions, acct.id, tracked);
+  if (n) logger.info(`[tradovate] ${acct.label}: picked ${n} open trade${n === 1 ? "" : "s"} back up after a restart`);
+}
+
+async function saveTracked(acct: AutotradeAccount): Promise<void> {
+  const open = trackedOf(acct.id);
+  const json = JSON.stringify(open);
+  if (lastSaved.get(acct.id) === json) return;
+  const state = { ...(((acct as { propState?: unknown }).propState as Record<string, unknown> | null) ?? {}), tradovateOpen: open };
+  await db.update(autotradeAccountsTable).set({ propState: state as any }).where(eq(autotradeAccountsTable.id, acct.id));
+  (acct as { propState?: unknown }).propState = state;
+  lastSaved.set(acct.id, json);
+}
 const playedTheses = new Map<string, number>();
 
 /** Lanes this account trades: proven playbooks on symbols that have a CME micro. */
@@ -214,7 +243,10 @@ export async function tickTradovateAccount(acct: AutotradeAccount, now: Date, se
   } catch {
     /* desk view only; trading continues */
   }
+  // After a restart: pick the bot's own open trades back up (trailing, journaling, the lane card).
+  restoreTracked(acct, positions);
   await manageOpen(acct, client, positions);
+  await saveTracked(acct);
 
   if (!acct.haltedReason && dailyLossBreached(rules, equity, dayStartEquity)) {
     const dd = dailyDrawdownPct(equity, dayStartEquity).toFixed(2);
@@ -238,6 +270,7 @@ export async function tickTradovateAccount(acct: AutotradeAccount, now: Date, se
         tradesToday++;
         sessionTrades++;
         positions = await client.getPositions(accountId);
+        await saveTracked(acct);
       }
     } catch (err) {
       logger.warn(`[tradovate] ${acct.label} ${lane.symbol} ${lane.playbook}: ${err instanceof Error ? err.message : String(err)}`);
@@ -325,12 +358,14 @@ async function tickLane(
   }
 
   const smaCfg = smaSettings(lane.params);
+  let smaTagLive: boolean | null = null;
   if (smaCfg.enabled && lane.type !== "mtf_pattern") {
     const v = smaGate(await smaConfluenceFutures(sym, nowMs), idea.side, smaCfg.minScore);
     if (!v.ok) {
       await logEvent({ ...base, kind: "risk_block", message: v.reason });
       return false;
     }
+    smaTagLive = true;
   }
   const vol = volumeConfluence(closed, idea.side);
   const vb = volumeBlocks(vol);
@@ -338,25 +373,29 @@ async function tickLane(
     await logEvent({ ...base, kind: "risk_block", message: vb });
     return false;
   }
-  // The setup-edge equation (setupScore.ts), weighted by what this lane's backtest proved.
-  const laneStats = lane.stats as { winRate?: number; confluence?: Parameters<typeof learnedWeights>[0] } | null;
-  // Never against the 1H trend (4H for 1H / 4H lanes): htfTrend.ts.
-  const tg = await liveTrendGate(`fut:${sym}`, tfMs, nowMs, idea.side, (from, to) => futuresBars(sym, 3_600_000, from, to));
-  if (!tg.ok) {
-    await logEvent({ ...base, kind: "risk_block", message: tg.reason });
+  const laneStats = lane.stats as { winRate?: number; avgR?: number } | null;
+  const prof = RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)];
+  // The checks every futures bot shares (entryChecks.ts): aggressive's lane gate, proven
+  // confluences, mixed lanes, the 1H trend, chart patterns and the setup-edge equation.
+  const ec = await entryChecks({
+    symbol: sym,
+    side: idea.side,
+    bars: closed,
+    tfMs,
+    nowMs,
+    trendKey: `fut:${sym}`,
+    fetch1h: (from, to) => futuresBars(sym, 3_600_000, from, to),
+    lane,
+    profile: prof,
+    rr: targetPtsFor(idea, idea.stopDistance, lane.rewardRiskRatio) / idea.stopDistance,
+    sma: smaTagLive,
+    inSession: ctx.session !== null,
+  });
+  if (!ec.ok) {
+    await logEvent({ ...base, kind: "risk_block", message: ec.reason });
     return false;
   }
-  const pin = patternInputFor(sym, idea.side);
-  if (pin.against) {
-    await logEvent({ ...base, kind: "risk_block", message: `Chart pattern: ${againstText(pin.against)}` });
-    return false;
-  }
-  const edge = edgeScore(closed, idea.side, { baseWinRate: laneStats?.winRate ?? null, rr: targetPtsFor(idea, idea.stopDistance, lane.rewardRiskRatio) / idea.stopDistance, weights: learnedWeights(laneStats?.confluence), pattern: pin.pattern });
-  const eg = edgeEngage(edge, RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)].edge);
-  if (!eg.ok) {
-    await logEvent({ ...base, kind: "risk_block", message: eg.reason });
-    return false;
-  }
+  const edge = ec.edge;
   let sizeMult = 1;
   const snap = latestContext();
   if (lane.useMarketContext && snap) {
@@ -369,6 +408,11 @@ async function tickLane(
     const cv = contextVerdict(symbolView(sym, inputs), idea.side, blackoutAt(nowMs, snap.events, sym));
     if (!cv.ok) {
       await logEvent({ ...base, kind: "risk_block", message: cv.reason });
+      return false;
+    }
+    // Aggressive waits for a setup the market context fully backs, instead of taking it smaller.
+    if (prof.requireFullContext && cv.sizeMultiplier < 1) {
+      await logEvent({ ...base, kind: "risk_block", message: `Aggressive takes full-conviction setups only; market context only partly agrees (${cv.reason})` });
       return false;
     }
     sizeMult = cv.sizeMultiplier;

@@ -17,6 +17,7 @@
 //   account.enabled             per-account on/off in the admin screen ("Pause all" turns every one off)
 //   account.haltedReason        set by the daily loss limit or "Stop & flatten"
 
+import { entryChecks } from "./entryChecks.js";
 import { needsHuman, requestApproval, staleReason, waitFor } from "./tradeApprovals.js";
 import "./approvalNotifier.js";
 import { approvalChart } from "./approvalChart.js";
@@ -1818,53 +1819,29 @@ async function tickStrategy(
     smaLive = conf.coverage < 0.3 ? null : v.ok;
   }
   const vol = volumeConfluence(closed, idea.side);
-  const liveTags: Tags = { ...volumeTags(closed, idea.side), sma: smaLive, session: ctx.session !== null, candles: candleTag(closed, idea.side), ...edgeTags(closed, idea.side) };
-  const laneConf = (strat.stats as { confluence?: Parameters<typeof confluenceGate>[0] } | null)?.confluence;
   const prof = RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)];
-  // Aggressive: the lane must still be high-probability now (stats can change between gradings).
-  if (prof.laneGate) {
-    const q = laneQualifies(strat.stage, strat.stats as GateStats | null, prof.laneGate);
-    if (!q.ok) {
-      await logEvent({ ...base, kind: "risk_block", message: `Aggressive takes high-probability lanes only: ${q.reason}` });
-      return false;
-    }
-  }
-  const cg = confluenceGate(laneConf, liveTags, { minEdgeR: prof.confluenceMinEdgeR, alwaysRequire: prof.alwaysRequire });
-  if (!cg.ok) {
-    await logEvent({ ...base, kind: "risk_block", message: cg.reason });
-    return false;
-  }
-  // Mixed lanes (confluence.ts bestMix): graded on the trades where the whole mix agreed, so they only enter then.
-  const mg = mixGate((strat.stats as { mix?: MixStat } | null)?.mix, liveTags);
-  if (!mg.ok) {
-    await logEvent({ ...base, kind: "risk_block", message: mg.reason });
-    return false;
-  }
-  // The setup-edge equation (setupScore.ts): price action + order flow + volume, weighted by
-  // what this lane's backtest proved, into win odds and expected value. Below the profile's bar: no trade.
-  // Chart patterns (vision agent): never against a confirmed daily / 4H pattern; the market's bias feeds the equation.
-  // Never against the 1H trend (4H for 1H / 4H lanes): htfTrend.ts. Same rule the backtests grade by.
-  const tg = await liveTrendGate(`tl:${acct.id}:${inst.ins.tradableInstrumentId}`, tfMs, nowMs, idea.side, (from, to) => client.getBarsRange(acct.brokerAccNum, inst.ins, "1H", 3_600_000, from, to));
-  if (!tg.ok) {
-    await logEvent({ ...base, kind: "risk_block", message: tg.reason });
-    return false;
-  }
-  const pin = patternInputFor(inst.symbol, idea.side);
-  if (pin.against) {
-    await logEvent({ ...base, kind: "risk_block", message: `Chart pattern: ${againstText(pin.against)}` });
-    return false;
-  }
-  const edge = edgeScore(closed, idea.side, {
-    baseWinRate: (strat.stats as { winRate?: number } | null)?.winRate ?? null,
+  // The checks every futures bot shares (entryChecks.ts): aggressive's lane gate, proven
+  // confluences, mixed lanes, the 1H trend, chart patterns and the setup-edge equation.
+  const ec = await entryChecks({
+    symbol: inst.symbol,
+    side: idea.side,
+    bars: closed,
+    tfMs,
+    nowMs,
+    trendKey: `tl:${acct.id}:${inst.ins.tradableInstrumentId}`,
+    fetch1h: (from, to) => client.getBarsRange(acct.brokerAccNum, inst.ins, "1H", 3_600_000, from, to),
+    lane: strat,
+    profile: prof,
     rr: (idea.targetDistance ?? idea.stopDistance * strat.rewardRiskRatio) / idea.stopDistance,
-    weights: learnedWeights(laneConf),
-    pattern: pin.pattern,
+    sma: smaLive,
+    inSession: ctx.session !== null,
   });
-  const eg = edgeEngage(edge, prof.edge);
-  if (!eg.ok) {
-    await logEvent({ ...base, kind: "risk_block", message: eg.reason });
+  if (!ec.ok) {
+    await logEvent({ ...base, kind: "risk_block", message: ec.reason });
     return false;
   }
+  const edge = ec.edge;
+  const cg = { note: ec.notes.confluence };
 
   // Market-context agents: veto, or scale the size down.
   let sizeMultiplier = 1;

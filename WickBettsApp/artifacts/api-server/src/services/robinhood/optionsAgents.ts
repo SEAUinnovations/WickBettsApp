@@ -35,7 +35,7 @@ import { botName, deskCheck, ETF_OF, handoffs, report, type DeskNote } from "../
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte } from "drizzle-orm";
 import { db, brokerConnectionsTable, optionProposalsTable, type OptionProposal } from "../../lib/db.js";
-import { extractJson, hasAnthropicKey } from "../../lib/anthropic.js";
+import { extractJson, hasAnthropicKey, assertClaudeAvailable, noteClaudeFailure } from "../../lib/anthropic.js";
 import { logger } from "../../lib/logger.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { currentAnalystReport } from "../autotrade/contextAgents.js";
@@ -160,6 +160,7 @@ export async function claudeWithRobinhood(opts: { system: string; user: string; 
   const token = await accessToken();
   if (!token) throw new Error("Robinhood isn't connected (or the sign-in expired)");
   const configs = Object.fromEntries(opts.enable.map((n) => [n, { enabled: true }]));
+  assertClaudeAvailable();
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01", "anthropic-beta": "mcp-client-2025-11-20" },
@@ -175,7 +176,11 @@ export async function claudeWithRobinhood(opts: { system: string; user: string; 
     signal: AbortSignal.timeout(240_000),
   });
   const body: any = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(`Claude API ${res.status}: ${body?.error?.message ?? res.statusText}`);
+  if (!res.ok) {
+    const msg = body?.error?.message ?? res.statusText;
+    noteClaudeFailure(res.status, msg, Number(res.headers.get("retry-after")) || null);
+    throw new Error(`Claude API ${res.status}: ${msg}`);
+  }
   const text = (body?.content ?? []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("");
   return { json: extractJson(text), text };
 }
@@ -183,6 +188,7 @@ export async function claudeWithRobinhood(opts: { system: string; user: string; 
 async function claudePlain(system: string, user: string): Promise<unknown> {
   const key = process.env.ANTHROPIC_API_KEY?.trim();
   if (!key) throw new Error("ANTHROPIC_API_KEY is not set");
+  assertClaudeAvailable();
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" },
@@ -190,7 +196,11 @@ async function claudePlain(system: string, user: string): Promise<unknown> {
     signal: AbortSignal.timeout(120_000),
   });
   const body: any = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(`Claude API ${res.status}: ${body?.error?.message ?? res.statusText}`);
+  if (!res.ok) {
+    const msg = body?.error?.message ?? res.statusText;
+    noteClaudeFailure(res.status, msg, Number(res.headers.get("retry-after")) || null);
+    throw new Error(`Claude API ${res.status}: ${msg}`);
+  }
   return extractJson((body?.content ?? []).filter((b: any) => b.type === "text").map((b: any) => b.text).join(""));
 }
 

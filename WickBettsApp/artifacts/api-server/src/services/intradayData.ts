@@ -34,6 +34,7 @@ interface YahooChartResult {
 export const YAHOO_HOSTS = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"] as const;
 
 /** Per-feed health, read by the auto-trader's data-health alerts. */
+const lastFailWarn = new Map<string, number>();
 export const yahooHealth = { lastOkAt: 0, lastErrorAt: 0, lastError: "" as string, servedFromCache: 0 };
 
 /** Last good response per (symbol, interval, range), served if Yahoo is unreachable. */
@@ -79,10 +80,9 @@ async function fetchYahooBars(symbol: string, interval: string, range: string): 
       const res = await fetch(url, { headers: YAHOO_HEADERS, signal: AbortSignal.timeout(10_000) });
       if (!res.ok) throw new Error(`HTTP ${res.status} from ${host}`);
       const bars = parseChart((await res.json()) as { chart?: { result?: YahooChartResult[]; error?: unknown } });
-      if (bars.length) {
-        lastGood.set(key, { at: Date.now(), bars });
-        yahooHealth.lastOkAt = Date.now();
-      }
+      if (!bars.length) throw new Error(`no bars from ${host} (HTTP ${res.status})`);
+      lastGood.set(key, { at: Date.now(), bars });
+      yahooHealth.lastOkAt = Date.now();
       return bars;
     } catch (err) {
       lastErr = err;
@@ -96,7 +96,12 @@ async function fetchYahooBars(symbol: string, interval: string, range: string): 
     logger.warn({ symbol, interval, range, ageMin: Math.round((Date.now() - cached.at) / 60_000) }, "Yahoo unreachable on both hosts; serving last good bars");
     return cached.bars;
   }
-  logger.debug({ err: lastErr, symbol, interval, range }, "Yahoo bars fetch failed on both hosts");
+  // Visible (warn), once an hour per symbol: the day-trade scan failed all of Dec 16 with the reason hidden at debug.
+  const warnKey = `${symbol}|${interval}`;
+  if (Date.now() - (lastFailWarn.get(warnKey) ?? 0) > 3_600_000) {
+    lastFailWarn.set(warnKey, Date.now());
+    logger.warn(`[yahoo] ${symbol} ${interval}/${range} failed on both hosts: ${yahooHealth.lastError}`);
+  } else logger.debug({ err: lastErr, symbol, interval, range }, "Yahoo bars fetch failed on both hosts");
   return [];
 }
 
