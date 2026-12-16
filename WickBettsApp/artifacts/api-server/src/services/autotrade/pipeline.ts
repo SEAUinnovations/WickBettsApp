@@ -18,7 +18,7 @@
 import { LEVEL_REVERSAL_EVALUATOR } from "./levelReversal.js";
 import { scalpEvaluator, scalpSpreadCheck } from "./scalp.js";
 import { CANDLE_EVALUATOR } from "./candles.js";
-import { confluenceStats, type ConfluenceKey, type ConfluenceStat, type Tags } from "./confluence.js";
+import { bestMix, confluenceStats, type ConfluenceKey, type ConfluenceStat, type MixStat, type Tags } from "./confluence.js";
 import {
   evaluateEmaCross,
   evaluateSmcConfluence,
@@ -280,6 +280,12 @@ export interface LaneStats {
   lastTradeAt: number | null;
   /** Per-confluence split: which ones are proven to help on this lane. */
   confluence?: Partial<Record<ConfluenceKey, ConfluenceStat>>;
+  /**
+   * Set when a combination of confluences proved better than the lane alone
+   * (confluence.ts bestMix): the stats above are then the mixed strategy's, and
+   * the lane only trades when every confluence in the mix agrees.
+   */
+  mix?: MixStat & { base: { trades: number; winRate: number; avgR: number; profitFactor: number | null } };
 }
 
 export const GRADING = {
@@ -298,14 +304,14 @@ export const GRADING = {
   /** …unless the backtest still loses more than this per trade after costs. */
   floorAvgR: -0.2,
   /** Bump when the rules change so every account is re-graded on the next tick. */
-  version: 9,
+  version: 10,
   /**
    * Bump when backtest trades get new confluence tags or the backtest rules change (9 → never
    * against the 1H / 4H trend, htfTrend.ts; 8 → price action and the
    * setup edge, setupScore.ts): settled lanes tagged before are backtested once more
    * so every lane learns the new reads.
    */
-  tagsVersion: 2,
+  tagsVersion: 3,
 } as const;
 
 /**
@@ -325,7 +331,22 @@ export function isSettled(stats: LaneStats | null | undefined, historyDays: numb
   );
 }
 
+/**
+ * Grades a lane's backtest. If a confluence mix (bestMix) proves better on trades
+ * it never saw, the lane is graded as the mixed strategy: the trades where the
+ * whole mix agreed.
+ */
 export function gradeLane(trades: SimTrade[], now: number): LaneStats {
+  const base = gradeTrades(trades, now);
+  const mix = bestMix(trades);
+  if (!mix) return base;
+  const mixed = gradeTrades(trades.filter((t) => mix.keys.every((k) => t.tags?.[k] === true)), now);
+  // Only if the mixed strategy also grades better (score blends size and recency).
+  if (mixed.score <= base.score) return base;
+  return { ...mixed, confluence: base.confluence, mix: { ...mix, base: { trades: base.trades, winRate: base.winRate, avgR: base.avgR, profitFactor: base.profitFactor } } };
+}
+
+function gradeTrades(trades: SimTrade[], now: number): LaneStats {
   const n = trades.length;
   const wins = trades.filter((t) => t.r > 0).length;
   const sum = trades.reduce((a, t) => a + t.r, 0);
@@ -381,7 +402,7 @@ export function stageFor(s: LaneStats): { stage: Stage; why: string } {
 }
 
 /** Risk multiplier per stage; live accounts only trade active lanes. */
-export function riskScaleFor(stage: Stage, environment: "demo" | "live", probation: { demo: number; live: number } = { demo: 0.5, live: 0 }): number {
+export function riskScaleFor(stage: Stage, environment: "demo" | "live", probation: { demo: number; live: number } = { demo: 0, live: 0 }): number {
   if (stage === "active") return 1;
   if (stage === "probation") return probation[environment];
   return 0;

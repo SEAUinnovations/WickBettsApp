@@ -8,6 +8,7 @@
 //
 // Stats are preformatted chips so the app renders every bot's card the same way.
 
+import { CONFLUENCE_SHORT } from "./autotrade/confluence.js";
 import type { AutotradeStrategy, PropLane, OptionLane, StockLane } from "../lib/db.js";
 import { playbookByKey, type LaneStats } from "./autotrade/pipeline.js";
 import type { PropLaneStats } from "./autotrade/propfirm/lanes.js";
@@ -26,6 +27,8 @@ export interface TradeBasis {
   kind: "lane" | "playbook" | "hand" | "unmatched";
   /** e.g. "S/R + FVG + RSI · 15m · XAUUSD". */
   title: string;
+  /** Set on a mixed lane: the confluences that must all agree, appended to the strategy (e.g. ["Order flow", "NY / Asia session"]). */
+  mixed?: string[] | null;
   laneId?: string | null;
   /** Lane stage when the trade was taken: learning | probation | active | benched, or the options / crypto equivalents. */
   stage?: string | null;
@@ -58,6 +61,11 @@ function laneStatChips(s: Partial<LaneStats> | null | undefined): BasisStat[] {
   ];
   if (s.recentAvgR !== null && s.recentAvgR !== undefined && (s.recentTrades ?? 0) > 0) out.push({ label: `Last 30d (${s.recentTrades})`, value: r2(s.recentAvgR), tone: toneOf(s.recentAvgR) });
   if (s.maxDrawdownR) out.push({ label: "Max DD", value: `−${Math.abs(s.maxDrawdownR).toFixed(1)}R` });
+  // Mixed lane: what the strategy alone made, and the mix on trades it never saw.
+  if (s.mix) {
+    out.push({ label: `Alone (${s.mix.base.trades})`, value: r2(s.mix.base.avgR), tone: toneOf(s.mix.base.avgR) });
+    out.push({ label: `Mix unseen (${s.mix.test.n})`, value: r2(s.mix.test.avgR), tone: toneOf(s.mix.test.avgR) });
+  }
   return out;
 }
 
@@ -65,9 +73,12 @@ function laneStatChips(s: Partial<LaneStats> | null | undefined): BasisStat[] {
 export function strategyBasis(s: AutotradeStrategy, why?: string | null, asOf: TradeBasis["asOf"] = "entry"): TradeBasis {
   const pb = s.playbook ? playbookByKey(s.playbook) : null;
   const name = pb?.name ?? STRATEGY_NAMES[s.type] ?? s.type;
+  const mix = (s.stats as Partial<LaneStats> | null)?.mix;
+  const mixed = mix ? mix.keys.map((k) => CONFLUENCE_SHORT[k]) : null;
   return {
     kind: "lane",
-    title: `${name} · ${s.timeframe} · ${s.symbol}`,
+    title: mixed ? `Mixed: ${name} + ${mixed.join(" + ")} · ${s.timeframe} · ${s.symbol}` : `${name} · ${s.timeframe} · ${s.symbol}`,
+    mixed,
     laneId: s.id,
     stage: s.stage,
     stageReason: s.stageReason,

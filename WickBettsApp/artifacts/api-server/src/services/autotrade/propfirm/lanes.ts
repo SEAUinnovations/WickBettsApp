@@ -114,9 +114,9 @@ export async function allPropLanes(): Promise<PropLane[]> {
   return (await db.select().from(propLanesTable)) as PropLane[];
 }
 
-/** Lanes a prop account may trade: active everywhere; probation only on evaluations (half risk). */
+/** Lanes a prop account may trade: proven (active) only, evaluation and funded alike (owner, Dec 16). */
 export function tradableLanes(lanes: PropLane[], phase: "eval" | "funded", rrs: number[] = [...PROP_RRS]): PropLane[] {
-  return lanes.filter((l) => rrs.includes(l.rr) && (l.stage === "active" || (phase === "eval" && l.stage === "probation")));
+  return lanes.filter((l) => rrs.includes(l.rr) && l.stage === "active");
 }
 
 // ── Live signal ─────────────────────────────────────────────────────────────

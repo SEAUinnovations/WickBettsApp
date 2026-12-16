@@ -244,10 +244,8 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
 
     // Best qualified lane per symbol trades; everything else is switched off.
     const env = acct.environment === "live" ? "live" : "demo";
-    const prof0 = RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)];
-    // Demo exists to keep testing (owner, Dec 15): probation lanes always trade there, at half risk at
-    // least, whatever the profile; the profile's own probation rule still governs LIVE.
-    const prof = { ...prof0, probation: { ...prof0.probation, demo: Math.max(prof0.probation.demo, 0.5) } };
+    // Same rules on demo and live (owner, Dec 16): demo results must predict live.
+    const prof = RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)];
     // Every qualifying lane is switched on; the risk rules still allow only
     // one open position per symbol, so the first setup to fire takes it.
     let pickedIds = new Set(graded.filter((g) => riskScaleFor(g.stage, env as "demo" | "live", prof.probation) > 0).map((g) => g.lane.id));
@@ -263,10 +261,8 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     // the best per market, a handful at most. Lanes still learning or on probation can get in
     // on their real record; benched and retired lanes can't.
     const gateWhy = new Map<string, string>();
-    // Aggressive's gate (best setups only) limits LIVE. On DEMO the gate's picks trade full size and
-    // every other qualifying lane keeps trading by stage, so demo goes on testing and learning
-    // (scalping included) instead of sitting on a handful of lanes.
-    const gateLimits = !!prof.laneGate && env === "live";
+    // Aggressive's gate (best setups only) limits demo and live alike.
+    const gateLimits = !!prof.laneGate;
     let gatePicks = new Set<string>();
     if (prof.laneGate) {
       const gated = pickGatedLanes(
@@ -296,7 +292,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
           : riskScaleFor(g.stage, env, prof.probation) > 0
             ? `${g.why}; another playbook on ${g.lane.symbol} scores higher`
             : g.stage === "probation"
-              ? `${g.why}; ${env === "live" ? "live" : "this risk setting"} trades active lanes only`
+              ? `${g.why}; only proven (active) lanes trade, demo and live`
               : g.why;
       await db
         .update(autotradeStrategiesTable)

@@ -51,7 +51,7 @@ test("stageFor walks learning → probation/active → benched", () => {
 });
 
 test("riskScaleFor and pickPerSymbol", () => {
-  assert.equal(riskScaleFor("probation", "demo"), 0.5);
+  assert.equal(riskScaleFor("probation", "demo"), 0); // demo = live: proven lanes only (Dec 16)
   assert.equal(riskScaleFor("probation", "live"), 0);
   assert.equal(riskScaleFor("active", "live"), 1);
   const lanes = [
@@ -59,7 +59,8 @@ test("riskScaleFor and pickPerSymbol", () => {
     { symbol: "XAUUSD", stage: "probation" as const, score: 0.3, environment: "demo" as const, id: "b" },
     { symbol: "NAS100", stage: "benched" as const, score: 0.5, environment: "demo" as const, id: "c" },
   ];
-  assert.deepEqual([...pickPerSymbol(lanes)].map((l) => l.id), ["b"]);
+  // Probation lanes no longer trade on demo either, so the proven lane wins its symbol.
+  assert.deepEqual([...pickPerSymbol(lanes)].map((l) => l.id), ["a"]);
 });
 
 test("stageFor benches a lane that loses on average even if recent trades won", () => {

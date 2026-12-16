@@ -65,7 +65,10 @@ test("a real breakout of a pattern drawn on real candles passes the candle check
   assert.equal(ok("a close beyond 105"), true);
   assert.equal(ok("measured probability"), true); // 73% published prior
   assert.ok(Math.abs(c.prob.p - 0.73) < 1e-9);
-  assert.ok(Math.abs(c.rr - (115 - c.entry) / (c.entry - 99.5)) < 1e-9 && c.entry === ihs.at(-1)!.c);
+  // Only 1:1.2 left from the last close, so it's watched, not confirmed: the entry is the breakout level.
+  assert.equal(c.status, "watch");
+  assert.equal(c.entry, 105);
+  assert.ok(Math.abs(c.rr - (115 - 105) / (105 - 99.5)) < 1e-9);
   // Anchors keep their bar times for the 4H re-check.
   assert.equal(c.points[2]!.t, ihs[65]!.t);
 });
@@ -149,4 +152,15 @@ test("rollUp makes whole candles and drops the one still forming", () => {
   const out = rollUp(hourly, H4, T0 + 10 * 3_600_000);
   assert.equal(out.length, 2);
   assert.deepEqual({ ...out[0], v: undefined }, { t: T0, o: 0, h: 4, l: -1, c: 3.5, v: undefined });
+});
+
+test("a breakout that has already run most of the way to its target is not confirmed (no late entries)", () => {
+  // Target just above the last close: under 1:1.5 left from here.
+  const late = checkPattern({ ...raw, target: 108 }, "XAUUSD", ihs, ihs, prob, [])!;
+  assert.notEqual(late.status, "confirmed");
+  assert.equal(late.checks.find((k) => k.label.startsWith("at least 1:1.5 left"))!.ok, false);
+  const ok = checkPattern(raw, "XAUUSD", ihs, ihs, prob, [])!;
+  assert.equal(ok.checks.find((k) => k.label.startsWith("at least 1:1.5 left"))!.ok, false); // 106.5 → 115 vs 99.5: 1:1.2
+  const roomy = checkPattern({ ...raw, target: 120 }, "XAUUSD", ihs, ihs, prob, [])!;
+  assert.equal(roomy.checks.find((k) => k.label.startsWith("at least 1:1.5 left"))!.ok, true);
 });

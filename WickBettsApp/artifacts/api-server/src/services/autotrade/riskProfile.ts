@@ -170,7 +170,10 @@ export interface ProfileSpec {
   riskPerTradePct: number;
   maxDailyLossPct: number;
   maxOpenPositions: number;
-  /** Risk scale by lane stage (demo / live). */
+  /**
+   * Risk scale for probation (unproven) lanes. 0 on every profile, demo and live alike
+   * (owner, Dec 16): only proven lanes trade, and demo behaves exactly like live.
+   */
   probation: { demo: number; live: number };
   /** Edge (R per trade) a confluence must show on a lane before it may block. */
   confluenceMinEdgeR: number;
@@ -210,24 +213,24 @@ export const RISK_PROFILES: Record<RiskProfile, ProfileSpec> = {
     riskPerTradePct: 1,
     maxDailyLossPct: 4,
     maxOpenPositions: 6,
-    probation: { demo: 0.5, live: 0 },
+    probation: { demo: 0, live: 0 },
     confluenceMinEdgeR: 0.15,
     alwaysRequire: [],
     goalAutoMax: 1.5,
     edge: { minE: 0, minEV: 0.1 },
-    summary: "1% a trade, stop the session at −4%. Proven lanes plus promising ones at half size; confluences that proved an edge are required.",
+    summary: "1% a trade, stop the session at −4%. Proven lanes only; confluences that proved an edge are required.",
   },
   high: {
     label: "High",
     riskPerTradePct: 2,
     maxDailyLossPct: 6,
     maxOpenPositions: 10,
-    probation: { demo: 1, live: 0.5 },
+    probation: { demo: 0, live: 0 },
     confluenceMinEdgeR: 0.3,
     alwaysRequire: [],
     goalAutoMax: 2,
     edge: { minE: -0.15, minEV: 0 },
-    summary: "2% a trade, stop the session at −6%. Promising lanes at full size; only strongly proven confluences block. More trades, bigger swings.",
+    summary: "2% a trade, stop the session at −6%. Proven lanes only; only strongly proven confluences block. More trades, bigger swings.",
   },
   aggressive: {
     label: "Aggressive",

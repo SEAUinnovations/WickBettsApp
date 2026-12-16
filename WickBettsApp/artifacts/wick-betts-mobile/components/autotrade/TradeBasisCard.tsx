@@ -10,6 +10,8 @@ import { GREEN, ORANGE, fmtTime } from './shared';
 export interface TradeBasis {
   kind: 'lane' | 'playbook' | 'hand' | 'unmatched';
   title: string;
+  /** Mixed lane: the confluences that must all agree, appended to the strategy. */
+  mixed?: string[] | null;
   laneId?: string | null;
   stage?: string | null;
   stageReason?: string | null;
@@ -38,12 +40,12 @@ export function TradeBasisCard({ basis }: { basis: TradeBasis | null | undefined
     <Pressable
       onPress={() => setOpen((o) => !o)}
       accessibilityRole="button"
-      accessibilityLabel={`${basis.kind === 'playbook' ? 'Playbook' : 'Lane'}: ${basis.title}. ${basis.stats.map((x) => `${x.label} ${x.value}`).join(', ')}. ${open ? 'Hide' : 'Show'} details`}
+      accessibilityLabel={`${basis.kind === 'playbook' ? 'Playbook' : basis.mixed?.length ? 'Mixed' : 'Lane'}: ${basis.title}. ${basis.stats.map((x) => `${x.label} ${x.value}`).join(', ')}. ${open ? 'Hide' : 'Show'} details`}
       style={{ marginTop: 6, borderWidth: 1, borderColor: quiet ? colors.border : `${colors.primary}66`, borderRadius: 10, padding: 8, backgroundColor: quiet ? 'transparent' : `${colors.primary}0F` }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
         <Ionicons name={quiet ? 'help-circle-outline' : 'analytics-outline'} size={13} color={quiet ? colors.mutedForeground : colors.primary} />
         <Text style={{ color: colors.mutedForeground, fontSize: 10, fontFamily: 'Inter_700Bold', letterSpacing: 0.5 }}>
-          {basis.kind === 'playbook' ? 'PLAYBOOK' : basis.kind === 'lane' ? 'LANE' : 'WHY'}
+          {basis.kind === 'playbook' ? 'PLAYBOOK' : basis.kind === 'lane' ? (basis.mixed?.length ? 'MIXED' : 'LANE') : 'WHY'}
         </Text>
         <Text style={{ color: colors.foreground, fontSize: 12, fontFamily: 'Inter_700Bold', flex: 1 }} numberOfLines={open ? 3 : 1}>
           {basis.title}

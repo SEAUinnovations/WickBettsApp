@@ -22,6 +22,8 @@ export const VISION = {
   /** Setup edge (setupScore.ts) that counts as agreement. */
   edgeAgree: 0.15,
   minProbability: 0.5,
+  /** Reward left to the target from the current price, per unit of risk to the stop (a late entry isn't an idea). */
+  minRewardRisk: 1.5,
   /** Hourly history fetched per market (rolled up into 4H and daily). */
   historyDays: 200,
   keepDays: 14,
@@ -146,7 +148,11 @@ export function checkPattern(
   const prob = probOf(kind, raw.tf);
   const probOk = add(`measured probability ≥ ${Math.round(VISION.minProbability * 100)}% (${Math.round(prob.p * 100)}%)`, prob.p >= VISION.minProbability);
 
-  const confirmed = valid && broke && (detector || edgeOk) && htfOk && probOk;
+  const left = dir * (raw.target - last.c);
+  const risk = dir * (last.c - raw.invalidation);
+  const rrLeft = risk > 0 ? left / risk : 0;
+  const rrOk = add(`at least 1:${VISION.minRewardRisk} left from here (1:${rrLeft.toFixed(1)})`, rrLeft >= VISION.minRewardRisk);
+  const confirmed = valid && broke && (detector || edgeOk) && htfOk && probOk && rrOk;
   const entry = confirmed ? last.c : raw.breakout;
   return {
     id: `${symbol}|${raw.tf}|${kind}|${breakoutAt ?? Math.round(raw.breakout * 1e6)}`,

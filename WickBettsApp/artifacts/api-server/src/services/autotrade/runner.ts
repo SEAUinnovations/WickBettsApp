@@ -27,7 +27,7 @@ import { scalpSpreadCheck } from "./scalp.js";
 import { onBreakout, setLive, type Breakout } from "./livePrices.js";
 import { startOandaStream } from "./oandaStream.js";
 import { deskCheck, dirOf, report, syncAccount } from "../deskBus.js";
-import { confluenceGate, volumeTags, type Tags } from "./confluence.js";
+import { confluenceGate, mixGate, volumeTags, type MixStat, type Tags } from "./confluence.js";
 import { candleTag } from "./candles.js";
 import { RISK_PROFILES, floorRisk, profileOf, laneQualifies, type GateStats } from "./riskProfile.js";
 import { AUTO_LIMITS, edgeSizing, marketMinCheck, autoOn, autoRiskPlan, costedStop, drawdownHaltLiftable, sessionStartWithFlows, lossesInARow, nextPeak, riskStateOf, spreadCheck, type AutoRiskPlan } from "./autoRisk.js";
@@ -57,7 +57,7 @@ import { databentoStatus } from "./databento.js";
 
 /** TradeLocker (GenesisFX) vs Tradovate accounts share the table. */
 export const isTradovate = (a: Pick<AutotradeAccount, "provider">) => a.provider === "tradovate";
-import { LIVE_TRADES_PER_SESSION, LOSS_LIMIT_HALT, lossHaltExpired, OFF_SESSION_MIN_WINRATE, SESSION_LABEL, activeSession, lossPeriodKey, lossPeriodLabel, sessionWindowStart, type SessionName } from "./sessions.js";
+import { LOSS_LIMIT_HALT, lossHaltExpired, OFF_SESSION_MIN_WINRATE, SESSION_LABEL, activeSession, lossPeriodKey, lossPeriodLabel, sessionWindowStart, type SessionName } from "./sessions.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { asBasis, handBasis, strategyBasis, unmatchedBasis, type TradeBasis } from "../tradeBasis.js";
 import { accountTradesInMode, getBotMode } from "../botMode.js";
@@ -734,8 +734,8 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
   const placedThisPass = new Set<number>();
   // The trades-per-day cap still counts the UTC day (`today` is the loss-limit session key).
   let tradesToday = await countTradesSince(acct.id, new Date(`${utcDate(now)}T00:00:00.000Z`));
-  // Live: at most LIVE_TRADES_PER_SESSION orders per session.
-  let sessionTrades = acct.environment === "live" ? await countTradesSince(acct.id, sessionWindowStart(now)) : 0;
+  // Orders this session (counted for the status line; no cap).
+  let sessionTrades = await countTradesSince(acct.id, sessionWindowStart(now));
 
   const weekOpen = fxWeekOpen(now);
   const is247 = (symbol: string) => {
@@ -1764,10 +1764,7 @@ async function tickStrategy(
     }
   }
 
-  if (acct.environment === "live" && (ctx.sessionTrades ?? 0) >= LIVE_TRADES_PER_SESSION) {
-    await logEvent({ ...base, kind: "risk_block", message: `Live account: ${LIVE_TRADES_PER_SESSION} trades already this ${ctx.session ? SESSION_LABEL[ctx.session] : "off-session window"}; next ones wait for the next session` });
-    return false;
-  }
+  // No trades-per-session cap (owner, Dec 16): scalping lanes may need many entries; the daily loss limit guards the downside.
 
   // Desk bus: never against another bot's position on the same market, and one bet per market.
   const desk = deskCheck({ bot: "genesisfx", accountId: acct.id, live: acct.environment === "live", symbol: inst.symbol, dir: idea.side === "buy" ? "long" : "short" });
@@ -1832,6 +1829,12 @@ async function tickStrategy(
   const cg = confluenceGate(laneConf, liveTags, { minEdgeR: prof.confluenceMinEdgeR, alwaysRequire: prof.alwaysRequire });
   if (!cg.ok) {
     await logEvent({ ...base, kind: "risk_block", message: cg.reason });
+    return false;
+  }
+  // Mixed lanes (confluence.ts bestMix): graded on the trades where the whole mix agreed, so they only enter then.
+  const mg = mixGate((strat.stats as { mix?: MixStat } | null)?.mix, liveTags);
+  if (!mg.ok) {
+    await logEvent({ ...base, kind: "risk_block", message: mg.reason });
     return false;
   }
   // The setup-edge equation (setupScore.ts): price action + order flow + volume, weighted by
