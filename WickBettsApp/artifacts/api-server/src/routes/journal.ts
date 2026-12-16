@@ -190,7 +190,9 @@ router.get("/", async (req: Request, res: Response) => {
     stats: tradeStats(allFx.filter((t) => t.accountId === a.id && t.closedAt).map((t) => ({ pnl: t.pnl, volume: t.lots, closedAt: t.closedAt! }))),
     depositsUsd: a.depositsUsd ?? null,
     withdrawalsUsd: a.withdrawalsUsd ?? null,
-    cashUsd: a.lastCashBalance ?? null,
+    // Live: the broker's cash. Demo: the bot's own demo balance (its starting capital plus results), the
+    // figure the Futures panel shows, not the demo broker account's full cash.
+    cashUsd: a.environment === "live" ? (a.lastCashBalance ?? null) : (a.lastEquity ?? a.lastCashBalance ?? null),
     creditUsd: a.lastCredit ?? null,
   }));
   const days = dayTotals(entries, tz);
