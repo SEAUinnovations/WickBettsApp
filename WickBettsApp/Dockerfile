@@ -21,6 +21,13 @@ ENV PORT=8080
 # "pnpm: No such file or directory" before the app ever starts.
 RUN npm install -g pnpm@11.21.0
 
+# Fonts for server-drawn charts (vision agent: sharp renders SVG text with
+# fontconfig). Without them the bar numbers and price axis come out blank and
+# the model can't read prices off the picture.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends fontconfig fonts-dejavu-core \
+  && rm -rf /var/lib/apt/lists/*
+
 COPY --from=build /app/artifacts/api-server/dist ./artifacts/api-server/dist
 # ASHHEADS layer art + manifest (services/ashheads/catalog.ts reads them at runtime)
 COPY --from=build /app/artifacts/api-server/assets ./artifacts/api-server/assets
