@@ -17,6 +17,9 @@
 //   account.enabled             per-account on/off in the admin screen ("Pause all" turns every one off)
 //   account.haltedReason        set by the daily loss limit or "Stop & flatten"
 
+import { needsHuman, requestApproval, staleReason, waitFor } from "./tradeApprovals.js";
+import "./approvalNotifier.js";
+import { approvalChart } from "./approvalChart.js";
 import { accountDayStart, accountTradingEquity, clearResetHalts } from "../capital.js";
 import { accountFunds, applyMarginCap, blownReason, creditChanged, DEFAULT_LEVERAGE, isCreditHalt, marginCapLots, openPnlOf, stateHasOpenPnl } from "./accountFunds.js";
 import { alpacaStreamStatus, startAlpacaStream } from "../alpaca/stream.js";
@@ -1982,44 +1985,93 @@ async function tickStrategy(
     planCtx,
     nowMs,
   });
-  try {
-    // The lane's stat card as it stood when the bot decided (tradeBasis.ts): stamped on the order, shown on the open trade.
-    const basis = strategyBasis(strat, idea.reason);
-    const { orderId, response } = await client.placeMarketBracket(
-      acct.brokerAccountId,
-      acct.brokerAccNum,
-      inst.ins,
-      idea.side,
-      sizing.lots,
-      sl,
-      tp,
-      `wick-${strat.id.slice(0, 8)}`,
+  const placeNow = async (extraNote = ""): Promise<boolean> => {
+    try {
+      // The lane's stat card as it stood when the bot decided (tradeBasis.ts): stamped on the order, shown on the open trade.
+      const basis = strategyBasis(strat, idea.reason);
+      const { orderId, response } = await client.placeMarketBracket(
+        acct.brokerAccountId,
+        acct.brokerAccNum,
+        inst.ins,
+        idea.side,
+        sizing.lots,
+        sl,
+        tp,
+        `wick-${strat.id.slice(0, 8)}`,
+      );
+      await logEvent({
+        ...base,
+        kind: "order_placed",
+        lots: sizing.lots,
+        entryPrice: entry,
+        stopLoss: sl,
+        takeProfit: tp,
+        brokerOrderId: orderId,
+        message:
+          `${idea.side.toUpperCase()} ${sizing.lots} ${inst.symbol} @ ~${entry}, risking ~${sizing.riskAmount.toFixed(2)} ${inst.accountCurrency}` +
+          contextNote +
+          `; ${vol.note}; ${cg.note}; ${edge.note}${es ? `; ${es.note}` : ""}${desk.note ? `; ${desk.note}` : ""}${extraNote}`,
+        payload: { order: response, plan, basis } as any,
+      }, plan);
+      ctx.placed?.add(inst.ins.tradableInstrumentId);
+      // Copy trading: followers get this trade now, in parallel, each sized by its own rules.
+      void copyTradeLockerEntry(acct, { symbol: inst.symbol, side: idea.side, entry, stop: sl, target: tp, at: Date.now(), orderId, basis }).catch((err) =>
+        logger.warn(`[copy] ${acct.label}: ${err instanceof Error ? err.message : String(err)}`),
+      );
+      return true;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      await logEvent({ ...base, kind: "order_failed", lots: sizing.lots, entryPrice: entry, stopLoss: sl, takeProfit: tp, message, payload: { plan } as any }, plan);
+      return false;
+    }
+  };
+
+  // LIVE + a proven lane that wins less than 40% of the time: ask a human first (tradeApprovals.ts).
+  // The equation passed, but most single trades on this lane lose. Demo just takes it (testing).
+  const laneStats = strat.stats as { winRate?: number; avgR?: number } | null;
+  if (needsHuman(acct.environment === "live", laneStats?.winRate)) {
+    const snapshot = await approvalChart(closed, { symbol: inst.symbol, side: idea.side, entry, stop: sl, target: tp, lane: strategyBasis(strat).title, tfLabel: strat.timeframe, why: idea.reason }).catch(() => null);
+    const req = requestApproval(
+      `${strat.id}:${idea.barTime}`,
+      {
+        bot: "genesisfx",
+        accountId: acct.id,
+        accountLabel: acct.label,
+        symbol: inst.symbol,
+        side: idea.side,
+        size: sizing.lots,
+        entry,
+        stop: sl,
+        target: tp,
+        riskAmount: sizing.riskAmount,
+        currency: inst.accountCurrency,
+        lane: strategyBasis(strat).title,
+        laneWinRate: laneStats!.winRate!,
+        laneAvgR: laneStats?.avgR ?? null,
+        edgeP: edge.p,
+        edgeEv: edge.ev,
+        why: idea.reason,
+        expiresAt: Date.now() + waitFor(tfMs),
+      },
+      async () => {
+        const q = await client.getQuote(acct.brokerAccNum, inst.ins);
+        const px = idea.side === "buy" ? q.ask : q.bid;
+        const stale = staleReason({ side: idea.side, entry, stop: sl, target: tp }, px);
+        if (stale) throw new Error(`Not placed: ${stale}`);
+        const open = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum, { fresh: true }).catch(() => [] as TlPosition[]);
+        if (open.some((p) => p.tradableInstrumentId === inst.ins.tradableInstrumentId)) throw new Error(`Not placed: a ${inst.symbol} position is already open`);
+        const ok = await placeNow("; approved by you");
+        if (!ok) throw new Error("The broker rejected the order (see the bot log)");
+        return `Placed ${idea.side.toUpperCase()} ${sizing.lots} ${inst.symbol} @ ~${px}`;
+      },
+      snapshot,
     );
-    await logEvent({
-      ...base,
-      kind: "order_placed",
-      lots: sizing.lots,
-      entryPrice: entry,
-      stopLoss: sl,
-      takeProfit: tp,
-      brokerOrderId: orderId,
-      message:
-        `${idea.side.toUpperCase()} ${sizing.lots} ${inst.symbol} @ ~${entry}, risking ~${sizing.riskAmount.toFixed(2)} ${inst.accountCurrency}` +
-        contextNote +
-        `; ${vol.note}; ${cg.note}; ${edge.note}${es ? `; ${es.note}` : ""}${desk.note ? `; ${desk.note}` : ""}`,
-      payload: { order: response, plan, basis } as any,
-    }, plan);
-    ctx.placed?.add(inst.ins.tradableInstrumentId);
-    // Copy trading: followers get this trade now, in parallel, each sized by its own rules.
-    void copyTradeLockerEntry(acct, { symbol: inst.symbol, side: idea.side, entry, stop: sl, target: tp, at: Date.now(), orderId, basis }).catch((err) =>
-      logger.warn(`[copy] ${acct.label}: ${err instanceof Error ? err.message : String(err)}`),
-    );
-    return true;
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    await logEvent({ ...base, kind: "order_failed", lots: sizing.lots, entryPrice: entry, stopLoss: sl, takeProfit: tp, message, payload: { plan } as any }, plan);
+    if (req) {
+      await logEvent({ ...base, kind: "suggestion", entryPrice: entry, stopLoss: sl, takeProfit: tp, lots: sizing.lots, message: `Waiting for your approval (LIVE): ${laneStats!.winRate! < 1 ? Math.round(laneStats!.winRate! * 100) : "?"}% win-rate lane; ${edge.note}. Expires in ${Math.round(waitFor(tfMs) / 60_000)} min.` });
+    }
     return false;
   }
+  return placeNow();
 }
 
 const STRATEGY_LABELS: Record<string, string> = {

@@ -51,7 +51,7 @@ test("stageFor walks learning → probation/active → benched", () => {
 });
 
 test("riskScaleFor and pickPerSymbol", () => {
-  assert.equal(riskScaleFor("probation", "demo"), 0); // demo = live: proven lanes only (Dec 16)
+  assert.equal(riskScaleFor("probation", "demo", { demo: 0.5, live: 0 }), 0.5); // demo tests, live never (Dec 16)
   assert.equal(riskScaleFor("probation", "live"), 0);
   assert.equal(riskScaleFor("active", "live"), 1);
   const lanes = [
@@ -59,7 +59,7 @@ test("riskScaleFor and pickPerSymbol", () => {
     { symbol: "XAUUSD", stage: "probation" as const, score: 0.3, environment: "demo" as const, id: "b" },
     { symbol: "NAS100", stage: "benched" as const, score: 0.5, environment: "demo" as const, id: "c" },
   ];
-  // Probation lanes no longer trade on demo either, so the proven lane wins its symbol.
+  // pickPerSymbol uses the default scales (no probation): the proven lane wins its symbol.
   assert.deepEqual([...pickPerSymbol(lanes)].map((l) => l.id), ["a"]);
 });
 
@@ -79,13 +79,16 @@ test("real trades: summary, and they bench a lane the backtest liked", async () 
   assert.equal(applyRealResults({ stage: "probation", why: "x" }, realStats([{ pnl: -40, r: -1 }], 1)).stage, "probation");
 });
 
-test("30% backtest win rate unlocks demo trading unless it bleeds after costs", () => {
+test("win rate alone doesn't bench a lane that makes money; bleeding after costs does", () => {
   // 1 win of +2.2R for every 2 losses of −1R: 33% wins, +0.07R avg → probation.
   const ok = gradeLane(mk(Array.from({ length: 30 }, (_, i) => (i % 3 === 0 ? 2.2 : -1))), NOW);
   assert.equal(stageFor(ok).stage, "probation");
-  // 29% wins → benched.
+  // 29% wins at +3R: +0.16R a trade → not benched (owner, Dec 16: judged on expectancy).
   const low = gradeLane(mk(Array.from({ length: 31 }, (_, i) => (i < 9 ? 3 : -1))), NOW);
-  assert.equal(stageFor(low).stage, "benched");
+  assert.notEqual(stageFor(low).stage, "benched");
+  // 29% wins at +2R: −0.13R a trade → benched.
+  const lowLoss = gradeLane(mk(Array.from({ length: 31 }, (_, i) => (i < 9 ? 2 : -1))), NOW);
+  assert.equal(stageFor(lowLoss).stage, "benched");
   // 33% wins but −0.33R avg → benched (floor −0.2R).
   const bleed = gradeLane(mk(Array.from({ length: 30 }, (_, i) => (i % 3 === 0 ? 1 : -1))), NOW);
   assert.equal(stageFor(bleed).stage, "benched");
@@ -104,13 +107,28 @@ test("settled and profitable lanes are promoted to active; unprofitable or bench
   assert.equal(promoteSettled({ stage: "benched", why: "x" }, base, true, null).stage, "benched");
 });
 
-test("demo proof: needs 20 real demo trades, +0.1R, 40% wins and profit", async () => {
-  const { demoProof } = await import("./pipeline.js");
+test("demo proof: consistent (payoff-adjusted) and profitable, on any number of trades", async () => {
+  const { consistencyRatio, demoProof, realStats } = await import("./pipeline.js");
+  const run = (rs: number[]) => realStats(rs.map((r) => ({ pnl: r * 10, r })), rs.length);
   assert.equal(demoProof(null).ok, false);
-  assert.equal(demoProof({ taken: 10, closed: 10, wins: 6, pnl: 20, avgR: 0.4 }).ok, false);
-  assert.equal(demoProof({ taken: 25, closed: 25, wins: 12, pnl: 30, avgR: 0.2 }).ok, true);
-  assert.equal(demoProof({ taken: 25, closed: 25, wins: 8, pnl: 30, avgR: 0.2 }).ok, false); // 32% wins
-  assert.equal(demoProof({ taken: 25, closed: 25, wins: 12, pnl: -5, avgR: 0.2 }).ok, false); // losing money
+  // The owner's kind of setup: 25% wins at +4R vs −1R. Break-even 20% → ratio 1.25, +0.25R a trade.
+  const owner = run(Array.from({ length: 12 }, (_, i) => (i % 4 === 0 ? 4 : -1)));
+  assert.equal(consistencyRatio(owner)!.toFixed(2), "1.25");
+  assert.equal(demoProof(owner).ok, true);
+  // 60% wins at 1:1: break-even 50% → 1.2; passes on 10 trades (no fixed count).
+  const steady = run([1, 1, -1, 1, -1, 1, 1, -1, 1, -1]);
+  assert.equal(consistencyRatio(steady)!.toFixed(2), "1.20");
+  assert.equal(demoProof(steady).ok, true);
+  // Barely above break-even (ratio ~1.05): not consistent enough.
+  const thin = run([1.1, -1, 1.1, -1, 1.1, -1, -1, 1.1, -1, 1.1]);
+  assert.ok(consistencyRatio(thin)! < 1.15);
+  assert.equal(demoProof(thin).ok, false);
+  // One lucky winner isn't proof (needs 3 wins).
+  assert.equal(demoProof(run([5, -1])).ok, false);
+  // Losing money: never.
+  const loser = run([3, -1, -1, -1, -1, 3, -1, -1, -1, -1, 3, -1, -1, -1, -1]);
+  assert.equal(demoProof(loser).ok, false);
+  assert.match(demoProof(loser).why, /consistency/);
 });
 
 test("learning loop: real trades bench, demote and promote lanes", async () => {

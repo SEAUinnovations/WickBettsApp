@@ -171,8 +171,9 @@ export interface ProfileSpec {
   maxDailyLossPct: number;
   maxOpenPositions: number;
   /**
-   * Risk scale for probation (unproven) lanes. 0 on every profile, demo and live alike
-   * (owner, Dec 16): only proven lanes trade, and demo behaves exactly like live.
+   * Risk scale for probation (unproven) lanes (owner, Dec 16): demo is where lanes are
+   * tested and learned, so probation lanes trade there at half size on every profile;
+   * LIVE never tests: proven (active) lanes only. Everything else is the same on both.
    */
   probation: { demo: number; live: number };
   /** Edge (R per trade) a confluence must show on a lane before it may block. */
@@ -201,36 +202,36 @@ export const RISK_PROFILES: Record<RiskProfile, ProfileSpec> = {
     riskPerTradePct: 0.5,
     maxDailyLossPct: 2,
     maxOpenPositions: 3,
-    probation: { demo: 0, live: 0 },
+    probation: { demo: 0.5, live: 0 },
     confluenceMinEdgeR: 0.1,
     alwaysRequire: ["sma"],
     goalAutoMax: 1,
     edge: { minE: 0.15, minEV: 0.2 },
-    summary: "0.5% a trade, stop the session at −2%. Only proven lanes, with the trend (SMA stack) and every confluence that has shown an edge. Fewer, cleaner trades.",
+    summary: "0.5% a trade, stop the session at −2%. Live: only proven lanes (demo also tests promising ones at half size), with the trend (SMA stack) and every confluence that has shown an edge. Fewer, cleaner trades.",
   },
   moderate: {
     label: "Moderate",
     riskPerTradePct: 1,
     maxDailyLossPct: 4,
     maxOpenPositions: 6,
-    probation: { demo: 0, live: 0 },
+    probation: { demo: 0.5, live: 0 },
     confluenceMinEdgeR: 0.15,
     alwaysRequire: [],
     goalAutoMax: 1.5,
     edge: { minE: 0, minEV: 0.1 },
-    summary: "1% a trade, stop the session at −4%. Proven lanes only; confluences that proved an edge are required.",
+    summary: "1% a trade, stop the session at −4%. Live: proven lanes only (demo also tests promising ones at half size); confluences that proved an edge are required.",
   },
   high: {
     label: "High",
     riskPerTradePct: 2,
     maxDailyLossPct: 6,
     maxOpenPositions: 10,
-    probation: { demo: 0, live: 0 },
+    probation: { demo: 0.5, live: 0 },
     confluenceMinEdgeR: 0.3,
     alwaysRequire: [],
     goalAutoMax: 2,
     edge: { minE: -0.15, minEV: 0 },
-    summary: "2% a trade, stop the session at −6%. Proven lanes only; only strongly proven confluences block. More trades, bigger swings.",
+    summary: "2% a trade, stop the session at −6%. Live: proven lanes only (demo also tests promising ones at half size); only strongly proven confluences block. More trades, bigger swings.",
   },
   aggressive: {
     label: "Aggressive",
@@ -238,8 +239,8 @@ export const RISK_PROFILES: Record<RiskProfile, ProfileSpec> = {
     maxDailyLossPct: 30,
     // With auto risk on (default), the engine narrows this: one trade at a time under $1,000 (autoRisk.ts AGGRESSIVE_TIERS).
     maxOpenPositions: 3,
-    // Proven (active) lanes only, demo and live: at 10% a trade there's no room to "prove" a lane.
-    probation: { demo: 0, live: 0 },
+    // Live: proven (active) lanes only; demo tests the rest at half size.
+    probation: { demo: 0.5, live: 0 },
     confluenceMinEdgeR: 0.15,
     // With the trend only (SMA stack), whether or not it has proven an edge on the lane yet.
     alwaysRequire: ["sma"],

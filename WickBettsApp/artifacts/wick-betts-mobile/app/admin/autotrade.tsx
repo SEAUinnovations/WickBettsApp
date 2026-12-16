@@ -54,6 +54,7 @@ import { CopyTradingCard, copyRoles, type CopyState } from '@/components/autotra
 import { setSectionScroller } from '@/components/autotrade/sectionBus';
 import { useActive } from '@/hooks/useActive';
 import { useDisplayTimeZone } from '@/lib/displayTime';
+import { ApprovalsCard } from '@/components/autotrade/ApprovalsCard';
 
 interface Choice { id: string; accNum: string; name: string; currency: string | null; balance: number | null; connected?: boolean }
 
@@ -285,6 +286,8 @@ export default function AdminAutotradeScreen() {
           <ActivityIndicator style={{ marginTop: 40 }} color={colors.primary} />
         ) : (
           <>
+            {/* LIVE trades from low win-rate lanes wait here for Approve / Skip (hidden when there are none). */}
+            <ApprovalsCard api={api} />
             {/* First-time setup: one guide per bot, every step checked against the real state. */}
             <Collapsible id="setup" title="Setup guide" defaultOpen={!setup || setup.guides.some((g) => !g.ready)}
               summary={setup ? `${setup.guides.filter((g) => g.ready).length} of ${setup.guides.length} bots ready` : null}

@@ -32,6 +32,7 @@ const testEntries = {
   "autotrade-htf-trend.test": path.resolve(artifactDir, "src/services/autotrade/htfTrend.test.ts"),
   "autotrade-confluence-mix.test": path.resolve(artifactDir, "src/services/autotrade/confluenceMix.test.ts"),
   "options-math.test": path.resolve(artifactDir, "src/services/alpaca/optionsMath.test.ts"),
+  "autotrade-trade-approvals.test": path.resolve(artifactDir, "src/services/autotrade/tradeApprovals.test.ts"),
   "autotrade-auto-risk.test": path.resolve(artifactDir, "src/services/autotrade/autoRisk.test.ts"),
   "autotrade-fills.test": path.resolve(artifactDir, "src/services/autotrade/fills.test.ts"),
   "autotrade-ownership.test": path.resolve(artifactDir, "src/services/autotrade/ownership.test.ts"),
