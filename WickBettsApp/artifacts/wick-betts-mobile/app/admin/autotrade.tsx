@@ -21,6 +21,7 @@ import {
 import { ContextCard } from '@/components/autotrade/ContextCard';
 import { AnalystCard } from '@/components/autotrade/AnalystCard';
 import { SectorCard } from '@/components/autotrade/SectorCard';
+import { VisionCard } from '@/components/autotrade/VisionCard';
 import { NotificationBell } from '@/components/autotrade/NotificationBell';
 import { RiskPreviewCard } from '@/components/autotrade/RiskPreviewCard';
 import { RiskLevelPicker, type Level } from '@/components/autotrade/RiskLevelPicker';
@@ -314,6 +315,7 @@ export default function AdminAutotradeScreen() {
                 <>
                   <AnalystCard analyst={data.analyst} busy={busy} run={run} api={api} />
                   <SectorCard scan={data.sectorScan} busy={busy} run={run} api={api} adminApi={adminApi} />
+                  <VisionCard api={api} busy={busy} run={run} />
                   <ContextCard context={data.context} symbols={data.symbols} busy={busy} run={run} api={api} />
                 </>
               }

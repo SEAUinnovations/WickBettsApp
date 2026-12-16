@@ -59,6 +59,7 @@ import { copyCheck, propCopyRiskUsd, withTimeout } from "../copy/plan.js";
 import { termsAcceptedByOwner } from "../terms.js";
 import { propLaneBasis, type TradeBasis } from "../../tradeBasis.js";
 import { edgeEngage, edgeScore } from "../setupScore.js";
+import { againstText, patternInputFor } from "../vision/visionAgent.js";
 import { RISK_PROFILES, profileOf } from "../riskProfile.js";
 
 // ── Account config ──────────────────────────────────────────────────────────
@@ -422,7 +423,12 @@ async function findEntries(acct: AutotradeAccount, client: TradovateClient, rule
       continue;
     }
     // The setup-edge equation (setupScore.ts) at the lane's fixed reward:risk.
-    const edge = edgeScore(closed, idea.side, { baseWinRate: (lane.stats as { winRate?: number } | null)?.winRate ?? null, rr: lane.rr });
+    const pin = patternInputFor(sym, idea.side);
+    if (pin.against) {
+      await logEvent({ ...base, kind: "risk_block", message: `Chart pattern: ${againstText(pin.against)}` });
+      continue;
+    }
+    const edge = edgeScore(closed, idea.side, { baseWinRate: (lane.stats as { winRate?: number } | null)?.winRate ?? null, rr: lane.rr, pattern: pin.pattern });
     const eg = edgeEngage(edge, RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)].edge);
     if (!eg.ok) {
       await logEvent({ ...base, kind: "risk_block", message: eg.reason });

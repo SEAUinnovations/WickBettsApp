@@ -14,6 +14,7 @@
 //             updates from price action, levels, intermarket, relationships,
 //             calendar and headlines (runs on its own schedule; see below)
 
+import { visionBiasFor, visionStatus } from "./vision/visionAgent.js";
 import { randomUUID } from "node:crypto";
 import { desc, lt } from "drizzle-orm";
 import { claudeJson, hasAnthropicKey } from "../../lib/anthropic.js";
@@ -68,7 +69,7 @@ export const ANALYST_MAX_AGE_MS = 3 * HOUR;
 const NEWS_CACHE_MS = 15 * 60_000;
 
 export interface AgentStatus {
-  name: "index" | "intermarket" | "relationships" | "analyst" | "macro" | "news" | "calendar";
+  name: "index" | "intermarket" | "relationships" | "analyst" | "macro" | "news" | "calendar" | "vision";
   status: "ok" | "unavailable" | "error";
   detail: string;
   ms: number;
@@ -327,6 +328,19 @@ async function runAgents(src: BrokerSource | null): Promise<ContextSnapshot> {
         ms: 0,
       }
     : { name: "analyst", status: "unavailable", detail: hasAnthropicKey() ? "No report yet" : "ANTHROPIC_API_KEY not set", ms: 0 };
+  // Vision chart agent (vision/visionAgent.ts) runs on its own clock (after 4H closes); this reports on it.
+  const vs = visionStatus();
+  const visionBiases = ALLOWED_SYMBOLS.map((s) => [s, visionBiasFor(s, now)] as const).filter(([, b]) => b?.side);
+  const visionAgentStatus: AgentStatus = {
+    name: "vision",
+    status: vs.enabled && vs.lastRunAt && now - vs.lastRunAt <= 36 * 3_600_000 ? "ok" : "unavailable",
+    detail: !vs.enabled
+      ? hasAnthropicKey() ? "Turned off (VISION_ENABLED=false)" : "ANTHROPIC_API_KEY not set"
+      : !vs.lastRunAt
+        ? "Waiting for the next 4H close"
+        : `Daily + 4H charts read ${new Date(vs.lastRunAt).toISOString().slice(11, 16)} UTC · ${vs.confirmed} confirmed pattern${vs.confirmed === 1 ? "" : "s"}${visionBiases.length ? " · " + visionBiases.map(([s, b]) => `${s} ${b!.side === "buy" ? "▲" : "▼"}`).join(" ") : ""}`,
+    ms: 0,
+  };
 
   const indexScores = index.value ?? {};
   const events = calendar.value ?? [];
@@ -345,7 +359,7 @@ async function runAgents(src: BrokerSource | null): Promise<ContextSnapshot> {
   const snap: ContextSnapshot = {
     at: now,
     priceSources: priceData.sources,
-    agents: [index.status, intermarket.status, relationships.status, analystStatus, macro.status, news.status, calendar.status],
+    agents: [index.status, intermarket.status, relationships.status, analystStatus, macro.status, news.status, calendar.status, visionAgentStatus],
     indexScores,
     equityBreadth: equityBreadth(indexScores),
     macro: macro.value,

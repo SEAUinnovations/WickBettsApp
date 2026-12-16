@@ -7,6 +7,7 @@ import {
   real,
   bigint,
   jsonb,
+  index,
 } from "drizzle-orm/pg-core";
 
 // ── Admin-only automated trading (docs/adr/0012-admin-autotrade.md) ─────────
@@ -560,3 +561,43 @@ export const autotradeAgreementsTable = pgTable("autotrade_agreements", {
   acceptedAt: timestamp("accepted_at").notNull().defaultNow(),
 });
 export type AutotradeAgreement = typeof autotradeAgreementsTable.$inferSelect;
+
+// ── Vision chart agent (0056, api-server services/autotrade/vision) ──────────
+
+/** One annotated chart picture per run: a market on the daily or 4H, with the patterns found. */
+export const visionChartsTable = pgTable("vision_charts", {
+  id: text("id").primaryKey(),
+  symbol: text("symbol").notNull(),
+  /** "1D" | "4H" */
+  tf: text("tf").notNull(),
+  /** PNG, base64 (the chart with the confirmed patterns drawn over it). */
+  image: text("image").notNull(),
+  /** Patterns as checked: points, lines, levels, confirmations, probability. */
+  patterns: jsonb("patterns").notNull().default([]),
+  /** The market's bias from both timeframes' patterns at that moment. */
+  bias: jsonb("bias"),
+  model: text("model"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (t) => [index("vision_charts_symbol_tf_idx").on(t.symbol, t.tf, t.createdAt)]);
+export type VisionChart = typeof visionChartsTable.$inferSelect;
+
+/** Every pattern the vision agent confirmed or is watching, tracked to its target or invalidation. */
+export const chartPatternOutcomesTable = pgTable("chart_pattern_outcomes", {
+  /** `${symbol}|${tf}|${kind}|${breakout bar time}` so the same pattern is tracked once. */
+  id: text("id").primaryKey(),
+  symbol: text("symbol").notNull(),
+  tf: text("tf").notNull(),
+  kind: text("kind").notNull(),
+  side: text("side").notNull(),
+  entry: real("entry").notNull(),
+  stop: real("stop").notNull(),
+  target: real("target").notNull(),
+  /** Open time of the bar whose close confirmed the breakout. */
+  breakoutAt: timestamp("breakout_at").notNull(),
+  /** open | target | stop | expired */
+  outcome: text("outcome").notNull().default("open"),
+  baseline: real("baseline"),
+  resolvedAt: timestamp("resolved_at"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+export type ChartPatternOutcome = typeof chartPatternOutcomesTable.$inferSelect;

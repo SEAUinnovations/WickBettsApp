@@ -61,7 +61,7 @@ test("lanes learn their weights from what their backtest proved", () => {
   // Order flow proved +0.30R: its weight doubles; volume proved nothing useful: it drops.
   const w = learnedWeights({ flow: stat(0.3), volume: stat(-0.1) });
   assert.ok(w.of > DEFAULT_WEIGHTS.of && w.vol < DEFAULT_WEIGHTS.vol);
-  assert.ok(Math.abs(w.pa + w.of + w.vol - 1) < 1e-12);
+  assert.ok(Math.abs(w.pa + w.of + w.vol + w.cp - 1) < 1e-12);
   // Too few trades on the split: the default holds.
   assert.deepEqual(learnedWeights({ flow: stat(0.3, 5) }), DEFAULT_WEIGHTS);
 });
@@ -74,4 +74,17 @@ test("engage only above the bar, with the reason", () => {
   assert.match((no as { reason: string }).reason, /setup edge too weak/);
   const s = edgeScore(bullTrend(), "sell", { baseWinRate: 0.45, rr: 2 });
   assert.match((edgeEngage(s, { minE: -1, minEV: 0.3 }) as { reason: string }).reason, /expected value too low/);
+});
+
+test("the chart-pattern part: with the pattern lifts the edge, against it lowers it", () => {
+  const bars = bullTrend();
+  const plain = edgeScore(bars, "buy");
+  const withP = edgeScore(bars, "buy", { pattern: { side: "buy", p: 0.73 } });
+  const against = edgeScore(bars, "buy", { pattern: { side: "sell", p: 0.73 } });
+  assert.equal(plain.parts.cp, null);
+  assert.ok(Math.abs(withP.parts.cp! - 0.92) < 1e-9);
+  assert.ok(withP.e > plain.e && against.e < plain.e);
+  assert.match(withP.note, /chart pattern \+0\.92/);
+  // A coin-flip pattern adds nothing either way.
+  assert.equal(edgeScore(bars, "buy", { pattern: { side: "sell", p: 0.5 } }).parts.cp, -0);
 });
