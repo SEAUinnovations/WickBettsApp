@@ -2,11 +2,12 @@
 // Tradovate account, with signals computed on real futures bars from
 // Databento. It doesn't grade its own lanes: it trades the playbooks the
 // strategy pipeline has already proven on the index/metal CFDs (active
-// lanes only, demo and live alike), mapped to the matching micro.
+// lanes; demo also tests probation lanes), mapped to the matching micro.
 // Everything else is the same as the GenesisFX bot: sessions + 90% rule,
 // SMA / volume / market-context gates, risk % sizing, daily loss limit,
 // weekly goal multiplier, trailing stop from the first profit, journal.
 
+import { needsHuman, requestApproval, staleReason, waitFor } from "./tradeApprovals.js";
 import { accountDayStart, accountTradingEquity } from "../capital.js";
 import { deskCheck, syncAccount } from "../deskBus.js";
 import { RISK_PROFILES, floorRisk, laneQualifies, profileOf, type GateStats, type LaneGate } from "./riskProfile.js";
@@ -130,7 +131,7 @@ async function lanesFor(env: TvEnvironment, gate?: LaneGate): Promise<AutotradeS
     .from(autotradeStrategiesTable)
     .where(and(eq(autotradeStrategiesTable.managed, true), eq(autotradeStrategiesTable.enabled, true), inArray(autotradeStrategiesTable.symbol, Object.keys(FUTURES_ROOT))))) as AutotradeStrategy[];
   // A gated profile (aggressive) takes high-probability lanes only.
-  const ok = rows.filter((l) => (gate ? laneQualifies(l.stage, l.stats as GateStats | null, gate).ok : l.stage === "active"));
+  const ok = rows.filter((l) => (gate ? laneQualifies(l.stage, l.stats as GateStats | null, gate).ok : l.stage === "active" || (env === "demo" && l.stage === "probation")));
   const seen = new Set<string>();
   return ok.filter((l) => {
     const k = `${l.playbook}|${l.symbol}`;
@@ -378,27 +379,68 @@ async function tickLane(
   const dir = idea.side === "buy" ? 1 : -1;
   const stop = toTick(last - dir * stopPts, fut.tick);
   const target = toTick(last + dir * targetPts, fut.tick);
-  try {
-    const r = await client.placeBracket({ accountId: Number(acct.brokerAccountId), accountSpec: acct.brokerAccNum, contract, side: idea.side, qty, stop, target });
-    const basis = strategyBasis(lane, idea.reason);
-    tracked.set(`${acct.id}:${contractId}`, { laneId: lane.id, symbol: sym, contract, contractId, side: idea.side, qty, entry: last, risk: stopPts, initialStop: stop, stop, target, best: last, openedAt: nowMs, why: idea.reason, basis });
-    ctx.placed.add(contract);
-    await logEvent({
-      ...base,
-      kind: "order_placed",
-      lots: qty,
-      entryPrice: last,
-      stopLoss: stop,
-      takeProfit: target,
-      brokerOrderId: r.orderId !== null ? String(r.orderId) : null,
-      message: `${idea.side.toUpperCase()} ${qty} ${contract} @ ~${last}, stop ${stop}, target ${target}, risking ~$${(qty * stopPts * fut.pointValue).toFixed(0)}; ${vol.note}; ${edge.note}`,
-      payload: { order: r.raw, basis } as any,
-    });
-    return true;
-  } catch (err) {
-    await logEvent({ ...base, kind: "order_failed", lots: qty, entryPrice: last, stopLoss: stop, takeProfit: target, message: err instanceof Error ? err.message : String(err) });
+  const placeNow = async (extraNote = ""): Promise<boolean> => {
+    try {
+      const r = await client.placeBracket({ accountId: Number(acct.brokerAccountId), accountSpec: acct.brokerAccNum, contract, side: idea.side, qty, stop, target });
+      const basis = strategyBasis(lane, idea.reason);
+      tracked.set(`${acct.id}:${contractId}`, { laneId: lane.id, symbol: sym, contract, contractId, side: idea.side, qty, entry: last, risk: stopPts, initialStop: stop, stop, target, best: last, openedAt: nowMs, why: idea.reason, basis });
+      ctx.placed.add(contract);
+      await logEvent({
+        ...base,
+        kind: "order_placed",
+        lots: qty,
+        entryPrice: last,
+        stopLoss: stop,
+        takeProfit: target,
+        brokerOrderId: r.orderId !== null ? String(r.orderId) : null,
+        message: `${idea.side.toUpperCase()} ${qty} ${contract} @ ~${last}, stop ${stop}, target ${target}, risking ~$${(qty * stopPts * fut.pointValue).toFixed(0)}; ${vol.note}; ${edge.note}${extraNote}`,
+        payload: { order: r.raw, basis } as any,
+      });
+      return true;
+    } catch (err) {
+      await logEvent({ ...base, kind: "order_failed", lots: qty, entryPrice: last, stopLoss: stop, takeProfit: target, message: err instanceof Error ? err.message : String(err) });
+      return false;
+    }
+  };
+
+  // LIVE + a proven lane that wins under 40% of the time: ask a human first (tradeApprovals.ts).
+  if (needsHuman(acct.environment === "live", laneStats?.winRate)) {
+    const req = requestApproval(
+      `${lane.id}:${idea.barTime}`,
+      {
+        bot: "tradovate",
+        accountId: acct.id,
+        accountLabel: acct.label,
+        symbol: contract,
+        side: idea.side,
+        size: qty,
+        entry: last,
+        stop,
+        target,
+        riskAmount: qty * stopPts * fut.pointValue,
+        currency: "USD",
+        lane: strategyBasis(lane).title,
+        laneWinRate: laneStats!.winRate!,
+        laneAvgR: (laneStats as { avgR?: number } | null)?.avgR ?? null,
+        edgeP: edge.p,
+        edgeEv: edge.ev,
+        why: idea.reason,
+        expiresAt: Date.now() + waitFor(tfMs),
+      },
+      async () => {
+        const px = lastFuturesPrice(sym)?.price ?? last;
+        const stale = staleReason({ side: idea.side, entry: last, stop, target }, px);
+        if (stale) throw new Error(`Not placed: ${stale}`);
+        if (tracked.has(`${acct.id}:${contractId}`)) throw new Error(`Not placed: a ${contract} position is already open`);
+        const ok = await placeNow("; approved by you");
+        if (!ok) throw new Error("The broker rejected the order (see the bot log)");
+        return `Placed ${idea.side.toUpperCase()} ${qty} ${contract} @ ~${px}`;
+      },
+    );
+    if (req) await logEvent({ ...base, kind: "suggestion", entryPrice: last, stopLoss: stop, takeProfit: target, lots: qty, message: `Waiting for your approval (LIVE): ${Math.round(laneStats!.winRate! * 100)}% win-rate lane; ${edge.note}. Expires in ${Math.round(waitFor(tfMs) / 60_000)} min.` });
     return false;
   }
+  return placeNow();
 }
 
 /** Trail stops on open trades from the first profit; journal the ones that closed. */

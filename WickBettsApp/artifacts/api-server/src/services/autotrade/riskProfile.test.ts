@@ -68,9 +68,9 @@ test("the best lane per market, eight at most", () => {
   assert.ok(!on.has("m0") && !on.has("m1") && /top 8/.test(why.get("m0")!));
 });
 
-test("aggressive: no probation lanes, trend must agree, full context only", () => {
+test("aggressive: live never trades probation lanes (demo tests them), trend must agree, full context only", () => {
   const p = RISK_PROFILES.aggressive;
-  assert.deepEqual(p.probation, { demo: 0, live: 0 });
+  assert.deepEqual(p.probation, { demo: 0.5, live: 0 });
   assert.equal(p.requireFullContext, true);
   assert.ok(p.laneGate);
   // SMA stack against the trade blocks it even before SMA has proven an edge on the lane.

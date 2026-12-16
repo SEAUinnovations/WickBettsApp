@@ -51,7 +51,7 @@ test("stageFor walks learning → probation/active → benched", () => {
 });
 
 test("riskScaleFor and pickPerSymbol", () => {
-  assert.equal(riskScaleFor("probation", "demo"), 0); // demo = live: proven lanes only (Dec 16)
+  assert.equal(riskScaleFor("probation", "demo", { demo: 0.5, live: 0 }), 0.5); // demo tests, live never (Dec 16)
   assert.equal(riskScaleFor("probation", "live"), 0);
   assert.equal(riskScaleFor("active", "live"), 1);
   const lanes = [
@@ -59,7 +59,7 @@ test("riskScaleFor and pickPerSymbol", () => {
     { symbol: "XAUUSD", stage: "probation" as const, score: 0.3, environment: "demo" as const, id: "b" },
     { symbol: "NAS100", stage: "benched" as const, score: 0.5, environment: "demo" as const, id: "c" },
   ];
-  // Probation lanes no longer trade on demo either, so the proven lane wins its symbol.
+  // pickPerSymbol uses the default scales (no probation): the proven lane wins its symbol.
   assert.deepEqual([...pickPerSymbol(lanes)].map((l) => l.id), ["a"]);
 });
 
@@ -79,13 +79,16 @@ test("real trades: summary, and they bench a lane the backtest liked", async () 
   assert.equal(applyRealResults({ stage: "probation", why: "x" }, realStats([{ pnl: -40, r: -1 }], 1)).stage, "probation");
 });
 
-test("30% backtest win rate unlocks demo trading unless it bleeds after costs", () => {
+test("win rate alone doesn't bench a lane that makes money; bleeding after costs does", () => {
   // 1 win of +2.2R for every 2 losses of −1R: 33% wins, +0.07R avg → probation.
   const ok = gradeLane(mk(Array.from({ length: 30 }, (_, i) => (i % 3 === 0 ? 2.2 : -1))), NOW);
   assert.equal(stageFor(ok).stage, "probation");
-  // 29% wins → benched.
+  // 29% wins at +3R: +0.16R a trade → not benched (owner, Dec 16: judged on expectancy).
   const low = gradeLane(mk(Array.from({ length: 31 }, (_, i) => (i < 9 ? 3 : -1))), NOW);
-  assert.equal(stageFor(low).stage, "benched");
+  assert.notEqual(stageFor(low).stage, "benched");
+  // 29% wins at +2R: −0.13R a trade → benched.
+  const lowLoss = gradeLane(mk(Array.from({ length: 31 }, (_, i) => (i < 9 ? 2 : -1))), NOW);
+  assert.equal(stageFor(lowLoss).stage, "benched");
   // 33% wins but −0.33R avg → benched (floor −0.2R).
   const bleed = gradeLane(mk(Array.from({ length: 30 }, (_, i) => (i % 3 === 0 ? 1 : -1))), NOW);
   assert.equal(stageFor(bleed).stage, "benched");

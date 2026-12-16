@@ -57,12 +57,11 @@ test("live: a mixed lane only enters when every confluence in the mix agrees", (
   assert.equal(mixGate(null, {}).ok, true);
 });
 
-test("demo and live follow the same rules: only proven lanes trade, on every profile", () => {
+test("live trades proven lanes only; demo also tests probation lanes at half size, on every profile", () => {
   for (const k of RISK_PROFILE_KEYS) {
     const p = RISK_PROFILES[k].probation;
-    assert.equal(p.demo, p.live, k);
-    assert.equal(riskScaleFor("probation", "demo", p), 0, k);
     assert.equal(riskScaleFor("probation", "live", p), 0, k);
+    assert.equal(riskScaleFor("probation", "demo", p), 0.5, k);
     assert.equal(riskScaleFor("active", "demo", p), riskScaleFor("active", "live", p), k);
   }
 });

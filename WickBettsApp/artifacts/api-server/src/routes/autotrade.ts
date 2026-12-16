@@ -3,6 +3,7 @@
 // requireAdmin; members can't reach any of it. Broker passwords go in once,
 // are encrypted, and are never sent back.
 
+import { approveTrade, listApprovals, skipTrade } from "../services/autotrade/tradeApprovals.js";
 import { latestPictures, patternBookStats, pictureById, runVision, visionStatus } from "../services/autotrade/vision/visionAgent.js";
 import { marketBoard } from "../services/marketBoard.js";
 import { accountTradingEquity, balances, DEFAULT_START_USD, liveBalances, parseLiveCapital, resetCapital } from "../services/capital.js";
@@ -1506,6 +1507,32 @@ router.post("/analyst/run", async (req: Request, res: Response) => {
     res.json({ report: await runAnalyst(kind, acct ? { client: clientFor(acct), acct } : null) });
   } catch (err) {
     res.status(502).json({ error: `Analyst run failed: ${errMsg(err)}` });
+  }
+});
+
+// ── Trades waiting for your approval (LIVE, low win-rate lanes) ─────────────
+
+// GET /api/admin/autotrade/approvals — pending and recent requests (tradeApprovals.ts).
+router.get("/approvals", (_req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ approvals: listApprovals() });
+});
+
+// POST /api/admin/autotrade/approvals/:id/approve — re-checks the price, then places the order.
+router.post("/approvals/:id/approve", async (req: Request, res: Response) => {
+  try {
+    res.json({ approval: await approveTrade(String(req.params.id)) });
+  } catch (err) {
+    res.status(400).json({ error: errMsg(err) });
+  }
+});
+
+// POST /api/admin/autotrade/approvals/:id/skip
+router.post("/approvals/:id/skip", (req: Request, res: Response) => {
+  try {
+    res.json({ approval: skipTrade(String(req.params.id)) });
+  } catch (err) {
+    res.status(400).json({ error: errMsg(err) });
   }
 });
 

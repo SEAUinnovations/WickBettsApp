@@ -299,12 +299,18 @@ export const GRADING = {
   activeMinProfitFactor: 1.3,
   /** Active needs the last 30 days no worse than this per trade (with ≥ 5 trades). */
   benchRecentAvgR: -0.25,
-  /** Demo trading (probation) unlocks at this backtest win rate… */
+  /**
+   * A win rate under this only benches a lane that doesn't pay for its losses
+   * (avg R ≤ 0). Owner, Dec 16: a 23–44% setup with big winners is a real edge;
+   * it's judged on expectancy, and LIVE asks a human before its trades (tradeApprovals.ts).
+   */
   minWinRate: 0.3,
+  /** Below this nothing qualifies: too few winners to trust the average. */
+  hardMinWinRate: 0.15,
   /** …unless the backtest still loses more than this per trade after costs. */
   floorAvgR: -0.2,
   /** Bump when the rules change so every account is re-graded on the next tick. */
-  version: 10,
+  version: 11,
   /**
    * Bump when backtest trades get new confluence tags or the backtest rules change (9 → never
    * against the 1H / 4H trend, htfTrend.ts; 8 → price action and the
@@ -391,7 +397,8 @@ export type Stage = "learning" | "probation" | "active" | "benched" | "retired";
 export function stageFor(s: LaneStats): { stage: Stage; why: string } {
   const win = `${Math.round(s.winRate * 100)}% wins`;
   if (s.trades < GRADING.minTrades) return { stage: "learning", why: `backtest has ${s.trades}/${GRADING.minTrades} trades; not enough to judge` };
-  if (s.winRate < GRADING.minWinRate) return { stage: "benched", why: `backtest ${win} (needs ${GRADING.minWinRate * 100}%)` };
+  if (s.winRate < GRADING.hardMinWinRate) return { stage: "benched", why: `backtest ${win} (needs ${GRADING.hardMinWinRate * 100}% at least)` };
+  if (s.winRate < GRADING.minWinRate && s.avgR <= 0) return { stage: "benched", why: `backtest ${win} and the winners don't pay for the losers (${s.avgR.toFixed(2)}R a trade)` };
   if (s.avgR < GRADING.floorAvgR) return { stage: "benched", why: `backtest ${win} but loses ${s.avgR.toFixed(2)}R per trade after costs` };
   const pfOk = s.profitFactor === null || s.profitFactor >= GRADING.activeMinProfitFactor;
   const recentOk = !(s.recentTrades >= 5 && s.recentAvgR !== null && s.recentAvgR < GRADING.benchRecentAvgR);

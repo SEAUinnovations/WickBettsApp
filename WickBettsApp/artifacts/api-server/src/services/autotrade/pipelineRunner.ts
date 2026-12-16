@@ -246,7 +246,8 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
 
     // Best qualified lane per symbol trades; everything else is switched off.
     const env = acct.environment === "live" ? "live" : "demo";
-    // Same rules on demo and live (owner, Dec 16): demo results must predict live.
+    // Same risk rules on demo and live; only which lanes trade differs (owner, Dec 16):
+    // demo tests and learns (probation lanes at half size), LIVE takes proven lanes only.
     const prof = RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)];
     // Every qualifying lane is switched on; the risk rules still allow only
     // one open position per symbol, so the first setup to fire takes it.
@@ -263,8 +264,9 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     // the best per market, a handful at most. Lanes still learning or on probation can get in
     // on their real record; benched and retired lanes can't.
     const gateWhy = new Map<string, string>();
-    // Aggressive's gate (best setups only) limits demo and live alike.
-    const gateLimits = !!prof.laneGate;
+    // Aggressive's gate (best setups only) picks what LIVE trades. On demo the gate's picks
+    // trade full size and the other proven / probation lanes keep being tested by stage.
+    const gateLimits = !!prof.laneGate && env === "live";
     let gatePicks = new Set<string>();
     if (prof.laneGate) {
       const gated = pickGatedLanes(
@@ -294,7 +296,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
           : riskScaleFor(g.stage, env, prof.probation) > 0
             ? `${g.why}; another playbook on ${g.lane.symbol} scores higher`
             : g.stage === "probation"
-              ? `${g.why}; only proven (active) lanes trade, demo and live`
+              ? `${g.why}; LIVE trades proven (active) lanes only; demo tests it`
               : g.why;
       await db
         .update(autotradeStrategiesTable)
