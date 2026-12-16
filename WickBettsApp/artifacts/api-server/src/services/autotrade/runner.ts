@@ -70,6 +70,7 @@ import { evaluateOrbRetest } from "./orb.js";
 import { ENGULF_TRAIL, emergencyStop, engulfTrailStop, stopBreached, trailStop } from "./trailing.js";
 import { edgeEngage, edgeScore, edgeTags, learnedWeights } from "./setupScore.js";
 import { againstText, patternInputFor, startVisionAgent } from "./vision/visionAgent.js";
+import { liveTrendGate } from "./htfTrendLive.js";
 import { eventKey, forgetOwner, handModeFromEnv, handTradeAction, HAND_STOP_GRACE_MS, knownOwner, matchBotOrder, positionOwner, rememberOwner, type Owner } from "./ownership.js";
 import { mtfEntry, orbParams } from "./pipeline.js";
 import { SMA_TFS, SMA_TF_MS, maConfluence, maSeries, maStateAt, smaGate, smaSettings } from "./sma.js";
@@ -1836,6 +1837,12 @@ async function tickStrategy(
   // The setup-edge equation (setupScore.ts): price action + order flow + volume, weighted by
   // what this lane's backtest proved, into win odds and expected value. Below the profile's bar: no trade.
   // Chart patterns (vision agent): never against a confirmed daily / 4H pattern; the market's bias feeds the equation.
+  // Never against the 1H trend (4H for 1H / 4H lanes): htfTrend.ts. Same rule the backtests grade by.
+  const tg = await liveTrendGate(`tl:${acct.id}:${inst.ins.tradableInstrumentId}`, tfMs, nowMs, idea.side, (from, to) => client.getBarsRange(acct.brokerAccNum, inst.ins, "1H", 3_600_000, from, to));
+  if (!tg.ok) {
+    await logEvent({ ...base, kind: "risk_block", message: tg.reason });
+    return false;
+  }
   const pin = patternInputFor(inst.symbol, idea.side);
   if (pin.against) {
     await logEvent({ ...base, kind: "risk_block", message: `Chart pattern: ${againstText(pin.against)}` });

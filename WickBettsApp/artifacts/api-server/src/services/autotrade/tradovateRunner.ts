@@ -36,6 +36,7 @@ import { countTradesSince, logEvent, rulesOf } from "./runner.js";
 import { strategyBasis, type TradeBasis } from "../tradeBasis.js";
 import { edgeEngage, edgeScore, learnedWeights } from "./setupScore.js";
 import { againstText, patternInputFor } from "./vision/visionAgent.js";
+import { liveTrendGate } from "./htfTrendLive.js";
 /** Target distance in points for an idea (its own, or the lane's reward:risk). */
 const targetPtsFor = (idea: { targetDistance?: number | null }, stopPts: number, rr: number) => idea.targetDistance ?? stopPts * rr;
 
@@ -333,6 +334,12 @@ async function tickLane(
   }
   // The setup-edge equation (setupScore.ts), weighted by what this lane's backtest proved.
   const laneStats = lane.stats as { winRate?: number; confluence?: Parameters<typeof learnedWeights>[0] } | null;
+  // Never against the 1H trend (4H for 1H / 4H lanes): htfTrend.ts.
+  const tg = await liveTrendGate(`fut:${sym}`, tfMs, nowMs, idea.side, (from, to) => futuresBars(sym, 3_600_000, from, to));
+  if (!tg.ok) {
+    await logEvent({ ...base, kind: "risk_block", message: tg.reason });
+    return false;
+  }
   const pin = patternInputFor(sym, idea.side);
   if (pin.against) {
     await logEvent({ ...base, kind: "risk_block", message: `Chart pattern: ${againstText(pin.against)}` });

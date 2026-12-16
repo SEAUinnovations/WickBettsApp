@@ -23,7 +23,7 @@ import { notifyAdmins } from "../../../utils/adminAlerts.js";
 import { deskSnapshot, marketOf, syncAccount } from "../../deskBus.js";
 import { blackoutAt, contextVerdict, highImpactEvents, intermarketVeto, symbolView } from "../context.js";
 import { inputsAt, latestContext } from "../contextAgents.js";
-import { FUTURES_ROOT, contractFor, lastFuturesPrice, startDatabento } from "../databento.js";
+import { FUTURES_ROOT, contractFor, futuresBars, lastFuturesPrice, startDatabento } from "../databento.js";
 import { smaGate, smaSettings } from "../sma.js";
 import type { CanonSymbol } from "../symbols.js";
 import { trailStop } from "../trailing.js";
@@ -60,6 +60,7 @@ import { termsAcceptedByOwner } from "../terms.js";
 import { propLaneBasis, type TradeBasis } from "../../tradeBasis.js";
 import { edgeEngage, edgeScore } from "../setupScore.js";
 import { againstText, patternInputFor } from "../vision/visionAgent.js";
+import { liveTrendGate } from "../htfTrendLive.js";
 import { RISK_PROFILES, profileOf } from "../riskProfile.js";
 
 // ── Account config ──────────────────────────────────────────────────────────
@@ -423,6 +424,12 @@ async function findEntries(acct: AutotradeAccount, client: TradovateClient, rule
       continue;
     }
     // The setup-edge equation (setupScore.ts) at the lane's fixed reward:risk.
+    // Never against the 1H trend (4H for 1H / 4H lanes): htfTrend.ts.
+    const tg = await liveTrendGate(`fut:${sym}`, tfMs, nowMs, idea.side, (from, to) => futuresBars(sym, 3_600_000, from, to));
+    if (!tg.ok) {
+      await logEvent({ ...base, kind: "risk_block", message: tg.reason });
+      continue;
+    }
     const pin = patternInputFor(sym, idea.side);
     if (pin.against) {
       await logEvent({ ...base, kind: "risk_block", message: `Chart pattern: ${againstText(pin.against)}` });

@@ -14,6 +14,7 @@
 //  - Macro and news agents can't be replayed historically, so only the index
 //    and calendar agents gate backtest trades.
 
+import { htfTrendGate, htfTrendTimeline } from "./htfTrend.js";
 import type { Bar, Side, TradeIdea } from "./strategy.js";
 import { checkEntry, sizePosition, type RiskRules } from "./risk.js";
 import type { ContextVerdict } from "./context.js";
@@ -46,6 +47,8 @@ export interface BacktestConfig {
   sma?: (t: number, side: Side) => { ok: boolean; reason: string } | null;
   /** Last fraction of the period reported separately as out-of-sample. */
   oosFraction: number;
+  /** Skip the never-against-the-HTF-trend rule (htfTrend.ts). Tests only; live always applies it. */
+  noHtfTrend?: boolean;
 }
 
 export interface BacktestTrade {
@@ -166,6 +169,9 @@ export function runBacktest(cfg: BacktestConfig): BacktestResult {
     curve.push({ t, equity });
   };
 
+  // Never against the higher-timeframe trend: the same rule the live bots trade by.
+  const trendAt = cfg.noHtfTrend ? () => null : htfTrendTimeline(bars, cfg.tfMs);
+
   const start = Math.max(cfg.warmup, 1);
   for (let i = start; i < n; i++) {
     const bar = bars[i];
@@ -229,6 +235,11 @@ export function runBacktest(cfg: BacktestConfig): BacktestResult {
     const smaV = cfg.sma?.(decisionTime, idea.side) ?? null;
     if (smaV && !smaV.ok) {
       block("SMA confluence against the trade");
+      continue;
+    }
+    const trend = trendAt(decisionTime);
+    if (trend && !htfTrendGate(trend, idea.side).ok) {
+      block(idea.side === "buy" ? "Long against the higher-timeframe downtrend" : "Short against the higher-timeframe uptrend");
       continue;
     }
     const mult = ctx?.sizeMultiplier ?? 1;
