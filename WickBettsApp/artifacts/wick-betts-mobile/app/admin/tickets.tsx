@@ -7,6 +7,7 @@ import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { API_BASE } from '@/lib/apiUrl';
+import { fmtClock, fmtDay } from '@/lib/displayTime';
 
 interface AdminTicket {
   id: string;
@@ -80,7 +81,7 @@ export default function AdminTicketsScreen() {
 
   const formatDate = (iso: string) => {
     try {
-      return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+      return `${fmtDay(iso, { month: 'short', day: 'numeric', year: 'numeric' })}, ${fmtClock(iso)}`;
     } catch {
       return iso;
     }

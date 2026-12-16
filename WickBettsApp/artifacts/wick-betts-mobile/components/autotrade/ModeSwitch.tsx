@@ -11,6 +11,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { Btn, s, type Api } from './shared';
+import { fmtClock } from '@/lib/displayTime';
 
 export interface ReadinessCheck {
   key: string;
@@ -284,7 +285,7 @@ function optionsSub(o: Pick<BotStatus, 'horizons' | 'lab'>): string | undefined 
     if (!lab.configured) parts.push('Lab off: add the Alpaca paper keys in Railway');
     else if (lab.keyCheck && /refused|unreachable/.test(lab.keyCheck)) parts.push(`Lab keys: ${lab.keyCheck}`);
     else if (lab.lastScanAt) {
-      const t = new Date(lab.lastScanAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      const t = fmtClock(lab.lastScanAt);
       parts.push(`Lab: ${lab.scansToday} scans today, last ${t}${lab.lastError ? ` · error: ${lab.lastError}` : ''}`);
     } else parts.push('Lab: no scan yet today (scans run 9:55 AM–4 PM ET on weekdays)');
   }

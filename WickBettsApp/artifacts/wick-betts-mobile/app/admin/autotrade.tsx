@@ -53,6 +53,7 @@ import { AccountsTradeCard } from '@/components/autotrade/AccountsTradeCard';
 import { CopyTradingCard, copyRoles, type CopyState } from '@/components/autotrade/CopyTradingCard';
 import { setSectionScroller } from '@/components/autotrade/sectionBus';
 import { useActive } from '@/hooks/useActive';
+import { useDisplayTimeZone } from '@/lib/displayTime';
 
 interface Choice { id: string; accNum: string; name: string; currency: string | null; balance: number | null; connected?: boolean }
 
@@ -79,6 +80,8 @@ function eventTone(kind: string): 'purple' | 'green' | 'orange' | 'muted' {
 }
 
 export default function AdminAutotradeScreen() {
+  // Re-render every time on screen when Settings → Timezone changes.
+  const displayTz = useDisplayTimeZone();
   const active = useActive();
   // What the Futures / Options / Crypto panels show (null = follow that bot's mode).
   const [futuresView, setFuturesView] = useState<'demo' | 'live' | null>(null);
@@ -235,7 +238,7 @@ export default function AdminAutotradeScreen() {
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
-      <ScrollView ref={scrollRef} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled"
+      <ScrollView key={displayTz} ref={scrollRef} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag" onScroll={onScroll} scrollEventThrottle={200} stickyHeaderIndices={[1]}>
         <View style={styles.topBar}>
           <Pressable onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)'))} style={styles.backButton} accessibilityRole="button">

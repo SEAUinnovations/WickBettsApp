@@ -9,6 +9,7 @@ import type { Api } from '../shared';
 
 import { heatColor, squarify, type Board, type Stock } from './heatmap';
 import { useActive } from '@/hooks/useActive';
+import { fmtClock } from '@/lib/displayTime';
 export { heatColor, squarify };
 
 const sign = (n: number) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`;
@@ -112,7 +113,7 @@ export function MarketBoard({ api, width, onClose }: { api: Api; width: number; 
             </View>
           ))}
           <Text style={{ color: '#475569', fontSize: 9, marginTop: 6 }}>
-            {b.note ?? 'Nasdaq screener (all US listings), refreshed every 2 minutes; may lag the tape slightly.'} Updated {new Date(b.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.
+            {b.note ?? 'Nasdaq screener (all US listings), refreshed every 2 minutes; may lag the tape slightly.'} Updated {fmtClock(b.at)}.
           </Text>
         </>
       )}

@@ -9,6 +9,7 @@ import { Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { Btn, Chips, GREEN, ORANGE, fmtTime, s, type Api } from './shared';
 import { useActive } from '@/hooks/useActive';
+import { fmtClock } from '@/lib/displayTime';
 
 type Stage = 'learning' | 'probation' | 'active' | 'benched' | 'retired';
 
@@ -314,7 +315,7 @@ function LaneRow({ lane: l, name, days, onChart }: { lane: Lane; name: string; d
         <Text style={[s.small, { color: colors.mutedForeground, marginTop: 2 }]} numberOfLines={3}>
           <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold' }}>LAST CHECK: </Text>
           {l.check
-            ? `${new Date(l.check.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · newest closed bar ${l.check.newestBarAt ? new Date(l.check.newestBarAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '—'} · ${l.check.note}`
+            ? `${fmtClock(l.check.at)} · newest closed bar ${l.check.newestBarAt ? fmtClock(l.check.newestBarAt) : '—'} · ${l.check.note}`
             : 'not checked yet since the last restart'}
         </Text>
       ) : null}

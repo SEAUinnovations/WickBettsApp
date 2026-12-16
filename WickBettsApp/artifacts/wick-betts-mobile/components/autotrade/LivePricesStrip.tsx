@@ -5,6 +5,7 @@ import { Pressable, ScrollView, Text, View } from 'react-native';
 import { useColors } from '@/hooks/useColors';
 import { GREEN, ORANGE, s as ui, type Api } from './shared';
 import { useActive } from '@/hooks/useActive';
+import { fmtClock } from '@/lib/displayTime';
 
 type P = { price: number; source: 'tradelocker' | 'oanda' | 'databento'; at: number; corrected: boolean } | null;
 interface Live {
@@ -80,7 +81,7 @@ export function LivePricesStrip({ api, symbols, env }: { api: Api; /** Lanes of 
       {side && !recent.length ? <Text style={[ui.small, { color: colors.mutedForeground }]}>No breakouts on {side.toLowerCase()} lanes in the last 30 minutes.</Text> : null}
       {recent.map((b) => (
         <Text key={`${b.symbol}${b.at}`} style={[ui.small, { color: b.dir === 'up' ? GREEN : colors.destructive }]}>
-          {b.symbol} broke {b.dir === 'up' ? 'above' : 'below'} its 15m range at {fmt(b.level)} ({new Date(b.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })})
+          {b.symbol} broke {b.dir === 'up' ? 'above' : 'below'} its 15m range at {fmt(b.level)} ({fmtClock(b.at)})
         </Text>
       ))}
     </View>

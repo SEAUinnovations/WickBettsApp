@@ -12,6 +12,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useSignals, type Signal } from '@/context/SignalContext';
 import { useNotifications } from '@/context/NotificationsContext';
 import { API_BASE } from '@/lib/apiUrl';
+import { fmtClock } from '@/lib/displayTime';
 
 type Thread = 'Signals' | 'News' | 'Community Chat' | 'Trade Review' | 'Shared Signals';
 type Bias = 'Bullish' | 'Bearish' | 'Neutral';
@@ -94,7 +95,7 @@ function initials(name: string | null | undefined): string {
 function formatTime(iso: string): string {
   try {
     const d = new Date(iso);
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return fmtClock(d);
   } catch {
     return '';
   }

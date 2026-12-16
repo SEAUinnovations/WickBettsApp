@@ -17,6 +17,7 @@ import Constants from 'expo-constants';
 import { configureNotifications } from '@/lib/pushSetup';
 import { API_BASE } from '@/lib/apiUrl';
 import { clearApiCache } from '@/lib/postqFetch';
+import { setDisplayTimeZone } from '@/lib/displayTime';
 
 export type Plan = 'signals' | 'mentorship' | 'membership' | 'autotrader';
 
@@ -186,6 +187,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const { user: clerkUser } = useUser();
 
   const [dbUser, setDbUser] = useState<AuthUser | null>(null);
+  // Every clock time in the app follows the profile's time zone (lib/displayTime.ts).
+  useEffect(() => {
+    setDisplayTimeZone(dbUser?.timezone);
+  }, [dbUser?.timezone]);
   const [subscription, setSubscription] = useState<AuthSubscription | null>(null);
   const [isLoadingData, setIsLoadingData] = useState(false);
 
