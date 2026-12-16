@@ -40,12 +40,25 @@ function field(o: Record<string, unknown>, names: string[]): unknown {
   return undefined;
 }
 
-/** The Agentic account among Robinhood's accounts: the one whose type, name or flags say agentic. */
+/**
+ * The Agentic account among Robinhood's accounts. Robinhood's get_accounts marks the account an agent
+ * may trade with agentic_allowed: true (the others are read-only to agents); type or name saying
+ * "agentic" is the fallback. Never the main account by default.
+ */
 export function findAgentic(data: unknown): AgenticAccount | null {
   const rows = [...(data && typeof data === "object" && !Array.isArray(data) ? [data as Record<string, unknown>] : []), ...objects(data)];
   for (const o of rows) {
     const number = field(o, ["account_number", "accountNumber", "number", "account_id", "id"]);
     if (typeof number !== "string" && typeof number !== "number") continue;
+    if (field(o, ["agentic_allowed", "agenticAllowed"]) === true) {
+      const label = field(o, ["nickname", "name", "display_name", "label", "type", "brokerage_account_type"]);
+      return { number: String(number), label: typeof label === "string" ? label : null };
+    }
+  }
+  for (const o of rows) {
+    const number = field(o, ["account_number", "accountNumber", "number", "account_id", "id"]);
+    if (typeof number !== "string" && typeof number !== "number") continue;
+    if (field(o, ["agentic_allowed", "agenticAllowed"]) === false) continue;
     const flag = field(o, ["is_agentic", "agentic", "isAgentic"]);
     const text = Object.entries(o)
       .filter(([k, v]) => typeof v === "string" && /type|name|nickname|label|kind|category|brokerage/i.test(k))

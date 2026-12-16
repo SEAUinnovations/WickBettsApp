@@ -11,6 +11,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import * as WebBrowser from 'expo-web-browser';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Card, Tag } from '@/components/WickUI';
@@ -183,6 +184,7 @@ export default function AutoTraderHub() {
               </>
             ) : null}
             {me.broker && !isAdmin ? <BrokerSignup broker={me.broker} /> : null}
+            {!isAdmin ? <MemberRobinhood /> : null}
             <Text style={[styles.fine, { color: colors.mutedForeground, textAlign: 'center', marginTop: 16 }]}>
               Trading involves risk of loss. The Auto Trader is software that follows the rules you adopt; it is not financial advice and returns aren't guaranteed.
             </Text>
@@ -431,6 +433,84 @@ function Paywall({ access, checkoutReady, prices, returned, onRefresh }: {
 }
 
 /** Where to open a GenesisFX account (WickBetts affiliate link), for when a bot qualifies for live. */
+/**
+ * The member's own Robinhood sign-in (stored apart from everyone else's): paste-back flow, since
+ * Robinhood only sends approved apps back automatically. Sign-in only: nothing here places orders.
+ */
+function MemberRobinhood() {
+  const colors = useColors();
+  const api = useMemberApi();
+  const [st, setSt] = useState<{ connected: boolean; connectedAt: string | null; lastError: string | null } | null>(null);
+  const [off, setOff] = useState(false);
+  const [paste, setPaste] = useState<{ url: string; msg: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => api<{ connected: boolean; connectedAt: string | null; lastError: string | null }>('/member/robinhood').then(setSt).catch((e) => { if ((e as { status?: number }).status === 403) setOff(true); }), [api]);
+  useEffect(() => { void load(); }, [load]);
+  const finish = async (url: string) => {
+    setBusy(true);
+    try {
+      await api('/member/robinhood/connect/paste', 'POST', { url });
+      setPaste(null);
+      await load();
+    } catch (e) {
+      setPaste({ url, msg: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (off || !st) return null;
+  return (
+    <Card style={{ marginTop: 12 }}>
+      <Text style={[ui.cardTitle, { color: colors.foreground }]}>Robinhood</Text>
+      <Text style={[ui.small, { color: st.connected ? GREEN : colors.mutedForeground }]}>
+        {st.connected ? `Connected${st.connectedAt ? ` since ${new Date(st.connectedAt).toLocaleDateString()}` : ''}` : st.lastError ? `Not connected · ${st.lastError}` : 'Not connected'}
+      </Text>
+      {st.connected ? (
+        <Pressable disabled={busy} onPress={() => { setBusy(true); void api('/member/robinhood/disconnect', 'POST').then(load).finally(() => setBusy(false)); }} style={{ marginTop: 6 }}>
+          <Text style={{ color: colors.destructive, fontSize: 12 }}>Disconnect</Text>
+        </Pressable>
+      ) : paste ? (
+        <View style={{ gap: 6, marginTop: 6 }}>
+          <Text style={[ui.small, { color: colors.mutedForeground }]}>
+            Sign in and approve in the Robinhood window. It then lands on a localhost page that won't load: that's expected. Copy that page's full address (http://localhost:8976/callback?code=…), come back and tap Paste & finish. First time? Robinhood opens your Agentic account first.
+          </Text>
+          <TextInput value={paste.url} onChangeText={(v) => { setPaste({ ...paste, url: v }); if (/[?&]code=[^&\s]+/.test(v) && /[?&]state=[^&\s]+/.test(v)) void finish(v); }}
+            placeholder="http://localhost:8976/callback?code=…" placeholderTextColor={colors.mutedForeground} autoCapitalize="none"
+            style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 8, padding: 8, color: colors.foreground, fontSize: 12 }} />
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <Pressable disabled={busy} onPress={() => void (async () => {
+              const text = await (globalThis as { navigator?: { clipboard?: { readText?: () => Promise<string> } } }).navigator?.clipboard?.readText?.().catch(() => '') ?? '';
+              if (!text) { setPaste({ ...paste, msg: "Couldn't read the clipboard here: paste the address into the box." }); return; }
+              await finish(text);
+            })()} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: GREEN }}>
+              <Text style={{ color: '#0B1220', fontFamily: 'Inter_700Bold', fontSize: 12 }}>{busy ? 'Finishing…' : 'Paste & finish'}</Text>
+            </Pressable>
+            <Pressable onPress={() => setPaste(null)} style={{ paddingHorizontal: 12, paddingVertical: 8 }}>
+              <Text style={{ color: colors.mutedForeground, fontSize: 12 }}>Cancel</Text>
+            </Pressable>
+          </View>
+          {paste.msg ? <Text style={[ui.small, { color: colors.destructive }]}>{paste.msg}</Text> : null}
+        </View>
+      ) : (
+        <Pressable disabled={busy} onPress={() => void (async () => {
+          setBusy(true);
+          try {
+            const r = await api<{ url: string }>('/member/robinhood/connect', 'POST');
+            setPaste({ url: '', msg: '' });
+            await WebBrowser.openBrowserAsync(r.url);
+          } catch (e) {
+            setPaste({ url: '', msg: (e as Error).message });
+          } finally {
+            setBusy(false);
+          }
+        })()} style={{ marginTop: 8, alignSelf: 'flex-start', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: colors.border }}>
+          <Text style={{ color: colors.foreground, fontSize: 12, fontFamily: 'Inter_600SemiBold' }}>Connect Robinhood</Text>
+        </Pressable>
+      )}
+    </Card>
+  );
+}
+
 function BrokerSignup({ broker }: { broker: NonNullable<MemberMe['broker']> }) {
   const colors = useColors();
   return (
