@@ -36,6 +36,7 @@ import { BotWorld } from '@/components/autotrade/world3d/BotWorld';
 import { PipelineCard } from '@/components/autotrade/PipelineCard';
 import { Collapsible } from '@/components/autotrade/Collapsible';
 import { OptionsDeskCard } from '@/components/autotrade/OptionsDeskCard';
+import { RobinhoodLiveCard } from '@/components/autotrade/RobinhoodLiveCard';
 import { StockBotCard } from '@/components/autotrade/StockBotCard';
 import { BotTabs, sectionOn, useBotTab, type BotTab } from '@/components/autotrade/BotTabs';
 import { onOpenSection, openSection } from '@/components/autotrade/sectionBus';
@@ -416,8 +417,11 @@ export default function AdminAutotradeScreen() {
                   <OptionsLabCard adminApi={adminApi} run={run} busy={busy} />
                 </>
               ) : (
-                // LIVE options positions, proposals and fills are in the Robinhood desk card.
-                <OptionsDeskCard adminApi={adminApi} run={run} busy={busy} confirmTap={confirmTap} />
+                // LIVE: the Agentic account's P&L, then the desk's proposals and fills.
+                <>
+                  <RobinhoodLiveCard adminApi={adminApi} />
+                  <OptionsDeskCard adminApi={adminApi} run={run} busy={busy} confirmTap={confirmTap} />
+                </>
               )}
               <View style={{ height: 14 }} />
               <Text style={[ui.section, { color: colors.mutedForeground }]}>OPTIONS THAT FIT YOUR BALANCE</Text>
@@ -1276,6 +1280,15 @@ function RobinhoodConnectRow({ adminApi, run, busy, armed, confirmTap }: { admin
   // Paste-back sign-in: Robinhood only finishes sign-ins for apps it approved; this uses the localhost
   // address desktop agents use, and you paste the address the browser lands on.
   const [paste, setPaste] = useState<{ url: string; msg: string } | null>(null);
+  const finishPaste = (url: string) => run('rh-paste', async () => {
+    try {
+      await adminApi('/robinhood/connect/paste', 'POST', { url });
+      setPaste(null);
+      await load();
+    } catch (e) {
+      setPaste({ url, msg: (e as Error).message });
+    }
+  });
   return (
     <>
     <BrokerRow
@@ -1300,20 +1313,18 @@ function RobinhoodConnectRow({ adminApi, run, busy, armed, confirmTap }: { admin
       paste ? (
         <View style={{ gap: 6, marginTop: 4, marginBottom: 6 }}>
           <Text style={[ui.small, { color: colors.mutedForeground }]}>
-            After you approve, the browser opens a page at localhost that won't load. Copy that page's full address (it starts with http://localhost:8976/callback?code=) and paste it here. If Robinhood shows its error page instead, it hasn't approved WickBetts yet: ask Robinhood support to allow it.
+            After you approve, the browser lands on a page at localhost that won't load: that's expected. Copy that page's full address (it starts with http://localhost:8976/callback?code=), come back and tap Paste & finish. First time? Robinhood walks you through opening an Agentic account before this step.
           </Text>
-          <Field label="Address from the browser" value={paste.url} onChange={(v) => setPaste({ ...paste, url: v })} placeholder="http://localhost:8976/callback?code=…" />
+          <Field label="Address from the browser" value={paste.url} onChange={(v) => { setPaste({ ...paste, url: v }); if (/[?&]code=[^&\s]+/.test(v) && /[?&]state=[^&\s]+/.test(v)) void finishPaste(v); }} placeholder="http://localhost:8976/callback?code=…" />
           <View style={{ flexDirection: 'row', gap: 8 }}>
-            <Btn label="Finish sign-in" icon="checkmark" tone="go" disabled={busy !== null || !paste.url.trim()} onPress={() => void run('rh-paste', async () => {
-              try {
-                const r = await adminApi<{ tools: { read: number; order: number } | null }>('/robinhood/connect/paste', 'POST', { url: paste.url });
-                setPaste(null);
-                await load();
-                void r;
-              } catch (e) {
-                setPaste({ ...paste, msg: (e as Error).message });
-              }
-            })} />
+            <Btn label="Paste & finish" icon="clipboard-outline" tone="go" disabled={busy !== null} onPress={() => void (async () => {
+              // One tap: read the copied address and finish (falls back to the box if the browser blocks it).
+              const text = await (globalThis as { navigator?: { clipboard?: { readText?: () => Promise<string> } } }).navigator?.clipboard?.readText?.().catch(() => '') ?? '';
+              if (!text) { setPaste({ ...paste, msg: 'Couldn\'t read the clipboard here: paste the address into the box.' }); return; }
+              setPaste({ ...paste, url: text });
+              await finishPaste(text);
+            })()} />
+            <Btn label="Finish sign-in" icon="checkmark" disabled={busy !== null || !paste.url.trim()} onPress={() => void finishPaste(paste.url)} />
             <Btn label="Cancel" icon="close" onPress={() => setPaste(null)} />
           </View>
           {paste.msg ? <Text style={[ui.small, { color: colors.destructive }]}>{paste.msg}</Text> : null}

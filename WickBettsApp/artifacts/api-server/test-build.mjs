@@ -87,6 +87,7 @@ const testEntries = {
   "options-greeks.test": path.resolve(artifactDir, "src/services/robinhood/greeks.test.ts"),
   "zero-dte.test": path.resolve(artifactDir, "src/services/robinhood/zeroDte.test.ts"),
   "robinhood-connection.test": path.resolve(artifactDir, "src/services/robinhood/connection.test.ts"),
+  "robinhood-agentic.test": path.resolve(artifactDir, "src/services/robinhood/agenticParse.test.ts"),
   "confluence.test": path.resolve(artifactDir, "src/services/autotrade/confluence.test.ts"),
   "candles.test": path.resolve(artifactDir, "src/services/autotrade/candles.test.ts"),
   "pnl-periods.test": path.resolve(artifactDir, "src/services/pnlPeriods.test.ts"),
