@@ -11,6 +11,7 @@ import { manualEvidenceFor, manualStudy } from "./manualEvidence.js";
 import { sessionTag, smaSeriesFrom, smaTag, volumeTags } from "./confluence.js";
 import { pickLaneSource, riskFieldsFrom, type RiskFields } from "./laneSource.js";
 import { candleTag } from "./candles.js";
+import { gapTag } from "./gap.js";
 import { RISK_PROFILES, profileOf, pickGatedLanes, type GateRecord, type GateStats } from "./riskProfile.js";
 import type { RealStats, Tagger } from "./pipeline.js";
 import { REAL_RULES } from "./pipeline.js";
@@ -66,6 +67,7 @@ export async function seedLanes(acct: AutotradeAccount): Promise<number> {
   let added = 0;
   for (const pb of PLAYBOOKS) {
     for (const sym of ALLOWED_SYMBOLS) {
+      if (pb.symbols && !pb.symbols.includes(sym)) continue;
       const id = laneId(acct.id, pb.key, sym);
       if (existing.has(id)) continue;
       await db
@@ -221,7 +223,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
           continue;
         }
         // One confluence tagger per symbol and timeframe (it only depends on the bars).
-        const tag = laneTagger(bars, TF_MS[tf]);
+        const tag = laneTagger(bars, TF_MS[tf], tfLanes[0]!.symbol);
         for (const lane of tfLanes) {
           const pb = playbookByKey(lane.playbook ?? "")!;
           // Let web requests and the trading loop run between backtests.
@@ -411,12 +413,12 @@ async function pooledResults(acct: AutotradeAccount): Promise<{ all: Map<string,
 }
 
 /** Tags each backtest entry with what every confluence said, using only bars closed by then. */
-function laneTagger(bars: Bar[], tfMs: number): Tagger {
+function laneTagger(bars: Bar[], tfMs: number, symbol: string): Tagger {
   const series = smaSeriesFrom(bars, tfMs);
   return (window, idea) => {
     const at = idea.barTime + tfMs;
     // edge / pa: the setup-edge equation (setupScore.ts), so every lane learns whether it pays here.
-    return { ...volumeTags(window, idea.side), sma: smaTag(series, at, idea.side), session: sessionTag(at), candles: candleTag(window, idea.side), ...edgeTags(window, idea.side) };
+    return { ...volumeTags(window, idea.side), sma: smaTag(series, at, idea.side), session: sessionTag(at), candles: candleTag(window, idea.side), ...edgeTags(window, idea.side), gap: gapTag(window, idea.side, symbol) };
   };
 }
 

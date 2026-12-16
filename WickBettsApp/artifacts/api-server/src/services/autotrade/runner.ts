@@ -2097,6 +2097,8 @@ const STRATEGY_LABELS: Record<string, string> = {
   candle_confluence: "Candlestick pattern at a key level, confirmed",
   scalp: "Trend pullback scalp (5m, busiest hours)",
   level_reversal: "Asia key-level reversal (the owner's own setup)",
+  gap_fill: "Opening gap fill: the gap fails, back to the prior close",
+  gap_go: "Gap & go: the opening gap holds and breaks out",
 };
 
 /** Nearest support/resistance zones (2+ touches) around a price, from the strategy's bars. */
