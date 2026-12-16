@@ -9,6 +9,8 @@ import { fmtDateTime } from '@/lib/displayTime';
 // ── Types mirroring api-server/src/routes/autotrade.ts ───────────────────────
 
 export interface Account {
+  /** Hand-trade cap for this session (TradeLocker accounts). */
+  handLimit?: { used: number; limit: number; locked: boolean; sessionLabel: string; unlocksAt: string } | null;
   /** Prop firm account (Lucid) traded by the prop bot; null = normal account. */
   propFirm?: string | null;
   propPlan?: string | null;

@@ -105,6 +105,15 @@ function alertForEvent(e: AlertableEvent, acct: Pick<AutotradeAccount, "id" | "l
         ...(live ? { live: true } : {}),
         dedupeKey: `hand_no_stop:${acct.id}:${e.symbol}:${e.entryPrice}`,
       };
+    case "hand_lockout":
+      return {
+        level: "critical",
+        title: `${live ? "LIVE " : ""}Hand-trade limit reached: trade closed`,
+        body: `${where}: ${e.message}`,
+        email: true,
+        ...(live ? { live: true } : {}),
+        dedupeKey: `hand_lockout:${acct.id}:${e.message}`,
+      };
     case "hand_stop_set":
       return {
         level: "warning",

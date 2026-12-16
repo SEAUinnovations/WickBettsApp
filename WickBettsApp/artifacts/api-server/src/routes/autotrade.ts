@@ -83,6 +83,7 @@ import { currentGoal, effectiveMultiplier, refreshMultiplier } from "../services
 import { GOAL_RULES, GOAL_WINDOWS, WINDOW_LABEL, maxAllowedMultiplier, weekStartNY, windowEnd, type GoalWindow } from "../services/autotrade/goals.js";
 import { RISK_PROFILES, RISK_PROFILE_KEYS, profileOf } from "../services/autotrade/riskProfile.js";
 import { riskStateOf } from "../services/autotrade/autoRisk.js";
+import { handLimitStatus } from "../services/autotrade/handLimit.js";
 import { manualStudy } from "../services/autotrade/manualEvidence.js";
 import { autotradeGoalsTable, autotradeAnalystReportsTable, cryptoEventsTable, optionProposalsTable } from "../lib/db.js";
 import { ANALYST_SLOTS } from "../services/autotrade/analyst.js";
@@ -354,7 +355,7 @@ const HOUR = 3_600_000;
 
 function publicAccount(a: AutotradeAccount) {
   const { passwordCiphertext: _omit, sessionCiphertext: _session, apiSecretCiphertext: _secret, ...rest } = a;
-  return rest;
+  return { ...rest, handLimit: a.provider === "tradelocker" ? handLimitStatus(a.id) : null };
 }
 
 function errMsg(err: unknown): string {

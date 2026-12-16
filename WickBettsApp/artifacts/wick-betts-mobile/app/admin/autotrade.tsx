@@ -623,6 +623,19 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
         />
       </View>
 
+      {a.handLimit?.locked ? (
+        <View style={{ marginTop: 12, padding: 12, borderRadius: 10, borderWidth: 1, borderColor: colors.destructive, backgroundColor: 'rgba(239,68,68,0.10)' }}>
+          <Text style={[ui.small, { color: colors.destructive, fontWeight: '700' }]}>SESSION LOCKOUT · HAND TRADES</Text>
+          <Text style={[ui.small, { color: colors.foreground, marginTop: 4 }]}>
+            {a.handLimit.used} of {a.handLimit.limit} hand trades used this {a.handLimit.sessionLabel}. Any new trade you open by hand is closed right away until {fmtTime(a.handLimit.unlocksAt)}. The bot's own lanes keep running.
+          </Text>
+        </View>
+      ) : a.handLimit && a.handLimit.used > 0 ? (
+        <Text style={[ui.small, { color: a.handLimit.used >= a.handLimit.limit - 2 ? ORANGE : colors.mutedForeground, marginTop: 10 }]}>
+          Hand trades this {a.handLimit.sessionLabel}: {a.handLimit.used} of {a.handLimit.limit} (then locked out until the next session)
+        </Text>
+      ) : null}
+
       <View style={[ui.btnRow, { marginTop: 12 }]}>
         <Metric label={isLive ? 'Equity (cash + open P&L)' : 'Equity'} value={fmtMoney(a.lastEquity, a.currency)} />
         <Metric label="This session" value={dd === null ? '—' : `${dd >= 0 ? '+' : ''}${dd.toFixed(2)}%`} tone={dd === null ? undefined : dd >= 0 ? 'good' : 'bad'} />
