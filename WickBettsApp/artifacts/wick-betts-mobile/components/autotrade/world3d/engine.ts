@@ -221,6 +221,8 @@ export interface Label {
   letterSpacing?: number;
   /** Largest on-screen size in px (default 12). */
   maxPx?: number;
+  /** Which end of the text sits at p (default middle). */
+  anchor?: "start" | "middle" | "end";
 }
 /** A ticker's logo badge (Bot World watchlist): a disc that always faces the camera. */
 export interface Icon {
@@ -336,7 +338,7 @@ export type DrawItem =
   | { kind: "poly"; z: number; layer: number; points: string; fill: string; opacity: number; id?: string }
   | { kind: "circle"; z: number; layer: number; x: number; y: number; r: number; fill: string; glow: number; opacity: number; id?: string }
   | { kind: "line"; z: number; layer: number; x1: number; y1: number; x2: number; y2: number; stroke: string; width: number; opacity: number }
-  | { kind: "text"; z: number; layer: number; x: number; y: number; text: string; fill: string; size: number; id?: string; font?: string; weight?: string; outline?: string; letterSpacing?: number }
+  | { kind: "text"; z: number; layer: number; x: number; y: number; text: string; fill: string; size: number; id?: string; font?: string; weight?: string; outline?: string; letterSpacing?: number; anchor?: "start" | "middle" | "end" }
   | { kind: "icon"; z: number; layer: number; x: number; y: number; r: number; ticker: string; ring: string; glow: number; id?: string };
 
 /**
@@ -384,7 +386,7 @@ export function buildDrawList(shapes: Shape[], cam: Camera, fog?: { color: strin
       const p = project(sh.p, cam);
       if (p.z < 0.5 || (sh.minScale !== undefined && p.s < sh.minScale)) continue;
       // Labels always draw on top of what's behind them at the same spot.
-      out.push({ kind: "text", layer: 2, z: p.z, x: p.x, y: p.y, text: sh.text, fill: sh.color, size: Math.max(7, Math.min(sh.maxPx ?? 12, sh.size * p.s * 0.04)), id: sh.id, font: sh.font, weight: sh.weight, outline: sh.outline, letterSpacing: sh.letterSpacing });
+      out.push({ kind: "text", layer: 2, z: p.z, x: p.x, y: p.y, text: sh.text, fill: sh.color, size: Math.max(7, Math.min(sh.maxPx ?? 12, sh.size * p.s * 0.04)), id: sh.id, font: sh.font, weight: sh.weight, outline: sh.outline, letterSpacing: sh.letterSpacing, anchor: sh.anchor });
     }
   }
   // Grouped shapes (characters) sort as one object at their mean depth; inside

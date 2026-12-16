@@ -23,6 +23,8 @@ import { decryptSecret } from "../../lib/secretBox.js";
 import { confirmTransaction, getSolBalance, getTokenBalance, getTransactionEffect, sendTransaction } from "./rpc.js";
 import { keypairFromSecret, signTransaction } from "./solana.js";
 import { MAX_SOL_PER_TRADE } from "./strategy.js";
+import { playbookRow } from "./shadow.js";
+import { cryptoPlaybookBasis } from "../tradeBasis.js";
 import {
   MAJORS,
   MAJORS_RULES,
@@ -334,6 +336,8 @@ export async function scanMajors(d: MajorsDeps, now = Date.now()): Promise<void>
       const livePlan = majorsPlan(entryUsd, h.sig.atr!);
       const meta: PosMeta = { majors: true, coin: h.symbol, coinbase: h.a.coinbase, stop: livePlan.stop, risk: livePlan.risk, atr: h.sig.atr!, breakoutLevel: h.sig.breakoutLevel!, volumeRatio: h.sig.volumeRatio!, qty, usdcIn, lastBarChecked: lastClosed, stage: d.stage };
       const positionId = randomUUID();
+      // The majors playbook's stat card as it stood when it bought, plus the breakout that fired (tradeBasis.ts).
+      const basis = cryptoPlaybookBasis(MAJORS_STRATEGY, await playbookRow(MAJORS_STRATEGY).catch(() => null), h.sig.reason);
       await db.insert(cryptoPositionsTable).values({
         id: positionId,
         mode: d.settings.mode,
@@ -352,7 +356,7 @@ export async function scanMajors(d: MajorsDeps, now = Date.now()): Promise<void>
         solUsdAtEntry: d.solUsd,
         buySignature: signature,
         sellSignatures: [],
-        meta: { ...meta, v3: true, unit: "usd-price", regime } as any,
+        meta: { ...meta, v3: true, unit: "usd-price", regime, basis } as any,
       });
       freeSol -= entrySol;
       // Live pilot: a paper twin on the same signal, to compare fills and exits with paper.
@@ -379,7 +383,7 @@ export async function scanMajors(d: MajorsDeps, now = Date.now()): Promise<void>
             solUsdAtEntry: d.solUsd,
             buySignature: null,
             sellSignatures: [],
-            meta: { ...meta, stop: twinPlan.stop, risk: twinPlan.risk, qty: undefined, usdcIn: undefined, twinOf: positionId, v3: true, unit: "usd-price", regime } as any,
+            meta: { ...meta, stop: twinPlan.stop, risk: twinPlan.risk, qty: undefined, usdcIn: undefined, twinOf: positionId, v3: true, unit: "usd-price", regime, basis } as any,
           })
           .catch((err: unknown) => logger.warn(`[crypto] majors paper twin: ${err instanceof Error ? err.message : String(err)}`));
       }

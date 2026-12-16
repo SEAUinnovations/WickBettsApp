@@ -22,7 +22,7 @@ import { nyClock } from "../autotrade/sessions.js";
 import { PLAYBOOKS, evaluatorForPlaybook, gradeLane, simulateLane, stageFor, type Playbook, type Stage } from "../autotrade/pipeline.js";
 import type { Bar } from "../autotrade/strategy.js";
 import { loadConnection } from "../robinhood/connection.js";
-import { stockLaneBasis } from "../tradeBasis.js";
+import { stockLaneBasis, asBasis, type TradeBasis } from "../tradeBasis.js";
 import { brokerPositions, hourlyBars, placeOrder, portfolio, quotes, type Quote } from "./robinhoodData.js";
 import { liveGate, limitFor, nextStop, settingsOf, sharesFor, stopFor, usRegularHours, type StockSettings } from "./stockRules.js";
 
@@ -136,9 +136,15 @@ export async function paperEquity(settings: StockSettings, q: Map<string, Quote>
 
 // ── Orders and positions ──────────────────────────────────────────────────
 
-async function recordOpen(mode: "paper" | "live", o: { symbol: string; qty: number; price: number; stop: number; laneId: string | null; brokerOrderId?: string | null }) {
+/** A stock lane's stat card, titled with its playbook's name (tradeBasis.ts). */
+function laneCard(lane: StockLane, why: string | null, asOf: "entry" | "current"): TradeBasis {
+  const pb = STOCK_PLAYBOOKS.find((p) => p.key === lane.playbook);
+  return { ...stockLaneBasis(lane, why, asOf), title: `${pb ? `${pb.name} · ${pb.timeframe}` : lane.playbook} · ${lane.symbol}` };
+}
+
+async function recordOpen(mode: "paper" | "live", o: { symbol: string; qty: number; price: number; stop: number; laneId: string | null; brokerOrderId?: string | null; basis?: TradeBasis | null }) {
   const id = randomUUID();
-  await db.insert(stockPositionsTable).values({ id, mode, symbol: o.symbol, laneId: o.laneId, qty: o.qty, entryPrice: o.price, stopPrice: o.stop, brokerOrderId: o.brokerOrderId ?? null, status: "open" } as any);
+  await db.insert(stockPositionsTable).values({ id, mode, symbol: o.symbol, laneId: o.laneId, qty: o.qty, entryPrice: o.price, stopPrice: o.stop, brokerOrderId: o.brokerOrderId ?? null, basis: o.basis ?? null, status: "open" } as any);
   return id;
 }
 
@@ -149,10 +155,10 @@ async function recordClose(p: StockPosition, price: number, reason: string) {
 }
 
 /** Places a LIVE buy (after Robinhood's review) and records the position. */
-async function liveBuy(o: { symbol: string; qty: number; quote: Quote; stop: number; laneId: string | null }): Promise<string> {
+async function liveBuy(o: { symbol: string; qty: number; quote: Quote; stop: number; laneId: string | null; basis?: TradeBasis | null }): Promise<string> {
   const limitPrice = limitFor("buy", o.quote);
   const r = await placeOrder({ symbol: o.symbol, side: "buy", quantity: o.qty, limitPrice });
-  return recordOpen("live", { symbol: o.symbol, qty: o.qty, price: limitPrice, stop: o.stop, laneId: o.laneId, brokerOrderId: r.orderId });
+  return recordOpen("live", { symbol: o.symbol, qty: o.qty, price: limitPrice, stop: o.stop, laneId: o.laneId, brokerOrderId: r.orderId, basis: o.basis });
 }
 
 /** Sells a LIVE position at a marketable limit and closes the record. */
@@ -175,7 +181,10 @@ export async function approveOrder(id: string): Promise<StockOrder> {
   if (!q) throw new Error(`No Robinhood quote for ${o.symbol} right now`);
   try {
     if (o.action === "buy") {
-      const positionId = await liveBuy({ symbol: o.symbol, qty: o.qty, quote: q, stop: o.stopPrice ?? stopFor(q.last, (await getSettings()).stopPct), laneId: o.laneId });
+      // Snapshot the lane now: your approval is when the bot actually buys.
+      const [lane] = o.laneId ? ((await db.select().from(stockLanesTable).where(eq(stockLanesTable.id, o.laneId)).limit(1)) as StockLane[]) : [];
+      const basis = lane ? laneCard(lane, o.reason, "entry") : null;
+      const positionId = await liveBuy({ symbol: o.symbol, qty: o.qty, quote: q, stop: o.stopPrice ?? stopFor(q.last, (await getSettings()).stopPct), laneId: o.laneId, basis });
       await db.update(stockOrdersTable).set({ status: "placed", positionId, decidedAt: new Date(), result: { price: limitFor("buy", q) } as any }).where(eq(stockOrdersTable.id, id));
     } else {
       const [p] = (await db.select().from(stockPositionsTable).where(eq(stockPositionsTable.id, o.positionId ?? "")).limit(1)) as StockPosition[];
@@ -293,13 +302,15 @@ export async function runStockPass(now = new Date(), opts: { force?: boolean } =
       const price = quote.ask ?? quote.last;
       const stop = stopFor(price, settings.stopPct);
       const why = `${pb.name} 1H on ${lane.symbol}`;
+      // The lane's stat card as it stands right now, kept with the position.
+      const basis = laneCard(lane, `${why}: ${idea.reason}`, "entry");
       if (mode === "paper") {
-        await recordOpen("paper", { symbol: lane.symbol, qty, price, stop, laneId: lane.id });
+        await recordOpen("paper", { symbol: lane.symbol, qty, price, stop, laneId: lane.id, basis });
         entries.push(`paper buy ${qty} ${lane.symbol} @ ${price.toFixed(2)}`);
         notifyAdmins({ level: "info", title: `Stock bot paper buy: ${qty} ${lane.symbol}`, body: `${why}. Stop $${stop.toFixed(2)} (${settings.stopPct}% below).`, digest: true, dedupeKey: `stock-paper:${lane.id}:${idea.barTime}` });
       } else if (settings.approval === "auto" && autoAllowed()) {
         try {
-          await liveBuy({ symbol: lane.symbol, qty, quote, stop, laneId: lane.id });
+          await liveBuy({ symbol: lane.symbol, qty, quote, stop, laneId: lane.id, basis });
           entries.push(`LIVE buy ${qty} ${lane.symbol}`);
           notifyAdmins({ level: "warning", title: `Stock bot LIVE buy: ${qty} ${lane.symbol}`, body: `${why}. Stop $${stop.toFixed(2)}.`, live: true, dedupeKey: `stock-live:${lane.id}:${idea.barTime}` });
         } catch (err) {
@@ -353,13 +364,13 @@ export async function stockOverview() {
   const paper = await paperEquity(settings, q);
   const live = conn.tokenCiphertext && settings.mode === "live" ? await portfolio().catch(() => null) : null;
   const laneById = new Map(lanes.map((l) => [l.id, l]));
-  const pbName = new Map(STOCK_PLAYBOOKS.map((pb) => [pb.key, `${pb.name} · ${pb.timeframe}`]));
   const withPrice = (p: StockPosition) => {
     const last = q.get(p.symbol)?.last ?? null;
     // Open positions carry their lane's stat card (tradeBasis.ts): the reason the bot bought.
     const lane = p.status === "open" && p.laneId ? laneById.get(p.laneId) : undefined;
     const why = p.status === "open" ? orders.find((o) => o.positionId === p.id && o.action === "buy")?.reason ?? null : null;
-    const basis = lane ? { ...stockLaneBasis(lane, why), title: `${pbName.get(lane.playbook) ?? lane.playbook} · ${lane.symbol}` } : null;
+    // The snapshot taken when it bought; older positions show the lane's latest grading.
+    const basis = p.status !== "open" ? null : asBasis(p.basis) ?? (lane ? laneCard(lane, why, "current") : null);
     return { ...p, last, openPnl: p.status === "open" && last !== null ? (last - p.entryPrice) * p.qty : null, basis };
   };
   return {
