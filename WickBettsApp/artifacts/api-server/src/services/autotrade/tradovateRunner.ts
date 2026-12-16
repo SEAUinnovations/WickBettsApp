@@ -9,7 +9,7 @@
 
 import { accountDayStart, accountTradingEquity } from "../capital.js";
 import { deskCheck, syncAccount } from "../deskBus.js";
-import { floorRisk } from "./riskProfile.js";
+import { RISK_PROFILES, floorRisk, laneQualifies, profileOf, type GateStats, type LaneGate } from "./riskProfile.js";
 import { randomUUID } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
 import { db, autotradeAccountsTable, autotradeStrategiesTable, autotradeTradesTable, type AutotradeAccount, type AutotradeStrategy } from "../../lib/db.js";
@@ -34,6 +34,9 @@ import { FUTURES_ROOT, contractFor, futuresBars, lastFuturesPrice, startDatabent
 import { TradovateClient, contractsFor, toTick, type TvEnvironment, type TvPosition } from "./tradovate.js";
 import { countTradesSince, logEvent, rulesOf } from "./runner.js";
 import { strategyBasis, type TradeBasis } from "../tradeBasis.js";
+import { edgeEngage, edgeScore, learnedWeights } from "./setupScore.js";
+/** Target distance in points for an idea (its own, or the lane's reward:risk). */
+const targetPtsFor = (idea: { targetDistance?: number | null }, stopPts: number, rr: number) => idea.targetDistance ?? stopPts * rr;
 
 // ── Clients ─────────────────────────────────────────────────────────────────
 
@@ -119,12 +122,13 @@ const lastSignal = new Map<string, number>(); // `${acctId}:${laneId}` → bar t
 const playedTheses = new Map<string, number>();
 
 /** Lanes this account trades: proven playbooks on symbols that have a CME micro. */
-async function lanesFor(env: TvEnvironment): Promise<AutotradeStrategy[]> {
+async function lanesFor(env: TvEnvironment, gate?: LaneGate): Promise<AutotradeStrategy[]> {
   const rows = (await db
     .select()
     .from(autotradeStrategiesTable)
     .where(and(eq(autotradeStrategiesTable.managed, true), eq(autotradeStrategiesTable.enabled, true), inArray(autotradeStrategiesTable.symbol, Object.keys(FUTURES_ROOT))))) as AutotradeStrategy[];
-  const ok = rows.filter((l) => l.stage === "active" || (env === "demo" && l.stage === "probation"));
+  // A gated profile (aggressive) takes high-probability lanes only.
+  const ok = rows.filter((l) => (gate ? laneQualifies(l.stage, l.stats as GateStats | null, gate).ok : l.stage === "active" || (env === "demo" && l.stage === "probation")));
   const seen = new Set<string>();
   return ok.filter((l) => {
     const k = `${l.playbook}|${l.symbol}`;
@@ -210,7 +214,7 @@ export async function tickTradovateAccount(acct: AutotradeAccount, now: Date, se
 
   await updateGoal(acct, equity, rules.maxDailyLossPct, now, (e) => logEvent(e)).catch(() => undefined);
 
-  const lanes = await lanesFor(acct.environment as TvEnvironment);
+  const lanes = await lanesFor(acct.environment as TvEnvironment, RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)].laneGate);
   const nowMs = now.getTime();
   let tradesToday = 0;
   // Live: at most LIVE_TRADES_PER_SESSION orders per session.
@@ -326,6 +330,14 @@ async function tickLane(
     await logEvent({ ...base, kind: "risk_block", message: vb });
     return false;
   }
+  // The setup-edge equation (setupScore.ts), weighted by what this lane's backtest proved.
+  const laneStats = lane.stats as { winRate?: number; confluence?: Parameters<typeof learnedWeights>[0] } | null;
+  const edge = edgeScore(closed, idea.side, { baseWinRate: laneStats?.winRate ?? null, rr: targetPtsFor(idea, idea.stopDistance, lane.rewardRiskRatio) / idea.stopDistance, weights: learnedWeights(laneStats?.confluence) });
+  const eg = edgeEngage(edge, RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)].edge);
+  if (!eg.ok) {
+    await logEvent({ ...base, kind: "risk_block", message: eg.reason });
+    return false;
+  }
   let sizeMult = 1;
   const snap = latestContext();
   if (lane.useMarketContext && snap) {
@@ -369,7 +381,7 @@ async function tickLane(
       stopLoss: stop,
       takeProfit: target,
       brokerOrderId: r.orderId !== null ? String(r.orderId) : null,
-      message: `${idea.side.toUpperCase()} ${qty} ${contract} @ ~${last}, stop ${stop}, target ${target}, risking ~$${(qty * stopPts * fut.pointValue).toFixed(0)}; ${vol.note}`,
+      message: `${idea.side.toUpperCase()} ${qty} ${contract} @ ~${last}, stop ${stop}, target ${target}, risking ~$${(qty * stopPts * fut.pointValue).toFixed(0)}; ${vol.note}; ${edge.note}`,
       payload: { order: r.raw, basis } as any,
     });
     return true;

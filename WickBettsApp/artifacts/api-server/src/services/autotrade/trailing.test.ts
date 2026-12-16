@@ -52,3 +52,45 @@ test("options: no trail and no break-even until the contract is up 25%", () => {
   // Bigger winner: the normal trail follows it.
   assert.ok(optionTrailStop(1, 0.5, 2, 1.025, 1)! > 1.4);
 });
+
+// ── Engulfing 1H candle trail (aggressive) ──
+import { engulfTrailStop, engulfsFor, type Candle } from "./trailing.js";
+
+const H = 3_600_000;
+const T0 = Date.UTC(2026, 11, 15, 14, 0);
+const c = (k: number, o: number, h: number, l: number, cl: number): Candle => ({ t: T0 + k * H, o, h, l, c: cl });
+
+test("engulfing: a body that covers the prior body, in the trade's direction", () => {
+  const red = c(0, 101, 101.5, 99.5, 100);
+  assert.equal(engulfsFor("buy", red, c(1, 99.8, 102.4, 99.2, 102)), true);
+  // Green but doesn't cover the prior body.
+  assert.equal(engulfsFor("buy", red, c(1, 100.2, 101.2, 100, 100.9)), false);
+  // Red engulfing: not for a long, yes for a short.
+  const bigRed = c(1, 101.3, 101.6, 98.8, 99.2);
+  assert.equal(engulfsFor("buy", c(0, 100, 101, 99.8, 100.8), bigRed), false);
+  assert.equal(engulfsFor("sell", c(0, 100, 101, 99.8, 100.8), bigRed), true);
+});
+
+test("a long trails to just under the engulfing candle's low, and only tightens", () => {
+  const openedAt = T0 + 30 * 60_000; // opened inside candle 0
+  const bars = [c(0, 101, 101.5, 99.5, 100), c(1, 99.8, 102.4, 99.6, 102)];
+  // risk 2 (entry 100, stop 98): new stop = 99.6 − 0.05×2 = 99.5
+  assert.ok(Math.abs(engulfTrailStop("buy", bars, openedAt, 2, 98, 102.2)! - 99.5) < 1e-9);
+  // Already tighter than that: no change.
+  assert.equal(engulfTrailStop("buy", bars, openedAt, 2, 100, 102.2), null);
+  // Not engulfing: nothing.
+  assert.equal(engulfTrailStop("buy", [bars[0]!, c(1, 100.2, 101.2, 100, 100.9)], openedAt, 2, 98, 101), null);
+  // Price already back near the wick: no move that would close it on the spot.
+  assert.equal(engulfTrailStop("buy", bars, openedAt, 2, 98, 99.6), null);
+});
+
+test("a short trails to just above the engulfing candle's high", () => {
+  const bars = [c(0, 100, 101, 99.8, 100.8), c(1, 101.3, 101.6, 98.8, 99.2)];
+  // risk 2 (entry 100, stop 102): new stop = 101.6 + 0.1 = 101.7
+  assert.ok(Math.abs(engulfTrailStop("sell", bars, T0, 2, 102, 99)! - 101.7) < 1e-9);
+});
+
+test("a candle that closed before the trade opened doesn't count", () => {
+  const bars = [c(0, 101, 101.5, 99.5, 100), c(1, 99.8, 102.4, 99.6, 102)];
+  assert.equal(engulfTrailStop("buy", bars, T0 + 2 * H + 60_000, 2, 98, 102.2), null);
+});

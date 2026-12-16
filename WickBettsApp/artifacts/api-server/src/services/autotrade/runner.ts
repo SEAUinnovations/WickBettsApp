@@ -29,7 +29,7 @@ import { startOandaStream } from "./oandaStream.js";
 import { deskCheck, dirOf, report, syncAccount } from "../deskBus.js";
 import { confluenceGate, volumeTags, type Tags } from "./confluence.js";
 import { candleTag } from "./candles.js";
-import { RISK_PROFILES, floorRisk, profileOf } from "./riskProfile.js";
+import { RISK_PROFILES, floorRisk, profileOf, laneQualifies, type GateStats } from "./riskProfile.js";
 import { AUTO_LIMITS, marketMinCheck, autoOn, autoRiskPlan, costedStop, drawdownHaltLiftable, sessionStartWithFlows, lossesInARow, nextPeak, riskStateOf, spreadCheck, type AutoRiskPlan } from "./autoRisk.js";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
@@ -67,7 +67,8 @@ import { TradeLockerClient, type TlEnvironment, type TlInstrument, type TlPositi
 import { atr, closedBars, srZones, swingPivots, timeframeMs, type Bar, type Side } from "./strategy.js";
 import { detectThesis } from "./patterns.js";
 import { evaluateOrbRetest } from "./orb.js";
-import { emergencyStop, stopBreached, trailStop } from "./trailing.js";
+import { ENGULF_TRAIL, emergencyStop, engulfTrailStop, stopBreached, trailStop } from "./trailing.js";
+import { edgeEngage, edgeScore, edgeTags, learnedWeights } from "./setupScore.js";
 import { eventKey, forgetOwner, handModeFromEnv, handTradeAction, HAND_STOP_GRACE_MS, knownOwner, matchBotOrder, positionOwner, rememberOwner, type Owner } from "./ownership.js";
 import { mtfEntry, orbParams } from "./pipeline.js";
 import { SMA_TFS, SMA_TF_MS, maConfluence, maSeries, maStateAt, smaGate, smaSettings } from "./sma.js";
@@ -1288,7 +1289,18 @@ async function protectPosition(
   // 4. Trail profits; break-even once 20% of the way to the target. Hand-opened positions keep their emergency stop.
   st.best = side === "buy" ? Math.max(st.best, price || st.best) : Math.min(st.best, price || st.best);
   if (st.adopted || !price) return;
-  const next = trailStop(side, st.entry, st.risk, st.best, st.stop, st.target !== null ? Math.abs(st.target - st.entry) : null);
+  let next = trailStop(side, st.entry, st.risk, st.best, st.stop, st.target !== null ? Math.abs(st.target - st.entry) : null);
+  // Aggressive: a closed 1H candle that engulfs the one before in the trade's direction
+  // pulls the stop to just past its wick, so each strong hourly push locks in its gain.
+  let engulfNote = "";
+  if (ins && profileOf((acct as { riskProfile?: string }).riskProfile) === "aggressive") {
+    const bars = await hourBars(acct, client, ins).catch(() => null);
+    const c = bars ? engulfTrailStop(side, bars, st.openedAt.getTime(), st.risk, next ?? st.stop, price) : null;
+    if (c !== null) {
+      next = c;
+      engulfNote = `; 1H engulfing candle: stop to its ${side === "buy" ? "low" : "high"}`;
+    }
+  }
   if (next === null) return;
   const stopLoss = roundPrice(next);
   // After rounding to the price step the "new" stop can equal the current one:
@@ -1306,7 +1318,7 @@ async function protectPosition(
       symbol: st.symbol,
       side,
       stopLoss,
-      message: `Trailing stop moved to ${stopLoss} (${lockedR >= 0 ? `locks +${lockedR.toFixed(2)}R` : `risk cut to ${(-lockedR).toFixed(2)}R`}; best ${roundPrice(st.best)})`,
+      message: `Trailing stop moved to ${stopLoss} (${lockedR >= 0 ? `locks +${lockedR.toFixed(2)}R` : `risk cut to ${(-lockedR).toFixed(2)}R`}; best ${roundPrice(st.best)}${engulfNote})`,
     });
   } catch (err) {
     // "Nothing to change": the broker already holds this stop. "No such position": it just closed.
@@ -1320,6 +1332,25 @@ async function protectPosition(
       message: `The broker refused the stop move to ${stopLoss} (${err instanceof Error ? err.message : String(err)}); the bot is enforcing ${stopLoss} itself and will close at market if price reaches it`,
     });
   }
+}
+
+/**
+ * Closed 1H candles per account and market, for the engulfing-candle trail. Fetched
+ * once per hour per market (a couple of minutes after the hour, when the candle has
+ * closed at the broker), not every 5-second pass.
+ */
+const hourBarCache = new Map<string, { hour: number; bars: Bar[] }>();
+async function hourBars(acct: AutotradeAccount, client: TradeLockerClient, ins: TlInstrument): Promise<Bar[]> {
+  const now = Date.now();
+  const key = `${acct.id}:${ins.tradableInstrumentId}`;
+  // The hour whose candle should be closed and published (2 minutes' grace after the hour).
+  const hour = Math.floor((now - 120_000) / ENGULF_TRAIL.tfMs);
+  const hit = hourBarCache.get(key);
+  if (hit && hit.hour === hour) return hit.bars;
+  const raw = await client.getBarsRange(acct.brokerAccNum, ins, "1H", ENGULF_TRAIL.tfMs, now - 12 * ENGULF_TRAIL.tfMs, now);
+  const bars = closedBars(raw, ENGULF_TRAIL.tfMs, now).slice(-6);
+  hourBarCache.set(key, { hour, bars });
+  return bars;
 }
 
 const spreadSampleAt = new Map<string, number>();
@@ -1785,12 +1816,32 @@ async function tickStrategy(
     smaLive = conf.coverage < 0.3 ? null : v.ok;
   }
   const vol = volumeConfluence(closed, idea.side);
-  const liveTags: Tags = { ...volumeTags(closed, idea.side), sma: smaLive, session: ctx.session !== null, candles: candleTag(closed, idea.side) };
+  const liveTags: Tags = { ...volumeTags(closed, idea.side), sma: smaLive, session: ctx.session !== null, candles: candleTag(closed, idea.side), ...edgeTags(closed, idea.side) };
   const laneConf = (strat.stats as { confluence?: Parameters<typeof confluenceGate>[0] } | null)?.confluence;
   const prof = RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)];
+  // Aggressive: the lane must still be high-probability now (stats can change between gradings).
+  if (prof.laneGate) {
+    const q = laneQualifies(strat.stage, strat.stats as GateStats | null, prof.laneGate);
+    if (!q.ok) {
+      await logEvent({ ...base, kind: "risk_block", message: `Aggressive takes high-probability lanes only: ${q.reason}` });
+      return false;
+    }
+  }
   const cg = confluenceGate(laneConf, liveTags, { minEdgeR: prof.confluenceMinEdgeR, alwaysRequire: prof.alwaysRequire });
   if (!cg.ok) {
     await logEvent({ ...base, kind: "risk_block", message: cg.reason });
+    return false;
+  }
+  // The setup-edge equation (setupScore.ts): price action + order flow + volume, weighted by
+  // what this lane's backtest proved, into win odds and expected value. Below the profile's bar: no trade.
+  const edge = edgeScore(closed, idea.side, {
+    baseWinRate: (strat.stats as { winRate?: number } | null)?.winRate ?? null,
+    rr: (idea.targetDistance ?? idea.stopDistance * strat.rewardRiskRatio) / idea.stopDistance,
+    weights: learnedWeights(laneConf),
+  });
+  const eg = edgeEngage(edge, prof.edge);
+  if (!eg.ok) {
+    await logEvent({ ...base, kind: "risk_block", message: eg.reason });
     return false;
   }
 
@@ -1809,6 +1860,11 @@ async function tickStrategy(
     const cv = contextVerdict(symbolView(inst.symbol, inputs), idea.side, blackoutAt(nowMs, snap.events, inst.symbol));
     if (!cv.ok) {
       await logEvent({ ...base, kind: "risk_block", message: cv.reason });
+      return false;
+    }
+    // Aggressive waits for a setup the market context fully backs, instead of taking it smaller.
+    if (prof.requireFullContext && cv.sizeMultiplier < 1) {
+      await logEvent({ ...base, kind: "risk_block", message: `Aggressive takes full-conviction setups only; market context only partly agrees (${cv.reason})` });
       return false;
     }
     sizeMultiplier = cv.sizeMultiplier;
@@ -1929,7 +1985,7 @@ async function tickStrategy(
       message:
         `${idea.side.toUpperCase()} ${sizing.lots} ${inst.symbol} @ ~${entry}, risking ~${sizing.riskAmount.toFixed(2)} ${inst.accountCurrency}` +
         contextNote +
-        `; ${vol.note}; ${cg.note}${desk.note ? `; ${desk.note}` : ""}`,
+        `; ${vol.note}; ${cg.note}; ${edge.note}${desk.note ? `; ${desk.note}` : ""}`,
       payload: { order: response, plan, basis } as any,
     }, plan);
     ctx.placed?.add(inst.ins.tradableInstrumentId);

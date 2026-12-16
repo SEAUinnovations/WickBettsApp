@@ -326,7 +326,7 @@ function LaneRow({ lane: l, name, days, onChart }: { lane: Lane; name: string; d
   );
 }
 
-const CONF_LABEL: Record<string, string> = { sma: 'SMA stack', volume: 'volume', flow: 'order flow', profile: 'volume profile', rvol: 'RVOL', session: 'session', candles: 'candles' };
+const CONF_LABEL: Record<string, string> = { sma: 'SMA stack', volume: 'volume', flow: 'order flow', profile: 'volume profile', rvol: 'RVOL', session: 'session', candles: 'candles', pa: 'price action', edge: 'setup edge' };
 
 /** Which confluences this lane's backtest proved (required live) and which it didn't (shown only). */
 function ConfluenceLine({ conf }: { conf: NonNullable<NonNullable<Lane['stats']>['confluence']> }) {

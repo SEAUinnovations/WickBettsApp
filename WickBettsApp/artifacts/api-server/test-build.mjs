@@ -26,6 +26,8 @@ const testEntries = {
   "autotrade-risk.test": path.resolve(artifactDir, "src/services/autotrade/risk.test.ts"),
   "session-review.test": path.resolve(artifactDir, "src/services/sessionReview.test.ts"),
   "trade-basis.test": path.resolve(artifactDir, "src/services/tradeBasis.test.ts"),
+  "autotrade-risk-profile.test": path.resolve(artifactDir, "src/services/autotrade/riskProfile.test.ts"),
+  "autotrade-setup-score.test": path.resolve(artifactDir, "src/services/autotrade/setupScore.test.ts"),
   "autotrade-auto-risk.test": path.resolve(artifactDir, "src/services/autotrade/autoRisk.test.ts"),
   "autotrade-fills.test": path.resolve(artifactDir, "src/services/autotrade/fills.test.ts"),
   "autotrade-ownership.test": path.resolve(artifactDir, "src/services/autotrade/ownership.test.ts"),

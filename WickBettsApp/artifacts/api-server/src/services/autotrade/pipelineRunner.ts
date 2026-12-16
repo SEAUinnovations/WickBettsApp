@@ -6,11 +6,11 @@
 
 import { SCALP } from "./scalp.js";
 import { normalSpread } from "./spreadWatch.js";
-import { manualStudy } from "./manualEvidence.js";
+import { manualEvidenceFor, manualStudy } from "./manualEvidence.js";
 import { sessionTag, smaSeriesFrom, smaTag, volumeTags } from "./confluence.js";
 import { pickLaneSource, riskFieldsFrom, type RiskFields } from "./laneSource.js";
 import { candleTag } from "./candles.js";
-import { RISK_PROFILES, profileOf } from "./riskProfile.js";
+import { RISK_PROFILES, profileOf, pickGatedLanes, type GateRecord, type GateStats } from "./riskProfile.js";
 import type { RealStats, Tagger } from "./pipeline.js";
 import { REAL_RULES } from "./pipeline.js";
 import type { Bar } from "./strategy.js";
@@ -39,6 +39,7 @@ import {
   type LaneStats,
   type Stage,
 } from "./pipeline.js";
+import { edgeTags } from "./setupScore.js";
 
 const REGRADE_MS = 6 * 3_600_000;
 export const HISTORY_DAYS: Record<"5m" | "15m" | "1H", number> = { "5m": 90, "15m": 90, "1H": 240 };
@@ -176,7 +177,9 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     // Settled lanes keep their stored backtest; only real trades move them (a copied backtest doesn't count).
     const storedOf = (l: AutotradeStrategy) => (copied(l) || staleScalp(l) ? null : ((l.stats as (LaneStats & { settled?: boolean; historyDays?: number }) | null) ?? null));
     // Settled lanes without a confluence study get one more backtest to measure it.
-    const settledLane = (l: AutotradeStrategy) => storedOf(l)?.settled === true && !!storedOf(l)?.confluence;
+    // Settled lanes skip backtests, unless their trades were tagged before the current tag set
+    // (GRADING.tagsVersion: price action + setup edge): then once more, so they learn the new reads.
+    const settledLane = (l: AutotradeStrategy) => storedOf(l)?.settled === true && !!storedOf(l)?.confluence && (storedOf(l) as { tagsVersion?: number } | null)?.tagsVersion === GRADING.tagsVersion;
     for (const lane of live.filter(settledLane)) {
       const stats = storedOf(lane)!;
       const { stage, why } = gateLive(promoteSettled(withReal(stageFor(stats), lane, stats.avgR), stats, true, pooledFor(lane)), lane);
@@ -244,22 +247,51 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     const prof = RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)];
     // Every qualifying lane is switched on; the risk rules still allow only
     // one open position per symbol, so the first setup to fire takes it.
-    const pickedIds = new Set(graded.filter((g) => riskScaleFor(g.stage, env as "demo" | "live", prof.probation) > 0).map((g) => g.lane.id));
+    let pickedIds = new Set(graded.filter((g) => riskScaleFor(g.stage, env as "demo" | "live", prof.probation) > 0).map((g) => g.lane.id));
+    // Each lane's real record: the bots' real trades on its playbook and market (all accounts)
+    // plus the owner's hand trades its signal matched (manualStudy.ts). Kept with the stats.
+    const recordOf = (lane: AutotradeStrategy): GateRecord | null => {
+      const r = pooledFor(lane);
+      if (!r || !r.closed || r.avgR === null) return null;
+      return { n: r.rCount ?? r.closed, winRate: r.wins / r.closed, avgR: r.avgR, hand: manualEvidenceFor(lane.playbook, lane.symbol).length };
+    };
+    const records = new Map(graded.map((g) => [g.lane.id, recordOf(g.lane)]));
+    // Aggressive: the best setups only (riskProfile.ts laneGate), by backtest or real record,
+    // the best per market, a handful at most. Lanes still learning or on probation can get in
+    // on their real record; benched and retired lanes can't.
+    const gateWhy = new Map<string, string>();
+    if (prof.laneGate) {
+      const gated = pickGatedLanes(
+        graded.map((g) => ({ id: g.lane.id, symbol: g.lane.symbol, stage: g.stage, stats: { ...(g.stats ?? {}), record: records.get(g.lane.id) ?? null } as GateStats })),
+        prof.laneGate,
+      );
+      pickedIds = gated.on;
+      for (const [id, r] of gated.why) gateWhy.set(id, r);
+    }
     const baseRisk = effectiveRiskPct(acct, null, acct.lastEquity);
     let trading = 0;
     const changes: string[] = [];
     for (const g of graded) {
       const on = pickedIds.has(g.lane.id);
-      const scale = riskScaleFor(g.stage, env, prof.probation);
+      // A lane the gate picked trades full size (the profile's own risk); otherwise by stage.
+      const scale = prof.laneGate ? (on ? 1 : 0) : riskScaleFor(g.stage, env, prof.probation);
       if (on) trading++;
-      const why = on ? g.why : riskScaleFor(g.stage, env, prof.probation) > 0 ? `${g.why}; another playbook on ${g.lane.symbol} scores higher` : env === "live" && g.stage === "probation" ? `${g.why}; live trades active lanes only` : g.why;
+      const why = on
+        ? g.why
+        : gateWhy.has(g.lane.id)
+          ? `${g.why}; off on aggressive: ${gateWhy.get(g.lane.id)}`
+          : riskScaleFor(g.stage, env, prof.probation) > 0
+            ? `${g.why}; another playbook on ${g.lane.symbol} scores higher`
+            : g.stage === "probation"
+              ? `${g.why}; ${env === "live" ? "live" : "this risk setting"} trades active lanes only`
+              : g.why;
       await db
         .update(autotradeStrategiesTable)
         .set({
           stage: g.stage,
           stageReason: why,
           stats: g.stats
-            ? ({ ...g.stats, realOrders: realOrders.get(g.lane.id) ?? 0, version: GRADING.version, settled: g.settled === true, historyDays: g.historyDays ?? null, ...(g.lane.playbook === "scalp_5m" ? { scalpVersion: SCALP.version } : {}) } as any)
+            ? ({ ...g.stats, record: records.get(g.lane.id) ?? null, realOrders: realOrders.get(g.lane.id) ?? 0, version: GRADING.version, tagsVersion: GRADING.tagsVersion, settled: g.settled === true, historyDays: g.historyDays ?? null, ...(g.lane.playbook === "scalp_5m" ? { scalpVersion: SCALP.version } : {}) } as any)
             : g.lane.stats,
           gradedAt: new Date(),
           enabled: on,
@@ -278,7 +310,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     await logEvent({
       accountId: acct.id,
       kind: "pipeline",
-      message: `Graded ${graded.length} strategy lanes (pooled real results from all bots)${acct.environment === "live" ? ", LIVE grades its own" : ""}: ${trading} trading. ${learningSummary(graded, pooledFor)}${changes.length ? `. Changes: ${changes.slice(0, 12).join("; ")}${changes.length > 12 ? ` (+${changes.length - 12} more)` : ""}` : ", no changes"}`,
+      message: `Graded ${graded.length} strategy lanes (pooled real results from all bots)${acct.environment === "live" ? ", LIVE grades its own" : ""}: ${trading} trading${prof.laneGate ? ` (aggressive: high-probability lanes only, best per market, ${prof.laneGate.maxLanes} max)` : ""}. ${learningSummary(graded, pooledFor)}${changes.length ? `. Changes: ${changes.slice(0, 12).join("; ")}${changes.length > 12 ? ` (+${changes.length - 12} more)` : ""}` : ", no changes"}`,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -368,7 +400,8 @@ function laneTagger(bars: Bar[], tfMs: number): Tagger {
   const series = smaSeriesFrom(bars, tfMs);
   return (window, idea) => {
     const at = idea.barTime + tfMs;
-    return { ...volumeTags(window, idea.side), sma: smaTag(series, at, idea.side), session: sessionTag(at), candles: candleTag(window, idea.side) };
+    // edge / pa: the setup-edge equation (setupScore.ts), so every lane learns whether it pays here.
+    return { ...volumeTags(window, idea.side), sma: smaTag(series, at, idea.side), session: sessionTag(at), candles: candleTag(window, idea.side), ...edgeTags(window, idea.side) };
   };
 }
 

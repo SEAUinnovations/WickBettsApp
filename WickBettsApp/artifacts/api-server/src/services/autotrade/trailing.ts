@@ -77,3 +77,48 @@ export function emergencyStop(side: Side, entry: number): number {
   const pct = Number(process.env.AUTOTRADE_EMERGENCY_STOP_PCT) > 0 ? Number(process.env.AUTOTRADE_EMERGENCY_STOP_PCT) : 1;
   return side === "buy" ? entry * (1 - pct / 100) : entry * (1 + pct / 100);
 }
+
+/**
+ * Engulfing-candle trail (aggressive accounts, Dec 2026): when the last closed 1H
+ * candle engulfs the one before it in the trade's direction (for a long, a green
+ * body that covers the prior candle's whole body; a short is the mirror), the stop
+ * goes just past that candle's wick (its low for a long, its high for a short), so
+ * every strong hourly push locks in what it gained. Only candles that closed after
+ * the trade opened count. Only tightens, never closer than ENGULF_TRAIL.minRoomR to
+ * the current price, and by at least TRAIL.minStepR. Pure.
+ */
+export const ENGULF_TRAIL = { tfMs: 3_600_000, bufferR: 0.05, minRoomR: 0.1 } as const;
+
+export interface Candle {
+  /** Open time (ms). */
+  t: number;
+  o: number;
+  h: number;
+  l: number;
+  c: number;
+}
+
+/** Does `cur` engulf `prev` in the trade's direction? (body over body, the candle's colour with the trade) */
+export function engulfsFor(side: Side, prev: Candle, cur: Candle): boolean {
+  const pTop = Math.max(prev.o, prev.c);
+  const pBot = Math.min(prev.o, prev.c);
+  if (side === "buy") return cur.c > cur.o && cur.c >= pTop && cur.o <= pBot && cur.c - cur.o > pTop - pBot;
+  return cur.c < cur.o && cur.c <= pBot && cur.o >= pTop && cur.o - cur.c > pTop - pBot;
+}
+
+/**
+ * New stop from the last closed 1H candle, or null. bars: closed 1H candles, oldest first.
+ * openedAt: when the trade opened (ms); price: where the position would close now.
+ */
+export function engulfTrailStop(side: Side, bars: Candle[], openedAt: number, risk: number, currentStop: number, price: number): number | null {
+  if (!(risk > 0) || bars.length < 2 || !(price > 0)) return null;
+  const cur = bars[bars.length - 1]!;
+  const prev = bars[bars.length - 2]!;
+  if (cur.t + ENGULF_TRAIL.tfMs <= openedAt) return null; // closed before the trade: not this trade's candle
+  if (!engulfsFor(side, prev, cur)) return null;
+  const dir = side === "buy" ? 1 : -1;
+  const stop = side === "buy" ? cur.l - ENGULF_TRAIL.bufferR * risk : cur.h + ENGULF_TRAIL.bufferR * risk;
+  // Leave room to the current price, or the move would close the trade on the spot.
+  if (dir * (price - stop) < ENGULF_TRAIL.minRoomR * risk) return null;
+  return dir * (stop - currentStop) >= TRAIL.minStepR * risk ? stop : null;
+}
