@@ -260,13 +260,23 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     // the best per market, a handful at most. Lanes still learning or on probation can get in
     // on their real record; benched and retired lanes can't.
     const gateWhy = new Map<string, string>();
+    // Aggressive's gate (best setups only) limits LIVE. On DEMO the gate's picks trade full size and
+    // every other qualifying lane keeps trading by stage, so demo goes on testing and learning
+    // (scalping included) instead of sitting on a handful of lanes.
+    const gateLimits = !!prof.laneGate && env === "live";
+    let gatePicks = new Set<string>();
     if (prof.laneGate) {
       const gated = pickGatedLanes(
         graded.map((g) => ({ id: g.lane.id, symbol: g.lane.symbol, stage: g.stage, stats: { ...(g.stats ?? {}), record: records.get(g.lane.id) ?? null } as GateStats })),
         prof.laneGate,
       );
-      pickedIds = gated.on;
-      for (const [id, r] of gated.why) gateWhy.set(id, r);
+      gatePicks = gated.on;
+      if (gateLimits) {
+        pickedIds = gated.on;
+        for (const [id, r] of gated.why) gateWhy.set(id, r);
+      } else {
+        for (const id of gated.on) pickedIds.add(id);
+      }
     }
     const baseRisk = effectiveRiskPct(acct, null, acct.lastEquity);
     let trading = 0;
@@ -274,7 +284,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     for (const g of graded) {
       const on = pickedIds.has(g.lane.id);
       // A lane the gate picked trades full size (the profile's own risk); otherwise by stage.
-      const scale = prof.laneGate ? (on ? 1 : 0) : riskScaleFor(g.stage, env, prof.probation);
+      const scale = gateLimits ? (on ? 1 : 0) : gatePicks.has(g.lane.id) ? 1 : riskScaleFor(g.stage, env, prof.probation);
       if (on) trading++;
       const why = on
         ? g.why

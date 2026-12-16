@@ -95,6 +95,12 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
   const lanes = [...(acct?.lanes ?? [])].sort((a, b) => STAGE_ORDER[a.stage] - STAGE_ORDER[b.stage] || (b.stats?.score ?? -9) - (a.stats?.score ?? -9));
   const counts = { active: 0, probation: 0, learning: 0, benched: 0 } as Record<Stage, number>;
   for (const l of lanes) counts[l.stage]++;
+  // The count and the list both mean lanes that are switched on and trading now (the risk profile can
+  // keep some graded lanes off, e.g. Aggressive on LIVE takes only its best setups).
+  const takingNow = lanes.filter((l) => l.trading);
+  const fullNow = takingNow.filter((l) => !l.riskPct).length;
+  const qualified = counts.active + counts.probation;
+  const scalpLanes = lanes.filter((l) => /scalp/i.test(l.playbook ?? ''));
 
   const regrade = async () => {
     setBusy(true);
@@ -180,9 +186,16 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
 
       {acct ? (
         <>
+          {scalpLanes.length ? (
+            <Text style={[s.small, { color: colors.mutedForeground, marginTop: 6 }]}>
+              SCALPING (5m): {scalpLanes.filter((l) => l.trading).length} of {scalpLanes.length} tickers testing now
+              {scalpLanes.filter((l) => l.trading).length ? ` (${scalpLanes.filter((l) => l.trading).map((l) => l.symbol).join(', ')})` : ''}
+              {' · '}real {scalpLanes.reduce((a, l) => a + (l.real?.taken ?? 0), 0)} trades {(() => { const p = scalpLanes.reduce((a, l) => a + (l.real?.pnl ?? 0), 0); return `${p >= 0 ? '+' : '−'}$${Math.abs(p).toFixed(2)}`; })()}
+            </Text>
+          ) : null}
           <View style={[s.btnRow, { marginTop: 8 }]}>
-            <StageCount label="Taking trades" sub={`${counts.active} full · ${counts.probation} half risk`} n={counts.active + counts.probation} color={GREEN} on={filter === 'trading'} onPress={() => setFilter('trading')} />
-            <StageCount label="Learning" sub="not trading yet" n={counts.learning} color={colors.mutedForeground} on={filter === 'learning'} onPress={() => setFilter('learning')} />
+            <StageCount label="Taking trades" sub={`${fullNow} full · ${takingNow.length - fullNow} reduced risk${qualified > takingNow.length ? ` · ${qualified - takingNow.length} graded but held off` : ''}`} n={takingNow.length} color={GREEN} on={filter === 'trading'} onPress={() => setFilter('trading')} />
+            <StageCount label="Learning" sub="not trading yet" n={lanes.filter((l) => !l.trading && l.stage !== 'benched').length} color={colors.mutedForeground} on={filter === 'learning'} onPress={() => setFilter('learning')} />
             <StageCount label="Benched" sub="lost their edge" n={counts.benched} color={ORANGE} on={filter === 'benched'} onPress={() => setFilter('benched')} />
             <StageCount label="All" sub="every lane" n={lanes.length} color={colors.foreground} on={filter === 'all'} onPress={() => setFilter('all')} />
           </View>
