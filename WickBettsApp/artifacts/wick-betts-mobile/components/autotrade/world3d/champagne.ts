@@ -57,6 +57,7 @@ export function champagneShapes(pos: V3, yaw: number, hand: V3, elapsed: number,
     }
   }
   const txt = `TP ${pop.symbol} ${pop.pnlUsd !== null ? `+$${Math.abs(pop.pnlUsd).toFixed(2)}` : pop.pnlPct !== null ? `+${Math.abs(pop.pnlPct).toFixed(1)}%` : ''}`.trim();
-  out.push({ kind: 'label', p: [pos[0], pos[1] + 2.6 + f * 0.8, pos[2]], text: txt, color: '#FACC15', size: 30, maxPx: 16, outline: '#0B1220' });
+  // A party pop (account '*party') is just for fun: no take-profit label.
+  if (pop.account !== '*party') out.push({ kind: 'label', p: [pos[0], pos[1] + 2.6 + f * 0.8, pos[2]], text: txt, color: '#FACC15', size: 30, maxPx: 16, outline: '#0B1220' });
   return out;
 }

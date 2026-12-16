@@ -13,6 +13,7 @@ import {
   decal,
   ellipse2,
   extrude,
+  frustum,
   rotX,
   rotY,
   rotZ,
@@ -48,6 +49,11 @@ export interface Traits {
    * plain smile. No lips, nose, beanie, bag or sparkle (those come with an ASHHEAD).
    */
   plain?: boolean;
+  /**
+   * An ASHHEAD woman (party guests in the Hills): long hair framing the head,
+   * lashes, gold hoop earrings and a flared dress in the shirt color.
+   */
+  glam?: { hair: string; earrings?: string };
 }
 
 /** A free member bot in the two colors picked in the Bot look card (head, top). */
@@ -69,6 +75,14 @@ export const PROP_TRAITS: Traits = {
   face: '#F2B92E', eyes: 'wide', iris: '#0EA5E9', mouth: 'gold', shirt: '#0F1B33', bag: '#FACC15', beanie: '#0B1220', pants: '#0B1220',
   headW: 1.4, puffer: { yoke: '#C8961E', patch: '#FDE68A' }, sparkle: true,
 };
+
+/** ASHHEAD women at the Hills parties: no beanie or bag, long hair, dresses. */
+export const GLAM_TRAITS: Traits[] = [
+  { face: '#F472B6', eyes: 'wide', iris: '#7C3AED', mouth: 'teeth', shirt: '#111111', bag: null, beanie: null, pants: '#F472B6', sparkle: true, glam: { hair: '#1A1A1A' } },
+  { face: '#FACC15', eyes: 'pool', iris: '#F472B6', mouth: 'teeth', shirt: '#DC2626', bag: null, beanie: null, pants: '#FACC15', glam: { hair: '#7C2D12' } },
+  { face: '#38BDF8', eyes: 'wide', iris: '#F59E0B', mouth: 'gold', shirt: '#F5D27A', bag: null, beanie: null, pants: '#38BDF8', glam: { hair: '#F8FAFC', earrings: '#F1F5F9' } },
+  { face: '#141414', eyes: 'pool', iris: '#E9A6E6', mouth: 'teeth', shirt: '#7C14D8', bag: null, beanie: null, pants: '#141414', sparkle: true, glam: { hair: '#B45309' } },
+];
 
 export const TRAITS: Traits[] = [
   // From #2: orange face, pink irises, zipper lips, black sweatshirt, red bag.
@@ -184,6 +198,18 @@ function head(tr: Traits, id: string, blink: boolean, o_t = 0): Shape[] {
     return out;
   }
 
+  // Glam: long hair behind and down both sides of the head, a crown of hair on top, gold hoops.
+  if (tr.glam) {
+    const g = tr.glam;
+    const top = cy + HEAD_H / 2 + 0.1;
+    const low = NECK_Y - 0.42; // past the shoulders
+    out.push(...extrude(roundedRect(0, (top + low) / 2, hw + 0.2, top - low, 0.18, 3), HEAD_D / 2 - 0.08, HEAD_D / 2 + 0.14, g.hair, id));
+    out.push(...extrude(roundedRect(0, cy + HEAD_H / 2 + 0.02, hw + 0.14, 0.2, 0.1, 2), -HEAD_D / 2 - 0.03, HEAD_D / 2 + 0.1, g.hair, id));
+    for (const side of [-1, 1] as const) {
+      out.push(...box([side * (hw / 2 + 0.06), low + 0.1, -0.02], 0.14, top - low - 0.18, HEAD_D * 0.8, g.hair, id));
+      out.push({ kind: 'sphere', c: [side * (hw / 2 + 0.02), cy - 0.24, -HEAD_D / 4], r: 0.07, color: g.earrings ?? '#E8B931', id, bias: 0.3 });
+    }
+  }
   // Beanie: folded cuff (slightly bigger than the head) and a rounded crown.
   if (tr.beanie) {
     const cuffY = cy + HEAD_H / 2 - 0.02;
@@ -217,6 +243,18 @@ function head(tr: Traits, id: string, blink: boolean, o_t = 0): Shape[] {
         const pool: Array<[number, number]> = [[ex - 0.19, ey - 0.06 + slosh], [ex - 0.06, ey - 0.03 - slosh], [ex + 0.07, ey - 0.06 + slosh], [ex + 0.19, ey - 0.04 - slosh], ...ellipse2(ex, ey, 0.195, 0.195, 10, -0.2, -Math.PI + 0.2).reverse()];
         out.push(decal(pool, FRONT - 0.002, tr.iris, id, undefined, 0.37));
         out.push(decal(ellipse2(ex - 0.07, ey + 0.08, 0.035, 0.035, 8), FRONT - 0.004, '#FFFFFF', id, undefined, 0.39));
+      }
+    }
+  }
+
+  // Glam: three lashes flicking up off the outer top of each eye.
+  if (tr.glam && !blink) {
+    for (const ex of [-0.24, 0.24]) {
+      const out1 = Math.sign(ex);
+      for (let k = 0; k < 3; k++) {
+        const ax = ex + out1 * (0.06 + k * 0.06);
+        const ay = ey + 0.17 - k * 0.04;
+        out.push(decal([[ax - 0.012, ay], [ax + 0.012, ay], [ax + out1 * 0.05 + 0.012, ay + 0.09], [ax + out1 * 0.05 - 0.012, ay + 0.09]], FRONT - 0.003, '#0A0A0A', id, undefined, 0.43));
       }
     }
   }
@@ -336,6 +374,9 @@ export function ashhead(o: AshheadOptions): Shape[] {
     const leg = [...box([x, 0.1, 0], 0.32, LEG_H - 0.1, 0.34, tr.pants, id), ...box([x, 0, -0.06], 0.34, 0.12, 0.46, '#F5F5F5', id)];
     shapes.push(...transform(leg, rotX(a, [x, LEG_H, 0])));
   }
+
+  // Glam: a flared dress from the waist to just above the knees, in the shirt color.
+  if (tr.glam) shapes.push(...frustum([0, LEG_H - 0.32, 0], 0.62, 0.5, 0.42, 10, tr.shirt, id));
 
   // Upper body leans and hops as one piece.
   const upper: Shape[] = [];
