@@ -6,10 +6,12 @@
 //   THE SUBURBS   houses, lawns, picket fences, a hoop     ($0 to +$500)    lives there; when it's up, it heads up to
 //                                                                           the Hills to party now and then, then comes home
 //   THE BLOCK     brick walk-ups, fire escapes, graffiti   (below $0)       stays on the block
-// Downtown (the corner store and the street) is scenery now: nobody lives there.
-// Off-duty bots also go work out at the gym behind the apartment walk-ups
-// (outingAt). A bot in a trade stays home at its desk. Parties in the Hills
-// bring ASHHEAD women guests, confetti and champagne popping.
+// A LIVE bot (real money) also lives in the Hills once its real balance is
+// $500 or more; demo balances aren't real, so a demo bot goes by profit only.
+// Only live bots move: they walk between homes, party and work out at the gym
+// behind the apartment walk-ups (outingAt). A demo bot stays at its home.
+// A bot in a trade stays home at its desk. Downtown is scenery now. Parties in
+// the Hills bring ASHHEAD women guests, confetti and champagne popping.
 //
 // When a bot's wealth crosses a line it walks down the street to its new home.
 // Nothing floats over the street: each bot shows only its name under it, in
@@ -104,8 +106,12 @@ export function skyAt(date: Date, latDeg = 40): Sky {
   return { elev, night, level, stops: [['0', stops[0]!], ['0.55', stops[1]!], ['1', stops[2]!]], fog, sun, moon };
 }
 
-/** Where a bot lives from its P&L in dollars since its starting capital (unknown: the suburbs). */
-export function tierFor(pnlUsd: number | null): Tier {
+/**
+ * Where a bot lives from its P&L in dollars since its starting capital (unknown: the suburbs).
+ * balanceUsd: a LIVE bot's real balance; $500+ of real money also buys the Hills. Demo bots pass none.
+ */
+export function tierFor(pnlUsd: number | null, balanceUsd: number | null = null): Tier {
+  if (balanceUsd !== null && Number.isFinite(balanceUsd) && balanceUsd >= HILLS_USD) return 'hills';
   if (pnlUsd === null || !Number.isFinite(pnlUsd)) return 'suburbs';
   if (pnlUsd >= HILLS_USD) return 'hills';
   if (pnlUsd < 0) return 'block';
@@ -205,6 +211,8 @@ interface Bot {
   wealthPct: number | null;
   /** P&L in dollars since its starting capital: picks its part of town and its outings. */
   wealthUsd: number | null;
+  /** Trades real money: only live bots move (walk home to home, party, gym). */
+  live: boolean;
   todayUsd: number | null;
   /** Trades shown over its head when selected. */
   trades: WorldTrade[];
@@ -245,7 +253,7 @@ function memberBots(d: WorldData): Bot[] {
         ]
       : [b.kind, 'One of your ASHHEADs. Pick which one trades in Bot look.'];
     return {
-      id: b.id, name: b.name, traits: b.traits, tier: main ? tier : 'suburbs', state, wealthPct: main ? wealth : null, wealthUsd: main ? wealthUsd : null, todayUsd: main ? today : null,
+      id: b.id, name: b.name, traits: b.traits, tier: main ? tier : 'suburbs', state, wealthPct: main ? wealth : null, wealthUsd: main ? wealthUsd : null, live: false, todayUsd: main ? today : null,
       trades: main ? trades : [], seed: i * 3 + 1, accounts: main ? ['*member'] : [],
       info: { title: `${b.name} · ${main ? TIER_LABEL[tier] : 'off duty'}`, lines, tone: state === 'winning' ? 'good' : state === 'losing' ? 'bad' : 'neutral' },
     };
@@ -265,10 +273,11 @@ function botsOf(d: WorldData): Bot[] {
     const today = a.lastEquity !== null && a.dayStartEquity !== null ? a.lastEquity - a.dayStartEquity : null;
     const row = cap.get(`account:${a.id}`);
     const wealth = row?.pnlPct ?? null;
-    const tier = tierFor(row?.pnlUsd ?? null);
+    // Live accounts: real balance counts too ($500+ is the Hills). Demo: profit only.
+    const tier = tierFor(row?.pnlUsd ?? null, a.environment === 'live' ? a.lastEquity : null);
     const state = stateOf(active, !!a.haltedReason, today);
     out.push({
-      id: `acct:${a.id}`, name: botName(a.label, a.environment), traits: TRAITS[i % TRAITS.length]!, tier, state, wealthPct: wealth, wealthUsd: row?.pnlUsd ?? null, todayUsd: today,
+      id: `acct:${a.id}`, name: botName(a.label, a.environment), traits: TRAITS[i % TRAITS.length]!, tier, state, wealthPct: wealth, wealthUsd: row?.pnlUsd ?? null, live: a.environment === 'live', todayUsd: today,
       trades: fxTrades.filter((tr) => tr.account === a.label), seed: i, accounts: [a.label],
       info: {
         title: `Futures · ${a.label} · ${TIER_LABEL[tier]}`,
@@ -289,7 +298,7 @@ function botsOf(d: WorldData): Bot[] {
   const props = d.accounts.filter((a) => a.propFirm || (d.prop?.accounts ?? []).some((p) => p.id === a.id));
   if (!props.length) {
     out.push({
-      id: 'prop', name: 'Prop bot', traits: PROP_TRAITS, tier: 'suburbs', state: 'off', wealthPct: null, wealthUsd: null, todayUsd: null, trades: [], seed: 13,
+      id: 'prop', name: 'Prop bot', traits: PROP_TRAITS, tier: 'suburbs', state: 'off', wealthPct: null, wealthUsd: null, live: false, todayUsd: null, trades: [], seed: 13,
       info: {
         title: 'Prop bot · not set up',
         lines: [
@@ -312,7 +321,7 @@ function botsOf(d: WorldData): Bot[] {
     const allStopped = st.length > 0 && st.every((p) => p.stopForDay);
     const state = stateOf(activeAccts.length > 0, allStopped, today);
     out.push({
-      id: 'prop', name: 'Prop bot', traits: PROP_TRAITS, tier, state, wealthPct: progress * 100, wealthUsd: profit, todayUsd: today,
+      id: 'prop', name: 'Prop bot', traits: PROP_TRAITS, tier, state, wealthPct: progress * 100, wealthUsd: profit, live: props.some((a) => a.environment === 'live'), todayUsd: today,
       trades: fxTrades.filter((tr) => props.some((a) => a.label === tr.account)), seed: 13, accounts: props.map((a) => a.label),
       info: {
         title: `Prop bot · ${TIER_LABEL[tier]}`,
@@ -336,7 +345,7 @@ function botsOf(d: WorldData): Bot[] {
     const pump = d.trades.filter((tr) => tr.source === 'pumpfun');
     const state = stateOf(!!c?.enabled, !!c?.halted, c ? c.todayPnlSol : null);
     out.push({
-      id: 'pumpfun', name: 'Crypto bot', traits: TRAITS[1]!, tier, state, wealthPct: wealth, wealthUsd: row?.pnlUsd ?? null, todayUsd: null, trades: pump, seed: 7, accounts: ['*pumpfun'],
+      id: 'pumpfun', name: 'Crypto bot', traits: TRAITS[1]!, tier, state, wealthPct: wealth, wealthUsd: row?.pnlUsd ?? null, live: live, todayUsd: null, trades: pump, seed: 7, accounts: ['*pumpfun'],
       info: {
         title: `Crypto bot · ${TIER_LABEL[tier]}`,
         lines: c
@@ -362,7 +371,7 @@ function botsOf(d: WorldData): Bot[] {
     const on = !!o?.connected && (o.enabled || o.zeroDte);
     const state = stateOf(on, false, null);
     out.push({
-      id: 'options', name: 'Options', traits: OPTIONS_TRAITS, tier, state, wealthPct: wealth, wealthUsd: row?.pnlUsd ?? null, todayUsd: null, trades: [], seed: 11,
+      id: 'options', name: 'Options', traits: OPTIONS_TRAITS, tier, state, wealthPct: wealth, wealthUsd: row?.pnlUsd ?? null, live: false, todayUsd: null, trades: [], seed: 11,
       info: {
         title: `Options desk · ${TIER_LABEL[tier]}`,
         lines: !o
@@ -1948,15 +1957,17 @@ export function buildNeighborhood(d: WorldData, t: number, selected: string | nu
     const prev = walks.get(bot.id);
     if (!prev) walks.set(bot.id, { tier: bot.tier, slot, route: null, start: t, len: 0 });
     else if (prev.tier !== bot.tier || prev.slot !== slot) {
+      // Live bots walk the street to the new home; demo bots don't move, they're just there.
       const from = HOMES[prev.tier][prev.slot]!.at;
-      const route = routeBetween(from, home.at);
-      walks.set(bot.id, { tier: bot.tier, slot, route, start: t, len: routeLen(route) });
+      const route = bot.live ? routeBetween(from, home.at) : null;
+      walks.set(bot.id, { tier: bot.tier, slot, route, start: t, len: route ? routeLen(route) : 0 });
     }
     const w = walks.get(bot.id)!;
     const moving = !!w.route && (t - w.start) * WALK < w.len;
     // Outings: only when it's free (not in a trade, not halted, not moving house).
     const busy = moving || bot.state === 'halted' || bot.trades.some((tr) => !tr.closed);
-    const kinds = busy ? [] : outingsFor(bot.tier, bot.wealthUsd);
+    // Only live bots go out (party, gym); a demo bot stays home.
+    const kinds = busy || !bot.live ? [] : outingsFor(bot.tier, bot.wealthUsd);
     const partySpot = PARTY_SPOTS[idx % PARTY_SPOTS.length]!;
     const gymSpot = GYM_SPOTS[(idx + bot.seed) % GYM_SPOTS.length]!;
     const routes: Record<OutingKind, V3[]> = { party: kinds.includes('party') ? routeBetween(home.at, partySpot.at) : [], gym: kinds.includes('gym') ? routeToGym(home.at, gymSpot.at) : [] };
@@ -1976,6 +1987,7 @@ export function buildNeighborhood(d: WorldData, t: number, selected: string | nu
     if (out?.kind === 'party') partying.push(bot.name);
     if (bot.tier === 'hills' && !busy) residentsHome = true;
     // Where it is right now, on its card.
+    if (!bot.live) bot.info = { ...bot.info, lines: [...bot.info.lines, 'Demo: stays home (only live bots roam)'] };
     if (out) {
       const where = out.kind === 'party' ? (out.leg === 'there' ? 'Partying in the Hills' : out.leg === 'out' ? 'Heading up to the Hills to party' : 'Heading home to the suburbs') : out.leg === 'there' ? 'Working out at the gym' : out.leg === 'out' ? 'Heading to the gym' : 'Heading home from the gym';
       bot.info = { ...bot.info, lines: [...bot.info.lines, where] };

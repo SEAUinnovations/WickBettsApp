@@ -12,10 +12,11 @@ const MUTED = '#94A3B8';
 
 type Row = { icon: React.ComponentProps<typeof Ionicons>['name']; color: string; title: string; when: string; text: string };
 const ROWS: Row[] = [
-  { icon: 'diamond-outline', color: '#F5D27A', title: 'The Hills', when: `+$${HILLS_USD} or more`, text: 'Lives in a mansion: champagne and cigars by the pool.' },
-  { icon: 'home-outline', color: '#86EFAC', title: 'The Suburbs', when: `$0 to +$${HILLS_USD}`, text: "Lives in a house. When it's up, it heads to the Hills to party with the wealthy, then comes home." },
+  { icon: 'diamond-outline', color: '#F5D27A', title: 'The Hills', when: `+$${HILLS_USD} profit, or a live $${HILLS_USD}+ balance`, text: 'Lives in a mansion: champagne and cigars by the pool.' },
+  { icon: 'home-outline', color: '#86EFAC', title: 'The Suburbs', when: `$0 to +$${HILLS_USD}`, text: "Lives in a house. A live bot that's up heads to the Hills to party with the wealthy, then comes home." },
   { icon: 'business-outline', color: '#FCA5A5', title: 'The Block', when: 'below $0', text: 'Stays on the block until it gets back above $0.' },
-  { icon: 'barbell-outline', color: '#93C5FD', title: 'The gym', when: 'behind the apartments', text: 'Bots that are off duty go work out now and then.' },
+  { icon: 'barbell-outline', color: '#93C5FD', title: 'The gym', when: 'live bots', text: 'Off-duty live bots go work out behind the apartments now and then.' },
+  { icon: 'pause-circle-outline', color: '#CBD5E1', title: 'Demo bots', when: 'profit only', text: "Stay at home: demo balances aren't real, so only profit picks where they live, and they don't roam." },
   { icon: 'stats-chart-outline', color: '#E2E8F0', title: 'In a trade', when: 'any P&L', text: 'Stays home at its desk. A take profit pops champagne.' },
 ];
 
@@ -51,7 +52,7 @@ export function RoamLegend({ maxWidth = 268, defaultOpen = false }: { maxWidth?:
         <Text style={{ color: '#E2E8F0', fontSize: 12, fontFamily: 'Inter_700Bold', flex: 1 }}>How bots roam</Text>
         <Ionicons name="chevron-up" size={13} color={MUTED} />
       </Pressable>
-      <Text style={{ color: MUTED, fontSize: 10 }}>By each bot's P&L in dollars since its starting capital.</Text>
+      <Text style={{ color: MUTED, fontSize: 10 }}>By each bot's P&L in dollars since its starting capital. Only live bots move around.</Text>
       {ROWS.map((r) => (
         <View key={r.title} style={{ flexDirection: 'row', gap: 8 }}>
           <Ionicons name={r.icon} size={14} color={r.color} style={{ marginTop: 1 }} />
