@@ -18,7 +18,6 @@ const KEY = 'autotrade.botTab';
  * "all" always shows every section.
  */
 export const SECTION_TABS: Record<string, readonly BotTab[]> = {
-  signin: ['futures'],
   accounts: ['futures'],
   copy: ['futures'],
   capital: ['futures'],
