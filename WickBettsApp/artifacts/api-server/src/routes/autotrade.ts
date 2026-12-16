@@ -3,6 +3,7 @@
 // requireAdmin; members can't reach any of it. Broker passwords go in once,
 // are encrypted, and are never sent back.
 
+import { latestPictures, patternBookStats, pictureById, runVision, visionStatus } from "../services/autotrade/vision/visionAgent.js";
 import { marketBoard } from "../services/marketBoard.js";
 import { accountTradingEquity, balances, DEFAULT_START_USD, liveBalances, parseLiveCapital, resetCapital } from "../services/capital.js";
 import { accountFunds, openPnlOf } from "../services/autotrade/accountFunds.js";
@@ -1508,6 +1509,44 @@ router.post("/analyst/run", async (req: Request, res: Response) => {
   }
 });
 
+// ── Vision chart agent ───────────────────────────────────────────────────────
+
+// GET /api/admin/autotrade/vision — the agent's status, each market's latest
+// daily / 4H read (patterns, checks, bias; picture ids, no pictures) and the
+// pattern book with each pattern's measured odds.
+router.get("/vision", async (req: Request, res: Response) => {
+  try {
+    const symbol = typeof req.query.symbol === "string" ? req.query.symbol.toUpperCase() : undefined;
+    res.json({ status: visionStatus(), charts: await latestPictures(symbol), book: patternBookStats() });
+  } catch (err) {
+    res.status(500).json({ error: errMsg(err) });
+  }
+});
+
+// GET /api/admin/autotrade/vision/image/:id — one annotated chart as a PNG.
+router.get("/vision/image/:id", async (req: Request, res: Response) => {
+  const b64 = await pictureById(String(req.params.id)).catch(() => null);
+  if (!b64) return void res.status(404).json({ error: "Chart not found" });
+  res.setHeader("Content-Type", "image/png");
+  res.setHeader("Cache-Control", "private, max-age=86400");
+  res.send(Buffer.from(b64, "base64"));
+});
+
+// GET /api/admin/autotrade/vision/image/:id/base64 — the same chart as a data URI (the app's Image).
+router.get("/vision/image/:id/base64", async (req: Request, res: Response) => {
+  const b64 = await pictureById(String(req.params.id)).catch(() => null);
+  if (!b64) return void res.status(404).json({ error: "Chart not found" });
+  res.json({ uri: `data:image/png;base64,${b64}` });
+});
+
+// POST /api/admin/autotrade/vision/run — read every market's charts now (a few minutes).
+router.post("/vision/run", async (_req: Request, res: Response) => {
+  const st = visionStatus();
+  if (st.running) return void res.status(409).json({ error: "The vision agent is already reading charts" });
+  void runVision({ force: true }).catch((err) => logger.warn(`[vision] manual run: ${errMsg(err)}`));
+  res.status(202).json({ started: true });
+});
+
 // ── Sector leadership & options ideas ────────────────────────────────────────
 
 // POST /api/admin/autotrade/sectors/scan — run the sector scan now (~30s:
@@ -1695,6 +1734,12 @@ router.post("/transfers", async (req: Request, res: Response) => {
   const dst = to === "wallet" ? null : await loadAccount(to);
   if ((from !== "wallet" && !src) || (to !== "wallet" && !dst)) {
     res.status(404).json({ error: "Account not found" });
+    return;
+  }
+  // Demo accounts hold play money: nothing moves between them and the real wallet.
+  const demo = [src, dst].find((a) => a && (a as AutotradeAccount).environment !== "live");
+  if (demo) {
+    res.status(400).json({ error: `${demo.label} is a demo account: internal transfers are for live accounts only` });
     return;
   }
   const label = (a: AutotradeAccount | null) => (a ? a.label : "GenesisFX wallet");

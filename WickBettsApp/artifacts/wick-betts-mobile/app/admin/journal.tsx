@@ -503,18 +503,21 @@ function MoveMoney({ rows, pick, call, onDone }: {
   onDone: (note: string) => void;
 }) {
   const colors = useColors();
+  // Live accounts only: demo money never moves to or from the real GenesisFX wallet.
+  const live = rows.filter((x) => x.live);
+  const target = live.some((x) => x.accountId === pick) ? pick : live[0]?.accountId ?? 'wallet';
   const [tab, setTab] = useState<'deposit' | 'transfer' | 'withdraw'>('transfer');
   const [from, setFrom] = useState<string>('wallet');
-  const [to, setTo] = useState<string>(pick);
+  const [to, setTo] = useState<string>(target);
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
-  useEffect(() => { setFrom('wallet'); setTo(pick); }, [pick]);
-  const options = ['wallet', ...rows.map((x) => x.accountId)];
-  const labels: Record<string, string> = { wallet: 'GenesisFX wallet', ...Object.fromEntries(rows.map((x) => [x.accountId, `${x.account}${x.live ? ' · LIVE' : ''}`])) };
+  useEffect(() => { setFrom('wallet'); setTo(target); }, [target]);
+  const options = ['wallet', ...live.map((x) => x.accountId)];
+  const labels: Record<string, string> = { wallet: 'GenesisFX wallet', ...Object.fromEntries(live.map((x) => [x.accountId, `${x.account} · LIVE`])) };
   const amt = Number(amount);
-  const fromRow = rows.find((x) => x.accountId === from);
+  const fromRow = live.find((x) => x.accountId === from);
   const ok = from !== to && !(from === 'wallet' && to === 'wallet') && amt > 0;
   const startTransfer = (f: string, t: string) => { setFrom(f); setTo(t); setTab('transfer'); setErr(''); };
   const submit = async () => {
@@ -547,28 +550,30 @@ function MoveMoney({ rows, pick, call, onDone }: {
           </Text>
           <Btn label="Open GenesisFX deposit" icon="open-outline" onPress={() => void Linking.openURL(GFX_DEPOSIT_URL)} />
           <Text style={{ color: colors.mutedForeground, fontSize: 12 }}>2. Move it to a trading account with an internal transfer, then log it here.</Text>
-          <Btn label="Wallet → trading account" icon="swap-horizontal" tone="go" onPress={() => startTransfer('wallet', pick)} />
+          <Btn label="Wallet → trading account" icon="swap-horizontal" tone="go" onPress={() => startTransfer('wallet', target)} />
         </>
       ) : tab === 'withdraw' ? (
         <>
           <Text style={{ color: colors.mutedForeground, fontSize: 12 }}>
             1. Move the money from the trading account to your GenesisFX wallet with an internal transfer, and log it here. That's the withdrawal the bot counts.
           </Text>
-          <Btn label="Trading account → wallet" icon="swap-horizontal" tone="go" onPress={() => startTransfer(pick, 'wallet')} />
+          <Btn label="Trading account → wallet" icon="swap-horizontal" tone="go" onPress={() => startTransfer(target, 'wallet')} />
           <Text style={{ color: colors.mutedForeground, fontSize: 12 }}>
             2. Withdraw crypto from the wallet at GenesisFX (minimum ${GFX_MIN_WITHDRAWAL}, usually about 1.5 hours, up to 1–3 days; double-check the address). Wallet withdrawals don't change the bot's balance.
           </Text>
           <Btn label="Open GenesisFX dashboard" icon="open-outline" onPress={() => void Linking.openURL(GFX_DASHBOARD)} />
         </>
+      ) : !live.length ? (
+        <Text style={{ color: colors.mutedForeground, fontSize: 12 }}>Internal transfers are for live accounts. Demo balances can't move to or from the GenesisFX wallet.</Text>
       ) : (
         <>
           <Text style={{ color: colors.mutedForeground, fontSize: 11, fontFamily: 'Inter_700Bold', letterSpacing: 1 }}>FROM ACCOUNT</Text>
-          <Chips options={options} value={from} onChange={(v) => { setFrom(v); if (v === to) setTo(v === 'wallet' ? pick : 'wallet'); }} labels={labels} />
+          <Chips options={options} value={from} onChange={(v) => { setFrom(v); if (v === to) setTo(v === 'wallet' ? target : 'wallet'); }} labels={labels} />
           <Pressable onPress={() => { setFrom(to); setTo(from); }} style={{ alignSelf: 'center', padding: 4 }}>
             <Ionicons name="swap-vertical" size={18} color={colors.primary} />
           </Pressable>
           <Text style={{ color: colors.mutedForeground, fontSize: 11, fontFamily: 'Inter_700Bold', letterSpacing: 1 }}>TO ACCOUNT</Text>
-          <Chips options={options} value={to} onChange={(v) => { setTo(v); if (v === from) setFrom(v === 'wallet' ? pick : 'wallet'); }} labels={labels} />
+          <Chips options={options} value={to} onChange={(v) => { setTo(v); if (v === from) setFrom(v === 'wallet' ? target : 'wallet'); }} labels={labels} />
           <Field label="Amount (USD)" value={amount} numeric onChange={setAmount} />
           {fromRow?.cashUsd !== null && fromRow?.cashUsd !== undefined ? (
             <Pressable onPress={() => setAmount(fromRow.cashUsd!.toFixed(2))}><Text style={{ color: colors.primary, fontSize: 12 }}>Max {fromRow.cashUsd.toFixed(2)}</Text></Pressable>

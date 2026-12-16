@@ -69,6 +69,7 @@ import { detectThesis } from "./patterns.js";
 import { evaluateOrbRetest } from "./orb.js";
 import { ENGULF_TRAIL, emergencyStop, engulfTrailStop, stopBreached, trailStop } from "./trailing.js";
 import { edgeEngage, edgeScore, edgeTags, learnedWeights } from "./setupScore.js";
+import { againstText, patternInputFor, startVisionAgent } from "./vision/visionAgent.js";
 import { eventKey, forgetOwner, handModeFromEnv, handTradeAction, HAND_STOP_GRACE_MS, knownOwner, matchBotOrder, positionOwner, rememberOwner, type Owner } from "./ownership.js";
 import { mtfEntry, orbParams } from "./pipeline.js";
 import { SMA_TFS, SMA_TF_MS, maConfluence, maSeries, maStateAt, smaGate, smaSettings } from "./sma.js";
@@ -1834,10 +1835,17 @@ async function tickStrategy(
   }
   // The setup-edge equation (setupScore.ts): price action + order flow + volume, weighted by
   // what this lane's backtest proved, into win odds and expected value. Below the profile's bar: no trade.
+  // Chart patterns (vision agent): never against a confirmed daily / 4H pattern; the market's bias feeds the equation.
+  const pin = patternInputFor(inst.symbol, idea.side);
+  if (pin.against) {
+    await logEvent({ ...base, kind: "risk_block", message: `Chart pattern: ${againstText(pin.against)}` });
+    return false;
+  }
   const edge = edgeScore(closed, idea.side, {
     baseWinRate: (strat.stats as { winRate?: number } | null)?.winRate ?? null,
     rr: (idea.targetDistance ?? idea.stopDistance * strat.rewardRiskRatio) / idea.stopDistance,
     weights: learnedWeights(laneConf),
+    pattern: pin.pattern,
   });
   const eg = edgeEngage(edge, prof.edge);
   if (!eg.ok) {
@@ -2203,6 +2211,8 @@ export function startAutotradeRunner(): void {
   if (started) return;
   started = true;
   startMemoryWatch();
+  // Vision chart agent: reads daily + 4H charts after every 4H close (vision/visionAgent.ts).
+  setTimeout(() => startVisionAgent(), 20_000);
   // Daily trading session review after the NY close (sessionReviewRunner.ts): journal + push/email.
   void import("../sessionReviewRunner.js").then((m) => m.startSessionReviews()).catch(() => undefined);
   // Daily study of the owner's hand trades (manualStudy.ts): setups ranked, lane evidence for training.

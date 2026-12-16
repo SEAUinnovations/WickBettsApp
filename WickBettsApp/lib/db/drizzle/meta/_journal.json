@@ -393,6 +393,13 @@
       "when": 1797900000000,
       "tag": "0055_stock_position_basis",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1798000000000,
+      "tag": "0056_vision_charts",
+      "breakpoints": true
     }
   ]
 }
