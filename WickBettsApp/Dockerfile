@@ -49,6 +49,10 @@ COPY --from=build /app/pnpm-workspace.yaml ./pnpm-workspace.yaml
 COPY --from=build /app/lib/db/package.json ./lib/db/package.json
 COPY --from=build /app/lib/db/drizzle.config.ts ./lib/db/drizzle.config.ts
 COPY --from=build /app/lib/db/src ./lib/db/src
+# The migrations themselves: the preDeployCommand's `drizzle-kit migrate` reads
+# ./drizzle/meta/_journal.json and failed on every deploy without them (the boot
+# migrator reads its own copy in dist/migrations).
+COPY --from=build /app/lib/db/drizzle ./lib/db/drizzle
 
 EXPOSE 8080
 
