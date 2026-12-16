@@ -6,6 +6,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useClock } from './useClock';
 import { PnlOverlay, type DashToday } from './PnlOverlay';
 import { GoalOverlay } from './GoalOverlay';
+import { RoamLegend } from './RoamLegend';
 import { MarketBoard } from './MarketBoard';
 import { BalancesPanel, useCapital } from '../BalancesPanel';
 import { TradesDashboardCard } from '../TradesDashboardCard';
@@ -25,7 +26,7 @@ import { useColors } from '@/hooks/useColors';
 import { GREEN, s, type Api } from '../shared';
 import { buildDrawList, focusOf, type Camera, type DrawItem, type Shape } from './engine';
 import type { Board } from './heatmap';
-import { NEIGHBORHOOD_CAMERA, NEIGHBORHOOD_TARGET, buildNeighborhood, neighborhoodStatic, skyAt } from './neighborhood';
+import { NEIGHBORHOOD_CAMERA, NEIGHBORHOOD_TARGET, buildNeighborhood, neighborhoodStatic, skyAt, type BotPoses } from './neighborhood';
 import { MODE_COLOR, buildScene, idleBots, type Info, type WorldData, type WorldOptions, type WorldProp, type WorldTrade, type WorldWatchlist } from './scene';
 
 /** Scene height: taller on wide screens. */
@@ -118,6 +119,24 @@ export function BotWorld({ data, api, paused: pausedProp, controls, controlTone,
    * dist is the close-up distance (null once you zoom by hand); sliding the map lets go.
    */
   const focus = useRef<{ id: string; dist: number | null } | null>(null);
+  /**
+   * Focus (third person): the camera rides behind the chosen bot wherever it goes,
+   * until Focus is turned off. Dragging looks around it (yawOff / pitch), zoom sets
+   * how far back; sliding the map, Reset or switching to the island lets go.
+   */
+  const chase = useRef<{ id: string; yawOff: number; pitch: number; dist: number } | null>(null);
+  const [chaseId, setChaseId] = useState<string | null>(null);
+  const posesRef = useRef<BotPoses>({});
+  const startChase = (id: string) => {
+    chase.current = { id, yawOff: 0, pitch: 0.36, dist: 11 };
+    focus.current = null;
+    glide.current = 0;
+    setChaseId(id);
+  };
+  const stopChase = () => {
+    chase.current = null;
+    setChaseId(null);
+  };
   const shapesRef = useRef<Shape[]>([]);
   const baseRef = useRef<readonly [number, number, number]>([0, 0.6, 0]);
   /** Spin left over after letting go of the navigation ball (radians per second). */
@@ -126,6 +145,8 @@ export function BotWorld({ data, api, paused: pausedProp, controls, controlTone,
     setStyleState(st);
     cam.current = camFor(st);
     focus.current = null;
+    chase.current = null;
+    setChaseId(null);
     void AsyncStorage.setItem('botworld.style', st).catch(() => undefined);
   };
   const lastTouch = useRef(0);
@@ -356,7 +377,24 @@ export function BotWorld({ data, api, paused: pausedProp, controls, controlTone,
         lastTouch.current = Date.now();
       }
       // A slow drift only after a long rest, so it never fights you while you look around.
-      else if (!focus.current && Date.now() - lastTouch.current > 20_000) cam.current.yaw += dt * 0.08;
+      else if (!focus.current && !chase.current && Date.now() - lastTouch.current > 20_000) cam.current.yaw += dt * 0.08;
+      // Focus: sit behind the bot, at its head height, and turn with it (eased so a dance doesn't shake the view).
+      const ch = chase.current;
+      const pose = ch ? posesRef.current[ch.id] : undefined;
+      if (ch && pose) {
+        const c = cam.current;
+        const b = baseRef.current;
+        const k = 1 - Math.exp(-dt * 4);
+        c.pan = [c.pan[0] + (pose.at[0] - b[0] - c.pan[0]) * k, c.pan[1] + (pose.at[2] - b[2] - c.pan[1]) * k];
+        c.lift += (pose.at[1] + 1.0 - b[1] - c.lift) * k;
+        // A bot faces away from a camera whose yaw is its own minus π.
+        const want = pose.yaw - Math.PI + ch.yawOff;
+        const dy = ((((want - c.yaw + Math.PI) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) - Math.PI;
+        c.yaw += dy * (1 - Math.exp(-dt * 2));
+        c.pitch += (ch.pitch - c.pitch) * k;
+        c.dist += (ch.dist - c.dist) * k;
+        return;
+      }
       // Fly to the tapped bot and keep it in view while it walks (eased, about half a second).
       const f = focus.current;
       if (f) {
@@ -384,6 +422,13 @@ export function BotWorld({ data, api, paused: pausedProp, controls, controlTone,
   const orbitBy = useCallback((dYaw: number, dPitch: number) => {
     lastTouch.current = Date.now();
     glide.current = 0;
+    if (chase.current) {
+      // Looking around the followed bot: the camera keeps riding with it.
+      chase.current.yawOff += dYaw;
+      chase.current.pitch = Math.max(0.08, Math.min(1.2, chase.current.pitch + dPitch));
+      force((n) => n + 1);
+      return;
+    }
     cam.current.yaw += dYaw;
     cam.current.pitch = Math.max(0.18, Math.min(1.25, cam.current.pitch + dPitch));
     force((n) => n + 1);
@@ -392,6 +437,10 @@ export function BotWorld({ data, api, paused: pausedProp, controls, controlTone,
   const slideBy = useCallback((x: number, y: number) => {
     lastTouch.current = Date.now();
     focus.current = null;
+    if (chase.current) {
+      chase.current = null;
+      setChaseId(null);
+    }
     const { yaw, pan: p } = cam.current;
     const right: [number, number] = [Math.cos(yaw), -Math.sin(yaw)];
     const fwd: [number, number] = [Math.sin(yaw), Math.cos(yaw)];
@@ -404,6 +453,11 @@ export function BotWorld({ data, api, paused: pausedProp, controls, controlTone,
   }, []);
   const zoomBy = useCallback((k: number) => {
     lastTouch.current = Date.now();
+    if (chase.current) {
+      chase.current.dist = Math.max(5, Math.min(40, chase.current.dist * k));
+      force((n) => n + 1);
+      return;
+    }
     if (focus.current) focus.current.dist = null;
     cam.current.dist = Math.max(14, Math.min(115, cam.current.dist * k));
     force((n) => n + 1);
@@ -496,6 +550,9 @@ export function BotWorld({ data, api, paused: pausedProp, controls, controlTone,
   const base = style === 'town' ? NEIGHBORHOOD_TARGET : ([0, 0.6, 0] as const);
   baseRef.current = base;
   shapesRef.current = scene?.shapes ?? [];
+  posesRef.current = scene && 'poses' in scene ? (scene.poses as BotPoses) : {};
+  // A followed bot that's gone (removed, or the island view): let go.
+  if (chaseId && scene && !posesRef.current[chaseId]) queueMicrotask(stopChase);
   const camera: Camera = { yaw: cam.current.yaw, pitch: cam.current.pitch, dist: cam.current.dist, cx: width / 2, cy: HEIGHT * 0.5, f: Math.min(width, 620) * 1.25, target: [base[0] + cam.current.pan[0], base[1] + cam.current.lift, base[2] + cam.current.pan[1]] };
   const items = scene ? buildDrawList(scene.shapes, camera, { color: town ? sky.fog : '#070B14', near: cam.current.dist - 8, far: cam.current.dist + (town ? 34 : 24) }, night) : [];
   const info: Info | null = selected && scene ? scene.info[selected] ?? null : null;
@@ -621,6 +678,8 @@ export function BotWorld({ data, api, paused: pausedProp, controls, controlTone,
   const resetView = () => {
     cam.current = camFor(style);
     focus.current = null;
+    chase.current = null;
+    setChaseId(null);
     glide.current = 0;
     lastTouch.current = Date.now();
     setSelected(null);
@@ -712,6 +771,7 @@ export function BotWorld({ data, api, paused: pausedProp, controls, controlTone,
           <View style={{ position: 'absolute', left: 10, top: 10, bottom: 10, gap: 8, maxWidth: width - 70 }} pointerEvents="box-none">
             {member ? null : <PnlOverlay api={api} rows={trades} today={today} mode={view} defaultOpen={width >= 560} maxWidth={Math.min(236, width - 70)} maxHeight={Math.round(HEIGHT * 0.55)} />}
             {member ? null : <GoalOverlay api={api} hidden={!!info} maxWidth={Math.min(268, width - 70)} prefer={view} />}
+            {town && !info ? <RoamLegend maxWidth={Math.min(268, width - 70)} defaultOpen={width >= 560} /> : null}
             {!member && cap?.rows.length && !info ? (
               <Pressable onPress={() => setShowBalances(true)} style={{ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: 'rgba(7,11,20,0.85)', borderWidth: 1, borderColor: '#334155' }}>
                 <Ionicons name="wallet-outline" size={13} color="#E2E8F0" />
@@ -781,6 +841,14 @@ export function BotWorld({ data, api, paused: pausedProp, controls, controlTone,
             </ScrollView>
           ) : null}
 
+          {chaseId && chaseId !== selected ? (
+            <Pressable onPress={stopChase} accessibilityRole="button" accessibilityLabel="Stop following"
+              style={{ position: 'absolute', alignSelf: 'center', top: 10, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999, backgroundColor: 'rgba(7,11,20,0.9)', borderWidth: 1, borderColor: GREEN }}>
+              <Ionicons name="videocam" size={13} color={GREEN} />
+              <Text style={{ color: '#E2E8F0', fontSize: 12, fontFamily: 'Inter_700Bold' }}>Following {posesRef.current[chaseId]?.name ?? 'bot'}</Text>
+              <Ionicons name="close" size={14} color="#94A3B8" />
+            </Pressable>
+          ) : null}
           {info ? (
             <View style={{ position: 'absolute', left: 10, right: 10, bottom: 10, borderRadius: 14, padding: 12, backgroundColor: 'rgba(7,11,20,0.9)', borderWidth: 1, borderColor: info.tone === 'live' ? MODE_COLOR.live : info.tone === 'good' ? GREEN : info.tone === 'bad' ? '#F87171' : '#334155' }}>
               <View style={{ flexDirection: 'row', gap: 10 }}>
@@ -795,7 +863,18 @@ export function BotWorld({ data, api, paused: pausedProp, controls, controlTone,
                   {info.lines.slice(0, 7).map((l, i) => (
                     <Text key={i} style={{ color: '#CBD5E1', fontSize: 11, lineHeight: 15 }} numberOfLines={2}>{l}</Text>
                   ))}
-                  <View style={{ flexDirection: 'row', gap: 14, alignItems: 'center', marginTop: 6 }}>
+                  <View style={{ flexDirection: 'row', gap: 14, alignItems: 'center', marginTop: 6, flexWrap: 'wrap' }}>
+                    {selected && posesRef.current[selected] ? (
+                      <Pressable
+                        onPress={() => (chaseId === selected ? stopChase() : startChase(selected))}
+                        accessibilityRole="switch"
+                        accessibilityState={{ checked: chaseId === selected }}
+                        accessibilityLabel={chaseId === selected ? 'Stop following this bot' : 'Follow this bot in third person'}
+                        style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: chaseId === selected ? GREEN : '#60A5FA', backgroundColor: chaseId === selected ? 'rgba(34,197,94,0.15)' : 'transparent' }}>
+                        <Ionicons name={chaseId === selected ? 'videocam' : 'videocam-outline'} size={13} color={chaseId === selected ? GREEN : '#60A5FA'} />
+                        <Text style={{ color: chaseId === selected ? GREEN : '#60A5FA', fontSize: 12, fontFamily: 'Inter_700Bold' }}>{chaseId === selected ? 'Focused · tap to stop' : 'Focus'}</Text>
+                      </Pressable>
+                    ) : null}
                     {info.chart && !member ? (
                       <Pressable onPress={() => router.push(info.chart as never)} accessibilityRole="button" style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                         <Ionicons name="stats-chart" size={13} color="#FACC15" />
