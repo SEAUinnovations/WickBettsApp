@@ -244,7 +244,10 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
 
     // Best qualified lane per symbol trades; everything else is switched off.
     const env = acct.environment === "live" ? "live" : "demo";
-    const prof = RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)];
+    const prof0 = RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)];
+    // Demo exists to keep testing (owner, Dec 15): probation lanes always trade there, at half risk at
+    // least, whatever the profile; the profile's own probation rule still governs LIVE.
+    const prof = { ...prof0, probation: { ...prof0.probation, demo: Math.max(prof0.probation.demo, 0.5) } };
     // Every qualifying lane is switched on; the risk rules still allow only
     // one open position per symbol, so the first setup to fire takes it.
     let pickedIds = new Set(graded.filter((g) => riskScaleFor(g.stage, env as "demo" | "live", prof.probation) > 0).map((g) => g.lane.id));

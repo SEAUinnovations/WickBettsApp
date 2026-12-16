@@ -460,3 +460,29 @@ export async function repairDec15Transfers(): Promise<void> {
     logger.info(`[autotrade] ${acct.label}: Dec 15 transfers repaired`);
   }
 }
+
+/**
+ * Removes a deposit or withdrawal logged by hand (a test, or a mistake): the totals, the risk peak and
+ * the goals go back as if it was never logged; the session start is recomputed from the records.
+ */
+export async function deleteCashFlow(acct: AutotradeAccount, flowId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const [row] = (await db
+    .select({ id: autotradeEventsTable.id, payload: autotradeEventsTable.payload, accountId: autotradeEventsTable.accountId })
+    .from(autotradeEventsTable)
+    .where(and(eq(autotradeEventsTable.id, flowId), eq(autotradeEventsTable.kind, "cash_flow")))
+    .limit(1)) as Array<{ id: string; payload: FlowPayload | null; accountId: string }>;
+  const p = row?.payload;
+  if (!row || row.accountId !== acct.id || !p) return { ok: false, error: "Entry not found" };
+  if (p.source !== "manual") return { ok: false, error: "Only entries logged by hand can be removed" };
+  const a = acct as AutotradeAccount & { depositsUsd?: number | null; withdrawalsUsd?: number | null };
+  // A hand entry that confirmed an automatic one never changed the totals (the automatic one did).
+  if (!p.matched) {
+    await db.update(autotradeAccountsTable).set(
+      (p.kind === "deposit" ? { depositsUsd: Math.round(((a.depositsUsd ?? 0) - p.amount) * 100) / 100 } : { withdrawalsUsd: Math.round(((a.withdrawalsUsd ?? 0) - p.amount) * 100) / 100 }) as any,
+    ).where(eq(autotradeAccountsTable.id, acct.id));
+    if (p.landed !== false) await rebaseForCashFlow(acct, -p.signed);
+  }
+  await db.delete(autotradeEventsTable).where(eq(autotradeEventsTable.id, row.id));
+  await logEvent({ accountId: acct.id, kind: "settings", message: `${p.kind === "deposit" ? "Deposit" : "Withdrawal"} of $${p.amount.toFixed(2)} logged by hand was removed` });
+  return { ok: true };
+}

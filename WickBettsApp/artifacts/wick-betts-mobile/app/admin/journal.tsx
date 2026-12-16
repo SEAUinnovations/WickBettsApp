@@ -400,7 +400,7 @@ type CashFlowRow = { id: string; at: string; kind: 'deposit' | 'withdrawal'; amo
 
 function AccountStatsCard({ rows, call, onChanged }: {
   rows: NonNullable<Journal['accountStats']>;
-  call: (path: string, method?: 'GET' | 'POST' | 'PATCH', body?: unknown) => Promise<any>;
+  call: (path: string, method?: 'GET' | 'POST' | 'PATCH' | 'DELETE', body?: unknown) => Promise<any>;
   onChanged: () => void;
 }) {
   const colors = useColors();
@@ -460,9 +460,9 @@ function AccountStatsCard({ rows, call, onChanged }: {
         ))}
       </View>
       <Text style={{ color: colors.mutedForeground, fontSize: 11, marginTop: 6 }}>
-        All time, from the bot's closed trades. Cash {plain(r.cashUsd)}{r.creditUsd ? ` · trade credit ${plain(r.creditUsd)}` : ''}. Money moves the GenesisFX way: crypto in and out goes through the wallet, and an internal transfer moves it to or from a trading account. Only the transfer changes the bot's balance. Log it below (counted once; the broker's figure stands; tap a logged entry to correct it). It never counts as profit or loss.
+        All time, from the bot's closed trades. Cash {plain(r.cashUsd)}{r.creditUsd ? ` · trade credit ${plain(r.creditUsd)}` : ''}. Deposits, transfers and withdrawals are done on GenesisFX; the bot reads the balance after and never counts money moved as profit or loss.
       </Text>
-      <MoveMoney rows={rows} pick={r.accountId} call={call} onDone={(note) => { setMsg(note); loadFlows(); onChanged(); }} />
+      {r.live ? <GenesisFxLinks /> : null}
       {flows && flows.length ? (
         <View style={{ marginTop: 8 }}>
           <Text style={{ color: colors.mutedForeground, fontSize: 10, fontFamily: 'Inter_700Bold', letterSpacing: 1 }}>DEPOSITS & WITHDRAWALS</Text>
@@ -471,6 +471,7 @@ function AccountStatsCard({ rows, call, onChanged }: {
               <Field label={`Correct the ${f.kind} amount ($)`} value={fix.amount} numeric onChange={(v) => setFix({ ...fix, amount: v })} />
               <View style={{ flexDirection: 'row', gap: 8 }}>
                 <Btn label="Save" icon="save-outline" tone="go" onPress={() => void call(`/accounts/${pick}/cash-flows/${f.id}`, 'PATCH', { amountUsd: Number(fix.amount) }).then(() => { setFix(null); setMsg('Corrected.'); loadFlows(); onChanged(); }).catch((e) => setMsg((e as Error).message))} />
+                <Btn label="Remove" icon="trash-outline" onPress={() => void call(`/accounts/${pick}/cash-flows/${f.id}`, 'DELETE').then(() => { setFix(null); setMsg('Removed.'); loadFlows(); onChanged(); }).catch((e) => setMsg((e as Error).message))} />
                 <Btn label="Cancel" icon="close" onPress={() => setFix(null)} />
               </View>
             </View>
@@ -505,115 +506,21 @@ function AccountStatsCard({ rows, call, onChanged }: {
   );
 }
 
-/** GenesisFX dashboard pages (deposits and withdrawals of crypto happen there, in the wallet). */
-const GFX_DASHBOARD = 'https://dashboard.genesisfxmarkets.com';
-const GFX_DEPOSIT_URL = `${GFX_DASHBOARD}/deposit/crypto`;
-const GFX_MIN_WITHDRAWAL = 10;
-
-/**
- * Deposit / Internal transfer / Withdraw, laid out like GenesisFX:
- *  deposit crypto → wallet → internal transfer → trading account;
- *  trading account → internal transfer → wallet → withdraw crypto (1.5 h – 3 days, $10 minimum).
- * Only the internal transfer touches a trading account, so that's what gets logged here.
- */
-function MoveMoney({ rows, pick, call, onDone }: {
-  rows: NonNullable<Journal['accountStats']>;
-  pick: string;
-  call: (path: string, method?: 'GET' | 'POST' | 'PATCH', body?: unknown) => Promise<any>;
-  onDone: (note: string) => void;
-}) {
+/** GenesisFX's own pages: money moves there (the app doesn't move or record it by hand). */
+const GFX = 'https://dashboard.genesisfxmarkets.com';
+function GenesisFxLinks() {
   const colors = useColors();
-  // Live accounts only: demo money never moves to or from the real GenesisFX wallet.
-  const live = rows.filter((x) => x.live);
-  const target = live.some((x) => x.accountId === pick) ? pick : live[0]?.accountId ?? 'wallet';
-  const [tab, setTab] = useState<'deposit' | 'transfer' | 'withdraw'>('transfer');
-  const [from, setFrom] = useState<string>('wallet');
-  const [to, setTo] = useState<string>(target);
-  const [amount, setAmount] = useState('');
-  const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState('');
-  useEffect(() => { setFrom('wallet'); setTo(target); }, [target]);
-  const options = ['wallet', ...live.map((x) => x.accountId)];
-  const labels: Record<string, string> = { wallet: 'GenesisFX wallet', ...Object.fromEntries(live.map((x) => [x.accountId, `${x.account} · LIVE`])) };
-  const amt = Number(amount);
-  const fromRow = live.find((x) => x.accountId === from);
-  const ok = from !== to && !(from === 'wallet' && to === 'wallet') && amt > 0;
-  const startTransfer = (f: string, t: string) => { setFrom(f); setTo(t); setTab('transfer'); setErr(''); };
-  const submit = async () => {
-    if (!ok) { setErr(from === to ? 'Pick two different accounts.' : 'Enter an amount above 0.'); return; }
-    if (fromRow?.cashUsd !== null && fromRow?.cashUsd !== undefined && amt > fromRow.cashUsd + 0.01) { setErr(`${labels[from]} has ${fromRow.cashUsd.toFixed(2)} cash.`); return; }
-    setBusy(true); setErr('');
-    try {
-      const j = (await call('/transfers', 'POST', { from, to, amountUsd: amt, note: note.trim() || null })) as { note?: string };
-      setAmount(''); setNote('');
-      onDone(j.note ?? 'Logged.');
-    } catch (e) {
-      setErr((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-  const row = (k: string, v: string, bold?: boolean) => (
-    <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 3 }}>
-      <Text style={{ color: colors.mutedForeground, fontSize: 12, fontFamily: bold ? 'Inter_700Bold' : undefined }}>{k}</Text>
-      <Text style={{ color: colors.foreground, fontSize: 12, fontFamily: 'Inter_700Bold' }}>{v}</Text>
-    </View>
-  );
+  const go = (path: string) => void Linking.openURL(`${GFX}${path}`);
   return (
-    <View style={{ marginTop: 10, gap: 6 }}>
-      <Chips options={['deposit', 'transfer', 'withdraw'] as const} value={tab} onChange={(v) => { setTab(v); setErr(''); }} labels={{ deposit: 'Deposit', transfer: 'Internal transfer', withdraw: 'Withdraw' }} />
-      {tab === 'deposit' ? (
-        <>
-          <Text style={{ color: colors.mutedForeground, fontSize: 12 }}>
-            1. Deposit crypto at GenesisFX. It lands in your GenesisFX wallet, not in a trading account, so the bot's balance doesn't change yet.
-          </Text>
-          <Btn label="Open GenesisFX deposit" icon="open-outline" onPress={() => void Linking.openURL(GFX_DEPOSIT_URL)} />
-          <Text style={{ color: colors.mutedForeground, fontSize: 12 }}>2. Move it to a trading account with an internal transfer, then log it here.</Text>
-          <Btn label="Wallet → trading account" icon="swap-horizontal" tone="go" onPress={() => startTransfer('wallet', target)} />
-        </>
-      ) : tab === 'withdraw' ? (
-        <>
-          <Text style={{ color: colors.mutedForeground, fontSize: 12 }}>
-            1. Move the money from the trading account to your GenesisFX wallet with an internal transfer, and log it here. That's the withdrawal the bot counts.
-          </Text>
-          <Btn label="Trading account → wallet" icon="swap-horizontal" tone="go" onPress={() => startTransfer(target, 'wallet')} />
-          <Text style={{ color: colors.mutedForeground, fontSize: 12 }}>
-            2. Withdraw crypto from the wallet at GenesisFX (minimum ${GFX_MIN_WITHDRAWAL}, usually about 1.5 hours, up to 1–3 days; double-check the address). Wallet withdrawals don't change the bot's balance.
-          </Text>
-          <Btn label="Open GenesisFX dashboard" icon="open-outline" onPress={() => void Linking.openURL(GFX_DASHBOARD)} />
-        </>
-      ) : !live.length ? (
-        <Text style={{ color: colors.mutedForeground, fontSize: 12 }}>Internal transfers are for live accounts. Demo balances can't move to or from the GenesisFX wallet.</Text>
-      ) : (
-        <>
-          <Text style={{ color: colors.mutedForeground, fontSize: 11, fontFamily: 'Inter_700Bold', letterSpacing: 1 }}>FROM ACCOUNT</Text>
-          <Chips options={options} value={from} onChange={(v) => { setFrom(v); if (v === to) setTo(v === 'wallet' ? target : 'wallet'); }} labels={labels} />
-          <Pressable onPress={() => { setFrom(to); setTo(from); }} style={{ alignSelf: 'center', padding: 4 }}>
-            <Ionicons name="swap-vertical" size={18} color={colors.primary} />
-          </Pressable>
-          <Text style={{ color: colors.mutedForeground, fontSize: 11, fontFamily: 'Inter_700Bold', letterSpacing: 1 }}>TO ACCOUNT</Text>
-          <Chips options={options} value={to} onChange={(v) => { setTo(v); if (v === from) setFrom(v === 'wallet' ? target : 'wallet'); }} labels={labels} />
-          <Field label="Amount (USD)" value={amount} numeric onChange={setAmount} />
-          {fromRow?.cashUsd !== null && fromRow?.cashUsd !== undefined ? (
-            <Pressable onPress={() => setAmount(fromRow.cashUsd!.toFixed(2))}><Text style={{ color: colors.primary, fontSize: 12 }}>Max {fromRow.cashUsd.toFixed(2)}</Text></Pressable>
-          ) : null}
-          <Field label="Note (optional)" value={note} onChange={setNote} />
-          <View style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 10, padding: 10 }}>
-            <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 13, marginBottom: 4 }}>Transfer preview</Text>
-            {row('From', labels[from] ?? from)}
-            {row('To', labels[to] ?? to)}
-            {row('Transfer amount', amt > 0 ? `$${amt.toFixed(2)}` : 'Enter amount')}
-            {row('Fee', '$0.00')}
-            {row('Total amount', `$${(amt > 0 ? amt : 0).toFixed(2)}`, true)}
-            <Text style={{ color: colors.mutedForeground, fontSize: 11, marginTop: 4 }}>
-              {from === 'wallet' ? `Logged as a deposit to ${labels[to]}.` : to === 'wallet' ? `Logged as a withdrawal from ${labels[from]}.` : `Logged as a withdrawal from ${labels[from]} and a deposit to ${labels[to]}.`} Do the transfer at GenesisFX too: this records it, it doesn't move the money.
-            </Text>
-          </View>
-          <Btn label={busy ? 'Logging…' : 'Log transfer'} icon="swap-horizontal" tone="go" disabled={busy || !ok} onPress={() => void submit()} />
-        </>
-      )}
-      {err ? <Text style={{ color: RED, fontSize: 12 }}>{err}</Text> : null}
+    <View style={{ marginTop: 10 }}>
+      <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+        <Btn label="Deposit" icon="arrow-down-circle-outline" tone="go" onPress={() => go('/deposit')} />
+        <Btn label="Transfer" icon="swap-horizontal" onPress={() => go('/transfer')} />
+        <Btn label="Withdraw" icon="arrow-up-circle-outline" onPress={() => go('/withdrawal')} />
+      </View>
+      <Text style={{ color: colors.mutedForeground, fontSize: 11, marginTop: 6 }}>
+        Opens GenesisFX. Crypto deposits land in the GenesisFX wallet; a transfer moves money between the wallet and WICKBOT. The bot picks up the new balance on its next read.
+      </Text>
     </View>
   );
 }

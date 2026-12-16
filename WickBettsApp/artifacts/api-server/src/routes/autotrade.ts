@@ -13,7 +13,7 @@ import { streamsHub } from "../services/autotrade/streams.js";
 import { liveSnapshot } from "../services/autotrade/livePrices.js";
 import { oandaStreamStatus } from "../services/autotrade/oandaStream.js";
 import { breakouts, refreshBalance } from "../services/autotrade/runner.js";
-import { cashFlowHistory, editCashFlow, recordCashFlow } from "../services/autotrade/cashFlows.js";
+import { cashFlowHistory, deleteCashFlow, editCashFlow, recordCashFlow } from "../services/autotrade/cashFlows.js";
 import { deskSnapshot } from "../services/deskBus.js";
 import { copyDemoToLive, HISTORY_DAYS, pipelineStatus, regradeSoon, syncLanesFromDemo } from "../services/autotrade/pipelineRunner.js";
 import { GRADING, PLAYBOOKS, REAL_RULES, SETTLE, realStats } from "../services/autotrade/pipeline.js";
@@ -1702,6 +1702,21 @@ router.patch("/accounts/:id/cash-flows/:flowId", async (req: Request, res: Respo
     return;
   }
   const r = await editCashFlow(acct, String(req.params.flowId), amount);
+  if (!r.ok) {
+    res.status(400).json({ error: r.error });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+// DELETE /api/admin/autotrade/accounts/:id/cash-flows/:flowId — remove an entry logged by hand (a test).
+router.delete("/accounts/:id/cash-flows/:flowId", async (req: Request, res: Response) => {
+  const acct = await loadAccount(String(req.params.id));
+  if (!acct) {
+    res.status(404).json({ error: "Account not found" });
+    return;
+  }
+  const r = await deleteCashFlow(acct, String(req.params.flowId));
   if (!r.ok) {
     res.status(400).json({ error: r.error });
     return;
