@@ -3,6 +3,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
+import * as WebBrowser from 'expo-web-browser';
 import { Card } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { useActive } from '@/hooks/useActive';
@@ -11,6 +12,9 @@ import { GREEN, ORANGE, s as ui, type Api } from './shared';
 interface Detail { bid: number | null; ask: number | null; delta: number | null; theta: number | null; iv: number | null; openInterest: number | null; spot: number | null; otmPct: number | null; breakeven: number | null; toBreakevenPct: number | null; maxCost: number | null; maxProfit: number | null; maxLoss: number | null }
 interface Pos { symbol: string; type: 'call' | 'put' | null; strike: number | null; expiration: string | null; quantity: number; avgPrice: number | null; mark: number | null; pnl: number | null; detail?: Detail }
 interface Agentic { ok: boolean; account: string | null; equity: number | null; buyingPower: number | null; cash: number | null; positions: Pos[]; openPnl: number; checks: string[]; error: string | null; at?: string }
+
+/** Robinhood's transfers page: deposits into the Agentic account happen there (its trading tools can't move money). */
+const RH_TRANSFERS_URL = 'https://robinhood.com/account/transfers';
 
 const money = (n: number | null | undefined) => (n === null || n === undefined ? '—' : `${n < 0 ? '−' : ''}$${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
 const signed = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : '+'}$${Math.abs(n).toFixed(2)}`;
@@ -53,6 +57,14 @@ export function RobinhoodLiveCard({ adminApi }: { adminApi: Api }) {
             <Text style={{ color: colors.mutedForeground, fontSize: 11 }}>Robinhood Agentic account {d.account} · real money</Text>
             <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 16 }}>{money(d.equity)}</Text>
             <Text style={{ color: colors.mutedForeground, fontSize: 11 }}>Buying power {money(d.buyingPower)}{d.cash !== null ? ` · cash ${money(d.cash)}` : ''}</Text>
+            {!(d.buyingPower && d.buyingPower > 0) ? (
+              <Text style={{ color: ORANGE, fontSize: 11, marginTop: 2 }}>No buying power: the desk can't buy until you add money to the Agentic account.</Text>
+            ) : null}
+            <Pressable onPress={() => void WebBrowser.openBrowserAsync(RH_TRANSFERS_URL).then(() => load(true))}
+              style={{ marginTop: 8, alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 8, backgroundColor: GREEN }}>
+              <Text style={{ color: '#0B1220', fontFamily: 'Inter_700Bold', fontSize: 12 }}>Deposit to Agentic account</Text>
+            </Pressable>
+            <Text style={{ color: colors.mutedForeground, fontSize: 10, marginTop: 4 }}>Opens Robinhood's transfers: pick your bank as "From" and the Agentic account {d.account} as "To". The balance here updates once Robinhood shows it.</Text>
           </View>
           {d.positions.length ? d.positions.map((p, i) => <PositionRow key={`${p.symbol}${p.strike}${p.expiration}${i}`} p={p} />) : <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 6 }]}>No open options positions in the Agentic account.</Text>}
         </>
