@@ -13,6 +13,58 @@ export function hasAnthropicKey(): boolean {
   return Boolean(process.env.ANTHROPIC_API_KEY?.trim());
 }
 
+// ── Breaker (Dec 16) ─────────────────────────────────────────────────────────
+// When Claude says the account can't be used (out of credit, bad key) or we're
+// rate limited, every caller pauses instead of retrying on its own clock: while
+// credits were out the crypto digest alone failed 445 times in a day. One alert
+// per pause; calls fail fast until it ends.
+
+export const CLAUDE_BREAKER = {
+  /** Out of credit / bad key / forbidden: pause this long (fixing it takes a person). */
+  accountPauseMs: 30 * 60_000,
+  /** Rate limited or overloaded: pause this long unless Claude says otherwise. */
+  busyPauseMs: 5 * 60_000,
+} as const;
+
+let pausedUntil = 0;
+let pauseReason = "";
+
+/** When Claude calls are paused (ms epoch) and why, or null. */
+export function claudePause(now = Date.now()): { until: number; reason: string } | null {
+  return pausedUntil > now ? { until: pausedUntil, reason: pauseReason } : null;
+}
+
+/** Throws while paused, so callers skip the call. */
+export function assertClaudeAvailable(now = Date.now()): void {
+  const p = claudePause(now);
+  if (p) throw new AnthropicError(`Claude paused until ${new Date(p.until).toISOString().slice(11, 16)} UTC: ${p.reason}`, 503);
+}
+
+/** Pauses all Claude calls after an account-level or rate-limit failure. Returns true if this started a pause. */
+export function noteClaudeFailure(status: number, message: string, retryAfterSec?: number | null, now = Date.now()): boolean {
+  const account = status === 401 || status === 403 || (status === 400 && /credit balance|billing/i.test(message));
+  const busy = status === 429 || status === 529;
+  if (!account && !busy) return false;
+  const ms = account ? CLAUDE_BREAKER.accountPauseMs : retryAfterSec && retryAfterSec > 0 ? Math.min(30 * 60_000, retryAfterSec * 1000) : CLAUDE_BREAKER.busyPauseMs;
+  const started = pausedUntil <= now;
+  pausedUntil = Math.max(pausedUntil, now + ms);
+  pauseReason = message.slice(0, 200);
+  if (started) {
+    console.warn(`[claude] paused all calls until ${new Date(pausedUntil).toISOString()}: ${pauseReason}`);
+    // One alert per pause (dynamic import: this file stays dependency-free).
+    void import("../utils/adminAlerts.js")
+      .then((m) => m.notifyAdmins({ level: "warning", title: account ? "Claude calls paused: account problem" : "Claude calls paused: rate limited", body: `${pauseReason}. All AI agents wait until ${new Date(pausedUntil).toISOString().slice(11, 16)} UTC instead of retrying.${account ? " Check the Anthropic account's credits and key." : ""}`, dedupeKey: `claude-pause:${Math.floor(now / 3_600_000)}` }))
+      .catch(() => undefined);
+  }
+  return started;
+}
+
+/** Tests only. */
+export function _resetClaudeBreaker(): void {
+  pausedUntil = 0;
+  pauseReason = "";
+}
+
 export class AnthropicError extends Error {
   readonly status?: number;
   constructor(message: string, status?: number) {
@@ -60,6 +112,7 @@ export async function claudeJson(opts: {
 }): Promise<unknown> {
   const key = process.env.ANTHROPIC_API_KEY?.trim();
   if (!key) throw new AnthropicError("ANTHROPIC_API_KEY is not set");
+  assertClaudeAvailable();
 
   const res = await fetch(API_URL, {
     method: "POST",
@@ -90,7 +143,9 @@ export async function claudeJson(opts: {
     | { content?: Array<{ type: string; text?: string }>; error?: { message?: string }; stop_reason?: string }
     | null;
   if (!res.ok) {
-    throw new AnthropicError(`Claude API ${res.status}: ${body?.error?.message ?? res.statusText}`, res.status);
+    const msg = body?.error?.message ?? res.statusText;
+    noteClaudeFailure(res.status, msg, Number(res.headers.get("retry-after")) || null);
+    throw new AnthropicError(`Claude API ${res.status}: ${msg}`, res.status);
   }
   const text = (body?.content ?? [])
     .filter((b) => b.type === "text" && typeof b.text === "string")

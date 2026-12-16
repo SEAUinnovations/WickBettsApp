@@ -124,6 +124,20 @@ export function requestApproval(key: string, trade: Omit<PendingTrade, "id" | "c
   return t;
 }
 
+/**
+ * After a restart: requests that were waiting are gone (their "place" step lived in
+ * memory), so they're skipped. Shown as such instead of vanishing (from the event log).
+ */
+export function addDroppedByRestart(rows: Array<Omit<PendingTrade, "status" | "result" | "hasChart">>): number {
+  let n = 0;
+  for (const r of rows) {
+    if (entries.has(r.id)) continue;
+    entries.set(r.id, { trade: { ...r, status: "expired", result: "Server restarted before you answered: skipped", hasChart: false }, place: async () => { throw new Error("gone"); }, chart: null });
+    n++;
+  }
+  return n;
+}
+
 /** The chart snapshot for a request (base64 PNG), or null. */
 export function approvalChartFor(id: string): string | null {
   return entries.get(id)?.chart ?? null;

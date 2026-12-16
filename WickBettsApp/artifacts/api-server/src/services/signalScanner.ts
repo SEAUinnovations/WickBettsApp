@@ -4,7 +4,7 @@ import { db, signalsTable, usersTable, watchlistsTable } from "../lib/db.js";
 import { logger } from "../lib/logger.js";
 import { buildStockCandidateList, type RankedCandidate } from "./stockUniverse.js";
 import { fetchStockDailyBars, fetchCryptoDailyBars } from "./marketHistory.js";
-import { fetchFuturesHourlyBars, resampleTo4Hour } from "./intradayData.js";
+import { fetchFuturesHourlyBars, resampleTo4Hour, yahooHealth } from "./intradayData.js";
 import { screenSymbol, type ScreenResult } from "./technicalAnalysis.js";
 import { blackScholes, pickExpiration, pickStrike, formatExpirationLabel, formatExpirationCode } from "./optionsModel.js";
 import { fetchOptionsChain, selectContract, contractMidPrice, type ChainContract } from "./optionsChain.js";
@@ -1159,7 +1159,7 @@ export async function runDayTradeScan(): Promise<void> {
     const sectorBySymbol = new Map(DAY_TRADE_UNIVERSE.map((c) => [c.asset, c.sector]));
 
     if (results.length === 0) {
-      logger.warn("Day-trade scan found zero usable candidates (futures data fetch failed for the whole universe) — no signals created this run");
+      logger.warn(`Day-trade scan found zero usable candidates (futures data fetch failed for the whole universe: ${yahooHealth.lastError || "no reason recorded"}) — no signals created this run`);
       return;
     }
 

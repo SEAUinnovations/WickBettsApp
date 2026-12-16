@@ -1,0 +1,77 @@
+// The entry checks every futures bot runs the same way (Dec 16). They used to be
+// copied into the GenesisFX, Tradovate and prop runners, and the copies drifted:
+// Tradovate and prop never got the confluence or mixed-lane checks, so a lane
+// graded as "mixed" traded there without its mix. One function now, in this order:
+//
+//   1. aggressive: the lane must still be high-probability (laneQualifies)
+//   2. confluences the lane's backtest proved (and the profile always requires)
+//   3. mixed lanes: every confluence in the mix agrees
+//   4. never against the 1H trend (4H for 1H / 4H lanes)        htfTrend.ts
+//   5. never against a confirmed daily / 4H chart pattern       vision agent
+//   6. the setup-edge equation clears the profile's bar          setupScore.ts
+//
+// Broker-specific steps (market context sizing, spreads, sizing, orders) stay in
+// each bot.
+
+import { confluenceGate, mixGate, volumeTags, type ConfluenceStat, type ConfluenceKey, type MixStat, type Tags } from "./confluence.js";
+import { candleTag } from "./candles.js";
+import { liveTrendGate } from "./htfTrendLive.js";
+import { laneQualifies, type GateStats, type ProfileSpec } from "./riskProfile.js";
+import { activeSession } from "./sessions.js";
+import { edgeEngage, edgeScore, edgeTags, learnedWeights, type EdgeRead } from "./setupScore.js";
+import type { Bar } from "./strategy.js";
+import type { VBar } from "./volume.js";
+import { againstText, patternInputFor } from "./vision/visionAgent.js";
+
+export interface EntryCheckInput {
+  /** Canonical market (XAUUSD, NAS100…), for chart patterns. */
+  symbol: string;
+  side: "buy" | "sell";
+  /** Closed bars of the lane's timeframe, oldest first. */
+  bars: VBar[];
+  tfMs: number;
+  nowMs: number;
+  /** Cache key for this market's 1H bars, and how to fetch them. */
+  trendKey: string;
+  fetch1h: (fromMs: number, toMs: number) => Promise<Bar[]>;
+  lane: { stage: string; stats: unknown };
+  profile: ProfileSpec;
+  /** Reward / risk of this trade. */
+  rr: number;
+  /** The SMA-stack read, where the bot has one (GenesisFX); null = unknown (doesn't block). */
+  sma?: boolean | null;
+  /** In a trading session; defaults to the session clock. */
+  inSession?: boolean;
+}
+
+export type EntryCheck =
+  | { ok: false; reason: string }
+  | { ok: true; edge: EdgeRead; tags: Tags; notes: { confluence: string; mix: string; trend: string } };
+
+export async function entryChecks(x: EntryCheckInput): Promise<EntryCheck> {
+  const stats = (x.lane.stats ?? null) as { winRate?: number; confluence?: Partial<Record<ConfluenceKey, ConfluenceStat>>; mix?: MixStat } | null;
+  const tags: Tags = {
+    ...volumeTags(x.bars, x.side),
+    sma: x.sma ?? null,
+    session: x.inSession ?? activeSession(new Date(x.nowMs)) !== null,
+    candles: candleTag(x.bars, x.side),
+    ...edgeTags(x.bars, x.side),
+  };
+
+  if (x.profile.laneGate) {
+    const q = laneQualifies(x.lane.stage as never, x.lane.stats as GateStats | null, x.profile.laneGate);
+    if (!q.ok) return { ok: false, reason: `Aggressive takes high-probability lanes only: ${q.reason}` };
+  }
+  const cg = confluenceGate(stats?.confluence, tags, { minEdgeR: x.profile.confluenceMinEdgeR, alwaysRequire: x.profile.alwaysRequire });
+  if (!cg.ok) return { ok: false, reason: cg.reason };
+  const mg = mixGate(stats?.mix, tags);
+  if (!mg.ok) return { ok: false, reason: mg.reason };
+  const tg = await liveTrendGate(x.trendKey, x.tfMs, x.nowMs, x.side, x.fetch1h);
+  if (!tg.ok) return { ok: false, reason: tg.reason };
+  const pin = patternInputFor(x.symbol, x.side);
+  if (pin.against) return { ok: false, reason: `Chart pattern: ${againstText(pin.against)}` };
+  const edge = edgeScore(x.bars, x.side, { baseWinRate: stats?.winRate ?? null, rr: x.rr, weights: learnedWeights(stats?.confluence), pattern: pin.pattern });
+  const eg = edgeEngage(edge, x.profile.edge);
+  if (!eg.ok) return { ok: false, reason: eg.reason };
+  return { ok: true, edge, tags, notes: { confluence: cg.note, mix: mg.reason, trend: tg.reason } };
+}

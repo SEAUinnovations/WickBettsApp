@@ -15,6 +15,8 @@
 // A 5-second loop between ticks ends holds on time (moves the parked target
 // to the real one), so the 2-minute rule doesn't wait for the next minute.
 
+import { restoreFrom } from "../restoreOpen.js";
+import { entryChecks } from "../entryChecks.js";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { db, autotradeAccountsTable, autotradeTradesTable, type AutotradeAccount, type PropLane } from "../../../lib/db.js";
@@ -230,12 +232,7 @@ async function tickPropAccountNow(acct: AutotradeAccount, now: Date, opts: { obs
 
   let positions = (await client.getPositions(accountId)).filter((p) => p.netPos !== 0);
   // After a restart: pick the bot's own open trades back up from the saved state.
-  for (const p of positions) {
-    const k = `${acct.id}:${p.contractId}`;
-    if (tracked.has(k)) continue;
-    const saved = (Array.isArray(state.open) ? (state.open as Tracked[]) : []).find((t) => t && t.contractId === p.contractId && Math.sign(p.netPos) === (t.side === "buy" ? 1 : -1));
-    if (saved) tracked.set(k, { ...saved });
-  }
+  restoreFrom(state.open, positions, acct.id, tracked);
   await syncDesk(acct, client, positions);
   state = await manageOpen(acct, client, positions, set, state, nowMs);
   if (opts.observe) {
@@ -410,12 +407,14 @@ async function findEntries(acct: AutotradeAccount, client: TradovateClient, rule
     }
     // Same confluence gates as the GenesisFX and Tradovate bots.
     const smaCfg = smaSettings({});
+    let smaTagLive: boolean | null = null;
     if (smaCfg.enabled) {
       const g = smaGate(await smaConfluenceFutures(sym, nowMs), idea.side, smaCfg.minScore);
       if (!g.ok) {
         await logEvent({ ...base, kind: "risk_block", message: g.reason });
         continue;
       }
+      smaTagLive = true;
     }
     const vol = volumeConfluence(closed, idea.side);
     const vb = volumeBlocks(vol);
@@ -423,24 +422,27 @@ async function findEntries(acct: AutotradeAccount, client: TradovateClient, rule
       await logEvent({ ...base, kind: "risk_block", message: vb });
       continue;
     }
-    // The setup-edge equation (setupScore.ts) at the lane's fixed reward:risk.
-    // Never against the 1H trend (4H for 1H / 4H lanes): htfTrend.ts.
-    const tg = await liveTrendGate(`fut:${sym}`, tfMs, nowMs, idea.side, (from, to) => futuresBars(sym, 3_600_000, from, to));
-    if (!tg.ok) {
-      await logEvent({ ...base, kind: "risk_block", message: tg.reason });
+    // The checks every futures bot shares (entryChecks.ts): proven confluences, mixed lanes,
+    // the 1H trend, chart patterns and the setup-edge equation at the lane's fixed reward:risk.
+    const ec = await entryChecks({
+      symbol: sym,
+      side: idea.side,
+      bars: closed,
+      tfMs,
+      nowMs,
+      trendKey: `fut:${sym}`,
+      fetch1h: (from, to) => futuresBars(sym, 3_600_000, from, to),
+      lane: { stage: lane.stage, stats: lane.stats },
+      // Prop lanes come from the prop grader and optimizer (propfirm/lanes.ts), not the aggressive lane gate.
+      profile: { ...RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)], laneGate: undefined },
+      rr: lane.rr,
+      sma: smaTagLive,
+    });
+    if (!ec.ok) {
+      await logEvent({ ...base, kind: "risk_block", message: ec.reason });
       continue;
     }
-    const pin = patternInputFor(sym, idea.side);
-    if (pin.against) {
-      await logEvent({ ...base, kind: "risk_block", message: `Chart pattern: ${againstText(pin.against)}` });
-      continue;
-    }
-    const edge = edgeScore(closed, idea.side, { baseWinRate: (lane.stats as { winRate?: number } | null)?.winRate ?? null, rr: lane.rr, pattern: pin.pattern });
-    const eg = edgeEngage(edge, RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)].edge);
-    if (!eg.ok) {
-      await logEvent({ ...base, kind: "risk_block", message: eg.reason });
-      continue;
-    }
+    const edge = ec.edge;
     const snap = latestContext();
     if (snap) {
       const inputs = inputsAt(snap, nowMs);

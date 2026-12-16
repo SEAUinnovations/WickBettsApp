@@ -34,6 +34,8 @@ const testEntries = {
   "options-math.test": path.resolve(artifactDir, "src/services/alpaca/optionsMath.test.ts"),
   "autotrade-trade-approvals.test": path.resolve(artifactDir, "src/services/autotrade/tradeApprovals.test.ts"),
   "autotrade-tradelocker-bars.test": path.resolve(artifactDir, "src/services/autotrade/tradelockerBars.test.ts"),
+  "anthropic-breaker.test": path.resolve(artifactDir, "src/lib/anthropic.test.ts"),
+  "autotrade-tradovate-restore.test": path.resolve(artifactDir, "src/services/autotrade/tradovateRestore.test.ts"),
   "autotrade-auto-risk.test": path.resolve(artifactDir, "src/services/autotrade/autoRisk.test.ts"),
   "autotrade-fills.test": path.resolve(artifactDir, "src/services/autotrade/fills.test.ts"),
   "autotrade-ownership.test": path.resolve(artifactDir, "src/services/autotrade/ownership.test.ts"),
