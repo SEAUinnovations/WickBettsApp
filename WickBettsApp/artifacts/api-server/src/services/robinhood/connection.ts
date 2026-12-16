@@ -87,17 +87,26 @@ export interface RhTokens {
   clientId?: string;
 }
 
-export async function loadConnection(): Promise<BrokerConnection> {
-  const [row] = await db.select().from(brokerConnectionsTable).where(eq(brokerConnectionsTable.id, ROW));
+/**
+ * Which Robinhood sign-in: the owner's ("robinhood", used by the bots) or a member's own
+ * ("robinhood:user:<id>"). Each member's sign-in is stored and refreshed apart, so one customer never
+ * overwrites another. The registered OAuth clients are the app's and stay on the owner's row.
+ */
+export type RhKey = string;
+export const OWNER: RhKey = ROW;
+export const memberKey = (userId: string | number): RhKey => `${ROW}:user:${userId}`;
+
+export async function loadConnection(key: RhKey = OWNER): Promise<BrokerConnection> {
+  const [row] = await db.select().from(brokerConnectionsTable).where(eq(brokerConnectionsTable.id, key));
   if (row) return row;
-  await db.insert(brokerConnectionsTable).values({ id: ROW }).onConflictDoNothing();
-  const [fresh] = await db.select().from(brokerConnectionsTable).where(eq(brokerConnectionsTable.id, ROW));
+  await db.insert(brokerConnectionsTable).values({ id: key }).onConflictDoNothing();
+  const [fresh] = await db.select().from(brokerConnectionsTable).where(eq(brokerConnectionsTable.id, key));
   return fresh;
 }
 
-async function saveConnection(patch: Partial<BrokerConnection>): Promise<void> {
-  await loadConnection();
-  await db.update(brokerConnectionsTable).set({ ...patch, updatedAt: new Date() }).where(eq(brokerConnectionsTable.id, ROW));
+async function saveConnection(patch: Partial<BrokerConnection>, key: RhKey = OWNER): Promise<void> {
+  await loadConnection(key);
+  await db.update(brokerConnectionsTable).set({ ...patch, updatedAt: new Date() }).where(eq(brokerConnectionsTable.id, key));
 }
 
 /**
@@ -147,10 +156,10 @@ async function clientId(redirectUri: string): Promise<string> {
   return j.client_id;
 }
 
-const pending = new Map<string, { verifier: string; at: number; redirectUri: string }>();
+const pending = new Map<string, { verifier: string; at: number; redirectUri: string; key: RhKey }>();
 
 /** Starts "Connect Robinhood": returns the URL of Robinhood's sign-in page. `paste` uses the localhost address. */
-export async function startConnect(mode: "web" | "paste" = "web"): Promise<string> {
+export async function startConnect(mode: "web" | "paste" = "web", key: RhKey = OWNER): Promise<string> {
   const redirectUri = mode === "paste" ? rhLocalRedirectUri() : rhRedirectUri();
   if (!redirectUri) throw new Error("No public URL for the callback: set ROBINHOOD_OAUTH_REDIRECT_URI (or RAILWAY_PUBLIC_DOMAIN).");
   const id = await clientId(redirectUri);
@@ -158,7 +167,7 @@ export async function startConnect(mode: "web" | "paste" = "web"): Promise<strin
   const { verifier, challenge } = pkcePair();
   const state = randomBytes(18).toString("base64url");
   for (const [k, v] of pending) if (Date.now() - v.at > 15 * 60_000) pending.delete(k);
-  pending.set(state, { verifier, at: Date.now(), redirectUri });
+  pending.set(state, { verifier, at: Date.now(), redirectUri, key });
   return authorizeUrl(meta, id, redirectUri, state, challenge);
 }
 
@@ -176,23 +185,25 @@ async function tokenRequest(form: Record<string, string>): Promise<RhTokens> {
 }
 
 /** Finishes the sign-in from the callback. */
-export async function finishConnect(state: string, code: string): Promise<void> {
+export async function finishConnect(state: string, code: string, expectKey?: RhKey): Promise<RhKey> {
   const p = pending.get(state);
+  if (p && expectKey !== undefined && p.key !== expectKey) throw new Error("That sign-in link belongs to another account. Start Connect Robinhood again.");
   pending.delete(state);
   if (!p || Date.now() - p.at > 15 * 60_000) throw new Error("This sign-in link expired. Start Connect Robinhood again from the app.");
   const redirectUri = p.redirectUri;
   const id = await clientId(redirectUri);
   const t = await tokenRequest({ grant_type: "authorization_code", code, redirect_uri: redirectUri, client_id: id, code_verifier: p.verifier, resource: RH_MCP_URL });
-  await saveConnection({ tokenCiphertext: encryptSecret(JSON.stringify({ ...t, clientId: id })), connectedAt: new Date(), lastError: null });
+  await saveConnection({ tokenCiphertext: encryptSecret(JSON.stringify({ ...t, clientId: id })), connectedAt: new Date(), lastError: null }, p.key);
+  return p.key;
 }
 
-export async function disconnect(): Promise<void> {
-  await saveConnection({ tokenCiphertext: null, connectedAt: null, lastError: null, tools: null });
+export async function disconnect(key: RhKey = OWNER): Promise<void> {
+  await saveConnection({ tokenCiphertext: null, connectedAt: null, lastError: null, tools: null }, key);
 }
 
 /** A valid access token (refreshed when needed), or null when not connected. */
-export async function accessToken(): Promise<string | null> {
-  const row = await loadConnection();
+export async function accessToken(key: RhKey = OWNER): Promise<string | null> {
+  const row = await loadConnection(key);
   if (!row.tokenCiphertext) return null;
   let t: RhTokens;
   try {
@@ -202,7 +213,7 @@ export async function accessToken(): Promise<string | null> {
   }
   if (Date.now() < t.expiresAt - 2 * 60_000) return t.accessToken;
   if (!t.refreshToken) {
-    await saveConnection({ lastError: "Robinhood sign-in expired: connect again" });
+    await saveConnection({ lastError: "Robinhood sign-in expired: connect again" }, key);
     return null;
   }
   try {
@@ -210,12 +221,12 @@ export async function accessToken(): Promise<string | null> {
     const next = await tokenRequest({ grant_type: "refresh_token", refresh_token: t.refreshToken, client_id: id, resource: RH_MCP_URL });
     if (!next.refreshToken) next.refreshToken = t.refreshToken;
     next.clientId = id;
-    await saveConnection({ tokenCiphertext: encryptSecret(JSON.stringify(next)), lastError: null });
+    await saveConnection({ tokenCiphertext: encryptSecret(JSON.stringify(next)), lastError: null }, key);
     return next.accessToken;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     logger.warn(`[robinhood] token refresh failed: ${msg}`);
-    await saveConnection({ lastError: `Robinhood sign-in expired: connect again (${msg.slice(0, 120)})` });
+    await saveConnection({ lastError: `Robinhood sign-in expired: connect again (${msg.slice(0, 120)})` }, key);
     return null;
   }
 }
@@ -251,15 +262,15 @@ export async function rpc(token: string, body: unknown, session: string | null):
 }
 
 /** Lists the server's tools and splits them into read tools and order tools. */
-export async function discoverTools(): Promise<{ read: string[]; order: string[] }> {
-  const token = await accessToken();
+export async function discoverTools(key: RhKey = OWNER): Promise<{ read: string[]; order: string[] }> {
+  const token = await accessToken(key);
   if (!token) throw new Error("Robinhood isn't connected");
   const init = await rpc(token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "wickbetts", version: "1.0" } } }, null);
   await rpc(token, { jsonrpc: "2.0", method: "notifications/initialized" }, init.session).catch(() => undefined);
   const list = await rpc(token, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }, init.session);
   const names: string[] = (list.json?.result?.tools ?? []).map((t: any) => String(t.name));
   const tools = { read: names.filter((n) => !isOrderTool(n)), order: names.filter(isOrderTool) };
-  await saveConnection({ tools });
+  await saveConnection({ tools }, key);
   return tools;
 }
 

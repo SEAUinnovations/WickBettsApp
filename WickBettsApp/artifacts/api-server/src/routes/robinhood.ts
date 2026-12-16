@@ -9,9 +9,10 @@ import { db, brokerConnectionsTable } from "../lib/db.js";
 import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
 import { hasEncryptionKey } from "../lib/secretBox.js";
 import { hasAnthropicKey } from "../lib/anthropic.js";
-import { disconnect, discoverTools, finishConnect, loadConnection, parsePastedCallback, rhRedirectUri, startConnect } from "../services/robinhood/connection.js";
+import { OWNER, disconnect, discoverTools, finishConnect, loadConnection, parsePastedCallback, rhRedirectUri, startConnect } from "../services/robinhood/connection.js";
 import { autoAllowed, declineProposal, executeProposal, recentProposals, runOptionsDesk, settingsOf, startOptionsDesk } from "../services/robinhood/optionsAgents.js";
 import { OPTION_RULES } from "../services/robinhood/greeks.js";
+import { agenticStatus, toolCatalog } from "../services/robinhood/agentic.js";
 import { runZeroDteStudy, startZeroDteDesk, studyAllows } from "../services/robinhood/zeroDteDesk.js";
 import { ZERO_DTE, type Study } from "../services/robinhood/zeroDte.js";
 import { liveReadiness } from "../services/alpaca/lab.js";
@@ -76,6 +77,26 @@ router.get("/", async (_req: Request, res: Response) => {
   });
 });
 
+// GET /api/admin/robinhood/agentic?force=1 — the Agentic account read straight from Robinhood:
+// found or not, value, buying power, open option positions and their P&L (no AI involved).
+router.get("/agentic", async (req: Request, res: Response) => {
+  const c = await loadConnection();
+  if (!c.tokenCiphertext) {
+    res.json({ ok: false, error: "Robinhood isn't connected", checks: [], positions: [], openPnl: 0 });
+    return;
+  }
+  res.json(await agenticStatus(req.query.force === "1"));
+});
+
+// GET /api/admin/robinhood/tools — Robinhood's tools with their arguments, to check how they're used.
+router.get("/tools", async (_req: Request, res: Response) => {
+  try {
+    res.json({ tools: await toolCatalog() });
+  } catch (err) {
+    res.status(400).json({ error: errMsg(err) });
+  }
+});
+
 router.post("/connect", async (req: Request, res: Response) => {
   if (!hasEncryptionKey()) {
     res.status(503).json({ error: "The server has no encryption key: set AUTOTRADE_ENCRYPTION_KEY (or CLERK_SECRET_KEY) in Railway." });
@@ -97,7 +118,7 @@ router.post("/connect/paste", async (req: Request, res: Response) => {
     return;
   }
   try {
-    await finishConnect(p.state, p.code);
+    await finishConnect(p.state, p.code, OWNER);
     const tools = await discoverTools().catch(() => null);
     res.json({ ok: true, tools: tools ? { read: tools.read.length, order: tools.order.length } : null });
   } catch (err) {
