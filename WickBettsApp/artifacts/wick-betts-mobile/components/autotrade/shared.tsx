@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { fmtDateTime } from '@/lib/displayTime';
 
 // ── Types mirroring api-server/src/routes/autotrade.ts ───────────────────────
 
@@ -284,7 +285,7 @@ export const fmtSigned = (n: number | null | undefined, digits = 2) =>
 export const fmtTime = (iso: string | number | null) => {
   if (iso === null) return 'never';
   try {
-    return new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    return fmtDateTime(iso);
   } catch {
     return String(iso);
   }

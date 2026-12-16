@@ -24,7 +24,7 @@ export const CONFLUENCE_LABEL: Record<ConfluenceKey, string> = {
   flow: "Order flow (delta)",
   profile: "Fixed-range volume profile",
   rvol: "Relative volume",
-  session: "NY / Asia session",
+  session: "NY / London / Asia session",
   candles: "Candlestick pattern at a key level",
   pa: "Price action (candle, structure, trend, room)",
   edge: "Setup edge (price action + order flow + volume)",
@@ -154,4 +154,114 @@ function aggregateBars(bars: Bar[], ms: number): Bar[] {
 
 export function sessionTag(t: number): boolean {
   return activeSession(new Date(t)) !== null;
+}
+
+// ── Mixed: combinations of confluences (Dec 2026) ──────────────────────────
+//
+// A lane plus one, two or three confluences that all agree can be a better
+// strategy than the lane alone. For each lane the backtest tries every such
+// combination, but only trusts one that:
+//   - is picked on the first 70% of the lane's trades (in time order),
+//   - beats the lane's baseline there by ≥ 0.15R a trade and makes ≥ +0.10R itself,
+//   - beats each of its own confluences alone (the combination must add something),
+//   - and then still beats the baseline and makes money on the last 30%, which it
+//     never saw (so a combo that only fit the past by luck is thrown out).
+// The lane is then graded, and trades, as the mixed strategy: entries only when
+// every confluence in the mix agrees.
+
+export const MIX = {
+  maxSize: 3,
+  trainFrac: 0.7,
+  minTrades: 20,
+  minTrain: 14,
+  minTest: 6,
+  minLiftR: 0.15,
+  minAvgR: 0.1,
+  /** A pair / triple must beat its best member alone by this much (R a trade). */
+  minAddR: 0.05,
+  /** Shrinks small samples toward zero when ranking combos. */
+  shrink: 10,
+} as const;
+
+export const CONFLUENCE_SHORT: Record<ConfluenceKey, string> = {
+  sma: "SMA stack",
+  volume: "Volume",
+  flow: "Order flow",
+  profile: "Volume profile",
+  rvol: "Relative volume",
+  session: "NY / London / Asia session",
+  candles: "Candle at a level",
+  pa: "Price action",
+  edge: "Setup edge",
+};
+
+export interface MixStat {
+  keys: ConfluenceKey[];
+  /** All trades where every key agreed. */
+  n: number;
+  winRate: number;
+  avgR: number;
+  /** The lane without the mix, same trades. */
+  baseAvgR: number;
+  /** The held-out last 30%: the mix vs the lane. */
+  test: { n: number; avgR: number; baseAvgR: number };
+}
+
+const avg = (xs: Array<{ r: number }>) => (xs.length ? xs.reduce((a, t) => a + t.r, 0) / xs.length : 0);
+const allAgree = (t: { tags?: Tags }, keys: readonly ConfluenceKey[]) => keys.every((k) => t.tags?.[k] === true);
+
+function combos(size: number): ConfluenceKey[][] {
+  const out: ConfluenceKey[][] = [];
+  const rec = (start: number, cur: ConfluenceKey[]) => {
+    if (cur.length === size) return void out.push([...cur]);
+    for (let i = start; i < CONFLUENCES.length; i++) rec(i + 1, [...cur, CONFLUENCES[i]!]);
+  };
+  rec(0, []);
+  return out;
+}
+const ALL_COMBOS = [1, 2, 3].flatMap(combos);
+
+/** The best proven confluence mix for a lane's backtest trades, or null. Pure. */
+export function bestMix(trades: Array<{ t: number; r: number; tags?: Tags }>): MixStat | null {
+  if (!trades.some((t) => t.tags)) return null;
+  const sorted = [...trades].sort((a, b) => a.t - b.t);
+  const cut = Math.floor(sorted.length * MIX.trainFrac);
+  const train = sorted.slice(0, cut);
+  const test = sorted.slice(cut);
+  const baseTrain = avg(train);
+  const single = new Map<ConfluenceKey, number>(CONFLUENCES.map((k) => [k, avg(train.filter((t) => t.tags?.[k] === true))]));
+
+  let best: { keys: ConfluenceKey[]; score: number } | null = null;
+  for (const keys of ALL_COMBOS) {
+    const tr = train.filter((t) => allAgree(t, keys));
+    if (tr.length < MIX.minTrain) continue;
+    const a = avg(tr);
+    if (a < MIX.minAvgR || a - baseTrain < MIX.minLiftR) continue;
+    if (keys.length > 1 && a < Math.max(...keys.map((k) => single.get(k)!)) + MIX.minAddR) continue;
+    const score = (a * tr.length) / (tr.length + MIX.shrink);
+    if (!best || score > best.score) best = { keys, score };
+  }
+  if (!best) return null;
+
+  const te = test.filter((t) => allAgree(t, best!.keys));
+  const baseTest = avg(test);
+  if (te.length < MIX.minTest || avg(te) <= 0 || avg(te) <= baseTest) return null;
+  const all = sorted.filter((t) => allAgree(t, best!.keys));
+  if (all.length < MIX.minTrades) return null;
+  return {
+    keys: best.keys,
+    n: all.length,
+    winRate: Number((all.filter((t) => t.r > 0).length / all.length).toFixed(3)),
+    avgR: Number(avg(all).toFixed(3)),
+    baseAvgR: Number(avg(sorted).toFixed(3)),
+    test: { n: te.length, avgR: Number(avg(te).toFixed(3)), baseAvgR: Number(baseTest.toFixed(3)) },
+  };
+}
+
+/** Live: a mixed lane only enters when every confluence in its mix agrees. */
+export function mixGate(mix: MixStat | null | undefined, live: Tags): { ok: boolean; reason: string } {
+  if (!mix) return { ok: true, reason: "" };
+  const missing = mix.keys.filter((k) => live[k] !== true);
+  if (missing.length) return { ok: false, reason: `Mixed lane waits for ${missing.map((k) => CONFLUENCE_SHORT[k]).join(" + ")} (its mix made ${mix.avgR >= 0 ? "+" : ""}${mix.avgR.toFixed(2)}R a trade vs ${mix.baseAvgR >= 0 ? "+" : ""}${mix.baseAvgR.toFixed(2)}R without)` };
+  return { ok: true, reason: `mix agrees: ${mix.keys.map((k) => CONFLUENCE_SHORT[k]).join(" + ")}` };
 }

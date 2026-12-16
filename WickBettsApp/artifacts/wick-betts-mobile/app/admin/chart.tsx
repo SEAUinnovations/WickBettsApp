@@ -16,6 +16,7 @@ import { Chart3D } from '@/components/autotrade/chart/Chart3D';
 import { CHART_COLORS, LEVEL_COLOR, fmtChartPrice, type ChartData, type ChartTf } from '@/components/autotrade/chart/types';
 import type { Mood } from '@/components/autotrade/world3d/ashhead';
 import { useAppActive } from '@/hooks/useActive';
+import { fmtClock } from '@/lib/displayTime';
 
 const SYMBOLS = ['XAUUSD', 'XAGUSD', 'NAS100', 'US30', 'SPX500', 'GBPJPY', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCAD', 'USDCHF', 'NZDUSD', 'BTCUSD', 'ETHUSD', 'SOLUSD'] as const;
 const ZOOMS = [40, 80, 140, 220] as const;
@@ -158,7 +159,7 @@ export default function AdminChartScreen() {
                 <Legend color={LEVEL_COLOR.entry} text="entry" />
               </View>
               <Text style={[ui.small, { color: colors.mutedForeground }]}>
-                {data.source} · updated {new Date(data.updatedAt).toLocaleTimeString()}{error ? ` · last refresh failed: ${error}` : ''}
+                {data.source} · updated {fmtClock(data.updatedAt)}{error ? ` · last refresh failed: ${error}` : ''}
               </Text>
               {data.notes.map((n, i) => (
                 <Text key={i} style={[ui.small, { color: ORANGE }]}>{n}</Text>

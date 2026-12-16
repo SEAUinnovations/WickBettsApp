@@ -43,6 +43,8 @@ import { OPTIONS_EDGE_GATE, entryEdge, entryTags, genesisIdea, greeksConfluence,
 import { confirmedOrb, GENESIS_HISTORY_BARS, replayGenesisDay } from "./lanes.js";
 import { flowConfirms, tapeEvidence } from "./flow.js";
 import { planStrike, vol5m, type StrikePlan } from "./liquidity.js";
+import { wallConfluence } from "./walls.js";
+import { buyerPremiumCheck, entryTicket, OPTIONS_RULES, realizedVol } from "./optionsMath.js";
 import { normCdf, PROB, projectOverTime, targetProbability } from "./targetProb.js";
 import { optionLaneBasis } from "../tradeBasis.js";
 import { blendedScore, clampParams, describeLane, HORIZON_LABEL, STAGE_LABEL, laneKey, laneStats, MAX_ENTRY_PRICE, MIN_ENTRY_PRICE, mutate, nextStage, replayDay, replaySwing, seedLanes, strikeWindow, SWING, swingSignal, swingSignals, type Horizon, type LaneParams, type LaneStats, type OptionBarsDay, type ReplayTrade, type Stage } from "./lanes.js";
@@ -851,14 +853,22 @@ export async function paperEntries(now = Date.now()): Promise<void> {
         tradedToday.add(l.id);
         const expiry = swingExpiry(day);
         const pick = nearest(await chainFor(l.underlying, expiry, sig.side), sig.side, sig.price, p.priceCap, sig.price * 0.005, MAX_OTM_PCT.swing);
+        // Options guide (optionsMath.ts): don't overpay the seller's volatility premium; write down breakeven / max loss / odds.
+        const rvSwing = realizedVol(daily.slice(Math.max(0, last - OPTIONS_RULES.rvDays), last + 1).map((b) => b.c), 252);
+        const pcSwing = pick ? buyerPremiumCheck(pick.iv, rvSwing) : null;
+        const ticketSwing = pick ? entryTicket({ type: sig.side, spot: sig.price, strike: pick.strike, premium: pick.ask, iv: pick.iv, years: calendarDaysBetween(day, expiry) / 365 }) : null;
+        const emSwing = pick?.iv ? sig.price * pick.iv * Math.sqrt(calendarDaysBetween(day, expiry) / 365) : null;
+        const wSwing = await wallsFor(l.underlying, expiry, sig.side, sig.price, emSwing ? sig.price + (sig.side === "call" ? emSwing : -emSwing) : null);
         const features = {
           horizon: "swing",
+          ...wSwing.features,
           expiry,
           dte: calendarDaysBetween(day, expiry),
           spot: sig.price,
+          ...(ticketSwing ? { ticket: ticketSwing, realizedVol: rvSwing, vrp: pcSwing?.vrp ?? null, premiumCheck: pcSwing?.reason } : {}),
           ...(pick ? { strike: pick.strike, distancePct: ((pick.strike - sig.price) / sig.price) * 100, bid: pick.bid, ask: pick.ask, spreadPct: pick.mid > 0 ? ((pick.ask - pick.bid) / pick.mid) * 100 : null, iv: pick.iv, delta: pick.delta, theta: pick.theta } : {}),
         };
-        await recordEntry(l, p, day, sig.side, pick, features, `${l.underlying} closed ${sig.side === "call" ? "above its 20-day high" : "below its 20-day low"} with the ${SWING.trendEma}-day trend; ${expiry} expiry.`);
+        await recordEntry(l, p, day, sig.side, pick, features, `${l.underlying} closed ${sig.side === "call" ? "above its 20-day high" : "below its 20-day low"} with the ${SWING.trendEma}-day trend; ${expiry} expiry.`, pcSwing && !pcSwing.ok ? `skipped: ${pcSwing.reason}` : !wSwing.read.ok ? `skipped: ${wSwing.read.reason}` : undefined);
         continue;
       }
       // 0DTE and day trades: opening-range breakout.
@@ -917,7 +927,10 @@ export async function paperEntries(now = Date.now()): Promise<void> {
         minutesLeft: 16 * 60 - minutes,
         ...(proj ? { reachProb: Math.round(proj.reachProb * 100) / 100, spotForTarget: proj.spotForTargetAtStop, flatAtTimeStop: proj.flatAtTimeStop } : {}),
       };
-      const skip = lp.skip ?? (pick && proj && p.minReachPct && proj.reachProb * 100 < p.minReachPct ? `skipped: ${Math.round(proj.reachProb * 100)}% chance to reach the target by the time stop (lane needs ${p.minReachPct}%)` : undefined);
+      const prem = premiumFor(pick, sig.side, sig.price, hist, minutes, day, expiry);
+      const wOrb = await wallsFor(l.underlying, expiry, sig.side, sig.price, lp.plan?.target ?? null);
+      Object.assign(features, prem.features, wOrb.features);
+      const skip = lp.skip ?? (prem.check && !prem.check.ok ? `skipped: ${prem.check.reason}` : undefined) ?? (!wOrb.read.ok ? `skipped: ${wOrb.read.reason}` : undefined) ?? (pick && proj && p.minReachPct && proj.reachProb * 100 < p.minReachPct ? `skipped: ${Math.round(proj.reachProb * 100)}% chance to reach the target by the time stop (lane needs ${p.minReachPct}%)` : undefined);
       await recordEntry(l, p, day, sig.side, pick, features, `${l.underlying} closed ${sig.side === "call" ? "above" : "below"} its ${p.orbMinutes}m range (${sig.rangeLow.toFixed(2)}–${sig.rangeHigh.toFixed(2)}). ${sig.flow.reason}.${lp.plan ? ` ${lp.plan.reason}.` : ""}`, skip);
     }
     logFunnel(now, all.length);
@@ -928,6 +941,28 @@ export async function paperEntries(now = Date.now()): Promise<void> {
   } finally {
     entryBusy = false;
   }
+}
+
+/**
+ * The options guide's checks for an intraday buy (optionsMath.ts): the option's IV
+ * against the stock's realized volatility (don't pay the seller's premium when it's
+ * rich), and the ticket to write down before entering: paid, breakeven, max loss,
+ * exact odds in the money (N(d2)) and of a profit at expiry.
+ */
+async function wallsFor(underlying: string, expiry: string, side: "call" | "put", spot: number, target: number | null) {
+  const [callOi, putOi] = await Promise.all([oiFor(underlying, expiry, "call"), oiFor(underlying, expiry, "put")]);
+  const w = wallConfluence(side, spot, target, callOi, putOi);
+  return { read: w, features: { walls: { call: w.callWall, put: w.putWall, tag: w.tag, note: w.reason } } };
+}
+
+function premiumFor(pick: { strike: number; ask: number; iv?: number | null } | null | undefined, side: "call" | "put", spot: number, hist: Bar5[], minutes: number, day: string, expiry: string) {
+  if (!pick) return { check: null, features: {} };
+  const s5 = vol5m(hist);
+  const rv = s5 ? s5 * Math.sqrt(PROB.stepsPerYear) : null;
+  const years = Math.max(5, 16 * 60 - minutes + minutesAfterClose(day, expiry)) / (252 * 390);
+  const check = buyerPremiumCheck(pick.iv, rv);
+  const ticket = entryTicket({ type: side, spot, strike: pick.strike, premium: pick.ask, iv: pick.iv ?? null, years });
+  return { check, features: { ticket, realizedVol: rv, vrp: check.vrp, premiumCheck: check.reason } };
 }
 
 /**
@@ -987,10 +1022,14 @@ async function genesisEntry(
   const thetaDays = Math.max(0, p.timeStopMin - minutes) / 390;
   const greeks = pick ? greeksConfluence(pick, Math.abs(lv.target - idea.referencePrice), thetaDays) : null;
   const proj = pick ? projectTakeProfit({ type: side, strike: pick.strike, spot: idea.referencePrice, price: pick.mid || pick.ask, entry: pick.ask, nowMin: minutes, timeStopMin: p.timeStopMin, tpPct: p.tpPct, slPct: p.slPct, minutesAfterClose: minutesAfterClose(day, expiry) }) : null;
+  const prem = premiumFor(pick, side, idea.referencePrice, hist, minutes, day, expiry);
+  const wPb = await wallsFor(l.underlying, expiry, side, idea.referencePrice, lv.target);
   const skip =
     !cg.ok ? `skipped: ${cg.reason}`
     : !eg.ok ? `skipped: ${eg.reason}`
     : lp.skip ? lp.skip
+    : prem.check && !prem.check.ok ? `skipped: ${prem.check.reason}`
+    : !wPb.read.ok ? `skipped: ${wPb.read.reason}`
     : greeks && !greeks.ok ? `skipped: ${greeks.reason}`
     : pick && proj && p.minReachPct && proj.reachProb * 100 < p.minReachPct ? `skipped: ${Math.round(proj.reachProb * 100)}% chance to reach the target by the time stop (lane needs ${p.minReachPct}%)`
     : undefined;
@@ -1014,6 +1053,8 @@ async function genesisEntry(
     ...(pick ? { strike: pick.strike, distancePct: ((pick.strike - idea.referencePrice) / idea.referencePrice) * 100, bid: pick.bid, ask: pick.ask, spreadPct: pick.mid > 0 ? ((pick.ask - pick.bid) / pick.mid) * 100 : null, iv: pick.iv, delta: pick.delta, theta: pick.theta } : {}),
     minutesLeft: 16 * 60 - minutes,
     ...(proj ? { reachProb: Math.round(proj.reachProb * 100) / 100 } : {}),
+    ...prem.features,
+    ...wPb.features,
   };
   await recordEntry(l, p, day, side, pick, features, `${signalLabel(p.signal)} on ${l.underlying}: ${idea.reason}. ${flow.reason}. Underlying stop ${lv.stop.toFixed(2)}, target ${lv.target.toFixed(2)}. ${greeks?.reason ?? ""} ${cg.ok ? `(${cg.note})` : ""}`.trim(), skip);
 }

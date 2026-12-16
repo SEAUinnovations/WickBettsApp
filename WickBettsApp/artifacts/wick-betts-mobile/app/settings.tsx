@@ -6,8 +6,10 @@ import { CancelSubscriptionButton, LapsedRecovery, ManageBillingButton, ResumeSu
 import { useAuth, type Plan } from '@/context/AuthContext';
 import { useColors } from '@/hooks/useColors';
 import { API_BASE } from '@/lib/apiUrl';
+import { setDisplayTimeZone } from '@/lib/displayTime';
 
 const TIMEZONES = [
+  { label: 'UTC', value: 'UTC' },
   { label: 'New York (ET)', value: 'America/New_York' },
   { label: 'Chicago (CT)', value: 'America/Chicago' },
   { label: 'Denver (MT)', value: 'America/Denver' },
@@ -77,6 +79,7 @@ export default function SettingsScreen() {
         const json = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(json.error ?? 'Could not save timezone.');
       }
+      setDisplayTimeZone(timezone);
       await refreshSubscription();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save timezone.');
@@ -163,7 +166,7 @@ export default function SettingsScreen() {
 
       <SectionLabel>Timezone</SectionLabel>
       <Card style={styles.card}>
-        <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>Stored in your account profile.</Text>
+        <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>Every time in the app is shown in this zone (with its label, e.g. 3:05 PM CT). Stored in your account profile.</Text>
         <View style={styles.timezoneList}>
           {TIMEZONES.map((tz) => {
             const active = tz.value === currentTimezone;

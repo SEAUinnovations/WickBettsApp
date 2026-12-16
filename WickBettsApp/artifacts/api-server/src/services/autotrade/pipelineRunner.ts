@@ -4,6 +4,7 @@
 // qualified lane per symbol at the risk its stage allows. The normal runner
 // then trades the enabled rows exactly as before.
 
+import { gradeDue } from "./sessions.js";
 import { SCALP } from "./scalp.js";
 import { normalSpread } from "./spreadWatch.js";
 import { manualEvidenceFor, manualStudy } from "./manualEvidence.js";
@@ -41,7 +42,8 @@ import {
 } from "./pipeline.js";
 import { edgeTags } from "./setupScore.js";
 
-const REGRADE_MS = 6 * 3_600_000;
+/** After a failed grading: not before this time. */
+const retryAfter = new Map<string, number>();
 export const HISTORY_DAYS: Record<"5m" | "15m" | "1H", number> = { "5m": 90, "15m": 90, "1H": 240 };
 
 const lastGraded = new Map<string, number>();
@@ -244,10 +246,8 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
 
     // Best qualified lane per symbol trades; everything else is switched off.
     const env = acct.environment === "live" ? "live" : "demo";
-    const prof0 = RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)];
-    // Demo exists to keep testing (owner, Dec 15): probation lanes always trade there, at half risk at
-    // least, whatever the profile; the profile's own probation rule still governs LIVE.
-    const prof = { ...prof0, probation: { ...prof0.probation, demo: Math.max(prof0.probation.demo, 0.5) } };
+    // Same rules on demo and live (owner, Dec 16): demo results must predict live.
+    const prof = RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)];
     // Every qualifying lane is switched on; the risk rules still allow only
     // one open position per symbol, so the first setup to fire takes it.
     let pickedIds = new Set(graded.filter((g) => riskScaleFor(g.stage, env as "demo" | "live", prof.probation) > 0).map((g) => g.lane.id));
@@ -263,10 +263,8 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     // the best per market, a handful at most. Lanes still learning or on probation can get in
     // on their real record; benched and retired lanes can't.
     const gateWhy = new Map<string, string>();
-    // Aggressive's gate (best setups only) limits LIVE. On DEMO the gate's picks trade full size and
-    // every other qualifying lane keeps trading by stage, so demo goes on testing and learning
-    // (scalping included) instead of sitting on a handful of lanes.
-    const gateLimits = !!prof.laneGate && env === "live";
+    // Aggressive's gate (best setups only) limits demo and live alike.
+    const gateLimits = !!prof.laneGate;
     let gatePicks = new Set<string>();
     if (prof.laneGate) {
       const gated = pickGatedLanes(
@@ -296,7 +294,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
           : riskScaleFor(g.stage, env, prof.probation) > 0
             ? `${g.why}; another playbook on ${g.lane.symbol} scores higher`
             : g.stage === "probation"
-              ? `${g.why}; ${env === "live" ? "live" : "this risk setting"} trades active lanes only`
+              ? `${g.why}; only proven (active) lanes trade, demo and live`
               : g.why;
       await db
         .update(autotradeStrategiesTable)
@@ -328,8 +326,9 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     pipelineStatus[acct.id] = { ...(pipelineStatus[acct.id] ?? { at: 0, lanes: 0, trading: 0 }), error: msg, running: false };
-    // Try again in 30 minutes rather than 6 hours.
-    lastGraded.set(acct.id, Date.now() - REGRADE_MS + 30 * 60_000);
+    // Try again in 30 minutes rather than waiting for the next session.
+    lastGraded.set(acct.id, 0);
+    retryAfter.set(acct.id, Date.now() + 30 * 60_000);
     logger.warn(`[autotrade] pipeline grading failed for ${acct.label}: ${msg}`);
   } finally {
     running.delete(acct.id);
@@ -434,7 +433,8 @@ export async function maybeRunPipeline(accounts: AutotradeAccount[]): Promise<vo
         rows.some((r: { stats: unknown; stage: string | null }) => r.stage !== "retired" && (r.stats as { version?: number } | null)?.version !== GRADING.version && r.stats !== null);
       lastGraded.set(acct.id, stale ? 0 : last);
     }
-    if (Date.now() - (lastGraded.get(acct.id) ?? 0) >= REGRADE_MS) {
+    if ((retryAfter.get(acct.id) ?? 0) > Date.now()) continue;
+    if (gradeDue(lastGraded.get(acct.id) ?? 0, new Date())) {
       // Fire and forget: grading takes a while and the tick shouldn't wait.
       void gradeAccount(acct);
       return;

@@ -1,8 +1,8 @@
 // The Tradovate bot: trades CME micro futures (MNQ, MES, MYM, MGC, SIL) on a
 // Tradovate account, with signals computed on real futures bars from
 // Databento. It doesn't grade its own lanes: it trades the playbooks the
-// strategy pipeline has already proven on the index/metal CFDs (demo: active
-// and probation lanes, live: active only), mapped to the matching micro.
+// strategy pipeline has already proven on the index/metal CFDs (active
+// lanes only, demo and live alike), mapped to the matching micro.
 // Everything else is the same as the GenesisFX bot: sessions + 90% rule,
 // SMA / volume / market-context gates, risk % sizing, daily loss limit,
 // weekly goal multiplier, trailing stop from the first profit, journal.
@@ -26,7 +26,7 @@ import { blackoutAt, contextVerdict, intermarketVeto, symbolView } from "./conte
 import { inputsAt, latestContext } from "./contextAgents.js";
 import { effectiveRiskPct, evaluatorFor } from "./execution.js";
 import { checkEntry, dailyDrawdownPct, dailyLossBreached, utcDate } from "./risk.js";
-import { LIVE_TRADES_PER_SESSION, LOSS_LIMIT_HALT, lossHaltExpired, OFF_SESSION_MIN_WINRATE, SESSION_LABEL, lossPeriodKey, lossPeriodLabel, sessionWindowStart, type SessionName } from "./sessions.js";
+import { LOSS_LIMIT_HALT, lossHaltExpired, OFF_SESSION_MIN_WINRATE, SESSION_LABEL, lossPeriodKey, lossPeriodLabel, sessionWindowStart, type SessionName } from "./sessions.js";
 import { goalMultiplier, updateGoal } from "./goalsRunner.js";
 import { RISK_LIMITS } from "./risk.js";
 import type { CanonSymbol } from "./symbols.js";
@@ -130,7 +130,7 @@ async function lanesFor(env: TvEnvironment, gate?: LaneGate): Promise<AutotradeS
     .from(autotradeStrategiesTable)
     .where(and(eq(autotradeStrategiesTable.managed, true), eq(autotradeStrategiesTable.enabled, true), inArray(autotradeStrategiesTable.symbol, Object.keys(FUTURES_ROOT))))) as AutotradeStrategy[];
   // A gated profile (aggressive) takes high-probability lanes only.
-  const ok = rows.filter((l) => (gate ? laneQualifies(l.stage, l.stats as GateStats | null, gate).ok : l.stage === "active" || (env === "demo" && l.stage === "probation")));
+  const ok = rows.filter((l) => (gate ? laneQualifies(l.stage, l.stats as GateStats | null, gate).ok : l.stage === "active"));
   const seen = new Set<string>();
   return ok.filter((l) => {
     const k = `${l.playbook}|${l.symbol}`;
@@ -219,8 +219,8 @@ export async function tickTradovateAccount(acct: AutotradeAccount, now: Date, se
   const lanes = await lanesFor(acct.environment as TvEnvironment, RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)].laneGate);
   const nowMs = now.getTime();
   let tradesToday = 0;
-  // Live: at most LIVE_TRADES_PER_SESSION orders per session.
-  let sessionTrades = acct.environment === "live" ? await countTradesSince(acct.id, sessionWindowStart(now)) : 0;
+  // Orders this session (counted for the status line; no cap).
+  let sessionTrades = await countTradesSince(acct.id, sessionWindowStart(now));
   const placed = new Set<string>();
   for (const lane of lanes) {
     try {
@@ -305,10 +305,7 @@ async function tickLane(
     await logEvent({ ...base, kind: "risk_block", message: desk.reason });
     return false;
   }
-  if (acct.environment === "live" && ctx.sessionTrades >= LIVE_TRADES_PER_SESSION) {
-    await logEvent({ ...base, kind: "risk_block", message: `Live account: ${LIVE_TRADES_PER_SESSION} trades already this ${ctx.session ? SESSION_LABEL[ctx.session] : "off-session window"}; next ones wait for the next session` });
-    return false;
-  }
+  // No trades-per-session cap (owner, Dec 16): scalping lanes may need many entries; the daily loss limit guards the downside.
   const contractId = await client.contractId(contract);
   const onSymbol = ctx.positions.filter((p) => p.contractId === contractId).length + (ctx.placed.has(contract) ? 1 : 0);
   const riskPct = Math.min(effectiveRiskPct(acct, lane, ctx.equity) * goalMultiplier(acct.id), RISK_LIMITS.maxRiskPerTradePct);

@@ -10,6 +10,7 @@ import { GREEN, type Api, type Run } from './shared';
 
 const RED = '#F87171';
 import { TickerLogo, watchlistBus } from './TickerLogo';
+import { fmtClock } from '@/lib/displayTime';
 
 type Fit = 'comfortable' | 'fits' | 'too_big' | 'no_data';
 interface Choice { strike: number; ask: number; delta: number | null; cost: number; spreadPct: number | null; movePays: number | null }
@@ -192,7 +193,7 @@ export function AffordabilityCard({ adminApi, run, busy }: { adminApi: Api; run:
             </Pressable>
           ) : null}
           <Text style={{ color: colors.mutedForeground, fontSize: 10, marginTop: 6 }}>
-            {d.at ? `Priced ${new Date(d.at).toLocaleTimeString()}` : ''}{d.scanning ? ' · re-pricing…' : ''} · prices move; the bot re-checks at every entry.
+            {d.at ? `Priced ${fmtClock(d.at)}` : ''}{d.scanning ? ' · re-pricing…' : ''} · prices move; the bot re-checks at every entry.
           </Text>
         </>
       )}

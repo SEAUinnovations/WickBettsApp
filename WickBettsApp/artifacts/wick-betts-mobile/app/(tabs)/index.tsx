@@ -11,6 +11,7 @@ import { useNotifications } from '@/context/NotificationsContext';
 import { Card, Header, Metric, PrimaryButton, Screen, SectionLabel, Tag } from '@/components/WickUI';
 import { TickerAutocomplete } from '@/components/TickerAutocomplete';
 import { SubscribePanel } from '@/components/Billing';
+import { fmtClock } from '@/lib/displayTime';
 
 function changeColor(pct: number, positive: string, negative: string, neutral: string): string {
   if (pct > 0) return positive;
@@ -170,7 +171,7 @@ export default function HomeScreen() {
         <View style={[styles.microLine, { backgroundColor: colors.border }]}>
           <Text style={[styles.microText, { color: colors.mutedForeground }]}>
             {market?.fetchedAt
-              ? `Updated ${new Date(market.fetchedAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })} · index ETFs plus your saved symbols`
+              ? `Updated ${fmtClock(market.fetchedAt)} · index ETFs plus your saved symbols`
               : 'Index ETFs plus your saved symbols via delayed market data'}
           </Text>
         </View>

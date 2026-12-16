@@ -1,18 +1,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { activeSession, parseSessions, sessionWindowStart, LIVE_TRADES_PER_SESSION } from "./sessions.js";
+import { activeSession, gradeDue, parseSessions, sessionWindowStart, LIVE_TRADES_PER_SESSION } from "./sessions.js";
 
-test("New York and Asia windows in New York time, DST-aware", () => {
+test("New York, London and Asia windows in New York time, DST-aware", () => {
   // Winter (EST, UTC-5)
   assert.equal(activeSession(new Date("2026-12-07T13:00:00Z")), "ny"); // 08:00 NY
   assert.equal(activeSession(new Date("2026-12-07T21:59:00Z")), "ny"); // 16:59
   assert.equal(activeSession(new Date("2026-12-07T22:00:00Z")), null); // 17:00
   assert.equal(activeSession(new Date("2026-12-08T00:00:00Z")), "asia"); // 19:00
-  assert.equal(activeSession(new Date("2026-12-08T08:59:00Z")), "asia"); // 03:59
-  assert.equal(activeSession(new Date("2026-12-08T09:00:00Z")), null); // 04:00
+  assert.equal(activeSession(new Date("2026-12-08T07:59:00Z")), "asia"); // 02:59
+  assert.equal(activeSession(new Date("2026-12-08T08:00:00Z")), "london"); // 03:00 NY = 08:00 London
+  assert.equal(activeSession(new Date("2026-12-08T12:59:00Z")), "london"); // 07:59
+  assert.equal(activeSession(new Date("2026-12-08T13:00:00Z")), "ny"); // 08:00: the overlap counts as New York
+  assert.equal(activeSession(new Date("2026-12-08T09:00:00Z")), "london"); // 04:00 (was a gap before London was added)
   // Summer (EDT, UTC-4): 08:00 NY is 12:00 UTC
   assert.equal(activeSession(new Date("2026-07-07T12:00:00Z")), "ny");
-  assert.equal(activeSession(new Date("2026-07-07T11:59:00Z")), null);
+  assert.equal(activeSession(new Date("2026-07-07T11:59:00Z")), "london"); // 07:59 EDT
+  assert.equal(activeSession(new Date("2026-07-07T21:30:00Z")), null); // 17:30 EDT: the gap before Asia
 });
 
 test("custom windows", () => {
@@ -58,4 +62,21 @@ test("a loss-limit halt holds for the rest of its session and lifts when the nex
   assert.equal(lossHaltExpired(r, haltedAt, new Date("2026-12-14T07:00:00Z"), spec), false, "same Asia session: stays halted");
   assert.equal(lossHaltExpired(r, haltedAt, new Date("2026-12-14T09:30:00Z"), spec), true, "after Asia ends (off-session gap): lifts");
   assert.equal(lossHaltExpired("Account blown: cash is gone", haltedAt, new Date("2026-12-15T00:00:00Z"), spec), false, "other halts wait for you");
+});
+
+test("lanes re-grade once per session, starting 30 minutes before it opens", () => {
+  const at = (iso: string) => new Date(iso);
+  // 07:30 NY (12:30Z): 30 min before New York opens. Last graded at the London open (03:00 NY) → due.
+  assert.equal(gradeDue(at("2026-12-08T08:00:00Z").getTime(), at("2026-12-08T12:30:00Z")), true);
+  // Graded at 07:31 for New York → not due again during New York.
+  const nyGrade = at("2026-12-08T12:31:00Z").getTime();
+  assert.equal(gradeDue(nyGrade, at("2026-12-08T18:00:00Z")), false);
+  // 18:30 NY (23:30Z): 30 min before Asia → due.
+  assert.equal(gradeDue(nyGrade, at("2026-12-08T23:30:00Z")), true);
+  // 02:30 NY (07:30Z): 30 min before London; graded for Asia at 18:31 → due.
+  assert.equal(gradeDue(at("2026-12-08T23:31:00Z").getTime(), at("2026-12-09T07:30:00Z")), true);
+  // 17:30 NY: between sessions, nothing opens in 30 min → not due.
+  assert.equal(gradeDue(nyGrade, at("2026-12-08T22:30:00Z")), false);
+  // Never graded (or new grading rules) → now.
+  assert.equal(gradeDue(0, at("2026-12-08T22:30:00Z")), true);
 });
