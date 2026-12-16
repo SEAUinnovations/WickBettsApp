@@ -36,6 +36,7 @@ import { optionsCapital, optionsEntryBudget } from "../capital.js";
 import { optionTrailStop } from "../autotrade/trailing.js";
 import { modelOptionsDay, spxModelPrice, spxwSymbol, SPX_STRIKE_STEP } from "./lanes.js";
 import { yahooChart, vixFor } from "../robinhood/spxData.js";
+import { withRealRules } from "../options/realRules.js";
 import { confluenceGate, confluenceStats, type Tags } from "../autotrade/confluence.js";
 import { entryTags, genesisIdea, greeksConfluence, isGenesisSignal, signalLabel, underlyingExit, underlyingLevels } from "./genesisOptions.js";
 import { confirmedOrb, GENESIS_HISTORY_BARS, replayGenesisDay } from "./lanes.js";
@@ -392,6 +393,26 @@ async function backtestLanesInner(only?: string[]): Promise<number> {
 export async function learn(): Promise<{ promoted: number; retired: number; born: number }> {
   await ensureSeeded();
   await backtestLanes();
+  const { promoted, retired } = await regrade();
+  const born = await breed();
+  if (born.length) await backtestLanes(born);
+  // New lanes that passed their backtest move to paper today.
+  for (const l of (await db.select().from(optionLanesTable).where(inArray(optionLanesTable.id, born.length ? born : ["-"]))) as OptionLane[]) {
+    const bt = ((l.backtest as { stats?: LaneStats } | null)?.stats ?? null) as LaneStats | null;
+    const next = nextStage("study", bt, null, null, paramsOf(l).horizon);
+    await db.update(optionLanesTable).set({ stage: next.stage, note: next.why, updatedAt: new Date() }).where(eq(optionLanesTable.id, l.id));
+  }
+  status.lastLearnAt = Date.now();
+  return { promoted, retired, born: born.length };
+}
+
+/**
+ * Re-grades every lane on its paper record (no backtest, no new lanes): cheap, so it also runs every
+ * two hours in the session, at the same pace the Futures lanes re-grade. Real paper fills outrank the
+ * backtest with the Futures bot's weights (realRules.ts: shrink toward the backtest worth 10 trades,
+ * promote at 15 real trades and +0.15R, bench when real trades lose).
+ */
+export async function regrade(): Promise<{ promoted: number; retired: number }> {
   const lanes = (await db.select().from(optionLanesTable)) as OptionLane[];
   const trades = (await db.select().from(optionPaperTradesTable).where(eq(optionPaperTradesTable.status, "closed"))) as OptionPaperTrade[];
   let promoted = 0;
@@ -403,7 +424,7 @@ export async function learn(): Promise<{ promoted: number; retired: number; born
     const paper = rows.length ? laneStats(rows) : null;
     const recent = rows.length ? laneStats(rows.slice(-15)) : null;
     const bt = ((l.backtest as { stats?: LaneStats } | null)?.stats ?? null) as LaneStats | null;
-    const next = nextStage(l.stage as Stage, bt, paper, recent, paramsOf(l).horizon);
+    const next = withRealRules(nextStage(l.stage as Stage, bt, paper, recent, paramsOf(l).horizon), rows.map((r) => ({ pnl: r.pnlUsd, r: r.r })), bt?.expectancyR ?? null);
     if (next.stage !== l.stage) {
       if (next.stage === "proven") promoted++;
       if (next.stage === "retired") retired++;
@@ -411,16 +432,7 @@ export async function learn(): Promise<{ promoted: number; retired: number; born
     }
     await db.update(optionLanesTable).set({ stage: next.stage, paper: paper as any, score: blendedScore(bt, paper), note: next.why, updatedAt: new Date() }).where(eq(optionLanesTable.id, l.id));
   }
-  const born = await breed();
-  if (born.length) await backtestLanes(born);
-  // New lanes that passed their backtest move to paper today.
-  for (const l of (await db.select().from(optionLanesTable).where(inArray(optionLanesTable.id, born.length ? born : ["-"]))) as OptionLane[]) {
-    const bt = ((l.backtest as { stats?: LaneStats } | null)?.stats ?? null) as LaneStats | null;
-    const next = nextStage("study", bt, null, null, paramsOf(l).horizon);
-    await db.update(optionLanesTable).set({ stage: next.stage, note: next.why, updatedAt: new Date() }).where(eq(optionLanesTable.id, l.id));
-  }
-  status.lastLearnAt = Date.now();
-  return { promoted, retired, born: born.length };
+  return { promoted, retired };
 }
 
 function rOf(t: OptionPaperTrade, p: LaneParams): number {
@@ -1235,6 +1247,8 @@ export async function estimateFor(tradeId: string) {
 let started = false;
 let learnedDay = "";
 
+let regradedSlot = "";
+
 export function startOptionsLab(): void {
   if (started) return;
   started = true;
@@ -1265,6 +1279,16 @@ export function startOptionsLab(): void {
     setInterval(() => void paperEntries(), 60_000).unref?.();
   }, 60_000 - (Date.now() % 60_000) + 5_000).unref?.();
   setInterval(() => void paperExits(), 10_000).unref?.();
+  // Re-grade on paper results every two hours in the session (10:00–16:00 ET), like the Futures lanes.
+  setInterval(() => {
+    const now = new Date();
+    const { minutes, weekday } = nyClock(now);
+    if (!alpaca.alpacaConfigured() || status.running || weekday < 1 || weekday > 5 || minutes < 10 * 60 || minutes > 16 * 60) return;
+    const slot = `${nyDate(now.getTime())}:${Math.floor(minutes / 120)}`;
+    if (regradedSlot === slot) return;
+    regradedSlot = slot;
+    void regrade().catch((e) => logger.warn(`[options-lab] regrade: ${e instanceof Error ? e.message : String(e)}`));
+  }, 60_000).unref?.();
   setInterval(() => {
     const now = new Date();
     const { minutes, weekday } = nyClock(now);

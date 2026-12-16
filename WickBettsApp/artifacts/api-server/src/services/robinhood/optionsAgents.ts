@@ -454,17 +454,19 @@ export async function executeProposal(id: string): Promise<{ placed: boolean; de
       throw new Error(desk.reason);
     }
   }
-  const order =
-    p.action === "open"
-      ? `BUY TO OPEN ${d.quantity} contract(s) of ${d.contract} (ref: ${d.candidate?.ref ?? "look it up"}), LIMIT ${d.limitPrice} per share, good for day.`
-      : `SELL TO CLOSE ${d.quantity} contract(s) of ${d.contract} (ref: ${d.position?.ref ?? "look it up"}), LIMIT ${d.limitPrice} per share, good for day.`;
-  const r = await claudeWithRobinhood({ system: EXECUTOR_SYSTEM, user: order, enable: [...tools.read, ...tools.order.filter((n) => /place|submit|order/i.test(n) && !/cancel/i.test(n))], maxTokens: 2500 });
-  const j = (r.json ?? {}) as { placed?: boolean; orderId?: string | null; detail?: string };
-  const placed = j.placed === true;
+  // Placed in code (review_option_order → place_option_order), no AI in the loop.
+  const { executeInCode } = await import("./codeDesk.js");
+  let out: { placed: boolean; detail: string; approvalInApp?: boolean };
+  try {
+    out = await executeInCode(p);
+  } catch (err) {
+    out = { placed: false, detail: err instanceof Error ? err.message : String(err) };
+  }
+  const placed = out.placed;
   if (placed) report({ bot, accountId: "robinhood", live: true, kind: p.action === "open" ? "order" : "close", symbol: p.symbol, dir: optDir, reason: String(d.reason ?? d.contract).slice(0, 200) });
-  await db.update(optionProposalsTable).set({ status: placed ? "placed" : "failed", result: { ...j, raw: r.text.slice(0, 800) } as any, decidedAt: new Date() }).where(eq(optionProposalsTable.id, id));
-  notifyAdmins({ level: placed ? "info" : "warning", title: `Options ${placed ? (p.action === "open" ? "BUY placed" : "SELL TO CLOSE placed") : "order not placed"}: ${d.quantity}× ${d.contract}`, body: `${d.limitPrice ? `Limit $${d.limitPrice}. ` : ""}${String(j.detail ?? r.text).slice(0, 300)}`, email: true, live: true, dedupeKey: `option-exec:${id}`, nySessionOnly: true });
-  return { placed, detail: String(j.detail ?? "") };
+  await db.update(optionProposalsTable).set({ status: placed ? "placed" : "failed", result: out as any, decidedAt: new Date() }).where(eq(optionProposalsTable.id, id));
+  notifyAdmins({ level: placed ? "info" : "warning", title: `Options ${placed ? (p.action === "open" ? "BUY placed" : "SELL TO CLOSE placed") : "order not placed"}: ${d.quantity}× ${d.contract}`, body: out.detail.slice(0, 300), email: true, live: true, dedupeKey: `option-exec:${id}`, nySessionOnly: true });
+  return { placed, detail: out.detail };
 }
 
 /** Orders placed since midnight New York, by action. */
@@ -497,6 +499,11 @@ const slotDone = new Set<string>();
 export function startOptionsDesk(): void {
   if (started) return;
   started = true;
+  // The live desk runs in code every minute of the NY session, following the lab's proven lanes.
+  void import("./codeDesk.js").then((m) => m.startCodeDesk());
+  // The older Claude-run desk (theses from the other bots, contract picks by Claude) only when asked
+  // for, since it needs Anthropic credits: OPTIONS_CLAUDE_DESK=true.
+  if (process.env.OPTIONS_CLAUDE_DESK !== "true") return;
   setInterval(() => {
     void (async () => {
       const now = new Date();

@@ -8,7 +8,8 @@ import { useColors } from '@/hooks/useColors';
 import { useActive } from '@/hooks/useActive';
 import { GREEN, ORANGE, s as ui, type Api } from './shared';
 
-interface Pos { symbol: string; type: 'call' | 'put' | null; strike: number | null; expiration: string | null; quantity: number; avgPrice: number | null; mark: number | null; pnl: number | null }
+interface Detail { bid: number | null; ask: number | null; delta: number | null; theta: number | null; iv: number | null; openInterest: number | null; spot: number | null; otmPct: number | null; breakeven: number | null; toBreakevenPct: number | null; maxCost: number | null; maxProfit: number | null; maxLoss: number | null }
+interface Pos { symbol: string; type: 'call' | 'put' | null; strike: number | null; expiration: string | null; quantity: number; avgPrice: number | null; mark: number | null; pnl: number | null; detail?: Detail }
 interface Agentic { ok: boolean; account: string | null; equity: number | null; buyingPower: number | null; cash: number | null; positions: Pos[]; openPnl: number; checks: string[]; error: string | null; at?: string }
 
 const money = (n: number | null | undefined) => (n === null || n === undefined ? '—' : `${n < 0 ? '−' : ''}$${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
@@ -53,19 +54,56 @@ export function RobinhoodLiveCard({ adminApi }: { adminApi: Api }) {
             <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 16 }}>{money(d.equity)}</Text>
             <Text style={{ color: colors.mutedForeground, fontSize: 11 }}>Buying power {money(d.buyingPower)}{d.cash !== null ? ` · cash ${money(d.cash)}` : ''}</Text>
           </View>
-          {d.positions.length ? d.positions.map((p, i) => (
-            <View key={`${p.symbol}${p.strike}${p.expiration}${i}`} style={[ui.rowBetween, { paddingVertical: 4, borderBottomWidth: 1, borderBottomColor: colors.border }]}>
-              <Text style={[ui.small, { color: colors.foreground, flex: 1 }]} numberOfLines={1}>
-                {p.symbol} {p.strike ?? ''}{p.type ? ` ${p.type}` : ''}{p.expiration ? ` · ${p.expiration}` : ''} · {p.quantity}× · avg {money(p.avgPrice)} · mark {money(p.mark)}
-              </Text>
-              <Text style={{ color: tone(p.pnl ?? 0), fontFamily: 'Inter_700Bold', fontSize: 12 }}>{p.pnl === null ? '—' : signed(p.pnl)}</Text>
-            </View>
-          )) : <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 6 }]}>No open options positions in the Agentic account.</Text>}
+          {d.positions.length ? d.positions.map((p, i) => <PositionRow key={`${p.symbol}${p.strike}${p.expiration}${i}`} p={p} />) : <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 6 }]}>No open options positions in the Agentic account.</Text>}
         </>
       ) : null}
       {d?.checks.length ? (
         <Text style={{ color: colors.mutedForeground, fontSize: 10, marginTop: 6 }}>{d.checks.join(' · ')}</Text>
       ) : null}
     </Card>
+  );
+}
+
+const fmt = (n: number | null | undefined, digits = 2) => (n === null || n === undefined ? '—' : n.toFixed(digits));
+const compact = (n: number | null | undefined) => (n === null || n === undefined ? '—' : n >= 1000 ? `${(n / 1000).toFixed(1)}K` : String(Math.round(n)));
+const greek = (n: number | null | undefined) => (n === null || n === undefined ? '—' : `${n < 0 ? '-' : ''}${Math.abs(n).toFixed(2).replace(/^0/, '')}`);
+
+/** One open option, laid out like Robinhood's chain row and order ticket. */
+function PositionRow({ p }: { p: Pos }) {
+  const colors = useColors();
+  const x = p.detail;
+  const cell = (label: string, value: string, color?: string) => (
+    <View style={{ width: '25%', paddingVertical: 3 }}>
+      <Text style={{ color: colors.mutedForeground, fontSize: 10 }}>{label}</Text>
+      <Text style={{ color: color ?? colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 12 }}>{value}</Text>
+    </View>
+  );
+  const tone = (n: number | null | undefined) => (n === null || n === undefined || n === 0 ? undefined : n > 0 ? GREEN : colors.destructive);
+  return (
+    <View style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 10, padding: 8, marginTop: 6 }}>
+      <View style={ui.rowBetween}>
+        <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 13, flex: 1 }} numberOfLines={1}>
+          {p.quantity}× {p.symbol} ${fmt(p.strike, p.strike !== null && p.strike % 1 ? 2 : 0)} {p.type === 'call' ? 'Call' : p.type === 'put' ? 'Put' : ''}{p.expiration ? ` ${p.expiration.slice(5).replace('-', '/')}` : ''}
+        </Text>
+        <Text style={{ color: tone(p.pnl), fontFamily: 'Inter_700Bold', fontSize: 13 }}>{p.pnl === null ? '—' : signed(p.pnl)}</Text>
+      </View>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginTop: 2 }}>
+        {cell('Bid', money(x?.bid))}
+        {cell('Ask', money(x?.ask))}
+        {cell('Mark', money(p.mark))}
+        {cell('Avg cost', money(p.avgPrice))}
+        {cell('Delta', greek(x?.delta))}
+        {cell('Theta', greek(x?.theta))}
+        {cell('OI', compact(x?.openInterest))}
+        {cell('OTM %', x?.otmPct === null || x?.otmPct === undefined ? '—' : `${x.otmPct.toFixed(1)}%`)}
+        {cell('Breakeven', money(x?.breakeven))}
+        {cell('To breakeven', x?.toBreakevenPct === null || x?.toBreakevenPct === undefined ? '—' : `${x.toBreakevenPct > 0 ? '+' : ''}${x.toBreakevenPct.toFixed(2)}%`)}
+        {cell('Share price', money(x?.spot))}
+        {cell('IV', x?.iv === null || x?.iv === undefined ? '—' : `${(x.iv * 100).toFixed(0)}%`)}
+        {cell('Max cost', money(x?.maxCost))}
+        {cell('Max profit', x ? (x.maxProfit === null ? 'Unlimited' : money(x.maxProfit)) : '—', GREEN)}
+        {cell('Max loss', x?.maxLoss === null || x?.maxLoss === undefined ? '—' : `−$${x.maxLoss.toFixed(2)}`, colors.destructive)}
+      </View>
+    </View>
   );
 }

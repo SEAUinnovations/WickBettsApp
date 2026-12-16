@@ -89,6 +89,7 @@ const testEntries = {
   "robinhood-connection.test": path.resolve(artifactDir, "src/services/robinhood/connection.test.ts"),
   "robinhood-agentic.test": path.resolve(artifactDir, "src/services/robinhood/agenticParse.test.ts"),
   "spx-fallback.test": path.resolve(artifactDir, "src/services/robinhood/spxFallback.test.ts"),
+  "options-code-desk.test": path.resolve(artifactDir, "src/services/robinhood/codeDeskMath.test.ts"),
   "confluence.test": path.resolve(artifactDir, "src/services/autotrade/confluence.test.ts"),
   "candles.test": path.resolve(artifactDir, "src/services/autotrade/candles.test.ts"),
   "pnl-periods.test": path.resolve(artifactDir, "src/services/pnlPeriods.test.ts"),

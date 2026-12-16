@@ -16,6 +16,74 @@ export interface OptionPosition {
   mark: number | null;
   /** (mark − average) × 100 × quantity, when both are known. */
   pnl: number | null;
+  /** Robinhood option instrument id (for quotes and orders). */
+  optionId?: string | null;
+  /** Live detail, filled from get_option_quotes and the underlying's price. */
+  detail?: PositionDetail;
+}
+
+export interface PositionDetail {
+  bid: number | null;
+  ask: number | null;
+  delta: number | null;
+  theta: number | null;
+  iv: number | null;
+  openInterest: number | null;
+  spot: number | null;
+  /** How far out of the money, % of spot (negative = in the money). */
+  otmPct: number | null;
+  breakeven: number | null;
+  /** Move the stock still needs to reach breakeven, % of spot (negative = past it). */
+  toBreakevenPct: number | null;
+  maxCost: number | null;
+  /** null = unlimited (long call). */
+  maxProfit: number | null;
+  maxLoss: number | null;
+}
+
+/** Quote rows by instrument id from a get_option_quotes result. */
+export function quotesById(data: unknown): Map<string, Record<string, unknown>> {
+  const out = new Map<string, Record<string, unknown>>();
+  for (const o of objects(data)) {
+    const id = field(o, ["instrument_id", "option_id", "id"]);
+    if (typeof id === "string" && (field(o, ["bid_price", "bid"]) !== undefined || field(o, ["ask_price", "ask"]) !== undefined)) out.set(id, o);
+  }
+  // instrument given as a URL (…/options/instruments/<id>/)
+  for (const o of objects(data)) {
+    const inst = field(o, ["instrument"]);
+    const m = typeof inst === "string" ? /instruments\/([0-9a-f-]{36})/i.exec(inst) : null;
+    if (m && !out.has(m[1]!)) out.set(m[1]!, o);
+  }
+  return out;
+}
+
+/** Everything the app shows for an open long option. Pure. */
+export function positionDetail(p: OptionPosition, quote: Record<string, unknown> | null, spot: number | null): PositionDetail {
+  const q = quote ?? {};
+  const bid = num(field(q, ["bid_price", "bid"]));
+  const ask = num(field(q, ["ask_price", "ask"]));
+  const strike = p.strike;
+  const avg = p.avgPrice;
+  const breakeven = strike !== null && avg !== null && p.type ? Math.round((p.type === "call" ? strike + avg : strike - avg) * 100) / 100 : null;
+  const pctOf = (x: number) => (spot ? Math.round((x / spot) * 10000) / 100 : null);
+  const otm = strike !== null && spot && p.type ? pctOf(p.type === "call" ? strike - spot : spot - strike) : null;
+  const toBe = breakeven !== null && spot && p.type ? pctOf(p.type === "call" ? breakeven - spot : spot - breakeven) : null;
+  const cost = avg !== null ? Math.round(avg * 100 * p.quantity * 100) / 100 : null;
+  return {
+    bid,
+    ask,
+    delta: num(field(q, ["delta"])),
+    theta: num(field(q, ["theta"])),
+    iv: num(field(q, ["implied_volatility", "iv"])),
+    openInterest: num(field(q, ["open_interest", "oi"])),
+    spot,
+    otmPct: otm,
+    breakeven,
+    toBreakevenPct: toBe,
+    maxCost: cost,
+    maxProfit: p.type === "put" && breakeven !== null ? Math.round(Math.max(0, breakeven) * 100 * p.quantity * 100) / 100 : null,
+    maxLoss: cost,
+  };
 }
 
 const num = (v: unknown): number | null => {
@@ -114,6 +182,13 @@ export function parseOptionPositions(data: unknown): OptionPosition[] {
       avgPrice: avg,
       mark,
       pnl: avg !== null && mark !== null ? Math.round(sign * (mark - avg) * 100 * Math.abs(qty) * 100) / 100 : null,
+      optionId: (() => {
+        const id = field(o, ["option_id", "instrument_id"]);
+        if (typeof id === "string") return id;
+        const inst = field(o, ["option", "instrument"]);
+        const m = typeof inst === "string" ? /instruments\/([0-9a-f-]{36})/i.exec(inst) : null;
+        return m ? m[1]! : null;
+      })(),
     });
   }
   return out;
