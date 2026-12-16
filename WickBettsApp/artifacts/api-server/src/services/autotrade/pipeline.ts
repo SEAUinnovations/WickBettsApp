@@ -298,13 +298,14 @@ export const GRADING = {
   /** …unless the backtest still loses more than this per trade after costs. */
   floorAvgR: -0.2,
   /** Bump when the rules change so every account is re-graded on the next tick. */
-  version: 8,
+  version: 9,
   /**
-   * Bump when backtest trades get new confluence tags (8 → price action and the
+   * Bump when backtest trades get new confluence tags or the backtest rules change (9 → never
+   * against the 1H / 4H trend, htfTrend.ts; 8 → price action and the
    * setup edge, setupScore.ts): settled lanes tagged before are backtested once more
    * so every lane learns the new reads.
    */
-  tagsVersion: 1,
+  tagsVersion: 2,
 } as const;
 
 /**
