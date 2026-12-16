@@ -58,10 +58,10 @@ export function SetupGuide({ api, adminApi, run, busy, refreshKey, onTerms, onSt
           // Lucid accounts (evaluation and funded) live in Tradovate's demo environment.
           const r = await api<{ url: string }>('/tradovate/oauth/start', 'POST', { environment: 'demo' });
           await WebBrowser.openBrowserAsync(r.url);
-          openSection('signin');
+          openSection('connect');
         });
       case 'pick':
-        return openSection('signin');
+        return openSection('connect');
       case 'connect-futures':
         return openSection('connect');
       case 'accounts':

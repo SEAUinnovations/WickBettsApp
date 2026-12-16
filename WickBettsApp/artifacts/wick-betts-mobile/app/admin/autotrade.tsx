@@ -291,12 +291,6 @@ export default function AdminAutotradeScreen() {
               // Every bot's open and closed trades in one list (filter chips inside narrow it).
               <TradesDashboardCard api={adminApi} active={modeStatus?.mode ?? 'demo'} />
             ) : null}
-            {on('signin') ? (
-            <Collapsible id="signin" title="Sign in with Tradovate · Lucid accounts" defaultOpen>
-              <SignInPicker api={api} run={run} busy={busy} termsAccepted={termsAccepted} onNeedTerms={needTerms} refreshKey={tick} />
-              <TradovateConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} connected={data.accounts.filter((a) => (a as { provider?: string }).provider === 'tradovate')} />
-            </Collapsible>
-            ) : null}
             {on('accounts') ? (
             <Collapsible id="accounts" title="Accounts the bots can trade" summary={`${data.accounts.filter((a) => a.enabled).length} of ${data.accounts.length} trading`}>
               <AccountsTradeCard accounts={data.accounts} api={api} run={run} busy={busy} armed={armed} confirmTap={confirmTap} allowLive={Boolean(r?.allowLive)}
@@ -486,8 +480,12 @@ export default function AdminAutotradeScreen() {
 
             {on('connect') ? (
             <Collapsible id="connect" title="Connect brokers" defaultOpen={data.accounts.length === 0}
-              summary={`${data.accounts.length} connected`}>
+              summary={`${data.accounts.length} account${data.accounts.length === 1 ? '' : 's'} · GenesisFX, Tradovate, Robinhood, Alpaca`}>
+              {/* Every broker in one place: GenesisFX (CFDs), Tradovate (CME futures, Lucid prop accounts), Robinhood, Alpaca. */}
               <ConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} connected={data.accounts.filter((a) => (a as { provider?: string }).provider !== 'tradovate')} />
+              <TradovateConnectCard busy={busy} run={run} api={api} disabled={!r?.encryptionKeySet} connected={data.accounts.filter((a) => (a as { provider?: string }).provider === 'tradovate')} />
+              {/* Accounts a Tradovate sign-in found, waiting to be added (Lucid evaluation / funded). */}
+              <SignInPicker api={api} run={run} busy={busy} termsAccepted={termsAccepted} onNeedTerms={needTerms} refreshKey={tick} />
               <RobinhoodConnectRow adminApi={adminApi} run={run} busy={busy} armed={armed} confirmTap={confirmTap} />
               <AlpacaRow adminApi={adminApi} />
             </Collapsible>
