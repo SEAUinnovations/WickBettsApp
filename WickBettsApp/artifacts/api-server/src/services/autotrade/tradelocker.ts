@@ -182,6 +182,18 @@ function cacheTtlMs(path: string, query?: Record<string, string | number>): numb
   return 0;
 }
 
+/** Bars kept per market and timeframe for live reads (getBars). */
+const RECENT_BARS = 900;
+/** Markets × timeframes kept (16 markets × 6 timeframes fits). */
+const RECENT_KEYS_MAX = 120;
+
+/** Bar length of a TradeLocker resolution ("5m", "1H", "1D"…), or null. */
+function resolutionMs(resolution: string): number | null {
+  const m = /^(\d+)([mHDW])$/.exec(resolution);
+  if (!m) return null;
+  return Number(m[1]) * (m[2] === "m" ? 60_000 : m[2] === "H" ? 3_600_000 : m[2] === "D" ? 86_400_000 : 604_800_000);
+}
+
 /** Most cached GET responses kept per client; expired ones are dropped first. */
 const GET_CACHE_MAX = 150;
 
@@ -500,7 +512,48 @@ export class TradeLockerClient {
 
   // ── Market data ──────────────────────────────────────────────────────────
 
+  /**
+   * Bars for a window. Recent windows (ending now, at most RECENT_BARS long) come
+   * from one shared fetch per market and timeframe: every lane, the trend check and
+   * the trailing logic slice the same last RECENT_BARS bars, refreshed once per
+   * cache bucket. Before (Dec 16) each lane asked for its own window length, and
+   * windows over 3 days aren't cached, so 133 demo lanes meant a history request
+   * each per pass and TradeLocker's rate limit. Long grading ranges go straight through.
+   */
   async getBars(
+    accNum: string,
+    ins: TlInstrument,
+    resolution: string,
+    fromMs: number,
+    toMs: number,
+  ): Promise<Bar[]> {
+    const barMs = resolutionMs(resolution);
+    const bucket = historyTtlMs(resolution);
+    const recent = barMs !== null && toMs >= Date.now() - 15 * 60_000 && toMs - fromMs <= RECENT_BARS * barMs;
+    if (!recent) return this.fetchBars(accNum, ins, resolution, fromMs, toMs);
+    const to = Math.ceil(toMs / bucket) * bucket;
+    const key = `${accNum}|${ins.tradableInstrumentId}|${ins.infoRouteId}|${resolution}`;
+    const hit = this.recentBars.get(key);
+    let bars: Bar[];
+    if (hit && hit.to === to) bars = await hit.bars;
+    else {
+      const p = this.fetchBars(accNum, ins, resolution, to - RECENT_BARS * barMs!, to);
+      this.recentBars.set(key, { to, bars: p });
+      try {
+        bars = await p;
+      } catch (err) {
+        // Don't keep a failed fetch: the next caller retries (or falls back to OANDA inside).
+        if (this.recentBars.get(key)?.bars === p) this.recentBars.delete(key);
+        throw err;
+      }
+      if (this.recentBars.size > RECENT_KEYS_MAX) this.recentBars.delete(this.recentBars.keys().next().value!);
+    }
+    return bars.filter((b) => b.t >= fromMs && b.t <= toMs);
+  }
+
+  private recentBars = new Map<string, { to: number; bars: Promise<Bar[]> }>();
+
+  private async fetchBars(
     accNum: string,
     ins: TlInstrument,
     resolution: string,
