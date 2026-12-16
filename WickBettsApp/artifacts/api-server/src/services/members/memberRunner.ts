@@ -21,15 +21,19 @@ import {
   memberOrdersTable,
   memberPlacementsTable,
   memberProfilesTable,
+  memberDataFeedsTable,
   memberStrategiesTable,
   subscriptionsTable,
   usersTable,
+  type MemberDataFeed,
   type MemberOrder,
 } from "../../lib/db.js";
 import { autotraderAccess } from "../../lib/autotraderAccess.js";
 import { logger } from "../../lib/logger.js";
 import { sendExpoPush } from "../../utils/pushNotifications.js";
 import { fetchYahooIntervalBars } from "../intradayData.js";
+import { decryptSecret } from "../../lib/secretBox.js";
+import { FeedError, feedBars, type FeedCreds, type FeedProvider } from "./dataFeeds.js";
 import type { DailyBar } from "../technicalAnalysis.js";
 import { approvalCheck, pnlUsd, proposalTtlMs, splitClosed, walkPosition } from "./paper.js";
 import { evaluateRules, orderPreview, paperQuantity, TF_MS, validateRules, type MemberRules, type Timeframe, type VBar } from "./rules.js";
@@ -66,22 +70,84 @@ export function toFourHour(bars: VBar[]): VBar[] {
 
 const cache = new Map<string, { at: number; bars: VBar[] }>();
 
-/** Bars for a member ticker (Yahoo symbols: AAPL, SPY, ES=F, BTC-USD…). Cached for a minute. */
-export async function memberBars(symbol: string, tf: Timeframe, purpose: "signal" | "backtest"): Promise<VBar[]> {
-  const key = `${symbol}|${tf}|${purpose}`;
+// ── The member's own data feed (dataFeeds.ts) ────────────────────────────────
+
+const DAYS: Record<Timeframe, { signal: number; backtest: number }> = {
+  "15m": { signal: 5, backtest: 60 },
+  "1H": { signal: 60, backtest: 730 },
+  "4H": { signal: 60, backtest: 730 },
+  "1D": { signal: 730, backtest: 1825 },
+};
+const feedCache = new Map<string, { at: number; creds: FeedCreds | null }>();
+const fallbackNoted = new Map<string, number>();
+
+/** The member's decrypted feed, cached a minute (null = none, or it's failing). */
+export async function memberFeed(userId: string): Promise<FeedCreds | null> {
+  const hit = feedCache.get(userId);
+  if (hit && Date.now() - hit.at < 60_000) return hit.creds;
+  const [row] = (await db.select().from(memberDataFeedsTable).where(eq(memberDataFeedsTable.userId, userId)).limit(1)) as MemberDataFeed[];
+  let creds: FeedCreds | null = null;
+  if (row && row.status !== "error") {
+    try {
+      creds = { provider: row.provider as FeedProvider, key: decryptSecret(row.keyCiphertext), secret: row.secretCiphertext ? decryptSecret(row.secretCiphertext) : null, plan: row.plan };
+    } catch {
+      creds = null;
+    }
+  }
+  feedCache.set(userId, { at: Date.now(), creds });
+  return creds;
+}
+
+export function forgetMemberFeed(userId: string): void {
+  feedCache.delete(userId);
+  for (const k of cache.keys()) if (k.startsWith(`${userId}|`)) cache.delete(k);
+}
+
+/** The shared source (Yahoo): delayed for most markets, used when a member has no feed. */
+async function sharedBars(symbol: string, tf: Timeframe, purpose: "signal" | "backtest"): Promise<VBar[]> {
+  const r = RANGE[tf];
+  return (await fetchYahooIntervalBars(symbol, r.interval, purpose === "signal" ? r.signal : r.backtest)).map(toBar).filter((b) => Number.isFinite(b.t));
+}
+
+/**
+ * Bars for a member ticker (Yahoo symbols: AAPL, SPY, ES=F, BTC-USD…). With the
+ * member's own data key, from their provider; a market their provider doesn't
+ * carry falls back to the shared source, and a rejected key is marked failing
+ * (the member sees it) and falls back too. Cached for a minute.
+ */
+export async function memberBars(symbol: string, tf: Timeframe, purpose: "signal" | "backtest", userId?: string | null): Promise<VBar[]> {
+  const feed = userId ? await memberFeed(userId) : null;
+  const key = `${feed ? userId : "shared"}|${symbol}|${tf}|${purpose}`;
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < 60_000) return hit.bars;
-  const r = RANGE[tf];
-  let bars = (await fetchYahooIntervalBars(symbol, r.interval, purpose === "signal" ? r.signal : r.backtest)).map(toBar).filter((b) => Number.isFinite(b.t));
+  let bars: VBar[] | null = null;
+  if (feed && userId) {
+    try {
+      bars = await feedBars(feed, symbol, tf === "15m" ? "15m" : tf === "1D" ? "1d" : "60m", DAYS[tf][purpose]);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (err instanceof FeedError && err.kind === "auth") {
+        await db.update(memberDataFeedsTable).set({ status: "error", lastError: msg.slice(0, 300), updatedAt: new Date() }).where(eq(memberDataFeedsTable.userId, userId)).catch(() => undefined);
+        forgetMemberFeed(userId);
+      }
+      const nk = `${userId}|${symbol}|${msg.slice(0, 40)}`;
+      if (Date.now() - (fallbackNoted.get(nk) ?? 0) > 3_600_000) {
+        fallbackNoted.set(nk, Date.now());
+        logger.warn(`[members] ${userId} ${symbol}: own data feed failed (${msg}); using the shared source`);
+      }
+      bars = null;
+    }
+  }
+  if (!bars) bars = await sharedBars(symbol, tf, purpose);
   if (tf === "4H") bars = toFourHour(bars);
   cache.set(key, { at: Date.now(), bars });
-  if (cache.size > 500) cache.delete(cache.keys().next().value!);
+  if (cache.size > 1000) cache.delete(cache.keys().next().value!);
   return bars;
 }
 
 /** Tests only: seed the bar cache. */
 export function _primeBars(symbol: string, tf: Timeframe, bars: VBar[]): void {
-  cache.set(`${symbol}|${tf}|signal`, { at: Date.now(), bars });
+  cache.set(`shared|${symbol}|${tf}|signal`, { at: Date.now(), bars });
 }
 
 export function normalizeSymbol(raw: unknown): string | null {
@@ -106,7 +172,7 @@ async function pushTo(userId: string, title: string, body: string, data: Record<
 // ── Proposals ────────────────────────────────────────────────────────────────
 
 async function proposeFor(p: { placementId: string; userId: string; strategyId: string; symbol: string; lastSignalBarTime: number | null; rules: MemberRules; riskLevel: string | null; balance: number }, now: number): Promise<void> {
-  const bars = await memberBars(p.symbol, p.rules.timeframe, "signal");
+  const bars = await memberBars(p.symbol, p.rules.timeframe, "signal", p.userId);
   const { closed } = splitClosed(bars, p.rules.timeframe, now);
   if (closed.length < 30) return;
   const last = closed[closed.length - 1]!;
@@ -167,14 +233,15 @@ async function ownOrder(userId: string, id: string): Promise<MemberOrder | null>
   return o ?? null;
 }
 
-async function latestPrice(symbol: string, tf: Timeframe): Promise<number | null> {
+async function latestPrice(symbol: string, tf: Timeframe, userId?: string | null): Promise<number | null> {
   // Never Alpaca here: its data is licensed for our own trading, not for members.
   // Members get real-time prices only through their own broker connection.
   // Approvals and manual closes want a fresh price: drop cached bars older than 15 seconds.
-  const key = `${symbol}|${tf}|signal`;
-  const hit = cache.get(key);
-  if (hit && Date.now() - hit.at > 15_000) cache.delete(key);
-  const bars = await memberBars(symbol, tf, "signal");
+  for (const k of [`shared|${symbol}|${tf}|signal`, `${userId}|${symbol}|${tf}|signal`]) {
+    const hit = cache.get(k);
+    if (hit && Date.now() - hit.at > 15_000) cache.delete(k);
+  }
+  const bars = await memberBars(symbol, tf, "signal", userId);
   return bars.length ? bars[bars.length - 1]!.c : null;
 }
 
@@ -192,7 +259,7 @@ export async function approveOrder(userId: string, id: string, now = Date.now())
   if (o.status !== "pending") return { ok: false, status: 409, error: `This order is already ${o.status}` };
   const rules = await rulesOfOrder(o);
   if (!rules) return { ok: false, status: 409, error: "The strategy behind this order changed; it can't be filled" };
-  const price = await latestPrice(o.symbol, rules.timeframe);
+  const price = await latestPrice(o.symbol, rules.timeframe, o.userId);
   const check = approvalCheck({ side: o.side as "buy" | "sell", entry: o.entry, stop: o.stop, target: o.target, expiresAt: o.expiresAt }, price ?? NaN, now);
   if (!check.ok) {
     const [u] = await db
@@ -238,7 +305,7 @@ export async function closeOrderNow(userId: string, id: string): Promise<Decisio
   const o = await ownOrder(userId, id);
   if (!o || o.status !== "open") return { ok: false, status: 409, error: "Not an open position" };
   const rules = await rulesOfOrder(o);
-  const price = await latestPrice(o.symbol, rules?.timeframe ?? "1H");
+  const price = await latestPrice(o.symbol, rules?.timeframe ?? "1H", o.userId);
   if (!price) return { ok: false, status: 503, error: "No current price; try again shortly" };
   const c = await closePosition(o, price, "manual", new Date());
   return c ? { ok: true, order: c } : { ok: false, status: 409, error: "Already closed" };
@@ -252,7 +319,7 @@ async function walkOpen(now: number): Promise<void> {
     try {
       const rules = await rulesOfOrder(o);
       if (!rules || o.fillPrice === null || !o.filledAt) continue;
-      const bars = await memberBars(o.symbol, rules.timeframe, "signal");
+      const bars = await memberBars(o.symbol, rules.timeframe, "signal", o.userId);
       const { closed, forming } = splitClosed(bars, rules.timeframe, now);
       const initialStop = o.stop; // the stop set at the fill
       const w = walkPosition({ side: o.side as "buy" | "sell", fill: o.fillPrice, initialStop, target: o.target, filledAt: o.filledAt.getTime() }, rules, closed, forming);

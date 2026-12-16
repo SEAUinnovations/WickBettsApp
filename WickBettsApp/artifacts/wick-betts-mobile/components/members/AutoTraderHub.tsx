@@ -39,6 +39,7 @@ import {
   type CreditPack,
 } from '@/components/members/api';
 import { BotLookCard } from '@/components/ashheads/BotLook';
+import { DataFeedCard } from '@/components/members/DataFeedCard';
 import { BotWorld } from '@/components/autotrade/world3d/BotWorld';
 import { useMemberWorld } from '@/components/members/memberWorld';
 import { useActive } from '@/hooks/useActive';
@@ -185,6 +186,8 @@ export default function AutoTraderHub() {
             ) : null}
             {me.broker && !isAdmin ? <BrokerSignup broker={me.broker} /> : null}
             {!isAdmin ? <MemberRobinhood /> : null}
+            {/* Their own live data key (we can't resell exchange data). */}
+            <DataFeedCard />
             <Text style={[styles.fine, { color: colors.mutedForeground, textAlign: 'center', marginTop: 16 }]}>
               Trading involves risk of loss. The Auto Trader is software that follows the rules you adopt; it is not financial advice and returns aren't guaranteed.
             </Text>

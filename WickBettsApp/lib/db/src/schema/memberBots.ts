@@ -215,3 +215,30 @@ export type MemberStrategy = typeof memberStrategiesTable.$inferSelect;
 export type MemberPlacement = typeof memberPlacementsTable.$inferSelect;
 export type MemberOrder = typeof memberOrdersTable.$inferSelect;
 export type MemberLaneJob = typeof memberLaneJobsTable.$inferSelect;
+
+/**
+ * A member's own market-data subscription (Dec 2026). We can't resell exchange
+ * data, so a member who wants live prices buys them from a provider directly and
+ * pastes their key; their bots and charts then use it. Keys are encrypted
+ * (lib/secretBox.ts). One feed per member.
+ */
+export const memberDataFeedsTable = pgTable("member_data_feeds", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => usersTable.id, { onDelete: "cascade" }),
+  /** "twelvedata" | "massive" | "alpaca" | "databento" */
+  provider: text("provider").notNull(),
+  keyCiphertext: text("key_ciphertext").notNull(),
+  /** Second credential where the provider needs one (Alpaca's secret key). */
+  secretCiphertext: text("secret_ciphertext"),
+  /** Alpaca: "sip" (paid, every US exchange) or "iex" (free). Detected on verify. */
+  plan: text("plan"),
+  /** "ok" | "error" */
+  status: text("status").notNull().default("ok"),
+  lastError: text("last_error"),
+  verifiedAt: timestamp("verified_at"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+export type MemberDataFeed = typeof memberDataFeedsTable.$inferSelect;

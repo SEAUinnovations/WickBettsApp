@@ -33,6 +33,22 @@ interface YahooChartResult {
 /** Yahoo serves the same chart API from two hosts; if one is blocked or down, try the other. */
 export const YAHOO_HOSTS = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"] as const;
 
+// Yahoo rate-limits by IP (HTTP 429), and the server's IP is shared by every feature
+// that calls it. Dec 16: the day-trade scan fired 5 requests at once and all were
+// refused, every run. So: one request at a time, YAHOO_GAP_MS apart, and after a 429
+// no requests for YAHOO_COOLDOWN_MS (last good bars are served meanwhile).
+const YAHOO_GAP_MS = 1_200;
+const YAHOO_COOLDOWN_MS = 5 * 60_000;
+let yahooNext = 0;
+let yahooCooldownUntil = 0;
+
+async function yahooTurn(): Promise<void> {
+  const now = Date.now();
+  const at = Math.max(now, yahooNext);
+  yahooNext = at + YAHOO_GAP_MS;
+  if (at > now) await new Promise((r) => setTimeout(r, at - now));
+}
+
 /** Per-feed health, read by the auto-trader's data-health alerts. */
 const lastFailWarn = new Map<string, number>();
 export const yahooHealth = { lastOkAt: 0, lastErrorAt: 0, lastError: "" as string, servedFromCache: 0 };
@@ -74,10 +90,15 @@ function parseChart(json: { chart?: { result?: YahooChartResult[]; error?: unkno
 async function fetchYahooBars(symbol: string, interval: string, range: string): Promise<DailyBar[]> {
   const key = `${symbol}|${interval}|${range}`;
   let lastErr: unknown = null;
-  for (const host of YAHOO_HOSTS) {
+  for (const host of Date.now() < yahooCooldownUntil ? [] : YAHOO_HOSTS) {
     try {
+      await yahooTurn();
       const url = `https://${host}/v8/finance/chart/${encodeURIComponent(symbol)}?range=${range}&interval=${interval}&includePrePost=false`;
       const res = await fetch(url, { headers: YAHOO_HEADERS, signal: AbortSignal.timeout(10_000) });
+      if (res.status === 429) {
+        yahooCooldownUntil = Date.now() + YAHOO_COOLDOWN_MS;
+        throw new Error(`HTTP 429 from ${host} (rate limited: Yahoo paused for ${YAHOO_COOLDOWN_MS / 60_000} min)`);
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status} from ${host}`);
       const bars = parseChart((await res.json()) as { chart?: { result?: YahooChartResult[]; error?: unknown } });
       if (!bars.length) throw new Error(`no bars from ${host} (HTTP ${res.status})`);
@@ -88,6 +109,7 @@ async function fetchYahooBars(symbol: string, interval: string, range: string): 
       lastErr = err;
     }
   }
+  if (lastErr === null && Date.now() < yahooCooldownUntil) lastErr = new Error(`Yahoo paused after a rate limit until ${new Date(yahooCooldownUntil).toISOString().slice(11, 19)} UTC`);
   yahooHealth.lastErrorAt = Date.now();
   yahooHealth.lastError = lastErr instanceof Error ? lastErr.message : String(lastErr);
   const cached = lastGood.get(key);
