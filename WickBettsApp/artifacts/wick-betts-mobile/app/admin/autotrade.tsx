@@ -645,7 +645,7 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
       {tradelocker ? (
         <View style={[ui.btnRow, { marginTop: 6 }]}>
           <Metric label="Balance (cash)" value={fmtMoney(a.lastCashBalance ?? null, a.currency)} />
-          <Metric label="Trade credit (from broker)" value={fmtMoney(a.lastCredit ?? 0, a.currency)} />
+          <Metric label={a.tradeCreditUsd ? 'Trade credit (you confirmed)' : 'Trade credit (from broker)'} value={fmtMoney(a.lastCredit ?? 0, a.currency)} />
           <Metric label="Free margin" value={fmtMoney(a.lastMarginAvailable ?? null, a.currency)} />
           <Metric label="Leverage" value={`1:${a.leverage ?? 500}`} />
         </View>
@@ -654,6 +654,22 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
         <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>
           Risk is sized from this account's real cash balance at the broker (trade credit never counts). Deposits and withdrawals move the session start, so they never count as profit or loss.
         </Text>
+      ) : null}
+      {isLive && tradelocker ? (
+        a.tradeCreditUsd ? (
+          <View style={[ui.btnRow, { marginTop: 8, alignItems: 'center' }]}>
+            <Text style={[ui.small, { color: colors.mutedForeground, flex: 1 }]}>
+              You confirmed {fmtMoney(a.tradeCreditUsd, a.currency)} of the broker balance is trade credit, so cash is {fmtMoney(a.lastCashBalance ?? 0, a.currency)}. A deposit shows as cash above it.
+            </Text>
+            <Btn label="Undo" disabled={busy !== null} onPress={() => void run(`credit-${a.id}`, () => api(`/accounts/${a.id}/balance-is-credit`, 'POST', { clear: true }))} />
+          </View>
+        ) : (
+          <Btn
+            label={armed === `credit-${a.id}` ? 'Tap again: the whole balance is credit' : 'Balance is only trade credit (account blown)'}
+            disabled={busy !== null}
+            onPress={() => confirmTap(`credit-${a.id}`, () => api(`/accounts/${a.id}/balance-is-credit`, 'POST'))}
+          />
+        )
       ) : null}
 
       {a.haltedReason ? <Text style={ui.warn}>Halted: {a.haltedReason}</Text> : null}

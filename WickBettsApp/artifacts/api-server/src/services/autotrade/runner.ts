@@ -549,7 +549,7 @@ export async function refreshBalance(acct: AutotradeAccount): Promise<void> {
   // Open P&L from the positions, so the credit (equity − balance − open P&L) is found even when the state doesn't list it.
   const positions = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum).catch(() => null);
   const openPnl = positions ? positions.reduce((a, p) => a + (p.unrealizedPl ?? 0), 0) : null;
-  const funds = accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, leverage: acct.leverage, openPnl });
+  const funds = accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, leverage: acct.leverage, openPnl, ownerCredit: acct.tradeCreditUsd });
   const equity = await accountTradingEquity(acct, funds.cashEquity, openPnlOf(funds, state));
   await db
     .update(autotradeAccountsTable)
@@ -581,17 +581,17 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
   const openPnl = stateHasOpenPnl(state.raw)
     ? null
     : await client.getPositions(acct.brokerAccountId, acct.brokerAccNum).then((ps) => ps.reduce((a, p) => a + (p.unrealizedPl ?? 0), 0)).catch(() => null);
-  const funds = accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, leverage: acct.leverage, openPnl });
+  const funds = accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, leverage: acct.leverage, openPnl, ownerCredit: acct.tradeCreditUsd });
   // Demo accounts with starting capital (e.g. $500) size and pace from that; live from the broker's cash, always.
   const equity = await accountTradingEquity(acct, funds.cashEquity, openPnlOf(funds, state));
   // Dec 15: a typed "bot balance" or trade credit no longer applies on live. Clear them once and start the
   // session from the real cash, so the switch doesn't show as a gain or loss.
-  if (acct.environment === "live" && (acct.liveCapitalUsd || (acct.tradeCreditUsd !== null && acct.tradeCreditUsd !== undefined))) {
-    const was = [acct.liveCapitalUsd ? `bot balance $${acct.liveCapitalUsd}` : null, acct.tradeCreditUsd !== null && acct.tradeCreditUsd !== undefined ? `trade credit $${acct.tradeCreditUsd}` : null].filter(Boolean).join(" and ");
-    await db.update(autotradeAccountsTable).set({ liveCapitalUsd: null, liveCapitalSetAt: null, tradeCreditUsd: null, dayStartEquity: equity, dayStartDate: lossPeriodKey(now) } as any).where(eq(autotradeAccountsTable.id, acct.id));
+  // Dec 16: tradeCreditUsd now only holds credit the owner confirmed inside Balance (balance-is-credit), so it stays.
+  if (acct.environment === "live" && acct.liveCapitalUsd) {
+    const was = `bot balance $${acct.liveCapitalUsd}`;
+    await db.update(autotradeAccountsTable).set({ liveCapitalUsd: null, liveCapitalSetAt: null, dayStartEquity: equity, dayStartDate: lossPeriodKey(now) } as any).where(eq(autotradeAccountsTable.id, acct.id));
     await logEvent({ accountId: acct.id, kind: "settings", message: `Typed ${was} cleared: risk now follows the broker's real cash balance (${funds.cashBalance?.toFixed(2) ?? "?"} cash, ${equity.toFixed(2)} with open P&L)` });
     acct.liveCapitalUsd = null;
-    acct.tradeCreditUsd = null;
     acct.dayStartEquity = equity;
     acct.dayStartDate = lossPeriodKey(now);
   }

@@ -961,6 +961,38 @@ router.post("/accounts/:id/flatten", async (req: Request, res: Response) => {
   }
 });
 
+// POST /api/admin/autotrade/accounts/:id/balance-is-credit — the owner confirms the
+// broker's Balance is trade credit, not cash (Dec 16: a blown GenesisFX live account showed
+// its leftover credit as Balance with no credit field). Marks the current Balance as credit:
+// cash drops to zero, the bot stops (account blown), and a later deposit shows as cash.
+// { clear: true } undoes it.
+router.post("/accounts/:id/balance-is-credit", async (req: Request, res: Response) => {
+  const acct = await loadAccount(String(req.params.id));
+  if (!acct) {
+    res.status(404).json({ error: "Account not found" });
+    return;
+  }
+  if ((req.body as { clear?: boolean } | undefined)?.clear === true) {
+    await db.update(autotradeAccountsTable).set({ tradeCreditUsd: null, updatedAt: new Date() }).where(eq(autotradeAccountsTable.id, acct.id));
+    await logEvent({ accountId: acct.id, kind: "settings", message: "Owner credit mark cleared: credit read from the broker again" });
+    res.json({ ok: true, tradeCreditUsd: null });
+    return;
+  }
+  try {
+    const state = await clientFor(acct).getAccountState(acct.brokerAccountId, acct.brokerAccNum);
+    if (state.balance === null || state.balance <= 0) {
+      res.status(400).json({ error: "The broker shows no balance to mark as credit." });
+      return;
+    }
+    const credit = Number(state.balance.toFixed(2));
+    await db.update(autotradeAccountsTable).set({ tradeCreditUsd: credit, lastCashBalance: 0, lastCredit: credit, updatedAt: new Date() } as any).where(eq(autotradeAccountsTable.id, acct.id));
+    await logEvent({ accountId: acct.id, kind: "settings", message: `Owner confirmed the broker balance ${credit.toFixed(2)} is trade credit, not cash: cash 0, no more trades until a deposit` });
+    res.json({ ok: true, tradeCreditUsd: credit });
+  } catch (err) {
+    res.status(502).json({ error: `Could not read the balance: ${errMsg(err)}` });
+  }
+});
+
 // POST /api/admin/autotrade/accounts/:id/resume — clear a halt. Does not turn
 // the bot on; that's a separate, deliberate toggle.
 router.post("/accounts/:id/resume", async (req: Request, res: Response) => {
@@ -1021,7 +1053,7 @@ router.get("/accounts/:id/risk-preview", async (req: Request, res: Response) => 
     const client = clientFor(acct);
     const state = await client.getAccountState(acct.brokerAccountId, acct.brokerAccNum);
     // Same money the bot risks: cash only (trade credit out), the live bot balance / demo capital applied.
-    const funds = state.equity !== null ? accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, leverage: acct.leverage }) : null;
+    const funds = state.equity !== null ? accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, leverage: acct.leverage, ownerCredit: acct.tradeCreditUsd }) : null;
     const equity = funds ? await accountTradingEquity(acct, funds.cashEquity, openPnlOf(funds, state)) : acct.lastEquity ?? 0;
     const strategies = await db.select().from(autotradeStrategiesTable).where(eq(autotradeStrategiesTable.accountId, acct.id));
     const now = Date.now();
