@@ -1,6 +1,6 @@
 // A member's own Robinhood sign-in (per customer, stored apart from the owner's). Mounted at
-// /api/member/robinhood. Off until ROBINHOOD_MEMBERS_ENABLED=true: member use of Robinhood waits on
-// counsel (member-bots-regulatory-check). Sign-in and status only: nothing here places orders.
+// /api/member/robinhood. On by default (owner's decision, Dec 15); ROBINHOOD_MEMBERS_ENABLED=false turns
+// it off. Sign-in and status only: nothing here places orders.
 
 import { Router, type Request, type Response } from "express";
 import { requireAuth } from "../middlewares/requireAuth.js";
@@ -10,7 +10,7 @@ import { disconnect, finishConnect, loadConnection, memberKey, parsePastedCallba
 const router = Router();
 router.use(requireAuth);
 
-export const membersEnabled = () => process.env.ROBINHOOD_MEMBERS_ENABLED === "true";
+export const membersEnabled = () => process.env.ROBINHOOD_MEMBERS_ENABLED !== "false";
 const keyOf = (req: Request) => memberKey(String((req as Request & { dbUser?: { id?: string | number } }).dbUser?.id ?? ""));
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 

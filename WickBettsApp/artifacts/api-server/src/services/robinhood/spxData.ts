@@ -5,6 +5,9 @@
 import { YAHOO_HEADERS } from "../httpHeaders.js";
 import { YAHOO_HOSTS } from "../intradayData.js";
 import { nyDate, type Bar5 } from "./zeroDte.js";
+import { stockBars } from "../alpaca/client.js";
+import { logger } from "../../lib/logger.js";
+import { SPY_TO_SPX, rangeMs, realizedVolBars, scaleBars } from "./spxFallback.js";
 
 /** Last good answer per request: a later rate limit (HTTP 429) falls back to it for up to 6 hours. */
 const lastGood = new Map<string, { at: number; bars: Bar5[] }>();
@@ -32,7 +35,31 @@ export async function yahooChart(symbol: string, interval: string, range: string
   }
   const cached = lastGood.get(key);
   if (cached && Date.now() - cached.at < STALE_OK_MS) return cached.bars;
+  // Yahoo blocks cloud servers often: rebuild SPX / VIX from SPY on Alpaca instead of skipping.
+  const fb = await spyFallback(symbol, interval, range).catch((err) => {
+    logger.warn(`[spx] SPY fallback for ${symbol} failed: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  });
+  if (fb && fb.length) {
+    lastGood.set(key, { at: Date.now(), bars: fb });
+    logger.info(`[spx] ${symbol} ${interval}/${range} from SPY on Alpaca (Yahoo: ${last instanceof Error ? last.message : String(last)})`);
+    return fb;
+  }
   throw last instanceof Error ? last : new Error(String(last));
+}
+
+async function spyFallback(symbol: string, interval: string, range: string): Promise<Bar5[] | null> {
+  const end = new Date();
+  if (symbol === "^GSPC") {
+    const start = new Date(end.getTime() - rangeMs(range));
+    const bars = await stockBars("SPY", start.toISOString(), end.toISOString(), interval === "1d" ? "1Day" : "5Min");
+    return scaleBars(bars, SPY_TO_SPX);
+  }
+  if (symbol === "^VIX") {
+    const start = new Date(end.getTime() - rangeMs(range) - 45 * 86_400_000);
+    return realizedVolBars(await stockBars("SPY", start.toISOString(), end.toISOString(), "1Day"));
+  }
+  return null;
 }
 
 async function yahooChartOnce(symbol: string, interval: string, range: string): Promise<Bar5[]> {

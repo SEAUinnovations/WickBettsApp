@@ -16,7 +16,7 @@ import notificationsRouter from "./notifications.js";
 import mcpRouter from "./mcp.js";
 import autotradeRouter from "./autotrade.js"; // admin-only auto-trading; also starts its runner
 import robinhoodRouter from "./robinhood.js"; // admin-only Robinhood Agentic Trading + options desk
-import memberRobinhoodRouter from "./memberRobinhood.js"; // a member's own Robinhood sign-in (off until ROBINHOOD_MEMBERS_ENABLED)
+import memberRobinhoodRouter from "./memberRobinhood.js"; // a member's own Robinhood sign-in (on; ROBINHOOD_MEMBERS_ENABLED=false turns it off)
 import stocksRouter from "./stocks.js"; // admin-only stock bot (Robinhood Agentic)
 import optionsLabRouter from "./optionsLab.js"; // admin-only Alpaca paper options lab
 import cryptobotRouter from "./cryptobot.js"; // admin-only pump.fun bot; also starts its runner (off until turned on in the app)

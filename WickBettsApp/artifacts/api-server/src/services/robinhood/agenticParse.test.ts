@@ -9,6 +9,9 @@ test("finds the Agentic account among Robinhood's accounts", () => {
   assert.deepEqual(findAgentic([{ accountNumber: "X1", is_agentic: true }]), { number: "X1", label: null });
   assert.equal(findAgentic({ accounts: [{ account_number: "5RB11111", type: "individual" }] }), null, "no agentic account: never falls back to the main account");
   assert.equal(maskAccount("AG994417"), "••••4417");
+  // Robinhood's real shape: agentic_allowed marks the account agents may trade.
+  assert.deepEqual(findAgentic({ results: [{ account_number: "5RB1", agentic_allowed: false, type: "cash" }, { account_number: "9AG2", agentic_allowed: true, type: "cash" }] }), { number: "9AG2", label: "cash" });
+  assert.equal(findAgentic({ results: [{ account_number: "5RB1", agentic_allowed: false, nickname: "agent stuff" }] }), null, "read-only accounts are never picked");
 });
 
 test("portfolio: value, buying power and cash by name, wherever they sit", () => {

@@ -81,3 +81,16 @@ export async function toolCatalog(): Promise<Array<{ name: string; description: 
     })
     .sort((a, b) => a.name.localeCompare(b.name));
 }
+
+/** One tool's full description and argument schema. */
+export async function toolDetail(name: string): Promise<{ name: string; description: string; inputSchema: unknown } | null> {
+  const t = (await toolSchemas()).get(name);
+  return t ? { name: t.name, description: t.description, inputSchema: t.inputSchema } : null;
+}
+
+/** Calls a READ tool and returns its raw output (admin diagnostics). Order tools are refused. */
+export async function readTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+  const { isOrderTool } = await import("./connection.js");
+  if (isOrderTool(name) || /^(place|review|preview|exercise|create|add|remove|update|delete|set)/i.test(name)) throw new Error(`${name} isn't a read tool`);
+  return callTool(name, args);
+}

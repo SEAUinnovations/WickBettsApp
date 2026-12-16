@@ -12,7 +12,7 @@ import { hasAnthropicKey } from "../lib/anthropic.js";
 import { OWNER, disconnect, discoverTools, finishConnect, loadConnection, parsePastedCallback, rhRedirectUri, startConnect } from "../services/robinhood/connection.js";
 import { autoAllowed, declineProposal, executeProposal, recentProposals, runOptionsDesk, settingsOf, startOptionsDesk } from "../services/robinhood/optionsAgents.js";
 import { OPTION_RULES } from "../services/robinhood/greeks.js";
-import { agenticStatus, toolCatalog } from "../services/robinhood/agentic.js";
+import { agenticStatus, readTool, toolCatalog, toolDetail } from "../services/robinhood/agentic.js";
 import { runZeroDteStudy, startZeroDteDesk, studyAllows } from "../services/robinhood/zeroDteDesk.js";
 import { ZERO_DTE, type Study } from "../services/robinhood/zeroDte.js";
 import { liveReadiness } from "../services/alpaca/lab.js";
@@ -88,10 +88,25 @@ router.get("/agentic", async (req: Request, res: Response) => {
   res.json(await agenticStatus(req.query.force === "1"));
 });
 
-// GET /api/admin/robinhood/tools — Robinhood's tools with their arguments, to check how they're used.
-router.get("/tools", async (_req: Request, res: Response) => {
+// GET /api/admin/robinhood/tools[?name=x] — Robinhood's tools with their arguments (or one tool's full
+// description and schema), to check how they're used.
+router.get("/tools", async (req: Request, res: Response) => {
   try {
+    if (req.query.name) {
+      res.json(await toolDetail(String(req.query.name)));
+      return;
+    }
     res.json({ tools: await toolCatalog() });
+  } catch (err) {
+    res.status(400).json({ error: errMsg(err) });
+  }
+});
+
+// GET /api/admin/robinhood/read?tool=get_accounts&args={...} — raw output of a READ tool (diagnostics).
+router.get("/read", async (req: Request, res: Response) => {
+  try {
+    const args = req.query.args ? JSON.parse(String(req.query.args)) : {};
+    res.json({ result: await readTool(String(req.query.tool ?? ""), args) });
   } catch (err) {
     res.status(400).json({ error: errMsg(err) });
   }
