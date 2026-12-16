@@ -26,7 +26,7 @@ interface Proposal {
 }
 interface Status {
   connected: boolean; connectedAt: string | null; lastError: string | null; redirectUri: string;
-  tools: { read: string[]; order: string[] } | null; settings: Settings; autoAllowed: boolean; anthropicKeySet: boolean;
+  tools: { read: string[]; order: string[] } | null; settings: Settings; autoAllowed: boolean; anthropicKeySet: boolean; desk?: { lastTickAt: number | null; lastAction: string | null; lastError: string | null; mirrored: number };
   lastRunAt: string | null; lastRun: { theses: number; candidates: number; passed: number; proposed: number; exits: number; note: string; rejected: Array<{ ticker: string; contract: string; why: string }> } | null;
   zeroDte: { study: Study | null; gate: { ok: boolean; why: string } };
   readiness?: Record<Horizon, Readiness> | null;
@@ -77,12 +77,14 @@ export function OptionsDeskCard({ adminApi, run, busy, confirmTap }: { adminApi:
           : 'Not signed in to Robinhood: sign in under Connect brokers. The desk trades single-leg calls and puts, so the most you can lose on a trade is its premium.'}
       </Text>
       {st.lastError ? <Text style={[ui.small, { color: ORANGE }]}>Last error: {st.lastError}</Text> : null}
-      {!st.anthropicKeySet ? <Text style={[ui.small, { color: ORANGE }]}>ANTHROPIC_API_KEY isn't set in Railway: the agents can't run.</Text> : null}
+      {st.connected ? (
+        <Text style={[ui.small, { color: colors.mutedForeground }]}>
+          Runs by itself every minute of the New York session (9:45 AM–3:55 PM ET): it follows the options lab's Active lanes onto Robinhood, entries and exits, review then place.{st.desk?.lastAction ? ` Last: ${st.desk.lastAction}.` : ''}{st.desk?.lastError ? ` Error: ${st.desk.lastError}` : ''}
+        </Text>
+      ) : null}
       <View style={ui.btnRow}>
         {/* Sign in / sign out live under Connect brokers. */}
-        {st.connected ? (
-          <Btn label={busy === 'rh-run' ? 'Running…' : 'Run desk now'} icon="play" disabled={!!busy} onPress={() => act('rh-run', () => api('/run', 'POST'), 'Desk ran: see proposals below.')} />
-        ) : null}
+
       </View>
 
       {/* Swing desk settings */}

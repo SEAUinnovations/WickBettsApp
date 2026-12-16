@@ -4,7 +4,7 @@
 // here are always asked for that account by number. Pure parsers in agenticParse.ts (tested).
 
 import { callTool, setDefaultAccount, toolSchemas, argsFor, SYNONYMS, type ToolSchema } from "./mcpTools.js";
-import { findAgentic, maskAccount, parseOptionPositions, parsePortfolio, pickTool, type AgenticAccount, type OptionPosition } from "./agenticParse.js";
+import { findAgentic, maskAccount, parseOptionPositions, parsePortfolio, pickTool, positionDetail, quotesById, type AgenticAccount, type OptionPosition } from "./agenticParse.js";
 
 export interface AgenticStatus {
   ok: boolean;
@@ -59,6 +59,18 @@ export async function agenticStatus(force = false): Promise<AgenticStatus> {
     if (positionsTool) {
       out.positions = parseOptionPositions(await call(schemas, positionsTool, { accountNumber: agentic.number }));
       out.openPnl = Math.round(out.positions.reduce((s, p) => s + (p.pnl ?? 0), 0) * 100) / 100;
+      // Live detail per position: bid/ask, delta, theta, OI from one quotes call; spot per underlying.
+      const ids = out.positions.map((p) => p.optionId).filter((x): x is string => !!x);
+      if (ids.length && schemas.has("get_option_quotes")) {
+        const byId = quotesById(await callTool("get_option_quotes", { instrument_ids: schemaWantsArray(schemas, "get_option_quotes", "instrument_ids") ? ids : ids.join(",") }).catch(() => null));
+        const spots = new Map<string, number>();
+        if (schemas.has("get_equity_quotes")) {
+          const syms = [...new Set(out.positions.map((p) => p.symbol))];
+          const eq = await callTool("get_equity_quotes", { symbols: schemaWantsArray(schemas, "get_equity_quotes", "symbols") ? syms : syms.join(",") }).catch(() => null);
+          for (const [sym, px] of equityPrices(eq)) spots.set(sym, px);
+        }
+        out.positions = out.positions.map((p) => ({ ...p, detail: positionDetail(p, p.optionId ? byId.get(p.optionId) ?? null : null, spots.get(p.symbol) ?? null) }));
+      }
       checks.push(`${positionsTool} (Agentic account): ${out.positions.length} open option position${out.positions.length === 1 ? "" : "s"}`);
     }
     cache = { at: Date.now(), value: out };
@@ -93,4 +105,25 @@ export async function readTool(name: string, args: Record<string, unknown>): Pro
   const { isOrderTool } = await import("./connection.js");
   if (isOrderTool(name) || /^(place|review|preview|exercise|create|add|remove|update|delete|set)/i.test(name)) throw new Error(`${name} isn't a read tool`);
   return callTool(name, args);
+}
+
+function schemaWantsArray(schemas: Map<string, ToolSchema>, tool: string, prop: string): boolean {
+  const t = schemas.get(tool)?.inputSchema.properties?.[prop]?.type as unknown;
+  return t === "array" || (Array.isArray(t) && t.includes("array"));
+}
+
+/** Last price per symbol from a get_equity_quotes result. */
+function equityPrices(data: unknown): Map<string, number> {
+  const out = new Map<string, number>();
+  const walk = (v: unknown, d = 0): void => {
+    if (d > 4 || !v || typeof v !== "object") return;
+    if (Array.isArray(v)) return v.forEach((x) => walk(x, d + 1));
+    const o = v as Record<string, unknown>;
+    const sym = o.symbol;
+    const px = Number(o.last_trade_price ?? o.last_price ?? o.price ?? o.mark_price ?? o.ask_price);
+    if (typeof sym === "string" && Number.isFinite(px) && px > 0) out.set(sym.toUpperCase(), px);
+    Object.values(o).forEach((x) => walk(x, d + 1));
+  };
+  walk(data);
+  return out;
 }

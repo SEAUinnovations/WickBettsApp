@@ -13,6 +13,7 @@ import { OWNER, disconnect, discoverTools, finishConnect, loadConnection, parseP
 import { autoAllowed, declineProposal, executeProposal, recentProposals, runOptionsDesk, settingsOf, startOptionsDesk } from "../services/robinhood/optionsAgents.js";
 import { OPTION_RULES } from "../services/robinhood/greeks.js";
 import { agenticStatus, readTool, toolCatalog, toolDetail } from "../services/robinhood/agentic.js";
+import { deskState } from "../services/robinhood/codeDesk.js";
 import { runZeroDteStudy, startZeroDteDesk, studyAllows } from "../services/robinhood/zeroDteDesk.js";
 import { ZERO_DTE, type Study } from "../services/robinhood/zeroDte.js";
 import { liveReadiness } from "../services/alpaca/lab.js";
@@ -65,6 +66,7 @@ router.get("/", async (_req: Request, res: Response) => {
     settings: settingsOf(c.settings),
     autoAllowed: autoAllowed(),
     anthropicKeySet: hasAnthropicKey(),
+    desk: deskState,
     lastRunAt: c.lastRunAt,
     lastRun: c.lastRun,
     rules: OPTION_RULES,

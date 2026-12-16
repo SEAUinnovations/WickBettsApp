@@ -242,6 +242,8 @@ export function startZeroDteDesk(): void {
   if (started) return;
   started = true;
   // The SPX 0DTE study now runs in the options lab as SPX lanes (nightly backtests, paper, stages).
+  // Its Claude scout needs Anthropic credits; the code desk (codeDesk.ts) follows proven 0DTE lanes instead.
+  if (process.env.OPTIONS_CLAUDE_DESK !== "true") return;
   setInterval(() => void zeroDteTick(), 60_000).unref?.();
 }
 

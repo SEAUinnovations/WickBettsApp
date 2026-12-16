@@ -575,9 +575,10 @@ export const STAGE_LABEL: Record<"study" | "paper" | "proven" | "retired", strin
 export type Stage = "study" | "paper" | "proven" | "retired";
 
 /** Combined score: paper results take over as they accumulate. */
+/** Same weight as the Futures bot gives real trades: the backtest counts as 10 trades, each paper fill as one. */
 export function blendedScore(bt: LaneStats | null, paper: LaneStats | null): number {
-  const w = paper ? Math.min(1, paper.trades / 30) : 0;
-  return (bt?.score ?? 0) * (1 - w) + (paper?.score ?? 0) * w;
+  const n = paper?.trades ?? 0;
+  return ((bt?.score ?? 0) * 10 + (paper?.score ?? 0) * n) / (10 + n);
 }
 
 /** Where a lane should be, given its backtest and paper record. */
