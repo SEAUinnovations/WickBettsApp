@@ -1263,6 +1263,7 @@ const styles = StyleSheet.create({
 /** Robinhood (options desk): sign in with Robinhood's own page; once signed in the button becomes Sign out. */
 function RobinhoodConnectRow({ adminApi, run, busy, armed, confirmTap }: { adminApi: Api; run: Run; busy: string | null; armed: string | null; confirmTap: ConfirmTap }) {
   const active = useActive();
+  const colors = useColors();
   const [st, setSt] = useState<{ connected: boolean; connectedAt: string | null; lastError: string | null } | null>(null);
   const load = useCallback(() => adminApi<{ connected: boolean; connectedAt: string | null; lastError: string | null }>('/robinhood').then(setSt).catch(() => setSt(null)), [adminApi]);
   useEffect(() => {
@@ -1272,7 +1273,11 @@ function RobinhoodConnectRow({ adminApi, run, busy, armed, confirmTap }: { admin
     return () => clearInterval(h);
   }, [load, active]);
   const on = !!st?.connected;
+  // Paste-back sign-in: Robinhood only finishes sign-ins for apps it approved; this uses the localhost
+  // address desktop agents use, and you paste the address the browser lands on.
+  const [paste, setPaste] = useState<{ url: string; msg: string } | null>(null);
   return (
+    <>
     <BrokerRow
       broker="robinhood"
       ok={st ? on : null}
@@ -1291,6 +1296,39 @@ function RobinhoodConnectRow({ adminApi, run, busy, armed, confirmTap }: { admin
             })
       }
     />
+    {!on ? (
+      paste ? (
+        <View style={{ gap: 6, marginTop: 4, marginBottom: 6 }}>
+          <Text style={[ui.small, { color: colors.mutedForeground }]}>
+            After you approve, the browser opens a page at localhost that won't load. Copy that page's full address (it starts with http://localhost:8976/callback?code=) and paste it here. If Robinhood shows its error page instead, it hasn't approved WickBetts yet: ask Robinhood support to allow it.
+          </Text>
+          <Field label="Address from the browser" value={paste.url} onChange={(v) => setPaste({ ...paste, url: v })} placeholder="http://localhost:8976/callback?code=…" />
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <Btn label="Finish sign-in" icon="checkmark" tone="go" disabled={busy !== null || !paste.url.trim()} onPress={() => void run('rh-paste', async () => {
+              try {
+                const r = await adminApi<{ tools: { read: number; order: number } | null }>('/robinhood/connect/paste', 'POST', { url: paste.url });
+                setPaste(null);
+                await load();
+                void r;
+              } catch (e) {
+                setPaste({ ...paste, msg: (e as Error).message });
+              }
+            })} />
+            <Btn label="Cancel" icon="close" onPress={() => setPaste(null)} />
+          </View>
+          {paste.msg ? <Text style={[ui.small, { color: colors.destructive }]}>{paste.msg}</Text> : null}
+        </View>
+      ) : (
+        <Pressable disabled={busy !== null} onPress={() => void run('rh-paste-start', async () => {
+          const r = await adminApi<{ url: string }>('/robinhood/connect', 'POST', { mode: 'paste' });
+          setPaste({ url: '', msg: '' });
+          await WebBrowser.openBrowserAsync(r.url);
+        })} style={{ marginTop: 2, marginBottom: 6 }}>
+          <Text style={{ color: colors.primary, fontSize: 12, fontFamily: 'Inter_600SemiBold' }}>Sign-in failing? Sign in by pasting a link instead</Text>
+        </Pressable>
+      )
+    ) : null}
+    </>
   );
 }
 

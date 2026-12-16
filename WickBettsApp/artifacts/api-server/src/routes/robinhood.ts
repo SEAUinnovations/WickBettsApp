@@ -9,7 +9,7 @@ import { db, brokerConnectionsTable } from "../lib/db.js";
 import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
 import { hasEncryptionKey } from "../lib/secretBox.js";
 import { hasAnthropicKey } from "../lib/anthropic.js";
-import { disconnect, discoverTools, finishConnect, loadConnection, rhRedirectUri, startConnect } from "../services/robinhood/connection.js";
+import { disconnect, discoverTools, finishConnect, loadConnection, parsePastedCallback, rhRedirectUri, startConnect } from "../services/robinhood/connection.js";
 import { autoAllowed, declineProposal, executeProposal, recentProposals, runOptionsDesk, settingsOf, startOptionsDesk } from "../services/robinhood/optionsAgents.js";
 import { OPTION_RULES } from "../services/robinhood/greeks.js";
 import { runZeroDteStudy, startZeroDteDesk, studyAllows } from "../services/robinhood/zeroDteDesk.js";
@@ -76,13 +76,30 @@ router.get("/", async (_req: Request, res: Response) => {
   });
 });
 
-router.post("/connect", async (_req: Request, res: Response) => {
+router.post("/connect", async (req: Request, res: Response) => {
   if (!hasEncryptionKey()) {
     res.status(503).json({ error: "The server has no encryption key: set AUTOTRADE_ENCRYPTION_KEY (or CLERK_SECRET_KEY) in Railway." });
     return;
   }
   try {
-    res.json({ url: await startConnect() });
+    res.json({ url: await startConnect(req.body?.mode === "paste" ? "paste" : "web") });
+  } catch (err) {
+    res.status(400).json({ error: errMsg(err) });
+  }
+});
+
+// POST /api/admin/robinhood/connect/paste { url } — finish a paste-back sign-in with the address
+// Robinhood sent the browser to (http://localhost:8976/callback?code=…&state=…).
+router.post("/connect/paste", async (req: Request, res: Response) => {
+  const p = parsePastedCallback(String(req.body?.url ?? ""));
+  if ("error" in p) {
+    res.status(400).json({ error: p.error });
+    return;
+  }
+  try {
+    await finishConnect(p.state, p.code);
+    const tools = await discoverTools().catch(() => null);
+    res.json({ ok: true, tools: tools ? { read: tools.read.length, order: tools.order.length } : null });
   } catch (err) {
     res.status(400).json({ error: errMsg(err) });
   }

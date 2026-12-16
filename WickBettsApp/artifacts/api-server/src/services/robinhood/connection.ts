@@ -83,6 +83,8 @@ export interface RhTokens {
   accessToken: string;
   refreshToken: string | null;
   expiresAt: number;
+  /** The client the token was issued to (web or paste-back): refreshes must use the same one. */
+  clientId?: string;
 }
 
 export async function loadConnection(): Promise<BrokerConnection> {
@@ -98,11 +100,33 @@ async function saveConnection(patch: Partial<BrokerConnection>): Promise<void> {
   await db.update(brokerConnectionsTable).set({ ...patch, updatedAt: new Date() }).where(eq(brokerConnectionsTable.id, ROW));
 }
 
-/** Registers our app with Robinhood's auth server once (dynamic client registration). */
+/**
+ * Paste-back sign-in: Robinhood only finishes sign-ins for apps it has approved for agent access,
+ * and desktop agents (Claude Code, Cursor) sign in through a localhost address. Robinhood sends the
+ * browser there; the page won't load, and you paste its address back into WickBetts.
+ */
+export function rhLocalRedirectUri(): string {
+  return process.env.ROBINHOOD_LOCAL_REDIRECT_URI?.trim() || "http://localhost:8976/callback";
+}
+
+type SavedClients = Record<string, string>; // redirect URI → client id
+
+function savedClients(raw: string | null | undefined): SavedClients {
+  if (!raw) return {};
+  try {
+    const j = JSON.parse(raw);
+    if (j && typeof j.id === "string" && typeof j.redirectUri === "string") return { [j.redirectUri]: j.id }; // old single-client shape
+    return j && typeof j === "object" ? (j as SavedClients) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Registers our app with Robinhood's auth server once per redirect address (dynamic client registration). */
 async function clientId(redirectUri: string): Promise<string> {
   const row = await loadConnection();
-  const saved = row.clientId ? (JSON.parse(row.clientId) as { id: string; redirectUri: string }) : null;
-  if (saved && saved.redirectUri === redirectUri) return saved.id;
+  const clients = savedClients(row.clientId);
+  if (clients[redirectUri]) return clients[redirectUri]!;
   const meta = await authMeta();
   const res = await fetch(meta.registration_endpoint, {
     method: "POST",
@@ -119,22 +143,22 @@ async function clientId(redirectUri: string): Promise<string> {
   });
   const j: any = await res.json().catch(() => null);
   if (!res.ok || !j?.client_id) throw new Error(`Robinhood client registration failed (${res.status}): ${JSON.stringify(j).slice(0, 160)}`);
-  await saveConnection({ clientId: JSON.stringify({ id: j.client_id, redirectUri }) });
+  await saveConnection({ clientId: JSON.stringify({ ...clients, [redirectUri]: j.client_id }) });
   return j.client_id;
 }
 
-const pending = new Map<string, { verifier: string; at: number }>();
+const pending = new Map<string, { verifier: string; at: number; redirectUri: string }>();
 
-/** Starts "Connect Robinhood": returns the URL of Robinhood's sign-in page. */
-export async function startConnect(): Promise<string> {
-  const redirectUri = rhRedirectUri();
+/** Starts "Connect Robinhood": returns the URL of Robinhood's sign-in page. `paste` uses the localhost address. */
+export async function startConnect(mode: "web" | "paste" = "web"): Promise<string> {
+  const redirectUri = mode === "paste" ? rhLocalRedirectUri() : rhRedirectUri();
   if (!redirectUri) throw new Error("No public URL for the callback: set ROBINHOOD_OAUTH_REDIRECT_URI (or RAILWAY_PUBLIC_DOMAIN).");
   const id = await clientId(redirectUri);
   const meta = await authMeta();
   const { verifier, challenge } = pkcePair();
   const state = randomBytes(18).toString("base64url");
   for (const [k, v] of pending) if (Date.now() - v.at > 15 * 60_000) pending.delete(k);
-  pending.set(state, { verifier, at: Date.now() });
+  pending.set(state, { verifier, at: Date.now(), redirectUri });
   return authorizeUrl(meta, id, redirectUri, state, challenge);
 }
 
@@ -156,10 +180,10 @@ export async function finishConnect(state: string, code: string): Promise<void> 
   const p = pending.get(state);
   pending.delete(state);
   if (!p || Date.now() - p.at > 15 * 60_000) throw new Error("This sign-in link expired. Start Connect Robinhood again from the app.");
-  const redirectUri = rhRedirectUri()!;
+  const redirectUri = p.redirectUri;
   const id = await clientId(redirectUri);
   const t = await tokenRequest({ grant_type: "authorization_code", code, redirect_uri: redirectUri, client_id: id, code_verifier: p.verifier, resource: RH_MCP_URL });
-  await saveConnection({ tokenCiphertext: encryptSecret(JSON.stringify(t)), connectedAt: new Date(), lastError: null });
+  await saveConnection({ tokenCiphertext: encryptSecret(JSON.stringify({ ...t, clientId: id })), connectedAt: new Date(), lastError: null });
 }
 
 export async function disconnect(): Promise<void> {
@@ -182,9 +206,10 @@ export async function accessToken(): Promise<string | null> {
     return null;
   }
   try {
-    const id = await clientId(rhRedirectUri()!);
+    const id = t.clientId ?? (await clientId(rhRedirectUri()!));
     const next = await tokenRequest({ grant_type: "refresh_token", refresh_token: t.refreshToken, client_id: id, resource: RH_MCP_URL });
     if (!next.refreshToken) next.refreshToken = t.refreshToken;
+    next.clientId = id;
     await saveConnection({ tokenCiphertext: encryptSecret(JSON.stringify(next)), lastError: null });
     return next.accessToken;
   } catch (err) {
@@ -237,3 +262,5 @@ export async function discoverTools(): Promise<{ read: string[]; order: string[]
   await saveConnection({ tools });
   return tools;
 }
+
+export { parsePastedCallback } from "./pasteBack.js";
