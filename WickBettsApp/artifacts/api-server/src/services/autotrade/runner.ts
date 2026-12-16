@@ -19,6 +19,7 @@
 
 import { needsHuman, requestApproval, staleReason, waitFor } from "./tradeApprovals.js";
 import "./approvalNotifier.js";
+import { approvalChart } from "./approvalChart.js";
 import { accountDayStart, accountTradingEquity, clearResetHalts } from "../capital.js";
 import { accountFunds, applyMarginCap, blownReason, creditChanged, DEFAULT_LEVERAGE, isCreditHalt, marginCapLots, openPnlOf, stateHasOpenPnl } from "./accountFunds.js";
 import { alpacaStreamStatus, startAlpacaStream } from "../alpaca/stream.js";
@@ -2029,6 +2030,7 @@ async function tickStrategy(
   // The equation passed, but most single trades on this lane lose. Demo just takes it (testing).
   const laneStats = strat.stats as { winRate?: number; avgR?: number } | null;
   if (needsHuman(acct.environment === "live", laneStats?.winRate)) {
+    const snapshot = await approvalChart(closed, { symbol: inst.symbol, side: idea.side, entry, stop: sl, target: tp, lane: strategyBasis(strat).title, tfLabel: strat.timeframe, why: idea.reason }).catch(() => null);
     const req = requestApproval(
       `${strat.id}:${idea.barTime}`,
       {
@@ -2062,6 +2064,7 @@ async function tickStrategy(
         if (!ok) throw new Error("The broker rejected the order (see the bot log)");
         return `Placed ${idea.side.toUpperCase()} ${sizing.lots} ${inst.symbol} @ ~${px}`;
       },
+      snapshot,
     );
     if (req) {
       await logEvent({ ...base, kind: "suggestion", entryPrice: entry, stopLoss: sl, takeProfit: tp, lots: sizing.lots, message: `Waiting for your approval (LIVE): ${laneStats!.winRate! < 1 ? Math.round(laneStats!.winRate! * 100) : "?"}% win-rate lane; ${edge.note}. Expires in ${Math.round(waitFor(tfMs) / 60_000)} min.` });

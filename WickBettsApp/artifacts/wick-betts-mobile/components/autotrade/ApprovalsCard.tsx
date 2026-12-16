@@ -3,7 +3,7 @@
 // on Approve, after a fresh price check. No answer before the timer runs out =
 // skipped. Hidden when nothing is pending or recent.
 import React, { useCallback, useEffect, useState } from 'react';
-import { Text, View } from 'react-native';
+import { Image, Text, View } from 'react-native';
 import { Card } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { fmtClock } from '@/lib/displayTime';
@@ -31,6 +31,7 @@ interface PendingTrade {
   expiresAt: number;
   status: 'pending' | 'placed' | 'skipped' | 'expired' | 'failed';
   result?: string;
+  hasChart?: boolean;
 }
 
 const RED = '#EF4444';
@@ -42,6 +43,8 @@ export function ApprovalsCard({ api }: { api: Api }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState('');
   const [now, setNow] = useState(Date.now());
+  // Chart snapshots taken when the bot asked, by request id (data URIs).
+  const [charts, setCharts] = useState<Record<string, string>>({});
 
   const load = useCallback(() => {
     api<{ approvals: PendingTrade[] }>('/approvals').then((j) => setRows(j.approvals)).catch((e) => setErr((e as Error).message));
@@ -70,6 +73,14 @@ export function ApprovalsCard({ api }: { api: Api }) {
   };
 
   const pending = rows.filter((r) => r.status === 'pending' && r.expiresAt > now);
+  useEffect(() => {
+    for (const r of rows) {
+      if (r.status !== 'pending' || !r.hasChart || charts[r.id]) continue;
+      api<{ uri: string }>(`/approvals/${r.id}/chart`)
+        .then((j) => setCharts((m) => ({ ...m, [r.id]: j.uri })))
+        .catch(() => {});
+    }
+  }, [rows, api, charts]);
   const recent = rows.filter((r) => r.status !== 'pending' || r.expiresAt <= now).slice(0, 4);
   if (!pending.length && !recent.length) return null;
 
@@ -96,6 +107,9 @@ export function ApprovalsCard({ api }: { api: Api }) {
               {r.edgeP !== null ? ` · equation ${Math.round(r.edgeP * 100)}% odds${r.edgeEv !== null ? `, EV ${r2(r.edgeEv)}` : ''}` : ''}
             </Text>
             <Text style={[s.small, { color: colors.mutedForeground }]}>{r.why}</Text>
+            {charts[r.id] ? (
+              <Image source={{ uri: charts[r.id] }} style={{ width: '100%', aspectRatio: 1100 / 600, marginTop: 8, borderRadius: 6 }} resizeMode="contain" accessibilityLabel={`${r.symbol} chart with the planned entry, stop and target`} />
+            ) : null}
             <Text style={[s.small, { color: left < 120 ? '#FDBA74' : colors.mutedForeground, marginTop: 2 }]}>
               {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')} left (asked {fmtClock(r.createdAt)})
             </Text>

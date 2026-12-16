@@ -52,10 +52,14 @@ export interface PendingTrade {
   expiresAt: number;
   status: ApprovalStatus;
   result?: string;
+  /** A chart snapshot is attached (GET /approvals/:id/chart). */
+  hasChart: boolean;
 }
 
 interface Entry {
   trade: PendingTrade;
+  /** Base64 PNG of the chart when the bot asked (approvalChart.ts). */
+  chart: string | null;
   /** Places the order now (re-checks price inside); resolves with a note, throws on failure. */
   place: () => Promise<string>;
 }
@@ -103,12 +107,12 @@ function sweep(now = Date.now()): void {
 }
 
 /** Asks for approval; returns the request, or null when this signal already has one. */
-export function requestApproval(key: string, trade: Omit<PendingTrade, "id" | "createdAt" | "status">, place: Entry["place"]): PendingTrade | null {
+export function requestApproval(key: string, trade: Omit<PendingTrade, "id" | "createdAt" | "status" | "hasChart">, place: Entry["place"], chart: string | null = null): PendingTrade | null {
   sweep();
   const prev = byKey.get(key);
   if (prev && entries.has(prev)) return null;
-  const t: PendingTrade = { ...trade, id: randomUUID(), createdAt: Date.now(), status: "pending" };
-  entries.set(t.id, { trade: t, place });
+  const t: PendingTrade = { ...trade, id: randomUUID(), createdAt: Date.now(), status: "pending", hasChart: !!chart };
+  entries.set(t.id, { trade: t, place, chart });
   byKey.set(key, t.id);
   if (byKey.size > 500) byKey.delete(byKey.keys().next().value!);
   try {
@@ -118,6 +122,11 @@ export function requestApproval(key: string, trade: Omit<PendingTrade, "id" | "c
   }
   logger.info(`[approvals] ${t.accountLabel}: ${t.side} ${t.symbol} waits for approval (${t.lane}, ${Math.round(t.laneWinRate * 100)}% wins)`);
   return t;
+}
+
+/** The chart snapshot for a request (base64 PNG), or null. */
+export function approvalChartFor(id: string): string | null {
+  return entries.get(id)?.chart ?? null;
 }
 
 export function listApprovals(): PendingTrade[] {

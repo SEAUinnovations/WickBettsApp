@@ -7,6 +7,7 @@
 // SMA / volume / market-context gates, risk % sizing, daily loss limit,
 // weekly goal multiplier, trailing stop from the first profit, journal.
 
+import { approvalChart } from "./approvalChart.js";
 import { needsHuman, requestApproval, staleReason, waitFor } from "./tradeApprovals.js";
 import { accountDayStart, accountTradingEquity } from "../capital.js";
 import { deskCheck, syncAccount } from "../deskBus.js";
@@ -405,6 +406,7 @@ async function tickLane(
 
   // LIVE + a proven lane that wins under 40% of the time: ask a human first (tradeApprovals.ts).
   if (needsHuman(acct.environment === "live", laneStats?.winRate)) {
+    const snapshot = await approvalChart(closed, { symbol: contract, side: idea.side, entry: last, stop, target, lane: strategyBasis(lane).title, tfLabel: lane.timeframe, why: idea.reason }).catch(() => null);
     const req = requestApproval(
       `${lane.id}:${idea.barTime}`,
       {
@@ -436,6 +438,7 @@ async function tickLane(
         if (!ok) throw new Error("The broker rejected the order (see the bot log)");
         return `Placed ${idea.side.toUpperCase()} ${qty} ${contract} @ ~${px}`;
       },
+      snapshot,
     );
     if (req) await logEvent({ ...base, kind: "suggestion", entryPrice: last, stopLoss: stop, takeProfit: target, lots: qty, message: `Waiting for your approval (LIVE): ${Math.round(laneStats!.winRate! * 100)}% win-rate lane; ${edge.note}. Expires in ${Math.round(waitFor(tfMs) / 60_000)} min.` });
     return false;

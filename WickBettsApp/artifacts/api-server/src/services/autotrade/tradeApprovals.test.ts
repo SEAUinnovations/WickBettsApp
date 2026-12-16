@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { _resetApprovals, approveTrade, HUMAN_CHECK, listApprovals, needsHuman, requestApproval, skipTrade, staleReason, waitFor } from "./tradeApprovals.js";
+import { _resetApprovals, approvalChartFor, approveTrade, HUMAN_CHECK, listApprovals, needsHuman, requestApproval, skipTrade, staleReason, waitFor } from "./tradeApprovals.js";
 import { gradeLane, stageFor, type SimTrade } from "./pipeline.js";
 
 const base = {
@@ -73,4 +73,14 @@ test("a low win-rate lane that makes money isn't benched; one that doesn't is", 
   // Under 15%: never, whatever the average.
   const rare = mk(Array.from({ length: 80 }, (_, i) => (i % 10 === 0 ? 12 : -1)));
   assert.equal(stageFor(gradeLane(rare, NOW)).stage, "benched");
+});
+
+test("a request keeps its chart snapshot", () => {
+  _resetApprovals();
+  const t = requestApproval("lane:chart", { ...base, expiresAt: Date.now() + 60_000 }, async () => "x", "iVBORw0KGgo=")!;
+  assert.equal(t.hasChart, true);
+  assert.equal(approvalChartFor(t.id), "iVBORw0KGgo=");
+  const n = requestApproval("lane:nochart", { ...base, expiresAt: Date.now() + 60_000 }, async () => "x")!;
+  assert.equal(n.hasChart, false);
+  assert.equal(approvalChartFor(n.id), null);
 });
