@@ -68,6 +68,7 @@ import { atr, closedBars, srZones, swingPivots, timeframeMs, type Bar, type Side
 import { detectThesis } from "./patterns.js";
 import { evaluateOrbRetest } from "./orb.js";
 import { ENGULF_TRAIL, emergencyStop, engulfTrailStop, stopBreached, trailStop } from "./trailing.js";
+import { edgeEngage, edgeScore, edgeTags, learnedWeights } from "./setupScore.js";
 import { eventKey, forgetOwner, handModeFromEnv, handTradeAction, HAND_STOP_GRACE_MS, knownOwner, matchBotOrder, positionOwner, rememberOwner, type Owner } from "./ownership.js";
 import { mtfEntry, orbParams } from "./pipeline.js";
 import { SMA_TFS, SMA_TF_MS, maConfluence, maSeries, maStateAt, smaGate, smaSettings } from "./sma.js";
@@ -1815,7 +1816,7 @@ async function tickStrategy(
     smaLive = conf.coverage < 0.3 ? null : v.ok;
   }
   const vol = volumeConfluence(closed, idea.side);
-  const liveTags: Tags = { ...volumeTags(closed, idea.side), sma: smaLive, session: ctx.session !== null, candles: candleTag(closed, idea.side) };
+  const liveTags: Tags = { ...volumeTags(closed, idea.side), sma: smaLive, session: ctx.session !== null, candles: candleTag(closed, idea.side), ...edgeTags(closed, idea.side) };
   const laneConf = (strat.stats as { confluence?: Parameters<typeof confluenceGate>[0] } | null)?.confluence;
   const prof = RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)];
   // Aggressive: the lane must still be high-probability now (stats can change between gradings).
@@ -1829,6 +1830,18 @@ async function tickStrategy(
   const cg = confluenceGate(laneConf, liveTags, { minEdgeR: prof.confluenceMinEdgeR, alwaysRequire: prof.alwaysRequire });
   if (!cg.ok) {
     await logEvent({ ...base, kind: "risk_block", message: cg.reason });
+    return false;
+  }
+  // The setup-edge equation (setupScore.ts): price action + order flow + volume, weighted by
+  // what this lane's backtest proved, into win odds and expected value. Below the profile's bar: no trade.
+  const edge = edgeScore(closed, idea.side, {
+    baseWinRate: (strat.stats as { winRate?: number } | null)?.winRate ?? null,
+    rr: (idea.targetDistance ?? idea.stopDistance * strat.rewardRiskRatio) / idea.stopDistance,
+    weights: learnedWeights(laneConf),
+  });
+  const eg = edgeEngage(edge, prof.edge);
+  if (!eg.ok) {
+    await logEvent({ ...base, kind: "risk_block", message: eg.reason });
     return false;
   }
 
@@ -1972,7 +1985,7 @@ async function tickStrategy(
       message:
         `${idea.side.toUpperCase()} ${sizing.lots} ${inst.symbol} @ ~${entry}, risking ~${sizing.riskAmount.toFixed(2)} ${inst.accountCurrency}` +
         contextNote +
-        `; ${vol.note}; ${cg.note}${desk.note ? `; ${desk.note}` : ""}`,
+        `; ${vol.note}; ${cg.note}; ${edge.note}${desk.note ? `; ${desk.note}` : ""}`,
       payload: { order: response, plan, basis } as any,
     }, plan);
     ctx.placed?.add(inst.ins.tradableInstrumentId);

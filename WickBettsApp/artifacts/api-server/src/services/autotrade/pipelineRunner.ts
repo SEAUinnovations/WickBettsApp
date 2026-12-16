@@ -39,6 +39,7 @@ import {
   type LaneStats,
   type Stage,
 } from "./pipeline.js";
+import { edgeTags } from "./setupScore.js";
 
 const REGRADE_MS = 6 * 3_600_000;
 export const HISTORY_DAYS: Record<"5m" | "15m" | "1H", number> = { "5m": 90, "15m": 90, "1H": 240 };
@@ -176,7 +177,9 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     // Settled lanes keep their stored backtest; only real trades move them (a copied backtest doesn't count).
     const storedOf = (l: AutotradeStrategy) => (copied(l) || staleScalp(l) ? null : ((l.stats as (LaneStats & { settled?: boolean; historyDays?: number }) | null) ?? null));
     // Settled lanes without a confluence study get one more backtest to measure it.
-    const settledLane = (l: AutotradeStrategy) => storedOf(l)?.settled === true && !!storedOf(l)?.confluence;
+    // Settled lanes skip backtests, unless their trades were tagged before the current tag set
+    // (GRADING.tagsVersion: price action + setup edge): then once more, so they learn the new reads.
+    const settledLane = (l: AutotradeStrategy) => storedOf(l)?.settled === true && !!storedOf(l)?.confluence && (storedOf(l) as { tagsVersion?: number } | null)?.tagsVersion === GRADING.tagsVersion;
     for (const lane of live.filter(settledLane)) {
       const stats = storedOf(lane)!;
       const { stage, why } = gateLive(promoteSettled(withReal(stageFor(stats), lane, stats.avgR), stats, true, pooledFor(lane)), lane);
@@ -288,7 +291,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
           stage: g.stage,
           stageReason: why,
           stats: g.stats
-            ? ({ ...g.stats, record: records.get(g.lane.id) ?? null, realOrders: realOrders.get(g.lane.id) ?? 0, version: GRADING.version, settled: g.settled === true, historyDays: g.historyDays ?? null, ...(g.lane.playbook === "scalp_5m" ? { scalpVersion: SCALP.version } : {}) } as any)
+            ? ({ ...g.stats, record: records.get(g.lane.id) ?? null, realOrders: realOrders.get(g.lane.id) ?? 0, version: GRADING.version, tagsVersion: GRADING.tagsVersion, settled: g.settled === true, historyDays: g.historyDays ?? null, ...(g.lane.playbook === "scalp_5m" ? { scalpVersion: SCALP.version } : {}) } as any)
             : g.lane.stats,
           gradedAt: new Date(),
           enabled: on,
@@ -397,7 +400,8 @@ function laneTagger(bars: Bar[], tfMs: number): Tagger {
   const series = smaSeriesFrom(bars, tfMs);
   return (window, idea) => {
     const at = idea.barTime + tfMs;
-    return { ...volumeTags(window, idea.side), sma: smaTag(series, at, idea.side), session: sessionTag(at), candles: candleTag(window, idea.side) };
+    // edge / pa: the setup-edge equation (setupScore.ts), so every lane learns whether it pays here.
+    return { ...volumeTags(window, idea.side), sma: smaTag(series, at, idea.side), session: sessionTag(at), candles: candleTag(window, idea.side), ...edgeTags(window, idea.side) };
   };
 }
 

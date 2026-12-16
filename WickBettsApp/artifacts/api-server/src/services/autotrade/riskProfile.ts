@@ -31,6 +31,7 @@
 // back it (no ¾ / half-size trades: it waits for a full-conviction setup).
 
 import type { ConfluenceKey } from "./confluence.js";
+import type { EdgeGate } from "./setupScore.js";
 
 /** Which lanes a profile may trade at all, beyond the pipeline's stages (aggressive only today). */
 export interface LaneGate {
@@ -183,6 +184,11 @@ export interface ProfileSpec {
   laneGate?: LaneGate;
   /** Skip a trade the market context only partly backs (¾ or half size) instead of taking it smaller. */
   requireFullContext?: boolean;
+  /**
+   * Setup edge needed to engage (setupScore.ts): price action + order flow + volume
+   * combined (E, −1..+1) and the expected value it implies (EV, in R).
+   */
+  edge: EdgeGate;
   summary: string;
 }
 
@@ -196,6 +202,7 @@ export const RISK_PROFILES: Record<RiskProfile, ProfileSpec> = {
     confluenceMinEdgeR: 0.1,
     alwaysRequire: ["sma"],
     goalAutoMax: 1,
+    edge: { minE: 0.15, minEV: 0.2 },
     summary: "0.5% a trade, stop the session at −2%. Only proven lanes, with the trend (SMA stack) and every confluence that has shown an edge. Fewer, cleaner trades.",
   },
   moderate: {
@@ -207,6 +214,7 @@ export const RISK_PROFILES: Record<RiskProfile, ProfileSpec> = {
     confluenceMinEdgeR: 0.15,
     alwaysRequire: [],
     goalAutoMax: 1.5,
+    edge: { minE: 0, minEV: 0.1 },
     summary: "1% a trade, stop the session at −4%. Proven lanes plus promising ones at half size; confluences that proved an edge are required.",
   },
   high: {
@@ -218,6 +226,7 @@ export const RISK_PROFILES: Record<RiskProfile, ProfileSpec> = {
     confluenceMinEdgeR: 0.3,
     alwaysRequire: [],
     goalAutoMax: 2,
+    edge: { minE: -0.15, minEV: 0 },
     summary: "2% a trade, stop the session at −6%. Promising lanes at full size; only strongly proven confluences block. More trades, bigger swings.",
   },
   aggressive: {
@@ -235,6 +244,8 @@ export const RISK_PROFILES: Record<RiskProfile, ProfileSpec> = {
     minRiskPct: 10,
     laneGate: AGGRESSIVE_GATE,
     requireFullContext: true,
+    // The strictest: price action, order flow and volume clearly with it, and a solid expected value.
+    edge: { minE: 0.25, minEV: 0.3 },
     summary: "Best setups only: lanes with ≥45% wins (or ≥20% when each trade makes ≥+0.50R), profit factor ≥1.5 and ≥+0.20R a trade in the backtest, or a real record (bot and hand trades on the setup) that good; the best one per market (8 at most), with the trend and full market-context backing. 10% a trade under $1,000, one at a time; steps down to 7.5%, 5% and 3% as it grows (auto risk on). Session stops after two full losses, size halves after two losses in a row, halts 50% below its peak.",
   },
 };

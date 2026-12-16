@@ -22,6 +22,7 @@ import type { Bar, TradeIdea } from "../autotrade/strategy.js";
 import { sessionTag, smaSeriesFrom, smaTag, volumeTags, type Tags } from "../autotrade/confluence.js";
 import { candleTag } from "../autotrade/candles.js";
 import type { VBar } from "../autotrade/volume.js";
+import { edgeTags } from "../autotrade/setupScore.js";
 
 /** "orb" = the original opening-range breakout; the rest are GenesisFX playbook keys. */
 export const OPTION_SIGNALS = ["orb", "smc_15m", "ema_15m", "pattern_15m", "pattern_30m", "pattern_1h", "pattern_1h_orb", "orb_15m", "orb_1h", "candles_5m", "candles_15m"] as const;
@@ -83,7 +84,7 @@ export function entryTags(bars5: Bar[], signal: Exclude<OptionSignal, "orb">, id
   const tfMs = TF_MS[pb.timeframe];
   const window = closedOn(bars5, tfMs, closeT).slice(-240) as VBar[];
   const series = smaSeriesFrom(closedOn(bars5, tfMs, closeT), tfMs);
-  return { ...volumeTags(window, idea.side), sma: smaTag(series, closeT, idea.side), session: sessionTag(closeT - FIVE), candles: candleTag(window, idea.side) };
+  return { ...volumeTags(window, idea.side), sma: smaTag(series, closeT, idea.side), session: sessionTag(closeT - FIVE), candles: candleTag(window, idea.side), ...edgeTags(window, idea.side) };
 }
 
 /** Underlying stop and target levels from an idea. */

@@ -58,6 +58,8 @@ import { closeLink, copyIndex, followingGroup, recordLink } from "../copy/groups
 import { copyCheck, propCopyRiskUsd, withTimeout } from "../copy/plan.js";
 import { termsAcceptedByOwner } from "../terms.js";
 import { propLaneBasis, type TradeBasis } from "../../tradeBasis.js";
+import { edgeEngage, edgeScore } from "../setupScore.js";
+import { RISK_PROFILES, profileOf } from "../riskProfile.js";
 
 // ── Account config ──────────────────────────────────────────────────────────
 
@@ -419,6 +421,13 @@ async function findEntries(acct: AutotradeAccount, client: TradovateClient, rule
       await logEvent({ ...base, kind: "risk_block", message: vb });
       continue;
     }
+    // The setup-edge equation (setupScore.ts) at the lane's fixed reward:risk.
+    const edge = edgeScore(closed, idea.side, { baseWinRate: (lane.stats as { winRate?: number } | null)?.winRate ?? null, rr: lane.rr });
+    const eg = edgeEngage(edge, RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)].edge);
+    if (!eg.ok) {
+      await logEvent({ ...base, kind: "risk_block", message: eg.reason });
+      continue;
+    }
     const snap = latestContext();
     if (snap) {
       const inputs = inputsAt(snap, nowMs);
@@ -480,7 +489,7 @@ async function findEntries(acct: AutotradeAccount, client: TradovateClient, rule
         message:
           `[prop ${rules.label}] ` +
           orderPreview({ side: idea.side, qty, contract, entry: last, stop: firstStop, strategyStop, target, rr: lane.rr, holdSec: set.minHoldSec, riskUsd: qty * safetyPts * fut.pointValue }) +
-          ` · ${lane.playbook}, pass odds ${(odds.odds.pass * 100).toFixed(0)}% · loss budget left $${st.lossBudget.toFixed(0)}; ${vol.note}`,
+          ` · ${lane.playbook}, pass odds ${(odds.odds.pass * 100).toFixed(0)}% · loss budget left $${st.lossBudget.toFixed(0)}; ${vol.note}; ${edge.note}`,
         payload: { order: r.raw, odds: odds.odds, basis } as any,
       });
       // Copy trading: followers get this trade now, in parallel, each inside its own Lucid limits.

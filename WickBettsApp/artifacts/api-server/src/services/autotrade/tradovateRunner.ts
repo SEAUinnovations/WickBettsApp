@@ -34,6 +34,9 @@ import { FUTURES_ROOT, contractFor, futuresBars, lastFuturesPrice, startDatabent
 import { TradovateClient, contractsFor, toTick, type TvEnvironment, type TvPosition } from "./tradovate.js";
 import { countTradesSince, logEvent, rulesOf } from "./runner.js";
 import { strategyBasis, type TradeBasis } from "../tradeBasis.js";
+import { edgeEngage, edgeScore, learnedWeights } from "./setupScore.js";
+/** Target distance in points for an idea (its own, or the lane's reward:risk). */
+const targetPtsFor = (idea: { targetDistance?: number | null }, stopPts: number, rr: number) => idea.targetDistance ?? stopPts * rr;
 
 // ── Clients ─────────────────────────────────────────────────────────────────
 
@@ -327,6 +330,14 @@ async function tickLane(
     await logEvent({ ...base, kind: "risk_block", message: vb });
     return false;
   }
+  // The setup-edge equation (setupScore.ts), weighted by what this lane's backtest proved.
+  const laneStats = lane.stats as { winRate?: number; confluence?: Parameters<typeof learnedWeights>[0] } | null;
+  const edge = edgeScore(closed, idea.side, { baseWinRate: laneStats?.winRate ?? null, rr: targetPtsFor(idea, idea.stopDistance, lane.rewardRiskRatio) / idea.stopDistance, weights: learnedWeights(laneStats?.confluence) });
+  const eg = edgeEngage(edge, RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)].edge);
+  if (!eg.ok) {
+    await logEvent({ ...base, kind: "risk_block", message: eg.reason });
+    return false;
+  }
   let sizeMult = 1;
   const snap = latestContext();
   if (lane.useMarketContext && snap) {
@@ -370,7 +381,7 @@ async function tickLane(
       stopLoss: stop,
       takeProfit: target,
       brokerOrderId: r.orderId !== null ? String(r.orderId) : null,
-      message: `${idea.side.toUpperCase()} ${qty} ${contract} @ ~${last}, stop ${stop}, target ${target}, risking ~$${(qty * stopPts * fut.pointValue).toFixed(0)}; ${vol.note}`,
+      message: `${idea.side.toUpperCase()} ${qty} ${contract} @ ~${last}, stop ${stop}, target ${target}, risking ~$${(qty * stopPts * fut.pointValue).toFixed(0)}; ${vol.note}; ${edge.note}`,
       payload: { order: r.raw, basis } as any,
     });
     return true;
