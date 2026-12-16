@@ -6,11 +6,11 @@
 
 import { SCALP } from "./scalp.js";
 import { normalSpread } from "./spreadWatch.js";
-import { manualStudy } from "./manualEvidence.js";
+import { manualEvidenceFor, manualStudy } from "./manualEvidence.js";
 import { sessionTag, smaSeriesFrom, smaTag, volumeTags } from "./confluence.js";
 import { pickLaneSource, riskFieldsFrom, type RiskFields } from "./laneSource.js";
 import { candleTag } from "./candles.js";
-import { RISK_PROFILES, profileOf, pickGatedLanes, type GateStats } from "./riskProfile.js";
+import { RISK_PROFILES, profileOf, pickGatedLanes, type GateRecord, type GateStats } from "./riskProfile.js";
 import type { RealStats, Tagger } from "./pipeline.js";
 import { REAL_RULES } from "./pipeline.js";
 import type { Bar } from "./strategy.js";
@@ -245,11 +245,21 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     // Every qualifying lane is switched on; the risk rules still allow only
     // one open position per symbol, so the first setup to fire takes it.
     let pickedIds = new Set(graded.filter((g) => riskScaleFor(g.stage, env as "demo" | "live", prof.probation) > 0).map((g) => g.lane.id));
-    // Aggressive: high-probability lanes only (riskProfile.ts laneGate), the best per symbol, a handful at most.
+    // Each lane's real record: the bots' real trades on its playbook and market (all accounts)
+    // plus the owner's hand trades its signal matched (manualStudy.ts). Kept with the stats.
+    const recordOf = (lane: AutotradeStrategy): GateRecord | null => {
+      const r = pooledFor(lane);
+      if (!r || !r.closed || r.avgR === null) return null;
+      return { n: r.rCount ?? r.closed, winRate: r.wins / r.closed, avgR: r.avgR, hand: manualEvidenceFor(lane.playbook, lane.symbol).length };
+    };
+    const records = new Map(graded.map((g) => [g.lane.id, recordOf(g.lane)]));
+    // Aggressive: the best setups only (riskProfile.ts laneGate), by backtest or real record,
+    // the best per market, a handful at most. Lanes still learning or on probation can get in
+    // on their real record; benched and retired lanes can't.
     const gateWhy = new Map<string, string>();
     if (prof.laneGate) {
       const gated = pickGatedLanes(
-        graded.filter((g) => pickedIds.has(g.lane.id)).map((g) => ({ id: g.lane.id, symbol: g.lane.symbol, stage: g.stage, stats: g.stats as GateStats | null })),
+        graded.map((g) => ({ id: g.lane.id, symbol: g.lane.symbol, stage: g.stage, stats: { ...(g.stats ?? {}), record: records.get(g.lane.id) ?? null } as GateStats })),
         prof.laneGate,
       );
       pickedIds = gated.on;
@@ -260,7 +270,8 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     const changes: string[] = [];
     for (const g of graded) {
       const on = pickedIds.has(g.lane.id);
-      const scale = riskScaleFor(g.stage, env, prof.probation);
+      // A lane the gate picked trades full size (the profile's own risk); otherwise by stage.
+      const scale = prof.laneGate ? (on ? 1 : 0) : riskScaleFor(g.stage, env, prof.probation);
       if (on) trading++;
       const why = on
         ? g.why
@@ -277,7 +288,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
           stage: g.stage,
           stageReason: why,
           stats: g.stats
-            ? ({ ...g.stats, realOrders: realOrders.get(g.lane.id) ?? 0, version: GRADING.version, settled: g.settled === true, historyDays: g.historyDays ?? null, ...(g.lane.playbook === "scalp_5m" ? { scalpVersion: SCALP.version } : {}) } as any)
+            ? ({ ...g.stats, record: records.get(g.lane.id) ?? null, realOrders: realOrders.get(g.lane.id) ?? 0, version: GRADING.version, settled: g.settled === true, historyDays: g.historyDays ?? null, ...(g.lane.playbook === "scalp_5m" ? { scalpVersion: SCALP.version } : {}) } as any)
             : g.lane.stats,
           gradedAt: new Date(),
           enabled: on,

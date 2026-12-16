@@ -20,7 +20,10 @@ export interface SetupRead {
   candle: string | null;
   session: Session;
   rsiZone: "oversold" | "neutral" | "overbought" | null;
-  /** Bot playbooks whose signal matched (same side, on the entry bar or the one before). */
+  /**
+   * Bot playbooks whose signal matched (same side): 5m lanes on any of the last 3 bars
+   * before entry (15 min), 15m and 1H lanes on their last 2 closed bars.
+   */
   playbooks: Array<{ key: string; stopDistance: number }>;
   /** e.g. "with-trend pullback at a level, london" */
   signature: string;
@@ -83,23 +86,49 @@ export function readSetup(bars: Bar[], side: Side, symbol: string): SetupRead | 
   const r = rsi(closes, 14)[i];
   const rsiZone = r === undefined || !Number.isFinite(r) ? null : r < 30 ? "oversold" : r > 70 ? "overbought" : "neutral";
 
-  const playbooks: SetupRead["playbooks"] = [];
-  for (const pb of PLAYBOOKS) {
-    if (pb.timeframe !== "5m" || pb.type === "mtf_pattern") continue;
-    const ev = evaluatorForPlaybook(pb, symbol);
-    for (const end of [i, i - 1]) {
-      const idea = ev.evaluate(bars.slice(Math.max(0, end + 1 - ev.window), end + 1));
-      if (idea && idea.side === side && idea.stopDistance > 0) {
-        playbooks.push({ key: pb.key, stopDistance: idea.stopDistance });
-        break;
-      }
-    }
-  }
+  const playbooks = matchPlaybooks(bars, side, symbol);
 
   const session = sessionOf(bars[i]!.t + 300_000);
   const trendWord = withTrend === null ? "" : withTrend ? "with-trend " : "counter-trend ";
   const signature = `${trendWord}${location}${atLevel ? " at a level" : ""}, ${session}`;
   return { side, withTrend, location, atLevel, candle, session, rsiZone, playbooks, signature, atr: a };
+}
+
+const TF_OF: Record<string, number> = { "5m": 300_000, "15m": 900_000, "1H": 3_600_000 };
+/** How many of a timeframe's latest closed bars a hand entry may follow a signal by. */
+const LOOKBACK: Record<string, number> = { "5m": 3, "15m": 2, "1H": 2 };
+
+/**
+ * Bot playbooks whose signal fired, on the hand trade's side, shortly before the entry:
+ * 5m lanes on the 5m bars, 15m and 1H lanes on 5m bars rolled up (only buckets that
+ * had fully closed by the entry). mtf_pattern lanes need their own simulator: skipped.
+ */
+export function matchPlaybooks(bars: Bar[], side: Side, symbol: string): SetupRead["playbooks"] {
+  const out: SetupRead["playbooks"] = [];
+  if (!bars.length) return out;
+  const entryAt = bars[bars.length - 1]!.t + 300_000;
+  const series = new Map<string, Bar[]>();
+  for (const [tf, ms] of Object.entries(TF_OF)) {
+    if (ms === 300_000) series.set(tf, bars);
+    else series.set(tf, aggregate(bars, ms).filter((b) => b.t + ms <= entryAt));
+  }
+  for (const pb of PLAYBOOKS) {
+    if (pb.type === "mtf_pattern" || !(pb.timeframe in TF_OF)) continue;
+    const tfBars = series.get(pb.timeframe)!;
+    const ev = evaluatorForPlaybook(pb, symbol);
+    if (tfBars.length < ev.warmup) continue;
+    const last = tfBars.length - 1;
+    for (let k = 0; k < LOOKBACK[pb.timeframe]!; k++) {
+      const end = last - k;
+      if (end < 0) break;
+      const idea = ev.evaluate(tfBars.slice(Math.max(0, end + 1 - ev.window), end + 1));
+      if (idea && idea.side === side && idea.stopDistance > 0) {
+        out.push({ key: pb.key, stopDistance: idea.stopDistance });
+        break;
+      }
+    }
+  }
+  return out;
 }
 
 export interface HandTrade {

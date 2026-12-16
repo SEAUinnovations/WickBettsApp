@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { laneEvidence, readSetup, sessionOf, summarizeSetups, type HandTrade } from "./manualSetup.js";
+import { laneEvidence, matchPlaybooks, readSetup, sessionOf, summarizeSetups, type HandTrade } from "./manualSetup.js";
 import type { Bar } from "./strategy.js";
 
 const M5 = 300_000;
@@ -64,4 +64,18 @@ test("setups ranked by frequency, with results and lane evidence in the lane's R
   const ev = laneEvidence(trades).get("candles_5m|XAUUSD")!;
   assert.equal(ev.length, 4);
   assert.equal(ev[0]!.r, 1); // +4 on a 4.0 stop
+});
+
+test("hand entries match 5m, 15m and 1H lane signals shortly before them, only from closed bars", () => {
+  const bars = uptrendPullback(Date.parse("2026-12-10T09:00:00Z"));
+  const m = matchPlaybooks(bars, "buy", "XAUUSD");
+  // Every match is a real lane key with a usable stop, and never an mtf_pattern lane.
+  for (const p of m) {
+    assert.ok(p.stopDistance > 0);
+    assert.doesNotMatch(p.key, /^pattern_/);
+  }
+  // Keys are unique (a lane counts once per trade).
+  assert.equal(new Set(m.map((p) => p.key)).size, m.length);
+  // No history: no matches, no throw.
+  assert.deepEqual(matchPlaybooks([], "buy", "XAUUSD"), []);
 });
