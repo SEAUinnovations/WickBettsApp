@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { accountFunds, isCreditHalt, marginCapLots, marginPerLot } from "./accountFunds.js";
+import { accountFunds, blownReason, isCreditHalt, marginCapLots, marginPerLot } from "./accountFunds.js";
 import { liveTradingEquity, parseLiveCapital } from "../capitalMath.js";
 
 test("GenesisFX: credit is in equity, not the balance; found automatically", () => {
@@ -108,4 +108,16 @@ test("WICKBOT: credit typed as 320 (true 321.28) keeps cash at the broker balanc
   assert.ok(Math.abs(auto.cashBalance! - 194.11) < 1e-9);
   assert.equal(isCreditHalt({ haltedReason: "Daily loss limit hit: down 62.09% (limit 30%)", dayStartEquity: 515.39, lastEquity: 195.39, lastCredit: 320 }), true);
   assert.equal(isCreditHalt({ haltedReason: "Daily loss limit hit: down 31% (limit 30%)", dayStartEquity: 280, lastEquity: 193, lastCredit: 320 }), false, "a real loss stays halted");
+});
+
+test("owner-confirmed credit inside Balance: a blown account shows no cash", () => {
+  const f = accountFunds({ balance: 319.76, equity: 319.76, raw: {}, leverage: 500, openPnl: 0, ownerCredit: 319.76 });
+  assert.equal(f.cashBalance, 0);
+  assert.equal(f.cashEquity, 0);
+  assert.equal(f.credit, 319.76);
+  assert.equal(f.creditSource, "owner");
+  assert.match(blownReason(f)!, /trade credit only/);
+  // A later deposit of 200 shows as cash above the credit.
+  const g = accountFunds({ balance: 519.76, equity: 519.76, raw: {}, leverage: 500, openPnl: 0, ownerCredit: 319.76 });
+  assert.equal(Number(g.cashBalance!.toFixed(2)), 200);
 });

@@ -623,6 +623,19 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
         />
       </View>
 
+      {a.handLimit?.locked ? (
+        <View style={{ marginTop: 12, padding: 12, borderRadius: 10, borderWidth: 1, borderColor: colors.destructive, backgroundColor: 'rgba(239,68,68,0.10)' }}>
+          <Text style={[ui.small, { color: colors.destructive, fontWeight: '700' }]}>SESSION LOCKOUT · HAND TRADES</Text>
+          <Text style={[ui.small, { color: colors.foreground, marginTop: 4 }]}>
+            {a.handLimit.used} of {a.handLimit.limit} hand trades used this {a.handLimit.sessionLabel}. Any new trade you open by hand is closed right away until {fmtTime(a.handLimit.unlocksAt)}. The bot's own lanes keep running.
+          </Text>
+        </View>
+      ) : a.handLimit && a.handLimit.used > 0 ? (
+        <Text style={[ui.small, { color: a.handLimit.used >= a.handLimit.limit - 2 ? ORANGE : colors.mutedForeground, marginTop: 10 }]}>
+          Hand trades this {a.handLimit.sessionLabel}: {a.handLimit.used} of {a.handLimit.limit} (then locked out until the next session)
+        </Text>
+      ) : null}
+
       <View style={[ui.btnRow, { marginTop: 12 }]}>
         <Metric label={isLive ? 'Equity (cash + open P&L)' : 'Equity'} value={fmtMoney(a.lastEquity, a.currency)} />
         <Metric label="This session" value={dd === null ? '—' : `${dd >= 0 ? '+' : ''}${dd.toFixed(2)}%`} tone={dd === null ? undefined : dd >= 0 ? 'good' : 'bad'} />
@@ -632,7 +645,7 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
       {tradelocker ? (
         <View style={[ui.btnRow, { marginTop: 6 }]}>
           <Metric label="Balance (cash)" value={fmtMoney(a.lastCashBalance ?? null, a.currency)} />
-          <Metric label="Trade credit (from broker)" value={fmtMoney(a.lastCredit ?? 0, a.currency)} />
+          <Metric label={a.tradeCreditUsd ? 'Trade credit (you confirmed)' : 'Trade credit (from broker)'} value={fmtMoney(a.lastCredit ?? 0, a.currency)} />
           <Metric label="Free margin" value={fmtMoney(a.lastMarginAvailable ?? null, a.currency)} />
           <Metric label="Leverage" value={`1:${a.leverage ?? 500}`} />
         </View>
@@ -641,6 +654,22 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
         <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>
           Risk is sized from this account's real cash balance at the broker (trade credit never counts). Deposits and withdrawals move the session start, so they never count as profit or loss.
         </Text>
+      ) : null}
+      {isLive && tradelocker ? (
+        a.tradeCreditUsd ? (
+          <View style={[ui.btnRow, { marginTop: 8, alignItems: 'center' }]}>
+            <Text style={[ui.small, { color: colors.mutedForeground, flex: 1 }]}>
+              You confirmed {fmtMoney(a.tradeCreditUsd, a.currency)} of the broker balance is trade credit, so cash is {fmtMoney(a.lastCashBalance ?? 0, a.currency)}. A deposit shows as cash above it.
+            </Text>
+            <Btn label="Undo" disabled={busy !== null} onPress={() => void run(`credit-${a.id}`, () => api(`/accounts/${a.id}/balance-is-credit`, 'POST', { clear: true }))} />
+          </View>
+        ) : (
+          <Btn
+            label={armed === `credit-${a.id}` ? 'Tap again: the whole balance is credit' : 'Balance is only trade credit (account blown)'}
+            disabled={busy !== null}
+            onPress={() => confirmTap(`credit-${a.id}`, () => api(`/accounts/${a.id}/balance-is-credit`, 'POST'))}
+          />
+        )
       ) : null}
 
       {a.haltedReason ? <Text style={ui.warn}>Halted: {a.haltedReason}</Text> : null}

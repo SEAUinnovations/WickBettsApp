@@ -66,6 +66,7 @@ import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { asBasis, handBasis, strategyBasis, unmatchedBasis, type TradeBasis } from "../tradeBasis.js";
 import { accountTradesInMode, getBotMode } from "../botMode.js";
 import { alertFor } from "./alerts.js";
+import { HAND_TRADES_PER_SESSION, handLimitStatus, handLockoutFor, handSeeded, noteHandTrade, positionOpenMs, seedHandTrades } from "./handLimit.js";
 import { decryptSecret, encryptSecret } from "../../lib/secretBox.js";
 import { TradeLockerClient, type TlEnvironment, type TlInstrument, type TlPosition, type TlSession } from "./tradelocker.js";
 import { atr, closedBars, srZones, swingPivots, timeframeMs, type Bar, type Side } from "./strategy.js";
@@ -548,7 +549,7 @@ export async function refreshBalance(acct: AutotradeAccount): Promise<void> {
   // Open P&L from the positions, so the credit (equity − balance − open P&L) is found even when the state doesn't list it.
   const positions = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum).catch(() => null);
   const openPnl = positions ? positions.reduce((a, p) => a + (p.unrealizedPl ?? 0), 0) : null;
-  const funds = accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, leverage: acct.leverage, openPnl });
+  const funds = accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, leverage: acct.leverage, openPnl, ownerCredit: acct.tradeCreditUsd });
   const equity = await accountTradingEquity(acct, funds.cashEquity, openPnlOf(funds, state));
   await db
     .update(autotradeAccountsTable)
@@ -580,17 +581,17 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
   const openPnl = stateHasOpenPnl(state.raw)
     ? null
     : await client.getPositions(acct.brokerAccountId, acct.brokerAccNum).then((ps) => ps.reduce((a, p) => a + (p.unrealizedPl ?? 0), 0)).catch(() => null);
-  const funds = accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, leverage: acct.leverage, openPnl });
+  const funds = accountFunds({ balance: state.balance, equity: state.equity, raw: state.raw, leverage: acct.leverage, openPnl, ownerCredit: acct.tradeCreditUsd });
   // Demo accounts with starting capital (e.g. $500) size and pace from that; live from the broker's cash, always.
   const equity = await accountTradingEquity(acct, funds.cashEquity, openPnlOf(funds, state));
   // Dec 15: a typed "bot balance" or trade credit no longer applies on live. Clear them once and start the
   // session from the real cash, so the switch doesn't show as a gain or loss.
-  if (acct.environment === "live" && (acct.liveCapitalUsd || (acct.tradeCreditUsd !== null && acct.tradeCreditUsd !== undefined))) {
-    const was = [acct.liveCapitalUsd ? `bot balance $${acct.liveCapitalUsd}` : null, acct.tradeCreditUsd !== null && acct.tradeCreditUsd !== undefined ? `trade credit $${acct.tradeCreditUsd}` : null].filter(Boolean).join(" and ");
-    await db.update(autotradeAccountsTable).set({ liveCapitalUsd: null, liveCapitalSetAt: null, tradeCreditUsd: null, dayStartEquity: equity, dayStartDate: lossPeriodKey(now) } as any).where(eq(autotradeAccountsTable.id, acct.id));
+  // Dec 16: tradeCreditUsd now only holds credit the owner confirmed inside Balance (balance-is-credit), so it stays.
+  if (acct.environment === "live" && acct.liveCapitalUsd) {
+    const was = `bot balance $${acct.liveCapitalUsd}`;
+    await db.update(autotradeAccountsTable).set({ liveCapitalUsd: null, liveCapitalSetAt: null, dayStartEquity: equity, dayStartDate: lossPeriodKey(now) } as any).where(eq(autotradeAccountsTable.id, acct.id));
     await logEvent({ accountId: acct.id, kind: "settings", message: `Typed ${was} cleared: risk now follows the broker's real cash balance (${funds.cashBalance?.toFixed(2) ?? "?"} cash, ${equity.toFixed(2)} with open P&L)` });
     acct.liveCapitalUsd = null;
-    acct.tradeCreditUsd = null;
     acct.dayStartEquity = equity;
     acct.dayStartDate = lossPeriodKey(now);
   }
@@ -983,6 +984,17 @@ async function trailOpenPositions(acct: AutotradeAccount, client: TradeLockerCli
     }
   }
 
+  // Hand-trade cap: load this session's hand trades from the journal once per window.
+  if (!handSeeded(acct.id, new Date())) {
+    const since = sessionWindowStart(new Date());
+    const rows = await db
+      .select({ positionId: autotradeTradesTable.positionId, meta: autotradeTradesTable.meta })
+      .from(autotradeTradesTable)
+      .where(and(eq(autotradeTradesTable.accountId, acct.id), gte(autotradeTradesTable.openedAt, since)))
+      .catch(() => null);
+    if (rows) seedHandTrades(acct.id, new Date(), rows.filter((r) => (r.meta as { manual?: boolean } | null)?.manual === true).map((r) => r.positionId));
+  }
+
   const orders = await botOrderEvents(acct.id);
   const instruments = await client.getInstruments(acct.brokerAccountId, acct.brokerAccNum);
   // Who opened each new position: the bot or the owner's hand (ownership.ts).
@@ -1216,6 +1228,34 @@ async function protectPosition(
         basis: handBasis(),
       };
       logger.info(`[autotrade] ${acct.label}: ${side} ${p.qty} ${st.symbol ?? p.tradableInstrumentId} @ ${p.avgPrice} opened by hand, the bot leaves it alone`);
+      // Hand-trade cap: past the session's limit, a new hand position is closed at once.
+      const now = new Date();
+      const openMs = positionOpenMs(p.raw);
+      const inWindow = openMs === null || openMs >= sessionWindowStart(now).getTime();
+      // Only positions opened while the bot runs: one already open at a restart is left alone.
+      const fresh = inWindow && (openMs !== null ? nowMs - openMs < 10 * 60_000 : process.uptime() > 180);
+      if (inWindow) {
+        if (handLockoutFor(acct.id, p.id, now, fresh)) {
+          noteHandTrade(acct.id, p.id, now);
+          const lim = handLimitStatus(acct.id, now);
+          const until = new Date(lim.unlocksAt).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+          try {
+            await client.closePosition(acct.brokerAccNum, p.id);
+            st.why = "Opened by hand past the session limit: closed by the bot";
+          } catch (err) {
+            if (!alreadyClosed(err)) logger.warn(`[autotrade] ${acct.label}: hand lockout close failed for ${p.id}: ${err instanceof Error ? err.message : String(err)}`);
+          }
+          await logEvent({
+            accountId: acct.id,
+            kind: "hand_lockout",
+            symbol: st.symbol,
+            side,
+            message: `${side === "buy" ? "Long" : "Short"} ${p.qty} ${st.symbol ?? p.tradableInstrumentId} opened by hand was closed: ${HAND_TRADES_PER_SESSION} hand trades already used this ${lim.sessionLabel}. Locked out of hand trades until ${until} ET.`,
+          });
+        } else {
+          noteHandTrade(acct.id, p.id, now);
+        }
+      }
     }
     trailState.set(key, st);
   }

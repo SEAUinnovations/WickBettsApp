@@ -40,7 +40,7 @@ function find(raw: Record<string, unknown>, keys: string[]): number | null {
 export interface AccountFunds {
   /** Trade credit, read from the broker (its credit field, or equity − balance − open P&L). Never typed in. */
   credit: number;
-  creditSource: "broker" | "auto" | "none";
+  creditSource: "broker" | "auto" | "owner" | "none";
   /** Open P&L used (broker's figure, or the positions' sum), null when unknown. */
   openPnl: number | null;
   cashBalance: number | null;
@@ -56,6 +56,12 @@ export function accountFunds(x: {
   raw: Record<string, unknown>;
   /** Ignored since Dec 15: risk follows the broker's own figures, never a typed credit. */
   manualCredit?: number | null | undefined;
+  /**
+   * Credit the owner confirmed is inside the broker's Balance (Dec 16: GenesisFX showed
+   * a blown live account's leftover credit as Balance, with no credit field). Set from the
+   * broker's balance at that moment; a later deposit shows as cash above it.
+   */
+  ownerCredit?: number | null | undefined;
   leverage: number | null | undefined;
   /** Sum of open positions' P&L, when the caller has it (else read from the broker's state). */
   openPnl?: number | null;
@@ -66,8 +72,21 @@ export function accountFunds(x: {
   // Auto: what equity holds beyond the balance and the open trades.
   const derived = x.balance !== null && openPnl !== null ? x.equity - x.balance - openPnl : null;
   const auto = derived !== null && derived >= CREDIT_NOISE_USD ? Math.round(derived * 100) / 100 : null;
-  const credit = reported !== null && reported > 0 ? reported : auto ?? 0;
-  const creditSource = reported !== null && reported > 0 ? "broker" : auto !== null ? "auto" : "none";
+  const brokerCredit = reported !== null && reported > 0 ? reported : auto ?? 0;
+  const owner = x.ownerCredit && x.ownerCredit > 0 ? x.ownerCredit : 0;
+  const credit = Math.max(brokerCredit, owner);
+  const creditSource = owner > brokerCredit ? "owner" : reported !== null && reported > 0 ? "broker" : auto !== null ? "auto" : "none";
+  // Credit the owner marked sits inside Balance (not on top of equity), so cash is Balance less it.
+  if (owner > brokerCredit && x.balance !== null) {
+    const pnl = openPnl ?? x.equity - x.balance;
+    const cashBalance = Math.max(0, x.balance - owner);
+    let fm = find(x.raw, FREE_MARGIN_KEYS);
+    if (fm === null) {
+      const used = find(x.raw, USED_MARGIN_KEYS);
+      fm = used !== null ? Math.max(0, x.equity - used) : null;
+    }
+    return { credit, creditSource, openPnl, cashBalance, cashEquity: Math.max(0, cashBalance + pnl), freeMargin: fm, leverage };
+  }
   // Cash never exceeds what the broker shows as Balance (GenesisFX keeps credit out of it).
   const fromCredit = openPnl !== null ? x.equity - credit - openPnl : null;
   const cashBalance =
