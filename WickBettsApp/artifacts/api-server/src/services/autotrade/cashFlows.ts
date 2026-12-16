@@ -304,10 +304,10 @@ export async function foldUnmatchedIntoFlows(acct: AutotradeAccount, now = new D
     .select({ id: autotradeEventsTable.id, payload: autotradeEventsTable.payload, at: autotradeEventsTable.createdAt })
     .from(autotradeEventsTable)
     .where(and(eq(autotradeEventsTable.accountId, acct.id), eq(autotradeEventsTable.kind, "cash_flow"), gte(autotradeEventsTable.createdAt, since)))) as Array<{ id: string; payload: FlowPayload | null; at: Date }>;
-  const manual = flows.filter((f) => f.payload?.source === "manual" && f.payload.landed !== false && !f.payload.matched);
+  const manual = flows.filter((f) => f.payload?.source === "manual" && f.payload.landed !== false && !f.payload.matched && !(f.payload as { corrected?: boolean }).corrected);
   if (!manual.length) return;
   const trades = (await db
-    .select({ id: autotradeTradesTable.id, pnl: autotradeTradesTable.pnl, side: autotradeTradesTable.side, closedAt: autotradeTradesTable.closedAt, meta: autotradeTradesTable.meta })
+    .select({ id: autotradeTradesTable.id, pnl: autotradeTradesTable.pnl, side: autotradeTradesTable.side, closedAt: autotradeTradesTable.closedAt, meta: autotradeTradesTable.meta, why: autotradeTradesTable.why })
     .from(autotradeTradesTable)
     .where(and(eq(autotradeTradesTable.accountId, acct.id), gte(autotradeTradesTable.closedAt, since)))) as Array<{ id: string; pnl: number | null; side: string; closedAt: Date; meta: Record<string, unknown> | null }>;
   for (const f of manual) {
@@ -315,7 +315,7 @@ export async function foldUnmatchedIntoFlows(acct: AutotradeAccount, now = new D
     const t0 = new Date(f.at).getTime();
     const line = trades.find((t) => {
       const at = new Date(t.closedAt).getTime();
-      return t.side === "adjust" && t.meta?.unmatched === true && !t.meta?.folded && Math.sign(t.pnl ?? 0) === Math.sign(p.signed) && at >= t0 - 5 * 60_000 && at <= t0 + 60 * 60_000 && now.getTime() - at >= 15 * 60_000;
+      return t.side === "adjust" && t.meta?.unmatched === true && !t.meta?.folded && !t.meta?.fromCorrection && !/^Left over after the/.test(String((t as { why?: string }).why ?? "")) && Math.sign(t.pnl ?? 0) === Math.sign(p.signed) && at >= t0 - 5 * 60_000 && at <= t0 + 60 * 60_000 && now.getTime() - at >= 15 * 60_000;
     });
     if (!line) continue;
     const lt = new Date(line.closedAt).getTime();
@@ -364,9 +364,9 @@ export async function editCashFlow(acct: AutotradeAccount, flowId: string, amoun
   await db.update(autotradeAccountsTable).set(
     (p.kind === "deposit" ? { depositsUsd: Math.round(((a.depositsUsd ?? 0) + diff) * 100) / 100 } : { withdrawalsUsd: Math.round(((a.withdrawalsUsd ?? 0) - diff) * 100) / 100 }) as any,
   ).where(eq(autotradeAccountsTable.id, acct.id));
-  await markManualFlow(row.id, { ...p, amount: amt, signed, loggedAmount: p.loggedAmount ?? p.amount });
+  await markManualFlow(row.id, { ...p, amount: amt, signed, loggedAmount: p.loggedAmount ?? p.amount, corrected: true } as FlowPayload);
   if (p.landed !== false) {
-    await insertUnmatched(acct, -diff, `Left over after the ${p.kind} was corrected from $${p.amount.toFixed(2)} to $${amt.toFixed(2)}.`);
+    await insertUnmatched(acct, -diff, `Left over after the ${p.kind} was corrected from $${p.amount.toFixed(2)} to $${amt.toFixed(2)}.`, new Date(), { fromCorrection: true, folded: true });
     await rebaseForCashFlow(acct, diff);
   }
   await logEvent({ accountId: acct.id, kind: "settings", message: `${p.kind === "deposit" ? "Deposit" : "Withdrawal"} corrected from $${p.amount.toFixed(2)} to $${amt.toFixed(2)}` });
@@ -401,6 +401,23 @@ export async function netFlowsSince(accountId: string, since: Date): Promise<num
  *    the other $7.05 of that cash drop was a hand trade closing, so it goes back as its own cash line.
  * Leaves deposits at the $194.11 actually deposited and withdrawals at $150.97.
  */
+/** Dec 15 repair, second pass: the fold had pulled the −$7.05 correction line back in ($158.02 again). */
+export async function repairDec15TransfersV2(): Promise<void> {
+  const accounts = ((await db.select().from(autotradeAccountsTable)) as AutotradeAccount[]).filter((a) => a.label === "WICKBOT" && a.environment === "live");
+  for (const acct of accounts) {
+    const done = (await db.select({ id: autotradeEventsTable.id }).from(autotradeEventsTable).where(and(eq(autotradeEventsTable.accountId, acct.id), eq(autotradeEventsTable.kind, "repair"), eq(autotradeEventsTable.message, "dec15-transfers-2"))).limit(1)) as Array<{ id: string }>;
+    if (done.length) continue;
+    const day = (await db.select({ id: autotradeEventsTable.id, payload: autotradeEventsTable.payload }).from(autotradeEventsTable).where(and(eq(autotradeEventsTable.accountId, acct.id), eq(autotradeEventsTable.kind, "cash_flow"), gte(autotradeEventsTable.createdAt, new Date("2026-12-15T22:30:00Z"))))) as Array<{ id: string; payload: FlowPayload | null }>;
+    const entry = day.find((r) => r.payload?.source === "manual" && r.payload.kind === "withdrawal" && r.payload.loggedAmount === 50);
+    if (entry && Math.abs((entry.payload!.amount ?? 0) - 150.97) >= 0.01) {
+      const fresh = ((await db.select().from(autotradeAccountsTable).where(eq(autotradeAccountsTable.id, acct.id)).limit(1)) as AutotradeAccount[])[0]!;
+      await editCashFlow(fresh, entry.id, 150.97);
+    }
+    await db.insert(autotradeEventsTable).values({ id: randomUUID(), accountId: acct.id, kind: "repair", message: "dec15-transfers-2" } as any);
+    logger.info(`[autotrade] ${acct.label}: Dec 15 transfers repaired (pass 2)`);
+  }
+}
+
 export async function repairDec15Transfers(): Promise<void> {
   const accounts = ((await db.select().from(autotradeAccountsTable)) as AutotradeAccount[]).filter((a) => a.label === "WICKBOT" && a.environment === "live");
   for (const acct of accounts) {
