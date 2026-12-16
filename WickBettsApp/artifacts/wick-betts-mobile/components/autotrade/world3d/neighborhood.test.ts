@@ -59,10 +59,10 @@ test('street routes never double back past where they joined the street', () => 
   for (let k = 1; k < r.length; k++) assert.ok(r[k]![2] >= r[k - 1]![2] - 1e-9, `step ${k} goes backwards`);
 });
 
-function world(pnl: Record<string, number | null>): WorldData {
-  const accounts = Object.keys(pnl).map((id) => ({ id, label: id, environment: 'demo' as const, enabled: true, haltedReason: null, lastEquity: 1000, dayStartEquity: 1000, currency: 'USD' }));
+function world(pnl: Record<string, number | null>, env: 'demo' | 'live' = 'demo', balance = 100): WorldData {
+  const accounts = Object.keys(pnl).map((id) => ({ id, label: id, environment: env, enabled: true, haltedReason: null, lastEquity: balance, dayStartEquity: balance, currency: 'USD' }));
   return {
-    mode: 'demo', accounts, agents: [], symbols: {}, regime: null, trades: [], crypto: null,
+    mode: env, accounts, agents: [], symbols: {}, regime: null, trades: [], crypto: null,
     capital: Object.entries(pnl).map(([id, usd]) => ({ key: `account:${id}`, pnlPct: null, pnlUsd: usd })),
   };
 }
@@ -79,8 +79,23 @@ test('the scene puts each bot where its dollars say, and reports where it stands
   assert.ok(poses['acct:rich']!.at[1] > 1);
 });
 
-test('a suburbs bot that is up turns up at the Hills party, with guests', () => {
-  const d = world({ mid: 50 });
+test('a live $500+ balance is the Hills; a demo balance never counts', () => {
+  assert.equal(tierFor(-30, 650), 'hills');
+  assert.equal(tierFor(20, 300), 'suburbs');
+  assert.ok(buildNeighborhood(world({ big: 10 }, 'live', 900), 0, null).info['acct:big']!.title.includes('The Hills'));
+  assert.ok(buildNeighborhood(world({ big: 10 }, 'demo', 100_000), 0, null).info['acct:big']!.title.includes('The Suburbs'));
+});
+
+test('demo bots stay home: no parties, no gym', () => {
+  const d = world({ mid: 50, broke: -20 }, 'demo');
+  for (let t = 1; t < OUTING.cycleSec; t += 3) {
+    const { info } = buildNeighborhood(d, t, null);
+    for (const id of ['acct:mid', 'acct:broke']) assert.ok(!info[id]!.lines.some((l) => /Partying|gym|Heading/.test(l)), `${id} at ${t}s: ${info[id]!.lines.at(-1)}`);
+  }
+});
+
+test('a live suburbs bot that is up turns up at the Hills party, with guests', () => {
+  const d = world({ mid: 50 }, 'live');
   // Find a moment in the cycle when it's at the party.
   let found = false;
   for (let t = 1; t < OUTING.cycleSec * 2 && !found; t += 2) {
