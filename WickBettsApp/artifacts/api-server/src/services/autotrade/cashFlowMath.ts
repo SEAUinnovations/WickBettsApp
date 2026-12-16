@@ -9,7 +9,7 @@ export interface FlowState {
   pending: { amount: number; at: number } | null;
 }
 
-export type FlowPayload = { source: "auto" | "manual"; kind: "deposit" | "withdrawal"; amount: number; signed: number; note?: string | null; landed?: boolean; matched?: string; loggedAmount?: number; confirmedBy?: string; landedAt?: string };
+export type FlowPayload = { source: "auto" | "manual"; kind: "deposit" | "withdrawal"; amount: number; signed: number; note?: string | null; landed?: boolean; matched?: string; loggedAmount?: number; corrected?: boolean; confirmedBy?: string; landedAt?: string };
 
 /** Cash the trades and the recorded flows don't explain (null before the first read). Pure. */
 export function unexplainedCash(state: FlowState, cash: number, realizedSinceBaseline: number): number | null {

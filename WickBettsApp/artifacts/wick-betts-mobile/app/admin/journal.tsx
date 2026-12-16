@@ -9,7 +9,7 @@ import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { API_BASE } from '@/lib/apiUrl';
-import { Btn, Chips, EnvToggle, Field, s as ui } from '@/components/autotrade/shared';
+import { Btn, Chips, EnvToggle, Field, LIVE_RED, s as ui } from '@/components/autotrade/shared';
 import { useActive } from '@/hooks/useActive';
 
 type Grade = 'A' | 'B' | 'C' | 'D' | 'F';
@@ -132,6 +132,10 @@ export default function AdminJournalScreen() {
   // Filter by bot, and recompute day totals for the filter.
   const hasLive = (data?.accountStats ?? []).some((a) => a.live) || (data?.entries ?? []).some((e) => e.live);
   const env: 'demo' | 'live' = envPick ?? (hasLive ? 'live' : 'demo');
+  // Trading statistics, transfers and the balance follow the side being viewed.
+  const envStats = (data?.accountStats ?? []).filter((r) => (env === 'live' ? r.live : !r.live));
+  const balRows = envStats.filter((r) => r.cashUsd !== null);
+  const balTotal = balRows.reduce((a, r) => a + (r.cashUsd ?? 0), 0);
   const entries = (data?.entries ?? []).filter((e) => (source === 'all' || e.source === source) && (env === 'live' ? e.live : !e.live));
   const days = useMemo(() => {
     const f = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -189,22 +193,20 @@ export default function AdminJournalScreen() {
         <EnvToggle value={env} onChange={setEnvPick} demoLabel="DEMO · paper" liveLabel="LIVE · real money" />
         <Chips options={['all', 'genesisfx', 'pumpfun'] as const} value={source} onChange={setSource} labels={{ all: 'Both bots', genesisfx: 'GenesisFX', pumpfun: 'pump.fun' }} />
 
-        {data?.accountStats?.length ? (
-          <AccountStatsCard
-            rows={data.accountStats}
-            call={async (path, method = 'GET', body) => {
-              const token = await getToken();
-              const res = await fetch(`${API_BASE}/admin/autotrade${path}`, {
-                method,
-                headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-                ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-              });
-              const j = (await res.json().catch(() => ({}))) as { error?: string };
-              if (!res.ok) throw new Error(j.error ?? 'Could not save');
-              return j;
-            }}
-            onChanged={() => void load()}
-          />
+        {/* Current balance of the side being viewed (cash at the broker; trade credit never counted). */}
+        {balRows.length ? (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 14, marginTop: 8, marginBottom: 2 }}>
+            <View>
+              <Text style={{ color: colors.mutedForeground, fontSize: 10, fontFamily: 'Inter_700Bold', letterSpacing: 1 }}>{env === 'live' ? 'LIVE BALANCE' : 'DEMO BALANCE'}</Text>
+              <Text style={{ color: env === 'live' ? LIVE_RED : colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 22 }}>${balTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</Text>
+            </View>
+            {balRows.length > 1 ? balRows.map((r) => (
+              <View key={r.accountId} style={{ justifyContent: 'flex-end' }}>
+                <Text style={{ color: colors.mutedForeground, fontSize: 11 }}>{r.account}</Text>
+                <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 14 }}>${(r.cashUsd ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</Text>
+              </View>
+            )) : <Text style={{ color: colors.mutedForeground, fontSize: 11, alignSelf: 'flex-end' }}>{balRows[0]!.account} · cash at the broker</Text>}
+          </View>
         ) : null}
 
         <Card style={{ marginTop: 10 }}>
@@ -258,6 +260,24 @@ export default function AdminJournalScreen() {
           </View>
           {error ? <Text style={[ui.small, { color: RED, marginTop: 8 }]}>{error}</Text> : null}
         </Card>
+        {envStats.length ? (
+          <AccountStatsCard
+            key={env}
+            rows={envStats}
+            call={async (path, method = 'GET', body) => {
+              const token = await getToken();
+              const res = await fetch(`${API_BASE}/admin/autotrade${path}`, {
+                method,
+                headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+                ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+              });
+              const j = (await res.json().catch(() => ({}))) as { error?: string };
+              if (!res.ok) throw new Error(j.error ?? 'Could not save');
+              return j;
+            }}
+            onChanged={() => void load()}
+          />
+        ) : null}
 
         <Text style={[ui.section, { color: colors.mutedForeground }]}>
           {new Date(`${day}T12:00:00`).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' }).toUpperCase()}
@@ -369,7 +389,7 @@ const styles = StyleSheet.create({
   back: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
   eyebrow: { fontSize: 10, fontFamily: 'Inter_700Bold', letterSpacing: 1 },
   title: { fontSize: 22, fontFamily: 'Inter_700Bold' },
-  cell: { width: `${100 / 7}%`, aspectRatio: 0.82, padding: 2 },
+  cell: { width: `${100 / 7}%`, aspectRatio: 0.82, maxHeight: 92, padding: 2 },
   cellInner: { flex: 1, borderRadius: 8, alignItems: 'center', justifyContent: 'center', gap: 1 },
   grade: { width: 32, height: 32, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   label: { fontSize: 10, fontFamily: 'Inter_700Bold', letterSpacing: 1, marginTop: 8, marginBottom: 2 },
