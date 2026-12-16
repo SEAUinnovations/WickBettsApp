@@ -552,6 +552,7 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
   const [showFunds, setShowFunds] = useState(false);
   const [funds, setFunds] = useState({ liveCapitalUsd: '', tradeCreditUsd: '', leverage: '500' });
   const [fundsMsg, setFundsMsg] = useState('');
+  const [brokerRead, setBrokerRead] = useState('');
   const tradelocker = (a as { provider?: string }).provider !== 'tradovate';
   const notificationsOn = a.notificationsEnabled !== false;
 
@@ -648,6 +649,28 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
           <Metric label={a.tradeCreditUsd ? 'Trade credit (you confirmed)' : 'Trade credit (from broker)'} value={fmtMoney(a.lastCredit ?? 0, a.currency)} />
           <Metric label="Free margin" value={fmtMoney(a.lastMarginAvailable ?? null, a.currency)} />
           <Metric label="Leverage" value={`1:${a.leverage ?? 500}`} />
+        </View>
+      ) : null}
+      {tradelocker ? (
+        <View style={[ui.btnRow, { marginTop: 6, alignItems: 'center' }]}>
+          <Btn
+            label={busy === `bal-${a.id}` ? 'Reading the broker…' : 'Refresh balance from broker'}
+            icon="refresh"
+            disabled={busy !== null}
+            onPress={() =>
+              void run(`bal-${a.id}`, async () => {
+                const r = await api<{ cash: number | null; equity: number | null; others: Array<{ accNum: string; name: string; balance: number | null }> }>(`/accounts/${a.id}/refresh-balance`, 'POST');
+                const others = r.others.filter((o) => o.balance !== null);
+                setBrokerRead(
+                  `Broker says ${fmtMoney(r.equity, a.currency)} equity, ${fmtMoney(r.cash, a.currency)} cash on this account.` +
+                    (others.length
+                      ? ` Other accounts on this login: ${others.map((o) => `#${o.accNum} ${o.name} ${fmtMoney(o.balance, a.currency)}`).join(' · ')}. A transfer that doesn't show here may have gone to one of those.`
+                      : ' No other accounts on this login. A transfer shows once the broker posts it to the account.'),
+                );
+              })
+            }
+          />
+          {brokerRead ? <Text style={[ui.small, { color: colors.mutedForeground, flex: 1 }]}>{brokerRead}</Text> : null}
         </View>
       ) : null}
       {isLive ? (
