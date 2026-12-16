@@ -17,3 +17,79 @@ test('a big ground face is cut into tiles so it does not vanish up close', () =>
   assert.equal(tileGround(big).length, 8);
   assert.equal(tileGround({ ...big, layer: undefined }).length, 1, 'only ground faces');
 });
+
+// ── Where bots live and roam (P&L in dollars since the starting capital) ──
+import { HILLS_USD, OUTING, buildNeighborhood, outingAt, outingsFor, routeBetween, tierFor } from './neighborhood';
+import type { WorldData } from './scene';
+
+test('$500+ lives in the Hills, $0–$500 in the suburbs, below $0 on the Block', () => {
+  assert.equal(HILLS_USD, 500);
+  assert.equal(tierFor(500), 'hills');
+  assert.equal(tierFor(2_000), 'hills');
+  assert.equal(tierFor(499.99), 'suburbs');
+  assert.equal(tierFor(0), 'suburbs');
+  assert.equal(tierFor(-0.01), 'block');
+  assert.equal(tierFor(null), 'suburbs');
+});
+
+test('only suburbs bots that are up go party; everyone but Hills residents hits the gym', () => {
+  assert.deepEqual(outingsFor('suburbs', 120), ['party', 'gym']);
+  assert.deepEqual(outingsFor('suburbs', 0), ['gym']);
+  assert.deepEqual(outingsFor('suburbs', null), ['gym']);
+  assert.deepEqual(outingsFor('block', -50), ['gym']);
+  assert.deepEqual(outingsFor('hills', 900), []);
+});
+
+test('an outing walks out, stays, walks back, and the bot is home the rest of the cycle', () => {
+  const legs = { party: 12, gym: 10 };
+  const at = (t: number) => outingAt(['party', 'gym'], 0, t, legs);
+  assert.deepEqual(at(5), { kind: 'party', leg: 'out', f: 5 / 12 });
+  assert.equal(at(12 + 10)!.leg, 'there');
+  assert.equal(at(12 + OUTING.partyStaySec + 6)!.leg, 'back');
+  assert.equal(at(12 * 2 + OUTING.partyStaySec + 1), null); // home again
+  assert.equal(at(OUTING.gymAt + 3)!.kind, 'gym');
+  assert.equal(at(OUTING.cycleSec - 1), null);
+  // No outings: always home.
+  assert.equal(outingAt([], 0, 7, legs), null);
+});
+
+test('street routes never double back past where they joined the street', () => {
+  // From a Block stoop (z −24) to the cross street (z −12): straight up the street, not down to its end first.
+  const r = routeBetween([-6.55, 0.54, -24], [-4, 0, -12]);
+  for (let k = 1; k < r.length; k++) assert.ok(r[k]![2] >= r[k - 1]![2] - 1e-9, `step ${k} goes backwards`);
+});
+
+function world(pnl: Record<string, number | null>): WorldData {
+  const accounts = Object.keys(pnl).map((id) => ({ id, label: id, environment: 'demo' as const, enabled: true, haltedReason: null, lastEquity: 1000, dayStartEquity: 1000, currency: 'USD' }));
+  return {
+    mode: 'demo', accounts, agents: [], symbols: {}, regime: null, trades: [], crypto: null,
+    capital: Object.entries(pnl).map(([id, usd]) => ({ key: `account:${id}`, pnlPct: null, pnlUsd: usd })),
+  };
+}
+
+test('the scene puts each bot where its dollars say, and reports where it stands', () => {
+  // t = 1000s: a moment when no bot's outing has it away (checked below), so homes show.
+  const d = world({ rich: 800, mid: 50, broke: -20 });
+  const { poses, info } = buildNeighborhood(d, 0, null);
+  assert.ok(info['acct:rich']!.title.includes('The Hills'));
+  assert.ok(info['acct:mid']!.title.includes('The Suburbs'));
+  assert.ok(info['acct:broke']!.title.includes('The Block'));
+  for (const id of ['acct:rich', 'acct:mid', 'acct:broke']) assert.ok(poses[id], `${id} has a pose`);
+  // The Hills are up on the terrace.
+  assert.ok(poses['acct:rich']!.at[1] > 1);
+});
+
+test('a suburbs bot that is up turns up at the Hills party, with guests', () => {
+  const d = world({ mid: 50 });
+  // Find a moment in the cycle when it's at the party.
+  let found = false;
+  for (let t = 1; t < OUTING.cycleSec * 2 && !found; t += 2) {
+    const { poses, info } = buildNeighborhood(d, t, null);
+    if (info['acct:mid']!.lines.includes('Partying in the Hills')) {
+      found = true;
+      assert.ok(poses['acct:mid']!.at[1] > 1, 'it is up on the terrace');
+      assert.ok(info.party, 'the party is on');
+    }
+  }
+  assert.ok(found, 'it went to the party within two cycles');
+});

@@ -1,12 +1,15 @@
 // Bot World as a neighborhood. Where a bot lives follows how it's doing:
-// its P&L since its starting capital is its "wealth", and that picks the part
-// of town; today's P&L and its state pick how it behaves there.
+// its P&L in dollars since its starting capital is its "wealth", and that
+// picks the part of town; today's P&L and its state pick how it behaves there.
 //
-//   THE BLOCK     brick walk-ups, fire escapes, graffiti   (down 5%+)   sits on the stoop rolling up and smoking
-//   DOWNTOWN      the corner store and the street          (down 0–5%)  rides a bike, hangs out smoking
-//   THE SUBURBS   houses, lawns, picket fences, a hoop     (up 0–5%)    mows the lawn, shoots hoops
-//   THE HILLS     mansions on terraces, pool, fancy cars   (up 5%+)     champagne and cigars by the pool, strolls with a cigar
-// Only the Hills get champagne, cigars and fancy cars.
+//   THE HILLS     mansions on terraces, pool, fancy cars   (+$500 or more)  lives there: champagne and cigars by the pool
+//   THE SUBURBS   houses, lawns, picket fences, a hoop     ($0 to +$500)    lives there; when it's up, it heads up to
+//                                                                           the Hills to party now and then, then comes home
+//   THE BLOCK     brick walk-ups, fire escapes, graffiti   (below $0)       stays on the block
+// Downtown (the corner store and the street) is scenery now: nobody lives there.
+// Off-duty bots also go work out at the gym behind the apartment walk-ups
+// (outingAt). A bot in a trade stays home at its desk. Parties in the Hills
+// bring ASHHEAD women guests, confetti and champagne popping.
 //
 // When a bot's wealth crosses a line it walks down the street to its new home.
 // Nothing floats over the street: each bot shows only its name under it, in
@@ -29,15 +32,15 @@
 import { box, frustum, mix, prism, rotY, transform, type Face, type Shape, type V3 } from './engine';
 import { mailTruck, shuttle } from './mailTruck';
 import { flightShapes, flights } from './desk';
-import { champagneShapes, POP_MS } from './champagne';
-import { OPTIONS_TRAITS, PROP_TRAITS, TRAITS, ashhead, faceToward, moodPose, type Pose, type Traits } from './ashhead';
+import { champagneShapes, POP_MS, type Pop } from './champagne';
+import { GLAM_TRAITS, OPTIONS_TRAITS, PROP_TRAITS, TRAITS, ashhead, faceToward, moodPose, type Pose, type Traits } from './ashhead';
 import { botName, type Info, type WorldData, type WorldTrade } from './scene';
 import { heatColor, squarify, type Board } from './heatmap';
 
 export type Tier = 'block' | 'downtown' | 'suburbs' | 'hills';
 export const TIER_LABEL: Record<Tier, string> = { block: 'The Block', downtown: 'Downtown', suburbs: 'The Suburbs', hills: 'The Hills' };
-/** Wealth lines (P&L % since the starting capital). */
-export const TIER_PCT = { block: -5, hills: 5 } as const;
+/** Profit since the starting capital, in dollars, that buys a home in the Hills. */
+export const HILLS_USD = 500;
 
 /** Fonts loaded in app/_layout.tsx, one per part of town. */
 export const TIER_FONT: Record<Tier, string> = {
@@ -101,12 +104,12 @@ export function skyAt(date: Date, latDeg = 40): Sky {
   return { elev, night, level, stops: [['0', stops[0]!], ['0.55', stops[1]!], ['1', stops[2]!]], fog, sun, moon };
 }
 
-export function tierFor(pnlPct: number | null): Tier {
-  if (pnlPct === null || !Number.isFinite(pnlPct)) return 'suburbs';
-  if (pnlPct <= TIER_PCT.block) return 'block';
-  if (pnlPct < 0) return 'downtown';
-  if (pnlPct < TIER_PCT.hills) return 'suburbs';
-  return 'hills';
+/** Where a bot lives from its P&L in dollars since its starting capital (unknown: the suburbs). */
+export function tierFor(pnlUsd: number | null): Tier {
+  if (pnlUsd === null || !Number.isFinite(pnlUsd)) return 'suburbs';
+  if (pnlUsd >= HILLS_USD) return 'hills';
+  if (pnlUsd < 0) return 'block';
+  return 'suburbs';
 }
 
 /** Name style: the part of town picks the font; the bot's state tints it. */
@@ -135,7 +138,9 @@ const STREET: V3[] = [[-4, 0, -35], [-4, 0, -8], [-1.6, 0, 0], [3.2, 0, 5.0], [8
 const CITY_FACE = -7.0;
 const RIM: V3 = [4.4, 2.8, -13.15];
 
-type Act = 'stoop' | 'bike' | 'hangout' | 'mow' | 'hoops' | 'toast' | 'stroll' | 'phone' | 'dice' | 'jog' | 'grill' | 'dog' | 'bench' | 'golf' | 'lounge';
+type Act = 'stoop' | 'bike' | 'hangout' | 'mow' | 'hoops' | 'toast' | 'stroll' | 'phone' | 'dice' | 'jog' | 'grill' | 'dog' | 'bench' | 'golf' | 'lounge'
+  // Outings: dancing at a Hills party, and the gym's stations.
+  | 'party' | 'pullup' | 'curl' | 'bag' | 'squat';
 interface Home {
   at: V3;
   act: Act;
@@ -198,6 +203,8 @@ interface Bot {
   tier: Tier;
   state: BotState;
   wealthPct: number | null;
+  /** P&L in dollars since its starting capital: picks its part of town and its outings. */
+  wealthUsd: number | null;
   todayUsd: number | null;
   /** Trades shown over its head when selected. */
   trades: WorldTrade[];
@@ -224,7 +231,8 @@ function memberBots(d: WorldData): Bot[] {
   const trades = d.trades;
   const today = (d.recent ?? []).reduce((s, tr) => s + (tr.pnlUsd ?? 0), 0) + trades.reduce((s, tr) => s + (tr.pnlUsd ?? 0), 0);
   const wealth = m.paperBalance !== null && m.paperStart ? ((m.paperBalance - m.paperStart) / m.paperStart) * 100 : null;
-  const tier = tierFor(wealth);
+  const wealthUsd = m.paperBalance !== null && m.paperStart ? m.paperBalance - m.paperStart : null;
+  const tier = tierFor(wealthUsd);
   return m.bots.slice(0, 6).map((b, i) => {
     const main = i === 0;
     const state: BotState = !m.ready || !m.enabled ? 'off' : main && trades.length ? 'trading' : main && (d.recent ?? []).length ? (today >= 0 ? 'winning' : 'losing') : 'off';
@@ -237,7 +245,7 @@ function memberBots(d: WorldData): Bot[] {
         ]
       : [b.kind, 'One of your ASHHEADs. Pick which one trades in Bot look.'];
     return {
-      id: b.id, name: b.name, traits: b.traits, tier: main ? tier : 'suburbs', state, wealthPct: main ? wealth : null, todayUsd: main ? today : null,
+      id: b.id, name: b.name, traits: b.traits, tier: main ? tier : 'suburbs', state, wealthPct: main ? wealth : null, wealthUsd: main ? wealthUsd : null, todayUsd: main ? today : null,
       trades: main ? trades : [], seed: i * 3 + 1, accounts: main ? ['*member'] : [],
       info: { title: `${b.name} · ${main ? TIER_LABEL[tier] : 'off duty'}`, lines, tone: state === 'winning' ? 'good' : state === 'losing' ? 'bad' : 'neutral' },
     };
@@ -257,10 +265,10 @@ function botsOf(d: WorldData): Bot[] {
     const today = a.lastEquity !== null && a.dayStartEquity !== null ? a.lastEquity - a.dayStartEquity : null;
     const row = cap.get(`account:${a.id}`);
     const wealth = row?.pnlPct ?? null;
-    const tier = tierFor(wealth);
+    const tier = tierFor(row?.pnlUsd ?? null);
     const state = stateOf(active, !!a.haltedReason, today);
     out.push({
-      id: `acct:${a.id}`, name: botName(a.label, a.environment), traits: TRAITS[i % TRAITS.length]!, tier, state, wealthPct: wealth, todayUsd: today,
+      id: `acct:${a.id}`, name: botName(a.label, a.environment), traits: TRAITS[i % TRAITS.length]!, tier, state, wealthPct: wealth, wealthUsd: row?.pnlUsd ?? null, todayUsd: today,
       trades: fxTrades.filter((tr) => tr.account === a.label), seed: i, accounts: [a.label],
       info: {
         title: `Futures · ${a.label} · ${TIER_LABEL[tier]}`,
@@ -281,7 +289,7 @@ function botsOf(d: WorldData): Bot[] {
   const props = d.accounts.filter((a) => a.propFirm || (d.prop?.accounts ?? []).some((p) => p.id === a.id));
   if (!props.length) {
     out.push({
-      id: 'prop', name: 'Prop bot', traits: PROP_TRAITS, tier: 'suburbs', state: 'off', wealthPct: null, todayUsd: null, trades: [], seed: 13,
+      id: 'prop', name: 'Prop bot', traits: PROP_TRAITS, tier: 'suburbs', state: 'off', wealthPct: null, wealthUsd: null, todayUsd: null, trades: [], seed: 13,
       info: {
         title: 'Prop bot · not set up',
         lines: [
@@ -297,13 +305,14 @@ function botsOf(d: WorldData): Bot[] {
     const goal = st.reduce((s, p) => s + p.goal, 0);
     const nearLimit = st.some((p) => p.roomToMll / Math.max(1, p.mllAmount) < 0.35);
     const progress = goal > 0 ? profit / goal : 0;
-    const tier: Tier = nearLimit ? 'block' : progress < 0 ? 'downtown' : progress < 0.5 ? 'suburbs' : 'hills';
+    // Dollars made across the Lucid accounts pick the part of town; an account near its max loss sends it to the Block.
+    const tier: Tier = nearLimit ? 'block' : tierFor(profit);
     const activeAccts = props.filter((a) => a.enabled && (live ? a.environment === 'live' : a.environment === 'demo') && !a.haltedReason);
     const today = st.length ? st.reduce((s, p) => s + p.dayPnl, 0) : null;
     const allStopped = st.length > 0 && st.every((p) => p.stopForDay);
     const state = stateOf(activeAccts.length > 0, allStopped, today);
     out.push({
-      id: 'prop', name: 'Prop bot', traits: PROP_TRAITS, tier, state, wealthPct: progress * 100, todayUsd: today,
+      id: 'prop', name: 'Prop bot', traits: PROP_TRAITS, tier, state, wealthPct: progress * 100, wealthUsd: profit, todayUsd: today,
       trades: fxTrades.filter((tr) => props.some((a) => a.label === tr.account)), seed: 13, accounts: props.map((a) => a.label),
       info: {
         title: `Prop bot · ${TIER_LABEL[tier]}`,
@@ -323,11 +332,11 @@ function botsOf(d: WorldData): Bot[] {
     const c = d.crypto;
     const row = cap.get('pumpfun');
     const wealth = row?.pnlPct ?? null;
-    const tier = tierFor(wealth);
+    const tier = tierFor(row?.pnlUsd ?? null);
     const pump = d.trades.filter((tr) => tr.source === 'pumpfun');
     const state = stateOf(!!c?.enabled, !!c?.halted, c ? c.todayPnlSol : null);
     out.push({
-      id: 'pumpfun', name: 'Crypto bot', traits: TRAITS[1]!, tier, state, wealthPct: wealth, todayUsd: null, trades: pump, seed: 7, accounts: ['*pumpfun'],
+      id: 'pumpfun', name: 'Crypto bot', traits: TRAITS[1]!, tier, state, wealthPct: wealth, wealthUsd: row?.pnlUsd ?? null, todayUsd: null, trades: pump, seed: 7, accounts: ['*pumpfun'],
       info: {
         title: `Crypto bot · ${TIER_LABEL[tier]}`,
         lines: c
@@ -349,11 +358,11 @@ function botsOf(d: WorldData): Bot[] {
     const o = d.options;
     const row = cap.get('optionslab');
     const wealth = row?.pnlPct ?? null;
-    const tier = tierFor(wealth);
+    const tier = tierFor(row?.pnlUsd ?? null);
     const on = !!o?.connected && (o.enabled || o.zeroDte);
     const state = stateOf(on, false, null);
     out.push({
-      id: 'options', name: 'Options', traits: OPTIONS_TRAITS, tier, state, wealthPct: wealth, todayUsd: null, trades: [], seed: 11,
+      id: 'options', name: 'Options', traits: OPTIONS_TRAITS, tier, state, wealthPct: wealth, wealthUsd: row?.pnlUsd ?? null, todayUsd: null, trades: [], seed: 11,
       info: {
         title: `Options desk · ${TIER_LABEL[tier]}`,
         lines: !o
@@ -372,6 +381,109 @@ function botsOf(d: WorldData): Bot[] {
   return out;
 }
 
+// ── Outings: partying in the Hills, the gym behind the walk-ups ──────────────
+//
+// Bots don't only sit at home. On a fixed cycle (offset per bot, so they don't
+// all leave at once) a bot walks out, spends a while there and walks back:
+//   party: suburbs bots that are up (P&L > $0) go up to the Hills pool party,
+//          drink with the wealthy, then return to the suburbs.
+//   gym:   every bot that doesn't live in the Hills works out now and then.
+// A bot in a trade, halted, or moving house stays put.
+
+export type OutingKind = 'party' | 'gym';
+export const OUTING = { cycleSec: 240, partyAt: 0, gymAt: 130, partyStaySec: 45, gymStaySec: 35, speed: 3 } as const;
+
+/** Which outings a bot takes, from where it lives and its P&L in dollars. */
+export function outingsFor(tier: Tier, wealthUsd: number | null): OutingKind[] {
+  if (tier === 'hills') return [];
+  if (tier === 'suburbs' && wealthUsd !== null && wealthUsd > 0) return ['party', 'gym'];
+  return ['gym'];
+}
+
+/**
+ * Where a bot is in its outing cycle at time t (seconds): null = at home;
+ * otherwise the outing, the leg ('out' walking there, 'there', 'back' walking
+ * home) and how far along that leg (0–1). legSec: one-way walking time.
+ */
+export function outingAt(kinds: OutingKind[], seed: number, t: number, legSec: Record<OutingKind, number>): { kind: OutingKind; leg: 'out' | 'there' | 'back'; f: number } | null {
+  const c = OUTING.cycleSec;
+  const local = (((t + seed * 37) % c) + c) % c;
+  for (const kind of kinds) {
+    const start = kind === 'party' ? OUTING.partyAt : OUTING.gymAt;
+    const room = (kind === 'party' ? OUTING.gymAt - OUTING.partyAt : c - OUTING.gymAt) - 4;
+    const walk = Math.min(legSec[kind], room / 3);
+    const stay = Math.max(5, Math.min(kind === 'party' ? OUTING.partyStaySec : OUTING.gymStaySec, room - 2 * walk));
+    const x = local - start;
+    if (x < 0 || x >= 2 * walk + stay) continue;
+    if (x < walk) return { kind, leg: 'out', f: x / walk };
+    if (x < walk + stay) return { kind, leg: 'there', f: (x - walk) / stay };
+    return { kind, leg: 'back', f: (x - walk - stay) / walk };
+  }
+  return null;
+}
+
+/** The Hills pool party: where visitors dance (round the pool, facing it). */
+const POOL: V3 = [19.0, 1.2, 18.1];
+const PARTY_SPOTS: Home[] = [
+  { at: [17.0, 1.2, 15.8], act: 'party', look: POOL },
+  { at: [20.6, 1.2, 15.6], act: 'party', look: POOL },
+  { at: [16.0, 1.2, 20.4], act: 'party', look: POOL },
+  { at: [21.8, 1.2, 20.6], act: 'party', look: POOL },
+];
+/** ASHHEAD women at the party, clear of the visitors' and residents' spots. */
+const GUEST_SPOTS: V3[] = [[18.6, 1.2, 15.3], [14.8, 1.2, 21.6], [23.4, 1.2, 18.0], [19.2, 1.2, 20.8]];
+
+/** The gym on the lot behind the walk-ups; in by the cross street. */
+const GYM = { x0: -25.5, x1: -15.8, z0: -31.0, z1: -17.6 } as const;
+const GYM_WAY: V3[] = [[-4, 0, -12], [-16, 0, -12], [-20, 0, -13.6], [-20, 0, -17.2]];
+const PULLUP_LO = 0.3;
+/** Bar height: a hanging bot's hands with its arms straight up (see handAt), at the bottom of the rep. */
+const PULLUP_BAR = (1.32 + 0.78) * 0.6 + PULLUP_LO;
+const GYM_SPOTS: Home[] = [
+  { at: [-17.5, 0, -20.5], act: 'pullup', look: [-17.5, 0, -25] },
+  { at: [-20.5, 0, -20.8], act: 'curl', look: [-20.5, 0, -25] },
+  { at: [-20.8, 0, -27.5], act: 'bag', look: [-19.6, 0, -27.5] },
+  { at: [-23.2, 0, -26.8], act: 'squat', look: [-23.2, 0, -31] },
+  { at: [-22.3, 0, -20.8], act: 'curl', look: [-22.3, 0, -25] },
+  { at: [-24.2, 0, -29.8], act: 'jog', path: [[-24.2, 0, -29.8], [-16.6, 0, -29.8]] },
+];
+
+function routeToGym(from: V3, spot: V3): V3[] {
+  return [...routeBetween(from, GYM_WAY[0]!), ...GYM_WAY.slice(1), spot];
+}
+
+/** Gym equipment, drawn with the town. */
+function gym(): Shape[] {
+  const s: Shape[] = [];
+  const { x0, x1, z0, z1 } = GYM;
+  // Rubber floor with a painted border, and a chain-link fence on the two open sides.
+  s.push(...ground([quad([x0, 0.012, z0], [x1, 0.012, z0], [x1, 0.012, z1], [x0, 0.012, z1], '#3A3F47')], 0.04));
+  s.push(...ground(strip([[x0 + 0.3, 0, z0 + 0.3], [x1 - 0.3, 0, z0 + 0.3], [x1 - 0.3, 0, z1 - 0.3], [x0 + 0.3, 0, z1 - 0.3], [x0 + 0.3, 0, z0 + 0.3]], 0.12, '#FACC15', 0.016), 0.05));
+  for (let z = z0; z <= z1 + 0.01; z += 1.4) s.push({ kind: 'beam', a: [x0, 0, z], b: [x0, 1.6, z], color: '#9CA3AF', width: 0.5, opacity: 0.8 });
+  for (let x = x0; x <= x1 + 0.01; x += 1.4) s.push({ kind: 'beam', a: [x, 0, z0], b: [x, 1.6, z0], color: '#9CA3AF', width: 0.5, opacity: 0.8 });
+  s.push({ kind: 'beam', a: [x0, 1.6, z0], b: [x0, 1.6, z1], color: '#9CA3AF', width: 0.5, opacity: 0.8 }, { kind: 'beam', a: [x0, 1.6, z0], b: [x1, 1.6, z0], color: '#9CA3AF', width: 0.5, opacity: 0.8 });
+  // Pull-up bar.
+  const [px, , pz] = GYM_SPOTS[0]!.at;
+  for (const dx of [-0.85, 0.85]) s.push(...box([px + dx, 0, pz], 0.12, PULLUP_BAR + 0.1, 0.12, '#1F2937'));
+  s.push({ kind: 'beam', a: [px - 0.85, PULLUP_BAR, pz], b: [px + 0.85, PULLUP_BAR, pz], color: '#D1D5DB', width: 1.0, opacity: 1 });
+  // Dumbbell rack behind the curl spots.
+  s.push(...box([-21.4, 0, -19.0], 2.6, 0.55, 0.5, '#374151'));
+  for (let k = 0; k < 6; k++) s.push({ kind: 'sphere', c: [-22.5 + k * 0.44, 0.66, -19.0], r: 0.11, color: k % 2 ? '#111827' : '#4B5563' });
+  // Heavy bag on a stand.
+  const [bx, , bz] = [-19.6, 0, -27.5];
+  s.push({ kind: 'beam', a: [bx + 0.9, 0, bz], b: [bx + 0.9, 2.3, bz], color: '#1F2937', width: 1.1, opacity: 1 });
+  s.push({ kind: 'beam', a: [bx + 0.9, 2.3, bz], b: [bx, 2.3, bz], color: '#1F2937', width: 1.1, opacity: 1 });
+  s.push({ kind: 'beam', a: [bx, 2.3, bz], b: [bx, 1.65, bz], color: '#6B7280', width: 0.4, opacity: 1 });
+  s.push(...prism([bx, 0.7, bz], 0.27, 0.95, 10, '#B91C1C'));
+  // Squat rack.
+  const [qx, , qz] = GYM_SPOTS[3]!.at;
+  for (const dx of [-0.85, 0.85]) s.push(...box([qx + dx, 0, qz + 0.25], 0.12, 1.5, 0.12, '#1F2937'));
+  // Weight bench and plates by the fence.
+  s.push(...box([-17.2, 0, -24.6], 0.5, 0.45, 1.5, '#111827'), ...box([-17.2, 0.45, -24.6], 0.55, 0.08, 1.55, '#7F1D1D'));
+  for (const [x, z] of [[-25.0, -24.0], [-25.0, -23.4], [-25.0, -22.8]] as const) s.push(...prism([x, 0, z], 0.32, 0.08, 12, '#1F2937'));
+  return s;
+}
+
 // ── Moving between homes ────────────────────────────────────────────────────
 
 interface Walk {
@@ -385,25 +497,33 @@ const walks = new Map<string, Walk>();
 let lastT = 0;
 const WALK = 1.5;
 
-function nearestOnStreet(p: V3): number {
-  let best = 0;
-  let bd = Infinity;
-  STREET.forEach((q, i) => {
-    const dd = Math.hypot(q[0] - p[0], q[2] - p[2]);
-    if (dd < bd) {
-      bd = dd;
-      best = i;
-    }
-  });
+/** Nearest point on the street to p: the segment (STREET[k] → STREET[k+1]), the point, and how far along the street it is. */
+function onStreet(p: V3): { k: number; q: V3; s: number } {
+  let best = { k: 0, q: STREET[0]!, s: 0, d: Infinity };
+  let acc = 0;
+  for (let k = 0; k < STREET.length - 1; k++) {
+    const a = STREET[k]!;
+    const b = STREET[k + 1]!;
+    const dx = b[0] - a[0];
+    const dz = b[2] - a[2];
+    const f = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[2] - a[2]) * dz) / (dx * dx + dz * dz || 1)));
+    const q: V3 = [a[0] + dx * f, a[1] + (b[1] - a[1]) * f, a[2] + dz * f];
+    const d = Math.hypot(q[0] - p[0], q[2] - p[2]);
+    const seg = Math.hypot(dx, b[1] - a[1], dz);
+    if (d < best.d) best = { k, q, s: acc + seg * f, d };
+    acc += seg;
+  }
   return best;
 }
 
-/** From one home to another along the street. */
-function routeBetween(a: V3, b: V3): V3[] {
-  const i = nearestOnStreet(a);
-  const j = nearestOnStreet(b);
-  const mid = i <= j ? STREET.slice(i, j + 1) : STREET.slice(j, i + 1).reverse();
-  return [a, ...mid, b];
+/** From one place to another: onto the street, along it (never doubling back), and off again. */
+export function routeBetween(a: V3, b: V3): V3[] {
+  const A = onStreet(a);
+  const B = onStreet(b);
+  const mid: V3[] = [];
+  if (A.s <= B.s) for (let k = A.k + 1; k <= B.k; k++) mid.push(STREET[k]!);
+  else for (let k = A.k; k > B.k; k--) mid.push(STREET[k]!);
+  return [a, A.q, ...mid, B.q, b];
 }
 
 function routeLen(r: V3[]): number {
@@ -1023,6 +1143,9 @@ function buildTown(): Shape[] {
   // Parked cars on the curb.
   s.push(...car([-5.0, 0, -19.4], 0, '#B45309'), ...car([-2.9, 0, -31.0], 0, '#6B7280'), ...car([-5.0, 0, -3.8], 0, '#1E3A8A'), ...car([-20, 0, -11.2], Math.PI / 2, '#64748B'));
 
+  // The gym on the lot behind the walk-ups.
+  s.push(...gym());
+
   // ── The Suburbs: deep front lawns, a second row of houses ──
   const HOUSES: Array<[string, number, number, number, number, number, string, string]> = [
     ['h1', 8.8, -26.0, 4.4, 4.0, 2.6, '#A7C4A0', '#5B4A44'],
@@ -1459,6 +1582,75 @@ function animate(bot: Bot, home: Home, t: number): Placed {
       const ball: V3 = [from[0] + (to[0] - from[0]) * f, from[1] + (to[1] - from[1]) * f + 1.6 * f * (1 - f) * 2, from[2] + (to[2] - from[2]) * f];
       return { pos, yaw, pose: { ...base, armR: 2.2 - f * 1.5, armL: 1.6 - f * 1.2, nod: -0.2 }, props: [{ kind: 'sphere', c: ball, r: 0.15 * KF, color: '#EA580C' }] };
     }
+    case 'party': {
+      // A visitor at the Hills pool party: dancing to the beat, glass up.
+      const beat = t * 4 + ph;
+      const pos = home.at;
+      const yaw = yawTo(pos, home.look!) + 0.35 * s(t * 0.9 + ph);
+      const swing = 1.7 + 0.5 * Math.max(0, s(beat));
+      const hand = handAt(pos, yaw, 1, swing);
+      return {
+        pos, yaw,
+        pose: { ...base, armR: swing, armL: 2.5 + 0.35 * s(beat + 1.3), spreadL: 0.35, legL: 0.3 * s(beat), legR: -0.3 * s(beat), hop: Math.abs(s(beat)) * 0.14, nod: -0.15, turn: 0.25 * s(beat * 0.5) },
+        props: [...frustum([hand[0], hand[1], hand[2]], 0.03 * KF, 0.12 * KF, 0.28 * KF, 8, '#F8FAFC'), { kind: 'sphere', c: [hand[0], hand[1] + 0.2 * KF, hand[2]], r: 0.08 * KF, color: '#FBBF24', glow: 0.3 }],
+      };
+    }
+    case 'pullup': {
+      // Pull-ups: the hands stay on the bar while the body rises and falls (arms bend, body swings back).
+      const yaw = yawTo(home.at, home.look!);
+      const c = 0.5 + 0.5 * s(t * 2.2 + ph);
+      const hop = PULLUP_LO + 0.28 * c;
+      // Arm swing that keeps the hands at the bar's height (handAt's formula, solved for the swing).
+      const sw = Math.acos(Math.max(-1, Math.min(1, (1.32 - (PULLUP_BAR - hop) / K) / 0.78)));
+      // Bent arms bring the hands forward: step the body back so they stay on the bar (the town is spread, the bot isn't).
+      const fwd = rotY(yaw)([0, 0, -1]);
+      const back = (0.78 * Math.sin(sw) * K) / SPREAD;
+      const pos: V3 = [home.at[0] - fwd[0] * back, home.at[1], home.at[2] - fwd[2] * back];
+      return { pos, yaw, pose: { ...base, armL: sw, armR: sw, spreadL: 0.12, spreadR: 0.12, legL: 0.45, legR: 0.45, hop, nod: -0.25 * c }, props: [] };
+    }
+    case 'curl': {
+      // Dumbbell curls, one arm then the other.
+      const pos = home.at;
+      const yaw = yawTo(pos, home.look!);
+      const w = s(t * 2 + ph);
+      const armL = 0.15 + 1.9 * Math.max(0, w);
+      const armR = 0.15 + 1.9 * Math.max(0, -w);
+      const props: Shape[] = [];
+      for (const [side, sw] of [[-1, armL], [1, armR]] as const) {
+        const h = handAt(pos, yaw, side, sw);
+        const across = rotY(yaw)([0.16, 0, 0]);
+        props.push({ kind: 'beam', a: [h[0] - across[0], h[1], h[2] - across[2]], b: [h[0] + across[0], h[1], h[2] + across[2]], color: '#9CA3AF', width: 0.6, opacity: 1 });
+        for (const k of [-1, 1]) props.push({ kind: 'sphere', c: [h[0] + across[0] * k, h[1], h[2] + across[2] * k], r: 0.09, color: '#111827' });
+      }
+      return { pos, yaw, pose: { ...base, armL, armR, nod: 0.1 }, props };
+    }
+    case 'bag': {
+      // Working the heavy bag: jab, cross, bounce.
+      const pos = home.at;
+      const yaw = yawTo(pos, home.look!);
+      const beat = (t * 2.6 + ph) % 2;
+      const jab = beat < 0.35;
+      const cross = beat >= 1 && beat < 1.35;
+      return {
+        pos, yaw,
+        pose: { ...base, armL: jab ? 1.6 : 1.0, armR: cross ? 1.6 : 1.0, spreadL: jab ? 0 : -0.35, spreadR: cross ? 0 : -0.35, lean: 0.12, hop: Math.abs(s(t * 6 + ph)) * 0.05, legL: 0.2, legR: -0.15, nod: 0.1, turn: jab ? -0.15 : cross ? 0.15 : 0 },
+        props: [],
+      };
+    }
+    case 'squat': {
+      // Back squats under a barbell.
+      const pos = home.at;
+      const yaw = yawTo(pos, home.look!);
+      const c = 0.5 + 0.5 * s(t * 1.6 + ph);
+      const hop = -0.28 * c;
+      const y = pos[1] + 1.32 * K + hop;
+      const across = rotY(yaw)([1.0, 0, 0]);
+      const back = rotY(yaw)([0, 0, 0.12]);
+      const mid: V3 = [pos[0] + back[0], y, pos[2] + back[2]];
+      const props: Shape[] = [{ kind: 'beam', a: [mid[0] - across[0], y, mid[2] - across[2]], b: [mid[0] + across[0], y, mid[2] + across[2]], color: '#D1D5DB', width: 0.7, opacity: 1 }];
+      for (const k of [-0.9, 0.9]) props.push({ kind: 'sphere', c: [mid[0] + across[0] * k, y, mid[2] + across[2] * k], r: 0.2, color: '#111827' });
+      return { pos, yaw, pose: { ...base, armL: 2.75, armR: 2.75, spreadL: -0.55, spreadR: -0.55, legL: 0.9 * c, legR: 0.9 * c, hop, lean: 0.2 * c, nod: -0.1 }, props };
+    }
     case 'toast': {
       const pos = home.at;
       const yaw = yawTo(pos, home.look!);
@@ -1587,7 +1779,70 @@ function trading(bot: Bot, home: Home, t: number, open: WorldTrade[]): Placed {
 
 // ── Scene ───────────────────────────────────────────────────────────────────
 
-export function buildNeighborhood(d: WorldData, t: number, selected: string | null, night = 0): { shapes: Shape[]; info: Record<string, Info> } {
+/** Walking (or, on an outing, a brisk walk) along a route, dist units in. */
+function walking(route: V3[], dist: number, t: number, seed: number, brisk = false): Placed {
+  const { p, dir } = alongRoute(route, dist);
+  const st = Math.sin(t * (brisk ? 7 : 5) + seed);
+  const a = brisk ? 0.5 : 0.35;
+  return { pos: p, yaw: Math.atan2(-dir[0], -dir[2]), pose: { armL: a * st, armR: -a * st, spreadL: 0.12, spreadR: 0.12, legL: -0.45 * st, legR: 0.45 * st, nod: 0, turn: 0, hop: Math.abs(st) * 0.05, lean: brisk ? 0.08 : 0, screen: false }, props: [] };
+}
+
+/**
+ * The Hills pool party: ASHHEAD women dancing round the pool, confetti in the
+ * air, and one of them popping a bottle of champagne every few seconds.
+ * Drawn in layout coordinates and spread with the town.
+ */
+function party(out: Shape[], info: Record<string, Info>, t: number, visitors: string[]): void {
+  const shapes: Shape[] = [];
+  const POP_EVERY = 5;
+  const popper = Math.floor(t / POP_EVERY) % GUEST_SPOTS.length;
+  GUEST_SPOTS.forEach((pos, i) => {
+    const beat = t * 3.6 + i * 1.9;
+    const yaw = faceToward(pos, POOL) + 0.5 * Math.sin(t * 0.7 + i);
+    const s = Math.sin;
+    let pose: Pose = { armL: 2.3 + 0.4 * s(beat), armR: 1.5 + 0.4 * s(beat + 2), spreadL: 0.4, spreadR: 0.2, legL: 0.25 * s(beat), legR: -0.25 * s(beat), nod: -0.1, turn: 0.3 * s(beat * 0.5), hop: Math.abs(s(beat)) * 0.12, lean: 0, screen: false };
+    const props: Shape[] = [];
+    if (i === popper) {
+      // Her turn: both arms up, bottle open, foam and gold confetti.
+      const el = (t % POP_EVERY) * 1000;
+      pose = { ...pose, armL: 2.6, armR: 2.6, spreadL: -0.25, spreadR: -0.25, turn: 0, hop: el > 600 ? Math.abs(s(t * 6)) * 0.18 : 0 };
+      const hR = handAt(pos, yaw, 1, 2.6);
+      const hL = handAt(pos, yaw, -1, 2.6);
+      const pop: Pop = { account: '*party', symbol: '', pnlUsd: null, pnlPct: null, at: 0 };
+      props.push(...champagneShapes(pos, yaw, [(hR[0] + hL[0]) / 2, hR[1] + 0.1, (hR[2] + hL[2]) / 2], el, pop, i + 3));
+    } else {
+      const h = handAt(pos, yaw, 1, pose.armR);
+      props.push(...frustum([h[0], h[1], h[2]], 0.03 * KF, 0.12 * KF, 0.28 * KF, 8, '#F8FAFC'), { kind: 'sphere', c: [h[0], h[1] + 0.2 * KF, h[2]], r: 0.08 * KF, color: '#FBBF24', glow: 0.3 });
+    }
+    // Moved with the town, not stretched by it (like the bots).
+    const delta: V3 = [pos[0] * (SPREAD - 1), 0, pos[2] * (SPREAD - 1)];
+    out.push(...[...ashhead({ id: 'party', pos, yaw, scale: K, traits: GLAM_TRAITS[i % GLAM_TRAITS.length]!, pose, t, seed: 40 + i }), ...props].map((sh) => shiftShape(sh, delta)));
+  });
+  // Confetti drifting down over the pool deck, all the time the party's on.
+  const COLORS = ['#F472B6', '#FACC15', '#38BDF8', '#A3E635', '#FFFFFF', '#F97316'];
+  for (let k = 0; k < 36; k++) {
+    const h1 = Math.sin(k * 91.7) * 0.5 + 0.5;
+    const h2 = Math.sin(k * 37.3) * 0.5 + 0.5;
+    const fall = ((t * (0.35 + h2 * 0.25) + h1) % 1);
+    const x = 14.5 + h1 * 9.5 + 0.4 * Math.sin(t * 1.3 + k);
+    const z = 14.8 + h2 * 6.8 + 0.4 * Math.cos(t * 1.1 + k);
+    shapes.push(...prism([x, 1.25 + 4.2 * (1 - fall), z], 0.08, 0.025, 4, COLORS[k % COLORS.length]!));
+  }
+  out.push(...shapes.map(spreadShape));
+  info.party = {
+    title: 'Pool party · The Hills',
+    lines: [
+      visitors.length ? `Up from the suburbs: ${visitors.join(', ')}` : 'Just the Hills residents tonight',
+      `Bots up $0–$${HILLS_USD} come up to party, then go home. $${HILLS_USD}+ since their start lives here.`,
+    ],
+    tone: 'good',
+  };
+}
+
+/** Where each bot stands (feet, as drawn) and which way it faces: for the Focus camera. */
+export type BotPoses = Record<string, { at: V3; yaw: number; name: string }>;
+
+export function buildNeighborhood(d: WorldData, t: number, selected: string | null, night = 0): { shapes: Shape[]; info: Record<string, Info>; poses: BotPoses } {
   if (t < lastT) walks.clear(); // remounted
   lastT = t;
   // The static town comes from neighborhoodStatic(); this is only what moves.
@@ -1683,7 +1938,10 @@ export function buildNeighborhood(d: WorldData, t: number, selected: string | nu
   const world = shapes.splice(0).map(spreadShape);
   const botAt = new Map<string, V3>();
   const placedAll: Array<{ bot: Bot; placed: Placed }> = [];
-  for (const bot of bots) {
+  const poses: BotPoses = {};
+  const partying: string[] = [];
+  let residentsHome = false;
+  bots.forEach((bot, idx) => {
     const slot = used[bot.tier]++ % HOMES[bot.tier].length;
     const home = HOMES[bot.tier][slot]!;
     // Moving house: walk the street from the old home to the new one.
@@ -1695,18 +1953,37 @@ export function buildNeighborhood(d: WorldData, t: number, selected: string | nu
       walks.set(bot.id, { tier: bot.tier, slot, route, start: t, len: routeLen(route) });
     }
     const w = walks.get(bot.id)!;
+    const moving = !!w.route && (t - w.start) * WALK < w.len;
+    // Outings: only when it's free (not in a trade, not halted, not moving house).
+    const busy = moving || bot.state === 'halted' || bot.trades.some((tr) => !tr.closed);
+    const kinds = busy ? [] : outingsFor(bot.tier, bot.wealthUsd);
+    const partySpot = PARTY_SPOTS[idx % PARTY_SPOTS.length]!;
+    const gymSpot = GYM_SPOTS[(idx + bot.seed) % GYM_SPOTS.length]!;
+    const routes: Record<OutingKind, V3[]> = { party: kinds.includes('party') ? routeBetween(home.at, partySpot.at) : [], gym: kinds.includes('gym') ? routeToGym(home.at, gymSpot.at) : [] };
+    const lens = { party: routeLen(routes.party), gym: routeLen(routes.gym) };
+    const out = kinds.length ? outingAt(kinds, bot.seed, t, { party: lens.party / OUTING.speed, gym: lens.gym / OUTING.speed }) : null;
     let placed: Placed;
-    if (w.route && (t - w.start) * WALK < w.len) {
-      const { p, dir } = alongRoute(w.route, (t - w.start) * WALK);
-      const st = Math.sin(t * 5 + bot.seed);
-      placed = { pos: p, yaw: Math.atan2(-dir[0], -dir[2]), pose: { armL: 0.35 * st, armR: -0.35 * st, spreadL: 0.12, spreadR: 0.12, legL: -0.45 * st, legR: 0.45 * st, nod: 0, turn: 0, hop: Math.abs(st) * 0.05, lean: 0, screen: false }, props: [] };
+    if (moving) {
+      placed = walking(w.route!, (t - w.start) * WALK, t, bot.seed);
+    } else if (out && out.leg !== 'there') {
+      const r = routes[out.kind];
+      placed = walking(out.leg === 'out' ? r : [...r].reverse(), out.f * lens[out.kind], t, bot.seed, true);
+    } else if (out) {
+      placed = animate(bot, out.kind === 'party' ? partySpot : gymSpot, t);
     } else {
       placed = animate(bot, home, t);
+    }
+    if (out?.kind === 'party') partying.push(bot.name);
+    if (bot.tier === 'hills' && !busy) residentsHome = true;
+    // Where it is right now, on its card.
+    if (out) {
+      const where = out.kind === 'party' ? (out.leg === 'there' ? 'Partying in the Hills' : out.leg === 'out' ? 'Heading up to the Hills to party' : 'Heading home to the suburbs') : out.leg === 'there' ? 'Working out at the gym' : out.leg === 'out' ? 'Heading to the gym' : 'Heading home from the gym';
+      bot.info = { ...bot.info, lines: [...bot.info.lines, where] };
     }
     // Take profit just hit: stand up and pop the champagne.
     const pop = (d.pops ?? []).find((pp) => (bot.accounts ?? []).includes(pp.account) && Date.now() - pp.at >= 0 && Date.now() - pp.at < POP_MS);
     if (pop) {
-      const at = (w.route && (t - w.start) * WALK < w.len) ? placed.pos : stationOf(home);
+      const at = moving || out ? placed.pos : stationOf(home);
       const yaw = TRADE_YAW;
       const el = Date.now() - pop.at;
       const hop = el > 600 ? Math.abs(Math.sin(t * 6)) * 0.18 : 0;
@@ -1714,7 +1991,11 @@ export function buildNeighborhood(d: WorldData, t: number, selected: string | nu
       placed = { pos: at, yaw, pose: { armL: 2.6, armR: 2.6, spreadL: -0.25, spreadR: -0.25, legL: 0, legR: 0, nod: -0.3, turn: 0, hop, lean: -0.1, screen: false }, props: champagneShapes(at, yaw, [(hand[0] + handAt(at, yaw, -1, 2.6)[0]) / 2, hand[1] + 0.1, (hand[2] + handAt(at, yaw, -1, 2.6)[2]) / 2], el, pop, bot.seed) };
     }
     placedAll.push({ bot, placed });
-  }
+  });
+
+  // The Hills pool party: on while anyone's there (residents at home, or visitors up from the suburbs).
+  if (residentsHome || partying.length) party(shapes, info, t, partying);
+
   // Spread, then push apart any two bots standing (or walking) in each other.
   const finalAt = separate(placedAll.map((x) => sv(x.placed.pos)));
   placedAll.forEach(({ bot, placed }, idx) => {
@@ -1725,6 +2006,7 @@ export function buildNeighborhood(d: WorldData, t: number, selected: string | nu
     const pose = isSel && (bot.state === 'trading' || bot.state === 'winning' || bot.state === 'losing') ? { ...placed.pose, screen: true } : placed.pose;
     own.push(...ashhead({ id: bot.id, pos: placed.pos, yaw: placed.yaw, scale: K, traits: bot.traits, pose, t, seed: bot.seed, candles: bot.trades.map((tr) => tr.pnlUsd ?? tr.pnlPct ?? 0) }));
     botAt.set(bot.id, at);
+    poses[bot.id] = { at: [at[0], placed.pos[1], at[2]], yaw: placed.yaw, name: bot.name };
     own.push(...placed.props);
     // A little smoke from the ashtray head (ASHHEADs only; free bots don't smoke).
     if (!bot.traits.plain) smoke(own, [placed.pos[0], placed.pos[1] + 2.4 * K, placed.pos[2]], t, bot.seed, 0.45, 2);
@@ -1765,5 +2047,5 @@ export function buildNeighborhood(d: WorldData, t: number, selected: string | nu
   });
   // Bots working together: each desk message flies from the bot that sent it to the others.
   for (const fl of flights(d.desk ?? [], botAt, Date.now())) shapes.push(...flightShapes(fl));
-  return { shapes: [...world, ...shapes], info };
+  return { shapes: [...world, ...shapes], info, poses };
 }
