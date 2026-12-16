@@ -67,7 +67,7 @@ import { TradeLockerClient, type TlEnvironment, type TlInstrument, type TlPositi
 import { atr, closedBars, srZones, swingPivots, timeframeMs, type Bar, type Side } from "./strategy.js";
 import { detectThesis } from "./patterns.js";
 import { evaluateOrbRetest } from "./orb.js";
-import { emergencyStop, stopBreached, trailStop } from "./trailing.js";
+import { ENGULF_TRAIL, emergencyStop, engulfTrailStop, stopBreached, trailStop } from "./trailing.js";
 import { eventKey, forgetOwner, handModeFromEnv, handTradeAction, HAND_STOP_GRACE_MS, knownOwner, matchBotOrder, positionOwner, rememberOwner, type Owner } from "./ownership.js";
 import { mtfEntry, orbParams } from "./pipeline.js";
 import { SMA_TFS, SMA_TF_MS, maConfluence, maSeries, maStateAt, smaGate, smaSettings } from "./sma.js";
@@ -1288,7 +1288,18 @@ async function protectPosition(
   // 4. Trail profits; break-even once 20% of the way to the target. Hand-opened positions keep their emergency stop.
   st.best = side === "buy" ? Math.max(st.best, price || st.best) : Math.min(st.best, price || st.best);
   if (st.adopted || !price) return;
-  const next = trailStop(side, st.entry, st.risk, st.best, st.stop, st.target !== null ? Math.abs(st.target - st.entry) : null);
+  let next = trailStop(side, st.entry, st.risk, st.best, st.stop, st.target !== null ? Math.abs(st.target - st.entry) : null);
+  // Aggressive: a closed 1H candle that engulfs the one before in the trade's direction
+  // pulls the stop to just past its wick, so each strong hourly push locks in its gain.
+  let engulfNote = "";
+  if (ins && profileOf((acct as { riskProfile?: string }).riskProfile) === "aggressive") {
+    const bars = await hourBars(acct, client, ins).catch(() => null);
+    const c = bars ? engulfTrailStop(side, bars, st.openedAt.getTime(), st.risk, next ?? st.stop, price) : null;
+    if (c !== null) {
+      next = c;
+      engulfNote = `; 1H engulfing candle: stop to its ${side === "buy" ? "low" : "high"}`;
+    }
+  }
   if (next === null) return;
   const stopLoss = roundPrice(next);
   // After rounding to the price step the "new" stop can equal the current one:
@@ -1306,7 +1317,7 @@ async function protectPosition(
       symbol: st.symbol,
       side,
       stopLoss,
-      message: `Trailing stop moved to ${stopLoss} (${lockedR >= 0 ? `locks +${lockedR.toFixed(2)}R` : `risk cut to ${(-lockedR).toFixed(2)}R`}; best ${roundPrice(st.best)})`,
+      message: `Trailing stop moved to ${stopLoss} (${lockedR >= 0 ? `locks +${lockedR.toFixed(2)}R` : `risk cut to ${(-lockedR).toFixed(2)}R`}; best ${roundPrice(st.best)}${engulfNote})`,
     });
   } catch (err) {
     // "Nothing to change": the broker already holds this stop. "No such position": it just closed.
@@ -1320,6 +1331,25 @@ async function protectPosition(
       message: `The broker refused the stop move to ${stopLoss} (${err instanceof Error ? err.message : String(err)}); the bot is enforcing ${stopLoss} itself and will close at market if price reaches it`,
     });
   }
+}
+
+/**
+ * Closed 1H candles per account and market, for the engulfing-candle trail. Fetched
+ * once per hour per market (a couple of minutes after the hour, when the candle has
+ * closed at the broker), not every 5-second pass.
+ */
+const hourBarCache = new Map<string, { hour: number; bars: Bar[] }>();
+async function hourBars(acct: AutotradeAccount, client: TradeLockerClient, ins: TlInstrument): Promise<Bar[]> {
+  const now = Date.now();
+  const key = `${acct.id}:${ins.tradableInstrumentId}`;
+  // The hour whose candle should be closed and published (2 minutes' grace after the hour).
+  const hour = Math.floor((now - 120_000) / ENGULF_TRAIL.tfMs);
+  const hit = hourBarCache.get(key);
+  if (hit && hit.hour === hour) return hit.bars;
+  const raw = await client.getBarsRange(acct.brokerAccNum, ins, "1H", ENGULF_TRAIL.tfMs, now - 12 * ENGULF_TRAIL.tfMs, now);
+  const bars = closedBars(raw, ENGULF_TRAIL.tfMs, now).slice(-6);
+  hourBarCache.set(key, { hour, bars });
+  return bars;
 }
 
 const spreadSampleAt = new Map<string, number>();
