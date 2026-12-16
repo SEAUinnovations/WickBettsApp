@@ -12,7 +12,11 @@ test("aggressive trades the best lanes only (backtest gauge)", () => {
   assert.match(no("retired", {}), /retired lane/);
   // 45% is enough; 44% isn't.
   assert.equal(laneQualifies("active", { ...strong, winRate: 0.45 }, AGGRESSIVE_GATE).ok, true);
-  assert.match(no("active", { winRate: 0.44 }), /44% wins \(needs 45%\)/);
+  assert.match(no("active", { winRate: 0.44 }), /44% wins at \+0\.35R a trade \(needs 45%, or 20% at \+0\.50R\)/);
+  // Big payoff: few winners that pay for the rest.
+  assert.deepEqual(laneQualifies("active", { ...strong, winRate: 0.25, avgR: 0.6 }, AGGRESSIVE_GATE), { ok: true, via: "backtest" });
+  assert.equal(laneQualifies("active", { ...strong, winRate: 0.25, avgR: 0.45 }, AGGRESSIVE_GATE).ok, false);
+  assert.equal(laneQualifies("active", { ...strong, winRate: 0.18, avgR: 0.9 }, AGGRESSIVE_GATE).ok, false);
   assert.match(no("active", { profitFactor: 1.2 }), /profit factor/);
   assert.match(no("active", { avgR: 0.1 }), /R a trade/);
   assert.match(no("active", { trades: 25 }), /25 backtest trades/);
@@ -27,6 +31,8 @@ test("the real record (bot + hand trades) is a second gauge, and a veto", () => 
   // A lane still learning, with a weak backtest, gets in on a strong real record.
   const learning = { trades: 12, winRate: 0.4, avgR: 0.05, profitFactor: 1.1 };
   assert.deepEqual(laneQualifies("learning", { ...learning, record: rec(10, 0.6, 0.5, 6) }, AGGRESSIVE_GATE), { ok: true, via: "record" });
+  // The owner's style on real trades: 23% wins, but each trade nets +0.7R.
+  assert.deepEqual(laneQualifies("learning", { ...learning, record: rec(26, 0.23, 0.7, 26) }, AGGRESSIVE_GATE), { ok: true, via: "record" });
   // Too few real trades: it doesn't count yet, and the reason says so.
   const r1 = laneQualifies("learning", { ...learning, record: rec(5, 0.8, 1.0, 5) }, AGGRESSIVE_GATE);
   assert.equal(r1.ok, false);

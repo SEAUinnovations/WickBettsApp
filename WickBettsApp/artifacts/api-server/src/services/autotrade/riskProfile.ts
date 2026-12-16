@@ -23,6 +23,8 @@
 //             and market, plus the owner's hand trades its signal matched; see
 //             manualStudy.ts) of ≥8 trades with ≥45% wins and ≥+0.20R a trade,
 //             for a lane still learning or on probation (not benched or retired).
+// Either gauge also takes a low-hit, big-payoff setup (the owner's own style:
+// few winners that pay for the rest): ≥20% wins when it makes ≥+0.50R a trade.
 // A losing record (≥8 trades, below 0R) keeps a lane out whatever its backtest
 // says. The best one per market, 8 at most, ranked by backtest edge plus the
 // record. At entry the SMA stack must agree and the market context must fully
@@ -44,6 +46,12 @@ export interface LaneGate {
   minRecentTrades: number;
   /** Real trades (bots' + matched hand trades) needed before the record counts, for or against. */
   minRecordTrades: number;
+  /**
+   * Big-payoff exception to minWinRate: a setup winning at least payoffMinWinRate of the
+   * time qualifies when it makes at least payoffMinAvgR a trade (few winners, large ones).
+   */
+  payoffMinWinRate: number;
+  payoffMinAvgR: number;
   /** Only the best-scoring qualifying lane per symbol. */
   onePerSymbol: boolean;
   /** Most lanes switched on at once (the best scores). */
@@ -76,12 +84,17 @@ const pct = (x: number) => `${Math.round(x * 100)}%`;
 const rr = (x: number) => `${x >= 0 ? "+" : ""}${x.toFixed(2)}R`;
 const recText = (r: GateRecord) => `${r.n} real trades${r.hand ? ` (${r.hand} by hand)` : ""}, ${pct(r.winRate)} wins, ${rr(r.avgR)} a trade`;
 
+/** Win rate high enough: the normal bar, or the big-payoff bar when each trade pays enough. */
+function winRateOk(winRate: number, avgR: number, g: LaneGate): boolean {
+  return winRate >= g.minWinRate || (winRate >= g.payoffMinWinRate && avgR >= g.payoffMinAvgR);
+}
+
 /** Why the backtest alone doesn't qualify a lane, or null when it does. */
 function backtestShort(stage: string, s: GateStats, g: LaneGate): string | null {
   const n = s.trades ?? 0;
   if (stage !== "active") return `${stage} lane`;
   if (n < g.minTrades) return `${n} backtest trades (needs ${g.minTrades})`;
-  if ((s.winRate ?? 0) < g.minWinRate) return `${pct(s.winRate ?? 0)} wins (needs ${pct(g.minWinRate)})`;
+  if (!winRateOk(s.winRate ?? 0, s.avgR ?? 0, g)) return `${pct(s.winRate ?? 0)} wins at ${rr(s.avgR ?? 0)} a trade (needs ${pct(g.minWinRate)}, or ${pct(g.payoffMinWinRate)} at ${rr(g.payoffMinAvgR)})`;
   if (s.profitFactor !== null && s.profitFactor !== undefined && s.profitFactor < g.minProfitFactor) return `profit factor ${s.profitFactor.toFixed(2)} (needs ${g.minProfitFactor})`;
   if ((s.avgR ?? 0) < g.minAvgR) return `${rr(s.avgR ?? 0)} a trade (needs ${rr(g.minAvgR)})`;
   if ((s.recentTrades ?? 0) >= g.minRecentTrades && (s.recentAvgR ?? 0) < g.minRecentAvgR) return `last 30 days ${rr(s.recentAvgR ?? 0)} a trade (needs it positive)`;
@@ -100,7 +113,7 @@ export function laneQualifies(stage: string, stats: GateStats | null | undefined
   if (rec && rec.avgR < 0) return { ok: false, reason: `its real record loses: ${recText(rec)}` };
   const bt = backtestShort(stage, s, g);
   if (bt === null) return { ok: true, via: "backtest" };
-  if (rec && rec.winRate >= g.minWinRate && rec.avgR >= g.minAvgR) return { ok: true, via: "record" };
+  if (rec && winRateOk(rec.winRate, rec.avgR, g) && rec.avgR >= g.minAvgR) return { ok: true, via: "record" };
   const recNote = s.record?.n ? `; real record ${recText(s.record)}${s.record.n < g.minRecordTrades ? ` (counts from ${g.minRecordTrades})` : ""}` : "";
   return { ok: false, reason: `backtest: ${bt}${recNote}` };
 }
@@ -142,6 +155,8 @@ export const AGGRESSIVE_GATE: LaneGate = {
   minRecentAvgR: 0,
   minRecentTrades: 5,
   minRecordTrades: 8,
+  payoffMinWinRate: 0.2,
+  payoffMinAvgR: 0.5,
   onePerSymbol: true,
   maxLanes: 8,
 };
@@ -220,7 +235,7 @@ export const RISK_PROFILES: Record<RiskProfile, ProfileSpec> = {
     minRiskPct: 10,
     laneGate: AGGRESSIVE_GATE,
     requireFullContext: true,
-    summary: "Best setups only: lanes with ≥45% wins, profit factor ≥1.5 and ≥+0.20R a trade in the backtest, or a real record (bot and hand trades on the setup) that good; the best one per market (8 at most), with the trend and full market-context backing. 10% a trade under $1,000, one at a time; steps down to 7.5%, 5% and 3% as it grows (auto risk on). Session stops after two full losses, size halves after two losses in a row, halts 50% below its peak.",
+    summary: "Best setups only: lanes with ≥45% wins (or ≥20% when each trade makes ≥+0.50R), profit factor ≥1.5 and ≥+0.20R a trade in the backtest, or a real record (bot and hand trades on the setup) that good; the best one per market (8 at most), with the trend and full market-context backing. 10% a trade under $1,000, one at a time; steps down to 7.5%, 5% and 3% as it grows (auto risk on). Session stops after two full losses, size halves after two losses in a row, halts 50% below its peak.",
   },
 };
 
