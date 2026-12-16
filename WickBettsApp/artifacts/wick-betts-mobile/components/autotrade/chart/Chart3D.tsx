@@ -11,6 +11,7 @@ import { Ionicons } from '@expo/vector-icons';
 import type { Mood } from '../world3d/ashhead';
 import type { ChartData } from './types';
 import { CAM_LIMITS, DEFAULT_CAM, buildBoard, chartScene, type ChartCam } from './scene3d';
+import { DataBadge } from '@/components/DataBadge';
 
 const FPS = Platform.OS === 'web' ? 24 : 12;
 const clamp = (v: number, [lo, hi]: readonly [number, number]) => Math.max(lo, Math.min(hi, v));
@@ -60,6 +61,7 @@ export function Chart3D({ data, width, height, mood, crypto }: { data: ChartData
 
   return (
     <View style={{ width, height }} {...pan.panHandlers}>
+      <DataBadge style={{ position: 'absolute', top: 6, right: 8, zIndex: 2 }} />
       <Svg width={width} height={height}>
         <Defs>
           <LinearGradient id="chartsky" x1="0" y1="0" x2="0" y2="1">

@@ -1,4 +1,7 @@
 import { randomUUID } from "crypto";
+import { databentoKey, futuresBars } from "./autotrade/databento.js";
+import type { DailyBar } from "./technicalAnalysis.js";
+import type { CanonSymbol } from "./autotrade/symbols.js";
 import { and, eq, gte, lt, inArray } from "drizzle-orm";
 import { db, signalsTable, usersTable, watchlistsTable } from "../lib/db.js";
 import { logger } from "../lib/logger.js";
@@ -1148,12 +1151,32 @@ export async function runSignalScan(): Promise<void> {
 // doc comment for why a quiet day (nothing clears both the technical screen
 // AND the 1:3 reward:risk bar) is a correct, expected outcome here, not a
 // failure to paper over.
+/**
+ * Hourly futures bars for the day-trade scan: the real CME feed (Databento) when the
+ * platform has a key, else Yahoo (paced and rate-limit aware, intradayData.ts).
+ * ES/MES share prices, as do NQ/MNQ; MGC is gold.
+ */
+const DAY_TRADE_CANON: Record<string, CanonSymbol> = { MES: "SPX500", ES: "SPX500", MNQ: "NAS100", NQ: "NAS100", MGC: "XAUUSD" };
+async function dayTradeBars(asset: string, yahooSymbol: string): Promise<DailyBar[]> {
+  const canon = DAY_TRADE_CANON[asset];
+  if (canon && databentoKey()) {
+    try {
+      const now = Date.now();
+      const bars = await futuresBars(canon, 3_600_000, now - 10 * 86_400_000, now);
+      if (bars.length >= 40) return bars.map((b) => ({ date: new Date(b.t).toISOString(), open: b.o, high: b.h, low: b.l, close: b.c, volume: b.v ?? 0 }));
+    } catch (err) {
+      logger.warn(`Day-trade scan: Databento ${asset} failed (${err instanceof Error ? err.message : String(err)}); trying Yahoo`);
+    }
+  }
+  return fetchFuturesHourlyBars(yahooSymbol);
+}
+
 export async function runDayTradeScan(): Promise<void> {
   logger.info("Futures day-trade scan starting");
   try {
     const results = await batchScreen(
       DAY_TRADE_UNIVERSE,
-      async (item) => resampleTo4Hour(await fetchFuturesHourlyBars(item.yahooSymbol)),
+      async (item) => resampleTo4Hour(await dayTradeBars(item.asset, item.yahooSymbol)),
       (item) => item.asset,
     );
     const sectorBySymbol = new Map(DAY_TRADE_UNIVERSE.map((c) => [c.asset, c.sector]));

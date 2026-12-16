@@ -6,6 +6,7 @@ import { useColors } from '@/hooks/useColors';
 import { GREEN, ORANGE, s as ui, type Api } from './shared';
 import { useActive } from '@/hooks/useActive';
 import { fmtClock } from '@/lib/displayTime';
+import { DataBadge } from '@/components/DataBadge';
 
 type P = { price: number; source: 'tradelocker' | 'oanda' | 'databento'; at: number; corrected: boolean } | null;
 interface Live {
@@ -37,32 +38,8 @@ export function LivePricesStrip({ api, symbols, env }: { api: Api; /** Lanes of 
   const side = env === 'live' ? 'LIVE' : env === 'demo' ? 'DEMO' : null;
   return (
     <View style={{ marginBottom: 8 }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-        <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: d.oanda.connected || d.oanda.polled?.length ? GREEN : ORANGE }} />
-        <Text style={[ui.small, { color: colors.mutedForeground }]}>
-          {d.oanda.connected || d.oanda.polled?.length ? `Live: OANDA (${d.oanda.instruments.length} streamed, ${d.oanda.polled?.length ?? 0} every 3s), adjusted to GenesisFX prices` : `OANDA not connected${d.oanda.lastError ? `: ${d.oanda.lastError}` : ''}`}
-        </Text>
-      </View>
-      {d.tradelocker ? (
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 3 }}>
-          <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: d.tradelocker.connected ? GREEN : ORANGE }} />
-          <Text style={[ui.small, { color: colors.mutedForeground, flex: 1 }]} numberOfLines={2}>
-            {d.tradelocker.connected ? 'TradeLocker stream connected (exact GenesisFX prices)' : d.tradelocker.fatal ? 'TradeLocker stream waiting for TradeLocker to enable Streams on your key' : `TradeLocker stream not connected${d.tradelocker.lastError ? `: ${d.tradelocker.lastError}` : ''}`}
-          </Text>
-          {!d.tradelocker.connected ? (
-            <Pressable
-              disabled={retrying}
-              onPress={async () => {
-                setRetrying(true);
-                await api('/autotrade/live/retry-tradelocker', 'POST').catch(() => undefined);
-                setTimeout(() => { setRetrying(false); void load(); }, 4_000);
-              }}
-              style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: colors.border }}>
-              <Text style={{ color: colors.foreground, fontSize: 10 }}>{retrying ? 'Retrying…' : 'Retry now'}</Text>
-            </Pressable>
-          ) : null}
-        </View>
-      ) : null}
+      {/* One label for the data (owner, Dec 16): DELAYED unless the viewer connected their own feed. */}
+      <DataBadge />
       {rows.length ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 12, paddingVertical: 4 }}>
           {rows.map(([sym, p]) => (

@@ -4,6 +4,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { PanResponder, Text, View } from 'react-native';
 import Svg, { G, Line, Path, Polygon, Polyline, Rect, Text as SvgText } from 'react-native-svg';
+import { DataBadge } from '@/components/DataBadge';
 import {
   CHART_COLORS as C,
   LEVEL_COLOR,
@@ -99,6 +100,7 @@ export function CandleChart({ data, width, height, count }: { data: ChartData; w
 
   return (
     <View style={{ width, height, backgroundColor: C.bg }} {...pan.panHandlers}>
+      <DataBadge style={{ position: 'absolute', top: 6, right: 8, zIndex: 2 }} />
       <Svg width={width} height={height}>
         {/* grid */}
         {ticks.map((p) => (

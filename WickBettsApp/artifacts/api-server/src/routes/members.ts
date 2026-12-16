@@ -8,6 +8,8 @@
 // Admin: greenlight / withdraw templates from proven pipeline lanes, grant credits.
 // The admin auto-trader itself (routes/autotrade.ts) is untouched.
 
+import { PROVIDERS, verifyFeed, type FeedProvider } from "../services/members/dataFeeds.js";
+import { decryptSecret, encryptSecret } from "../lib/secretBox.js";
 import { Router, type Request, type Response } from "express";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
@@ -20,10 +22,12 @@ import {
   memberOrdersTable,
   memberPlacementsTable,
   memberProfilesTable,
+  memberDataFeedsTable,
   memberStrategiesTable,
   subscriptionsTable,
   usersTable,
   type MemberStrategy,
+  type MemberDataFeed,
 } from "../lib/db.js";
 import { autotraderAccess } from "../lib/autotraderAccess.js";
 import { brokerPresets } from "../services/autotrade/brokerPresets.js";
@@ -39,6 +43,7 @@ import { runBuilder } from "../services/members/laneBuilder.js";
 import {
   approveOrder,
   closeOrderNow,
+  forgetMemberFeed,
   memberBars,
   memberRunnerStatus,
   membersEnabled,
@@ -87,6 +92,65 @@ const backtestLimit = rateLimit({ name: "member_backtest", max: 20, windowMs: 10
 
 const uid = (req: Request) => req.dbUser!.id;
 const bad = (res: Response, error: string, status = 400) => res.status(status).json({ error });
+
+// ── Your own market data (dataFeeds.ts) ─────────────────────────────────────
+// We can't resell exchange data: a member who wants live prices buys them from a
+// provider and pastes the key here. It's checked with a small request, stored
+// encrypted, and never shown again (only the provider and the last 4 characters).
+
+const feedLimit = rateLimit({ name: "member_data_feed", max: 10, windowMs: 10 * 60 * 1000 });
+const last4 = (k: string) => (k.length > 4 ? `…${k.slice(-4)}` : "…");
+
+router.get("/data-feed", async (req, res) => {
+  const [row] = (await db.select().from(memberDataFeedsTable).where(eq(memberDataFeedsTable.userId, uid(req))).limit(1)) as MemberDataFeed[];
+  let hint: string | null = null;
+  if (row) {
+    try {
+      hint = last4(decryptSecret(row.keyCiphertext));
+    } catch {
+      hint = null;
+    }
+  }
+  res.json({
+    providers: Object.values(PROVIDERS),
+    feed: row ? { provider: row.provider, keyHint: hint, plan: row.plan, status: row.status, lastError: row.lastError, verifiedAt: row.verifiedAt } : null,
+  });
+});
+
+router.put("/data-feed", feedLimit, async (req, res) => {
+  const b = (req.body ?? {}) as { provider?: unknown; key?: unknown; secret?: unknown };
+  const provider = typeof b.provider === "string" && b.provider in PROVIDERS ? (b.provider as FeedProvider) : null;
+  if (!provider) return void bad(res, "Pick a data provider");
+  const key = typeof b.key === "string" ? b.key.trim() : "";
+  const secret = typeof b.secret === "string" ? b.secret.trim() : "";
+  if (key.length < 8 || key.length > 300) return void bad(res, `Paste your ${PROVIDERS[provider].name} ${PROVIDERS[provider].fields.key}`);
+  if (PROVIDERS[provider].fields.secret && (secret.length < 8 || secret.length > 300)) return void bad(res, `Paste your ${PROVIDERS[provider].name} ${PROVIDERS[provider].fields.secret}`);
+  let verified: { plan: string | null; sample: string };
+  try {
+    verified = await verifyFeed({ provider, key, secret: secret || null });
+  } catch (err) {
+    return void bad(res, `That key didn't work: ${err instanceof Error ? err.message : String(err)}`, 422);
+  }
+  const row = {
+    provider,
+    keyCiphertext: encryptSecret(key),
+    secretCiphertext: secret ? encryptSecret(secret) : null,
+    plan: verified.plan,
+    status: "ok",
+    lastError: null,
+    verifiedAt: new Date(),
+    updatedAt: new Date(),
+  };
+  await db.insert(memberDataFeedsTable).values({ userId: uid(req), ...row }).onConflictDoUpdate({ target: memberDataFeedsTable.userId, set: row });
+  forgetMemberFeed(uid(req));
+  res.json({ ok: true, provider, plan: verified.plan, sample: verified.sample, keyHint: last4(key) });
+});
+
+router.delete("/data-feed", async (req, res) => {
+  await db.delete(memberDataFeedsTable).where(eq(memberDataFeedsTable.userId, uid(req)));
+  forgetMemberFeed(uid(req));
+  res.json({ ok: true });
+});
 
 async function hasAgreement(userId: string): Promise<boolean> {
   const [a] = await db
@@ -312,7 +376,7 @@ router.post("/strategies/:id/backtest", backtestLimit, async (req, res) => {
   const symbol = normalizeSymbol((req.body as Record<string, unknown> | undefined)?.symbol);
   if (!symbol) return void bad(res, "Enter a ticker, e.g. SPY, AAPL, ES=F or BTC-USD");
   try {
-    const bars = await memberBars(symbol, rules.timeframe, "backtest");
+    const bars = await memberBars(symbol, rules.timeframe, "backtest", uid(req));
     if (bars.length < 100) return void bad(res, `Couldn't load enough ${rules.timeframe} history for ${symbol}. Check the ticker (AAPL, SPY, ES=F, BTC-USD) or try again later.`, 422);
     const result = await backtestRules(bars, rules, { symbol });
     const summary = { symbol, at: new Date().toISOString(), ...result, simulated: true };
