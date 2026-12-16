@@ -62,7 +62,8 @@ test("tags: volume family, SMA stack, session", () => {
   assert.equal(smaTag(series, at, "buy"), true);
   assert.equal(smaTag(series, at, "sell"), false);
   assert.equal(smaTag(series, bars[5]!.t, "buy"), null, "warming up: no tag");
-  // 10:00 New York on a Monday is in the NY session; 05:00 NY (10:00 UTC) is not.
+  // 10:00 New York on a Monday is in the NY session, 05:00 NY in London; 18:00 NY (23:00 UTC) is in no session.
   assert.equal(sessionTag(Date.UTC(2026, 0, 5, 15, 0)), true);
-  assert.equal(sessionTag(Date.UTC(2026, 0, 5, 10, 0)), false);
+  assert.equal(sessionTag(Date.UTC(2026, 0, 5, 10, 0)), true);
+  assert.equal(sessionTag(Date.UTC(2026, 0, 5, 23, 0)), false);
 });

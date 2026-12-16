@@ -4,6 +4,7 @@
 // qualified lane per symbol at the risk its stage allows. The normal runner
 // then trades the enabled rows exactly as before.
 
+import { gradeDue } from "./sessions.js";
 import { SCALP } from "./scalp.js";
 import { normalSpread } from "./spreadWatch.js";
 import { manualEvidenceFor, manualStudy } from "./manualEvidence.js";
@@ -41,7 +42,8 @@ import {
 } from "./pipeline.js";
 import { edgeTags } from "./setupScore.js";
 
-const REGRADE_MS = 6 * 3_600_000;
+/** After a failed grading: not before this time. */
+const retryAfter = new Map<string, number>();
 export const HISTORY_DAYS: Record<"5m" | "15m" | "1H", number> = { "5m": 90, "15m": 90, "1H": 240 };
 
 const lastGraded = new Map<string, number>();
@@ -324,8 +326,9 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     pipelineStatus[acct.id] = { ...(pipelineStatus[acct.id] ?? { at: 0, lanes: 0, trading: 0 }), error: msg, running: false };
-    // Try again in 30 minutes rather than 6 hours.
-    lastGraded.set(acct.id, Date.now() - REGRADE_MS + 30 * 60_000);
+    // Try again in 30 minutes rather than waiting for the next session.
+    lastGraded.set(acct.id, 0);
+    retryAfter.set(acct.id, Date.now() + 30 * 60_000);
     logger.warn(`[autotrade] pipeline grading failed for ${acct.label}: ${msg}`);
   } finally {
     running.delete(acct.id);
@@ -430,7 +433,8 @@ export async function maybeRunPipeline(accounts: AutotradeAccount[]): Promise<vo
         rows.some((r: { stats: unknown; stage: string | null }) => r.stage !== "retired" && (r.stats as { version?: number } | null)?.version !== GRADING.version && r.stats !== null);
       lastGraded.set(acct.id, stale ? 0 : last);
     }
-    if (Date.now() - (lastGraded.get(acct.id) ?? 0) >= REGRADE_MS) {
+    if ((retryAfter.get(acct.id) ?? 0) > Date.now()) continue;
+    if (gradeDue(lastGraded.get(acct.id) ?? 0, new Date())) {
       // Fire and forget: grading takes a while and the tick shouldn't wait.
       void gradeAccount(acct);
       return;

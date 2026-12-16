@@ -44,7 +44,7 @@ interface Lane {
 }
 
 interface PipelineResponse {
-  session?: { active: 'ny' | 'asia' | null; offSessionMinWinRate: number };
+  session?: { active: 'ny' | 'london' | 'asia' | null; offSessionMinWinRate: number };
   backupPrices?: { configured: boolean; host: string | null; lastUsedAt: number | null; uses: number; lastError: string | null };
   stream?: { enabled: boolean; connected: boolean; fatal: string | null; lastError: string | null; accounts: Array<{ account: string; subscribed: boolean }> };
   playbooks: Array<{ key: string; name: string; timeframe: string; backtestDays?: number }>;
@@ -102,17 +102,6 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
   const qualified = counts.active + counts.probation;
   const scalpLanes = lanes.filter((l) => /scalp/i.test(l.playbook ?? ''));
 
-  const regrade = async () => {
-    setBusy(true);
-    try {
-      await api(`/pipeline/${accountId}/regrade`, 'POST');
-      setTimeout(() => void load(), 4000);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not start grading');
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const inFilter = (l: Lane) =>
     filter === 'all' ? true : filter === 'trading' ? l.trading : filter === 'learning' ? !l.trading && l.stage !== 'benched' : l.stage === 'benched';
@@ -160,8 +149,8 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
       {data?.session ? (
         <Text style={[s.small, { color: data.session.active ? colors.primary : colors.mutedForeground, marginTop: 6 }]}>
           {data.session.active
-            ? `SESSION: ${data.session.active === 'ny' ? 'New York' : 'Asia'} open, trading normally.`
-            : `SESSION: closed (trades in New York 8:00–17:00 and Asia 19:00–04:00 NY time). Setups are sent as suggestions; only lanes with ${Math.round(data.session.offSessionMinWinRate * 100)}%+ backtest wins trade. AI analyst paused to save cost.`}
+            ? `SESSION: ${data.session.active === 'ny' ? 'New York' : data.session.active === 'london' ? 'London' : 'Asia'} open, trading normally.`
+            : `SESSION: closed (trades in New York 8:00–17:00, London 3:00–8:00 and Asia 19:00–3:00, NY time). Setups are sent as suggestions; only lanes with ${Math.round(data.session.offSessionMinWinRate * 100)}%+ backtest wins trade. AI analyst paused to save cost.`}
         </Text>
       ) : null}
       {data?.stream ? (
@@ -255,9 +244,9 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
             })
           )}
 
-          <View style={s.btnRow}>
-            <Btn label={acct.status?.running ? 'Grading…' : 'Re-grade now'} icon="refresh" disabled={busy || !!acct.status?.running} onPress={() => void regrade()} />
-          </View>
+          <Text style={[s.small, { color: colors.mutedForeground, marginTop: 8 }]}>
+            {acct.status?.running ? 'Grading now…' : 'Lanes re-grade automatically 30 minutes before every New York, London and Asia session.'}
+          </Text>
         </>
       ) : null}
     </View>

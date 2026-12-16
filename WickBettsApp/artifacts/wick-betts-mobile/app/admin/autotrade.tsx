@@ -674,12 +674,6 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
             disabled={busy !== null}
             onPress={() => confirmTap(`copy-${a.id}`, () => api(`/accounts/${a.id}/copy-from-demo`, 'POST', { turnDemoOff: true }))}
           />
-          <Btn
-            label={armed === `sync-${a.id}` ? 'Tap again: regrade lanes' : busy === `sync-${a.id}` ? 'Grading…' : 'Regrade lanes now'}
-            icon="sync-outline"
-            disabled={busy !== null}
-            onPress={() => confirmTap(`sync-${a.id}`, () => api(`/accounts/${a.id}/sync-lanes`, 'POST'))}
-          />
         </View>
       ) : null}
       {isLive && tradelocker ? (

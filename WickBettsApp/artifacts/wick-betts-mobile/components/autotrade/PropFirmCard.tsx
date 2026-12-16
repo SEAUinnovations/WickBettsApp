@@ -116,11 +116,8 @@ export function PropFirmCard({ api, run, busy, confirmTap }: { api: Api; run: Ru
       {showLanes && lanes ? (
         <View>
           <Text style={[ui.small, { color: colors.mutedForeground }]}>
-            Each playbook replayed on 60 days of CME micro futures with the prop rules (no profit inside the hold, trail from the first profit, 2 ticks of costs). Active lanes trade every Lucid account; probation lanes trade evaluations at half risk. Last graded {lanes.grading.lastRun ? fmtTime(lanes.grading.lastRun) : 'not yet'}{lanes.grading.running ? ' (grading now…)' : ''}.
+            Each playbook replayed on 60 days of CME micro futures with the prop rules (no profit inside the hold, trail from the first profit, 2 ticks of costs). Only proven (active) lanes trade, evaluations and funded alike. Re-graded automatically 30 minutes before every New York, London and Asia session; last graded {lanes.grading.lastRun ? fmtTime(lanes.grading.lastRun) : 'not yet'}{lanes.grading.running ? ' (grading now…)' : ''}.
           </Text>
-          <View style={ui.btnRow}>
-            <Btn label={busy === 'prop-grade' ? 'Starting…' : 'Re-grade lanes now'} icon="refresh" disabled={busy !== null || lanes.grading.running} onPress={() => void run('prop-grade', async () => { await api('/prop/lanes/grade', 'POST'); await load(); })} />
-          </View>
           {lanes.lanes.slice(0, 24).map((l) => (
             <View key={l.id} style={{ flexDirection: 'row', gap: 6, marginTop: 4, alignItems: 'center' }}>
               <Text style={{ color: STAGE_COLOR[l.stage] ?? colors.mutedForeground, fontFamily: 'Inter_700Bold', fontSize: 10, width: 66 }}>{l.stage.toUpperCase()}</Text>

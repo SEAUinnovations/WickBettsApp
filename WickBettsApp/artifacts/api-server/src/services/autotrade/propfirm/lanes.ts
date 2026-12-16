@@ -8,6 +8,7 @@
 // strategies) is a second measurement of the edge: its stats are combined
 // with the futures replay (quant.combineEvidence) and shown with the lane.
 
+import { gradeDue } from "../sessions.js";
 import { and, eq } from "drizzle-orm";
 import { db, autotradeStrategiesTable, propLanesTable, type PropLane } from "../../../lib/db.js";
 import { logger } from "../../../lib/logger.js";
@@ -21,7 +22,6 @@ import { combineEvidence } from "./quant.js";
 
 export const PROP_RRS = [2, 3, 4] as const;
 export const PROP_HISTORY_DAYS = 60;
-const REGRADE_MS = 12 * 3_600_000;
 
 export const laneId = (playbook: string, symbol: string, rr: number) => `${playbook}|${symbol}|${rr}`;
 
@@ -47,7 +47,8 @@ export async function replayPropLane(pb: Playbook, sym: string, rr: number, bars
 export async function gradePropLanes(force = false): Promise<{ graded: number; skipped?: string }> {
   if (running) return { graded: 0, skipped: "already running" };
   if (!databentoKey()) return { graded: 0, skipped: "DATABENTO_API_KEY is not set" };
-  if (!force && Date.now() - lastRun < REGRADE_MS) return { graded: 0, skipped: "graded recently" };
+  // Before every session (sessions.ts gradeDue), like the GenesisFX lanes.
+  if (!force && !gradeDue(lastRun, new Date())) return { graded: 0, skipped: "graded this session" };
   running = true;
   let graded = 0;
   try {
