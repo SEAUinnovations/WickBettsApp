@@ -553,6 +553,7 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
   const [funds, setFunds] = useState({ liveCapitalUsd: '', tradeCreditUsd: '', leverage: '500' });
   const [fundsMsg, setFundsMsg] = useState('');
   const [brokerRead, setBrokerRead] = useState('');
+  const [creditInput, setCreditInput] = useState('');
   const tradelocker = (a as { provider?: string }).provider !== 'tradovate';
   const notificationsOn = a.notificationsEnabled !== false;
 
@@ -679,20 +680,26 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
         </Text>
       ) : null}
       {isLive && tradelocker ? (
-        a.tradeCreditUsd ? (
-          <View style={[ui.btnRow, { marginTop: 8, alignItems: 'center' }]}>
-            <Text style={[ui.small, { color: colors.mutedForeground, flex: 1 }]}>
-              You confirmed {fmtMoney(a.tradeCreditUsd, a.currency)} of the broker balance is trade credit, so cash is {fmtMoney(a.lastCashBalance ?? 0, a.currency)}. A deposit shows as cash above it.
-            </Text>
-            <Btn label="Undo" disabled={busy !== null} onPress={() => void run(`credit-${a.id}`, () => api(`/accounts/${a.id}/balance-is-credit`, 'POST', { clear: true }))} />
+        <View style={{ marginTop: 8, gap: 6 }}>
+          <Text style={[ui.small, { color: colors.mutedForeground }]}>
+            {a.tradeCreditUsd
+              ? `Balance ${fmtMoney((a.lastCashBalance ?? 0) + (a.lastCredit ?? 0), a.currency)} = cash ${fmtMoney(a.lastCashBalance ?? 0, a.currency)} + trade credit ${fmtMoney(a.lastCredit ?? 0, a.currency)} (you set the credit). Cash is the real money: risk, balances and the journal use it. Deposits show as cash on top.`
+              : 'GenesisFX may show trade credit inside Balance without listing it. If part of the balance is credit, enter how much so cash = balance − credit.'}
+          </Text>
+          <View style={[ui.btnRow, { alignItems: 'flex-end' }]}>
+            <View style={{ flex: 1, minWidth: 160 }}>
+              <Field label="Trade credit inside the balance ($)" value={creditInput} numeric placeholder={a.tradeCreditUsd ? String(a.tradeCreditUsd) : 'e.g. 319.76'} onChange={setCreditInput} />
+            </View>
+            <Btn
+              label={busy === `credit-${a.id}` ? 'Saving…' : 'Set credit'}
+              disabled={busy !== null || !(Number(creditInput) > 0)}
+              onPress={() => void run(`credit-${a.id}`, () => api(`/accounts/${a.id}/balance-is-credit`, 'POST', { amount: Number(creditInput) }).then(() => setCreditInput('')))}
+            />
+            {a.tradeCreditUsd ? (
+              <Btn label="Clear" disabled={busy !== null} onPress={() => void run(`credit-${a.id}`, () => api(`/accounts/${a.id}/balance-is-credit`, 'POST', { clear: true }))} />
+            ) : null}
           </View>
-        ) : (
-          <Btn
-            label={armed === `credit-${a.id}` ? 'Tap again: the whole balance is credit' : 'Balance is only trade credit (account blown)'}
-            disabled={busy !== null}
-            onPress={() => confirmTap(`credit-${a.id}`, () => api(`/accounts/${a.id}/balance-is-credit`, 'POST'))}
-          />
-        )
+        </View>
       ) : null}
 
       {a.haltedReason ? <Text style={ui.warn}>Halted: {a.haltedReason}</Text> : null}
