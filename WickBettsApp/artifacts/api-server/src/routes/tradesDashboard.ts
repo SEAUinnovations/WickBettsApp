@@ -7,15 +7,33 @@
 import { livePrice } from "../services/autotrade/livePrices.js";
 import { Router, type Request, type Response } from "express";
 import { and, desc, eq, gte, inArray } from "drizzle-orm";
-import { db, autotradeAccountsTable, autotradeTradesTable, cryptoPositionsTable, type AutotradeAccount, type CryptoPosition } from "../lib/db.js";
+import {
+  db,
+  autotradeAccountsTable,
+  autotradeEventsTable,
+  autotradeStrategiesTable,
+  autotradeTradesTable,
+  cryptoPlaybooksTable,
+  cryptoPositionsTable,
+  optionLanesTable,
+  propLanesTable,
+  type AutotradeAccount,
+  type AutotradeStrategy,
+  type CryptoPlaybook,
+  type CryptoPosition,
+  type OptionLane,
+  type PropLane,
+} from "../lib/db.js";
 import { requireAuth, requireAdmin } from "../middlewares/requireAuth.js";
-import { clientFor, logEvent } from "../services/autotrade/runner.js";
+import { clientFor, logEvent, trackedTradeInfo } from "../services/autotrade/runner.js";
 import { SYMBOL_SPECS, canonicalSymbol } from "../services/autotrade/symbols.js";
 import { currentCryptoContext, loadCryptoSettings } from "../services/crypto/cryptoRunner.js";
 import { closeOne, positionView } from "./cryptobot.js";
 import { getBotMode } from "../services/botMode.js";
 import { streamsHub } from "../services/autotrade/streams.js";
-import { tradovateClientFor } from "../services/autotrade/tradovateRunner.js";
+import { tradovateClientFor, trackedTradovateInfo } from "../services/autotrade/tradovateRunner.js";
+import { trackedPropInfo } from "../services/autotrade/propfirm/runner.js";
+import { asBasis, cryptoPlaybookBasis, handBasis, optionLaneBasis, propLaneBasis, strategyBasis, unmatchedBasis, type TradeBasis } from "../services/tradeBasis.js";
 import { FUTURES_ROOT, lastFuturesPrice } from "../services/autotrade/databento.js";
 import { summarize, type DashboardTrade } from "../services/tradesSummary.js";
 import { forceCloseLabTrade, openLabTrades } from "../services/alpaca/lab.js";
@@ -27,6 +45,75 @@ import { responseCache } from "../middlewares/responseCache.js";
 const router = Router();
 router.use(requireAuth, requireAdmin, responseCache());
 
+const sameDir = (a: string | null | undefined, b: string) => (/buy|long/i.test(String(a)) ? "long" : "short") === b;
+
+/**
+ * Finds the lane and stat card behind each open trade (services/tradeBasis.ts):
+ * the snapshot the bot stamped when it entered, else the lane's current grading.
+ * Rows are loaded once per request and only when a trade needs them.
+ */
+function basisResolver() {
+  let strategies: Promise<Map<string, AutotradeStrategy>> | null = null;
+  let propLanes: Promise<Map<string, PropLane>> | null = null;
+  const orders = new Map<string, Promise<any[]>>();
+  const strategy = async (id: string) => {
+    strategies ??= db.select().from(autotradeStrategiesTable).then((rows: AutotradeStrategy[]) => new Map(rows.map((s) => [s.id, s])));
+    return (await strategies).get(id) ?? null;
+  };
+  const propLane = async (id: string) => {
+    propLanes ??= db.select().from(propLanesTable).then((rows: PropLane[]) => new Map(rows.map((l) => [l.id, l])));
+    return (await propLanes).get(id) ?? null;
+  };
+  /** The bot's orders on this account over the last 3 days, newest first: used when the runner's in-memory record is gone (a restart). */
+  const recentOrders = (accountId: string) => {
+    let p = orders.get(accountId);
+    if (!p) {
+      p = db
+        .select()
+        .from(autotradeEventsTable)
+        .where(and(eq(autotradeEventsTable.accountId, accountId), eq(autotradeEventsTable.kind, "order_placed"), gte(autotradeEventsTable.createdAt, new Date(Date.now() - 3 * 86_400_000))))
+        .orderBy(desc(autotradeEventsTable.createdAt))
+        .limit(80)
+        .catch(() => []) as Promise<any[]>;
+      orders.set(accountId, p);
+    }
+    return p;
+  };
+  const fromOrder = async (accountId: string, sym: string | null, side: "long" | "short"): Promise<TradeBasis | null> => {
+    if (!sym) return null;
+    const ev = (await recentOrders(accountId)).find((e) => (canonicalSymbol(String(e.symbol)) ?? e.symbol) === sym && sameDir(e.side, side));
+    if (!ev) return null;
+    const snap = asBasis((ev.payload as { basis?: unknown } | null)?.basis);
+    if (snap) return snap;
+    const s = ev.strategyId ? await strategy(ev.strategyId) : null;
+    return s ? strategyBasis(s, null, "current") : null;
+  };
+  return {
+    /** GenesisFX (TradeLocker) position. */
+    async tradelocker(acctId: string, positionId: string, sym: string | null, side: "long" | "short"): Promise<TradeBasis> {
+      const info = trackedTradeInfo(`${acctId}:${positionId}`);
+      if (info?.basis) return info.basis;
+      if (info?.hand) return handBasis();
+      const s = info?.strategyId ? await strategy(info.strategyId) : null;
+      if (s) return strategyBasis(s, info!.why, "current");
+      return (await fromOrder(acctId, sym, side)) ?? unmatchedBasis(info?.why);
+    },
+    /** Tradovate contract: a prop lane on Lucid accounts, a GenesisFX lane on the micro otherwise. */
+    async tradovate(acctId: string, contractId: number, sym: string | null, side: "long" | "short"): Promise<TradeBasis> {
+      const key = `${acctId}:${contractId}`;
+      const prop = trackedPropInfo(key);
+      if (prop?.basis) return prop.basis;
+      const pl = prop ? await propLane(prop.laneId) : null;
+      if (pl) return propLaneBasis(pl, prop!.why, "current");
+      const tv = trackedTradovateInfo(key);
+      if (tv?.basis) return tv.basis;
+      const s = tv?.laneId ? await strategy(tv.laneId) : null;
+      if (s) return strategyBasis(s, tv!.why, "current");
+      return (await fromOrder(acctId, sym, side)) ?? unmatchedBasis(prop?.why ?? tv?.why);
+    },
+  };
+}
+
 // GET /api/admin/trades?filter=all|futures|crypto&view=live|demo
 // view: LIVE = live accounts and the live crypto wallet (real money); DEMO =
 // demo accounts, the crypto paper wallet and the options lab. Default: the
@@ -36,6 +123,7 @@ router.get("/", async (req: Request, res: Response) => {
   const view: "live" | "demo" = req.query.view === "live" || req.query.view === "demo" ? req.query.view : await getBotMode("futures");
   const trades: DashboardTrade[] = [];
   const errors: string[] = [];
+  const lanes = basisResolver();
   const accountsToday: Array<{ account: string; live: boolean; equity: number | null; todayPnl: number | null; currency: string | null; cashBalance?: number | null; credit?: number | null; freeMargin?: number | null }> = [];
 
   // GenesisFX accounts: live positions from TradeLocker.
@@ -67,6 +155,8 @@ router.get("/", async (req: Request, res: Response) => {
             const f = sym ? FUTURES_ROOT[sym]! : null;
             const last = sym ? lastFuturesPrice(sym)?.price ?? null : null;
             const pnl = f && last !== null && p.netPrice !== null ? (last - p.netPrice) * p.netPos * f.pointValue : null;
+            const side = p.netPos > 0 ? ("long" as const) : ("short" as const);
+            const basis = await lanes.tradovate(a.id, p.contractId, sym, side).catch(() => null);
             trades.push({
               id: `${a.id}:tv${p.contractId}`,
               category: "futures",
@@ -75,13 +165,14 @@ router.get("/", async (req: Request, res: Response) => {
               live: a.environment === "live",
               symbol: name,
               name: f?.label ?? name,
-              side: p.netPos > 0 ? "long" : "short",
+              side,
               size: `${Math.abs(p.netPos)} contract${Math.abs(p.netPos) === 1 ? "" : "s"}`,
               entry: p.netPrice ?? 0,
               current: last,
               pnlUsd: pnl,
               pnlPct: pnl !== null && f && p.netPrice ? (pnl / (Math.abs(p.netPos) * p.netPrice * f.pointValue)) * 100 : null,
               openedAt: null,
+              basis,
             });
           }
         } catch (err) {
@@ -100,6 +191,8 @@ router.get("/", async (req: Request, res: Response) => {
           const name = ins?.name ?? String(p.tradableInstrumentId);
           const sym = canonicalSymbol(name.replace(/[._-].*$/, "")) ?? canonicalSymbol(name);
           const notional = p.avgPrice * p.qty * (sym ? SYMBOL_SPECS[sym].defaultContractSize : 1);
+          const side = /sell|short/i.test(p.side) ? ("short" as const) : ("long" as const);
+          const basis = await lanes.tradelocker(a.id, p.id, sym, side).catch(() => null);
           trades.push({
             id: `${a.id}:${p.id}`,
             // Everything a GenesisFX account trades is the Futures bot's, BTCUSD / ETHUSD / SOLUSD included
@@ -110,7 +203,7 @@ router.get("/", async (req: Request, res: Response) => {
             live: a.environment === "live",
             symbol: sym ?? name,
             name: sym ? SYMBOL_SPECS[sym].label : name,
-            side: /sell|short/i.test(p.side) ? "short" : "long",
+            side,
             size: `${p.qty} lots`,
             entry: p.avgPrice,
             // Live price: GenesisFX's quote, or the stream adjusted to it.
@@ -119,6 +212,7 @@ router.get("/", async (req: Request, res: Response) => {
             pnlUsd: p.unrealizedPl,
             pnlPct: p.unrealizedPl !== null && notional > 0 ? (p.unrealizedPl / notional) * 100 : null,
             openedAt: null,
+            basis,
           });
         }
       } catch (err) {
@@ -134,8 +228,11 @@ router.get("/", async (req: Request, res: Response) => {
     .select()
     .from(cryptoPositionsTable)
     .where(and(eq(cryptoPositionsTable.status, "open"), eq(cryptoPositionsTable.mode, settings.mode)));
+  // Crypto playbooks' current records, for positions opened before entries carried their stat card.
+  const playbooks = open.length ? new Map(((await db.select().from(cryptoPlaybooksTable).catch(() => [])) as CryptoPlaybook[]).map((r) => [r.id, r])) : new Map<string, CryptoPlaybook>();
   for (const p of open as CryptoPosition[]) {
     const v = positionView(p, solUsd);
+    const snap = asBasis((p.meta as { basis?: unknown } | null)?.basis);
     trades.push({
       id: p.id,
       category: "crypto",
@@ -153,13 +250,18 @@ router.get("/", async (req: Request, res: Response) => {
       pnlSol: v.pnlSol,
       openedAt: p.openedAt.toISOString(),
       link: v.links.dexscreener,
+      basis: snap ?? cryptoPlaybookBasis(p.strategy, playbooks.get(p.strategy) ?? null, null, "current"),
     });
   }
 
   // Options bot: open lab paper trades (Alpaca), valued at the bid (what a sale would get).
   // Paper only: shown in the DEMO view.
   const labOpen = view === "demo" ? await openLabTrades().catch(() => []) : [];
+  const labLaneIds = [...new Set(labOpen.map((x) => x.t.laneId))];
+  const labLanes = labLaneIds.length ? new Map(((await db.select().from(optionLanesTable).where(inArray(optionLanesTable.id, labLaneIds)).catch(() => [])) as OptionLane[]).map((l) => [l.id, l])) : new Map<string, OptionLane>();
   for (const { t, bid, mid } of labOpen) {
+    const snap = asBasis((t.features as { basis?: unknown } | null)?.basis);
+    const lane = labLanes.get(t.laneId);
     const entry = t.entryPrice ?? 0;
     const pnl = bid !== null ? (bid - entry) * 100 * t.qty : null;
     trades.push({
@@ -178,6 +280,7 @@ router.get("/", async (req: Request, res: Response) => {
       pnlUsd: pnl,
       pnlPct: pnl !== null && entry > 0 ? (pnl / (entry * 100 * t.qty)) * 100 : null,
       openedAt: t.openedAt.toISOString(),
+      basis: snap ?? (lane ? optionLaneBasis(lane, null, "current") : unmatchedBasis("This trade's options lane is no longer in the lab.")),
     });
   }
 
@@ -238,6 +341,7 @@ router.get("/", async (req: Request, res: Response) => {
         pnlPct: t.risk && t.pnl !== null ? (t.pnl / t.risk) * 100 : null,
         closedAt: t.closedAt,
         exitReason: reason,
+        lane: asBasis((t.meta as { basis?: unknown } | null)?.basis)?.title ?? null,
       };
     }),
     ...(closedToday as CryptoPosition[])

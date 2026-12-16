@@ -7,6 +7,7 @@ import { Text, View } from 'react-native';
 import { useColors } from '@/hooks/useColors';
 import { Btn, Chips, EnvToggle, Field, GREEN, Metric, ORANGE, LIVE_RED, fmtTime, s as ui, type Api, type ConfirmTap, type Run } from './shared';
 import { useActive } from '@/hooks/useActive';
+import { TradeBasisCard, type TradeBasis } from './TradeBasisCard';
 
 interface Settings {
   enabled: boolean;
@@ -35,6 +36,8 @@ interface Position {
   openPnl: number | null;
   openedAt: string;
   closedAt: string | null;
+  /** Open positions: the lane and stat card the bot bought on. */
+  basis?: TradeBasis | null;
 }
 interface Order { id: string; action: 'buy' | 'sell'; symbol: string; qty: number; limitPrice: number | null; stopPrice: number | null; reason: string | null; status: string; createdAt: string; result: { error?: string } | null }
 interface Lane { id: string; symbol: string; playbook: string; stage: string; stageReason: string | null; enabled: boolean; stats: { trades?: number; winRate?: number; avgR?: number } | null }
@@ -193,6 +196,7 @@ export function StockBotCard({ adminApi, run, busy, confirmTap, armed }: { admin
             <Text style={{ color: (p.openPnl ?? 0) >= 0 ? GREEN : colors.destructive, fontFamily: 'Inter_700Bold' }}>{signed(p.openPnl)}</Text>
           </View>
           <Text style={[ui.small, { color: colors.mutedForeground }]}>Now {usd(p.last)} · stop {usd(p.stopPrice)}{p.stopPrice >= p.entryPrice ? ' (break-even)' : ''} · since {fmtTime(p.openedAt)}</Text>
+          <TradeBasisCard basis={p.basis} />
           <Btn label={armed === `stk-close-${p.id}` ? `Tap again: sell${p.mode === 'live' ? ' (LIVE)' : ''}` : 'Close'} icon="close-circle-outline" tone="danger" disabled={busy !== null}
             onPress={() => confirmTap(`stk-close-${p.id}`, () => api(`/positions/${p.id}/close`, 'POST').then(load))} />
         </View>

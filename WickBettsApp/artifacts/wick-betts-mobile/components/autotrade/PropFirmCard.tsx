@@ -8,6 +8,7 @@ import { Pressable, Text, View } from 'react-native';
 import { useColors } from '@/hooks/useColors';
 import { Btn, Chips, Field, GREEN, Meter, Metric, ORANGE, Stepper, fmtTime, s as ui, type Api, type ConfirmTap, type Run } from './shared';
 import { useActive } from '@/hooks/useActive';
+import { TradeBasisCard, type TradeBasis } from './TradeBasisCard';
 
 type Plan = 'flex' | 'pro' | 'direct' | 'daily';
 type Phase = 'eval' | 'funded';
@@ -32,7 +33,7 @@ interface PropAccount {
     plan: Plan; phase: Phase; size: number; options: { dll?: boolean; consistency50?: boolean; drawdown?: 'eod' | 'intraday' }; settings: Settings;
     rules: { label: string; mll: { amount: number; type: string; trailUntil: number; lockedAt: number }; consistencyPct: number | null; maxMinis: number; sources: string[]; newsIsHardBreach: boolean };
     status: Status; statusAt: number | null; days: Array<{ date: string; pnl: number }>; payouts: number;
-    open: Array<{ contract: string; side: string; qty: number; entry: number; stop: number; target: number; targetSet: boolean; rr: number; openedAt: number; holdUntil: number }>;
+    open: Array<{ contract: string; side: string; qty: number; entry: number; stop: number; target: number; targetSet: boolean; rr: number; openedAt: number; holdUntil: number; basis?: TradeBasis | null }>;
     lanes: number;
   };
 }
@@ -191,9 +192,12 @@ function AccountStatus({ a, onEdit, onPayout, onClear, onToggle, busy }: { a: Pr
 
       {p.open.length ? <Text style={[ui.fieldLabel, { color: colors.mutedForeground, marginTop: 8 }]}>OPEN</Text> : null}
       {p.open.map((t) => (
-        <Text key={`${t.contract}${t.openedAt}`} style={[ui.small, { color: colors.foreground }]}>
-          {t.side.toUpperCase()} {t.qty} {t.contract} @ {t.entry} · stop {t.stop}{(t.side === 'buy' ? t.stop >= t.entry : t.stop <= t.entry) ? ' (break-even or better)' : ` · break-even at ${(t.entry + (t.target - t.entry) * 0.2).toFixed(2)}`} · 1:{t.rr} target {t.target} {t.targetSet ? '(set)' : `(held back: hold ends in ${Math.max(0, Math.round((t.holdUntil - now) / 1000))}s)`}
-        </Text>
+        <View key={`${t.contract}${t.openedAt}`} style={{ marginBottom: 6 }}>
+          <Text style={[ui.small, { color: colors.foreground }]}>
+            {t.side.toUpperCase()} {t.qty} {t.contract} @ {t.entry} · stop {t.stop}{(t.side === 'buy' ? t.stop >= t.entry : t.stop <= t.entry) ? ' (break-even or better)' : ` · break-even at ${(t.entry + (t.target - t.entry) * 0.2).toFixed(2)}`} · 1:{t.rr} target {t.target} {t.targetSet ? '(set)' : `(held back: hold ends in ${Math.max(0, Math.round((t.holdUntil - now) / 1000))}s)`}
+          </Text>
+          <TradeBasisCard basis={t.basis} />
+        </View>
       ))}
       {p.days.length ? (
         <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 6 }]} numberOfLines={2}>

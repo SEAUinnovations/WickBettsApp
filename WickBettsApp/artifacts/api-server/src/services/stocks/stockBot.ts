@@ -22,6 +22,7 @@ import { nyClock } from "../autotrade/sessions.js";
 import { PLAYBOOKS, evaluatorForPlaybook, gradeLane, simulateLane, stageFor, type Playbook, type Stage } from "../autotrade/pipeline.js";
 import type { Bar } from "../autotrade/strategy.js";
 import { loadConnection } from "../robinhood/connection.js";
+import { stockLaneBasis } from "../tradeBasis.js";
 import { brokerPositions, hourlyBars, placeOrder, portfolio, quotes, type Quote } from "./robinhoodData.js";
 import { liveGate, limitFor, nextStop, settingsOf, sharesFor, stopFor, usRegularHours, type StockSettings } from "./stockRules.js";
 
@@ -351,9 +352,15 @@ export async function stockOverview() {
   const q = conn.tokenCiphertext && symbols.length ? await quotes(symbols).catch(() => new Map<string, Quote>()) : new Map<string, Quote>();
   const paper = await paperEquity(settings, q);
   const live = conn.tokenCiphertext && settings.mode === "live" ? await portfolio().catch(() => null) : null;
+  const laneById = new Map(lanes.map((l) => [l.id, l]));
+  const pbName = new Map(STOCK_PLAYBOOKS.map((pb) => [pb.key, `${pb.name} · ${pb.timeframe}`]));
   const withPrice = (p: StockPosition) => {
     const last = q.get(p.symbol)?.last ?? null;
-    return { ...p, last, openPnl: p.status === "open" && last !== null ? (last - p.entryPrice) * p.qty : null };
+    // Open positions carry their lane's stat card (tradeBasis.ts): the reason the bot bought.
+    const lane = p.status === "open" && p.laneId ? laneById.get(p.laneId) : undefined;
+    const why = p.status === "open" ? orders.find((o) => o.positionId === p.id && o.action === "buy")?.reason ?? null : null;
+    const basis = lane ? { ...stockLaneBasis(lane, why), title: `${pbName.get(lane.playbook) ?? lane.playbook} · ${lane.symbol}` } : null;
+    return { ...p, last, openPnl: p.status === "open" && last !== null ? (last - p.entryPrice) * p.qty : null, basis };
   };
   return {
     settings,

@@ -59,6 +59,7 @@ import { databentoStatus } from "./databento.js";
 export const isTradovate = (a: Pick<AutotradeAccount, "provider">) => a.provider === "tradovate";
 import { LIVE_TRADES_PER_SESSION, LOSS_LIMIT_HALT, lossHaltExpired, OFF_SESSION_MIN_WINRATE, SESSION_LABEL, activeSession, lossPeriodKey, lossPeriodLabel, sessionWindowStart, type SessionName } from "./sessions.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
+import { asBasis, handBasis, strategyBasis, unmatchedBasis, type TradeBasis } from "../tradeBasis.js";
 import { accountTradesInMode, getBotMode } from "../botMode.js";
 import { alertFor } from "./alerts.js";
 import { decryptSecret, encryptSecret } from "../../lib/secretBox.js";
@@ -849,8 +850,20 @@ interface TrackedTrade {
   botOrderKey?: string;
   /** Set once the bot closed it at market because price went through the stop. */
   enforcing?: boolean;
+  /** The lane and its stat card behind the entry (tradeBasis.ts), as stamped on the order. */
+  basis?: TradeBasis | null;
 }
 const trailState = new Map<string, TrackedTrade>();
+
+/**
+ * What the bot knows about one open position (key "<accountId>:<positionId>",
+ * the trades dashboard's id): its lane and the stat card it entered on.
+ */
+export function trackedTradeInfo(key: string): { strategyId: string | null; why: string; basis: TradeBasis | null; hand: boolean; adopted: boolean } | null {
+  const st = trailState.get(key);
+  if (!st) return null;
+  return { strategyId: st.strategyId, why: st.why, basis: st.basis ?? null, hand: !!st.hand, adopted: !!st.adopted };
+}
 /** Last time each account's broker stops were read over REST (the stream doesn't carry them). */
 const stopAudit = new Map<string, number>();
 const STOP_AUDIT_MS = 30_000;
@@ -1133,6 +1146,7 @@ async function protectPosition(
         trailed: false,
         firstSeenMs: nowMs,
         botOrderKey: eventKey(ev),
+        basis: asBasis((ev.payload as { basis?: unknown } | null)?.basis),
       };
       claimed.add(st.botOrderKey!);
     } else if (owner === "bot") {
@@ -1159,6 +1173,7 @@ async function protectPosition(
         trailed: false,
         adopted: true,
         firstSeenMs: nowMs,
+        basis: unmatchedBasis("The bot's own order (tagged at the broker), but its order record is missing, so its lane can't be read. Protected with an emergency stop."),
       };
       await logEvent({
         accountId: acct.id,
@@ -1191,6 +1206,7 @@ async function protectPosition(
         trailed: false,
         hand: true,
         firstSeenMs: nowMs,
+        basis: handBasis(),
       };
       logger.info(`[autotrade] ${acct.label}: ${side} ${p.qty} ${st.symbol ?? p.tradableInstrumentId} @ ${p.avgPrice} opened by hand, the bot leaves it alone`);
     }
@@ -1612,6 +1628,8 @@ async function journalClosedTrade(acct: AutotradeAccount, positionId: string, st
         finalStop: st.stop,
         trailed: st.trailed,
         manual: !!st.hand,
+        // The lane and stat card the bot entered on, kept with the closed trade.
+        ...(st.basis ? { basis: st.basis } : {}),
         // Account money per 1.00 price move for this position, from the broker's own open P&L (checks the contract size later).
         brokerPerUnit: st.lastPl !== null && st.lastPrice !== null && Math.abs(st.lastPrice - st.entry) > st.risk * 0.02 ? st.lastPl / (st.lastPrice - st.entry) : null,
       },
@@ -1888,6 +1906,8 @@ async function tickStrategy(
     nowMs,
   });
   try {
+    // The lane's stat card as it stood when the bot decided (tradeBasis.ts): stamped on the order, shown on the open trade.
+    const basis = strategyBasis(strat, idea.reason);
     const { orderId, response } = await client.placeMarketBracket(
       acct.brokerAccountId,
       acct.brokerAccNum,
@@ -1910,11 +1930,11 @@ async function tickStrategy(
         `${idea.side.toUpperCase()} ${sizing.lots} ${inst.symbol} @ ~${entry}, risking ~${sizing.riskAmount.toFixed(2)} ${inst.accountCurrency}` +
         contextNote +
         `; ${vol.note}; ${cg.note}${desk.note ? `; ${desk.note}` : ""}`,
-      payload: { order: response, plan } as any,
+      payload: { order: response, plan, basis } as any,
     }, plan);
     ctx.placed?.add(inst.ins.tradableInstrumentId);
     // Copy trading: followers get this trade now, in parallel, each sized by its own rules.
-    void copyTradeLockerEntry(acct, { symbol: inst.symbol, side: idea.side, entry, stop: sl, target: tp, at: Date.now(), orderId }).catch((err) =>
+    void copyTradeLockerEntry(acct, { symbol: inst.symbol, side: idea.side, entry, stop: sl, target: tp, at: Date.now(), orderId, basis }).catch((err) =>
       logger.warn(`[copy] ${acct.label}: ${err instanceof Error ? err.message : String(err)}`),
     );
     return true;

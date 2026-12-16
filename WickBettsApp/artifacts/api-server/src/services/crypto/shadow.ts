@@ -81,6 +81,12 @@ export async function playbookStage(strategy: PlaybookId): Promise<PlaybookStage
   return stage;
 }
 
+/** A playbook's stored row (stage, note, stats), for a trade's stat card. */
+export async function playbookRow(strategy: string): Promise<CryptoPlaybook | null> {
+  const [row] = (await db.select().from(cryptoPlaybooksTable).where(eq(cryptoPlaybooksTable.id, strategy))) as CryptoPlaybook[];
+  return row ?? null;
+}
+
 /** Size multiplier for a stage; paper mode trades study at a quarter size (live never trades below "active"). */
 export const stageSize = (s: PlaybookStage, mode: "paper" | "live" = "live", id: PlaybookId = "trending") => (mode === "paper" && s === "study" ? studyPaperSize(id) : STAGE_SIZE[s]);
 

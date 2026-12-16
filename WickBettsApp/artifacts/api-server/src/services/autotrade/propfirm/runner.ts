@@ -57,6 +57,7 @@ import { accountTradesInMode, getBotMode } from "../../botMode.js";
 import { closeLink, copyIndex, followingGroup, recordLink } from "../copy/groups.js";
 import { copyCheck, propCopyRiskUsd, withTimeout } from "../copy/plan.js";
 import { termsAcceptedByOwner } from "../terms.js";
+import { propLaneBasis, type TradeBasis } from "../../tradeBasis.js";
 
 // ── Account config ──────────────────────────────────────────────────────────
 
@@ -129,8 +130,16 @@ interface Tracked {
   filled?: boolean;
   /** A copy of a leader account's trade (copy trading). */
   copyOf?: { leaderId: string; contractId: number; linkId: string };
+  /** The lane and its stat card behind the entry (tradeBasis.ts). */
+  basis?: TradeBasis | null;
 }
 const tracked = new Map<string, Tracked>(); // `${acctId}:${contractId}`
+
+/** The prop lane behind one open contract (key "<accountId>:<contractId>"). */
+export function trackedPropInfo(key: string): { laneId: string; why: string; basis: TradeBasis | null; copyOf: boolean } | null {
+  const t = tracked.get(key);
+  return t ? { laneId: t.laneId, why: t.why, basis: t.basis ?? null, copyOf: !!t.copyOf } : null;
+}
 const lastSignal = new Map<string, number>(); // `${acctId}:${laneId}` → bar time
 const accounts = new Map<string, AutotradeAccount>();
 const oddsCache = new Map<string, { at: number; riskUsd: number; odds: Odds } | null>();
@@ -434,7 +443,11 @@ async function findEntries(acct: AutotradeAccount, client: TradovateClient, rule
     try {
       const r = await client.placeBracket({ accountId: Number(acct.brokerAccountId), accountSpec: acct.brokerAccNum, contract, side: idea.side, qty, stop: firstStop, target: parked });
       const contractId = await client.contractId(contract);
+      // The lane's stat card as it stood when it was picked, plus the pass odds that ranked it first.
+      const basis = propLaneBasis(lane, idea.reason);
+      basis.stats.push({ label: "Pass odds", value: `${(odds.odds.pass * 100).toFixed(0)}%`, tone: odds.odds.pass >= 0.5 ? "good" : "neutral" }, { label: "Bust odds", value: `${(odds.odds.bust * 100).toFixed(0)}%`, tone: odds.odds.bust > 0.3 ? "bad" : "neutral" });
       tracked.set(`${acct.id}:${contractId}`, {
+        basis,
         laneId: lane.id,
         rr: lane.rr,
         symbol: sym,
@@ -468,7 +481,7 @@ async function findEntries(acct: AutotradeAccount, client: TradovateClient, rule
           `[prop ${rules.label}] ` +
           orderPreview({ side: idea.side, qty, contract, entry: last, stop: firstStop, strategyStop, target, rr: lane.rr, holdSec: set.minHoldSec, riskUsd: qty * safetyPts * fut.pointValue }) +
           ` · ${lane.playbook}, pass odds ${(odds.odds.pass * 100).toFixed(0)}% · loss budget left $${st.lossBudget.toFixed(0)}; ${vol.note}`,
-        payload: { order: r.raw, odds: odds.odds } as any,
+        payload: { order: r.raw, odds: odds.odds, basis } as any,
       });
       // Copy trading: followers get this trade now, in parallel, each inside its own Lucid limits.
       const lt = tracked.get(`${acct.id}:${contractId}`);
@@ -526,6 +539,7 @@ async function manageOpen(acct: AutotradeAccount, client: TradovateClient, posit
           exitReason: reason,
           estimated: !rt,
           why: `[prop ${t.contract}] ${t.why}`,
+          meta: { laneId: t.laneId, ...(t.basis ? { basis: t.basis } : {}) },
           openedAt: new Date(rt?.openedAt ?? t.openedAt),
           closedAt: new Date(rt?.closedAt ?? nowMs),
         } as any);
