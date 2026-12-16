@@ -19,6 +19,9 @@
 //   spread                    skip when spread > 15% of the stop distance
 //   costs                     sizing counts spread + slippage (10% of the stop) as loss
 //   minimum lot too big       skip (never round up)
+//   setup edge (setupScore.ts)  sized by how good the setup is: half size at the
+//                     risk setting's edge bar, full size from an edge of +0.6, and
+//                     never above half the Kelly fraction its win odds justify
 // The final % is never above the account's own setting or the 3% ceiling.
 
 export interface AutoTier {
@@ -277,4 +280,21 @@ function round2(n: number): number {
  */
 export function drawdownHaltLiftable(cash: number, peak: number | null | undefined, mode: AutoMode = "standard"): boolean {
   return drawdownFactor(drawdownPct(cash, peak), mode) >= 0.5;
+}
+
+/** Edge at which a setup earns full size under the engine. */
+export const EDGE_FULL_SIZE = 0.6;
+
+/**
+ * Size from the setup edge (setupScore.ts): scale 0.5 at the profile's minimum edge,
+ * rising to 1 at EDGE_FULL_SIZE; and a cap of half the Kelly fraction, in % of cash:
+ * f* = (p·RR − (1 − p)) / RR. A setup with no positive Kelly gets 0.
+ */
+export function edgeSizing(r: { e: number; p: number }, rr: number, minE: number): { scale: number; kellyCapPct: number; note: string } {
+  const span = Math.max(0.05, EDGE_FULL_SIZE - minE);
+  const scale = Math.max(0.5, Math.min(1, 0.5 + (0.5 * (r.e - minE)) / span));
+  const R = rr > 0 ? rr : 2;
+  const kelly = (r.p * R - (1 - r.p)) / R;
+  const kellyCapPct = Math.max(0, kelly * 50);
+  return { scale, kellyCapPct, note: `edge size ${Math.round(scale * 100)}%, half-Kelly cap ${kellyCapPct.toFixed(1)}%` };
 }

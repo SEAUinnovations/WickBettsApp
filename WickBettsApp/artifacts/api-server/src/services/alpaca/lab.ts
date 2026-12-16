@@ -38,7 +38,8 @@ import { modelOptionsDay, spxModelPrice, spxwSymbol, SPX_STRIKE_STEP } from "./l
 import { yahooChart, vixFor } from "../robinhood/spxData.js";
 import { withRealRules } from "../options/realRules.js";
 import { confluenceGate, confluenceStats, type Tags } from "../autotrade/confluence.js";
-import { entryTags, genesisIdea, greeksConfluence, isGenesisSignal, signalLabel, underlyingExit, underlyingLevels } from "./genesisOptions.js";
+import { edgeEngage, learnedWeights } from "../autotrade/setupScore.js";
+import { OPTIONS_EDGE_GATE, entryEdge, entryTags, genesisIdea, greeksConfluence, isGenesisSignal, signalLabel, underlyingExit, underlyingLevels } from "./genesisOptions.js";
 import { confirmedOrb, GENESIS_HISTORY_BARS, replayGenesisDay } from "./lanes.js";
 import { flowConfirms, tapeEvidence } from "./flow.js";
 import { planStrike, vol5m, type StrikePlan } from "./liquidity.js";
@@ -968,6 +969,14 @@ async function genesisEntry(
   const tags = entryTags(hist, p.signal, idea, closeT);
   const laneConf = (l.backtest as { confluence?: Parameters<typeof confluenceGate>[0] } | null)?.confluence;
   const cg = confluenceGate(laneConf, tags);
+  // The setup-edge equation on the underlying (setupScore.ts), weighted by what this lane's backtest proved.
+  const btStats = (l.backtest as { stats?: { winRate?: number } } | null)?.stats;
+  const edge = entryEdge(hist, p.signal, idea, closeT, {
+    baseWinRate: btStats?.winRate ?? null,
+    rr: Math.abs(ideaLv.target - idea.referencePrice) / Math.max(1e-9, Math.abs(idea.referencePrice - ideaLv.stop)),
+    weights: learnedWeights(laneConf),
+  });
+  const eg = edgeEngage(edge, OPTIONS_EDGE_GATE);
   const expiry = p.horizon === "0dte" ? day : nextExpiry(l.underlying, day);
   const cap = p.horizon === "0dte" ? Math.min(p.priceCap, MAX_ENTRY_PRICE) : p.priceCap;
   // The playbook's stop stays; the target and strike come from the next liquidity pool.
@@ -980,6 +989,7 @@ async function genesisEntry(
   const proj = pick ? projectTakeProfit({ type: side, strike: pick.strike, spot: idea.referencePrice, price: pick.mid || pick.ask, entry: pick.ask, nowMin: minutes, timeStopMin: p.timeStopMin, tpPct: p.tpPct, slPct: p.slPct, minutesAfterClose: minutesAfterClose(day, expiry) }) : null;
   const skip =
     !cg.ok ? `skipped: ${cg.reason}`
+    : !eg.ok ? `skipped: ${eg.reason}`
     : lp.skip ? lp.skip
     : greeks && !greeks.ok ? `skipped: ${greeks.reason}`
     : pick && proj && p.minReachPct && proj.reachProb * 100 < p.minReachPct ? `skipped: ${Math.round(proj.reachProb * 100)}% chance to reach the target by the time stop (lane needs ${p.minReachPct}%)`
@@ -988,6 +998,7 @@ async function genesisEntry(
     horizon: p.horizon,
     expiry,
     signal: p.signal,
+    edge: { e: Number(edge.e.toFixed(3)), p: Number(edge.p.toFixed(3)), ev: Number(edge.ev.toFixed(3)), parts: edge.parts },
     signalMin: nyMinutes(last.t) + 5,
     rvol: flow.rvol,
     closePos: flow.closePos,

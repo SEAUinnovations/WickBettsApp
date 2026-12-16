@@ -30,7 +30,7 @@ import { deskCheck, dirOf, report, syncAccount } from "../deskBus.js";
 import { confluenceGate, volumeTags, type Tags } from "./confluence.js";
 import { candleTag } from "./candles.js";
 import { RISK_PROFILES, floorRisk, profileOf, laneQualifies, type GateStats } from "./riskProfile.js";
-import { AUTO_LIMITS, marketMinCheck, autoOn, autoRiskPlan, costedStop, drawdownHaltLiftable, sessionStartWithFlows, lossesInARow, nextPeak, riskStateOf, spreadCheck, type AutoRiskPlan } from "./autoRisk.js";
+import { AUTO_LIMITS, edgeSizing, marketMinCheck, autoOn, autoRiskPlan, costedStop, drawdownHaltLiftable, sessionStartWithFlows, lossesInARow, nextPeak, riskStateOf, spreadCheck, type AutoRiskPlan } from "./autoRisk.js";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import {
@@ -1914,7 +1914,10 @@ async function tickStrategy(
   }
   const floored = floorRisk(riskPct * sizeMultiplier, (acct as { riskProfile?: string }).riskProfile, RISK_LIMITS.maxRiskPerTradePct);
   // Auto risk: never above the engine's %, still scaled down by the market context (never up by goals or profile floors).
-  const finalRiskPct = auto ? Math.min(floored, auto.riskPct * Math.min(1, sizeMultiplier)) : floored;
+  // Auto risk also sizes by the setup edge: half size at the profile's bar, full from +0.6,
+  // never above half the Kelly fraction the win odds justify (autoRisk.ts edgeSizing).
+  const es = auto ? edgeSizing(edge, (idea.targetDistance ?? idea.stopDistance * strat.rewardRiskRatio) / idea.stopDistance, prof.edge.minE) : null;
+  const finalRiskPct = auto && es ? Math.min(floored, auto.riskPct * Math.min(1, sizeMultiplier) * es.scale, es.kellyCapPct) : floored;
   const riskSized = sizePosition({
     equity: ctx.equity,
     riskPerTradePct: finalRiskPct,
@@ -1985,7 +1988,7 @@ async function tickStrategy(
       message:
         `${idea.side.toUpperCase()} ${sizing.lots} ${inst.symbol} @ ~${entry}, risking ~${sizing.riskAmount.toFixed(2)} ${inst.accountCurrency}` +
         contextNote +
-        `; ${vol.note}; ${cg.note}; ${edge.note}${desk.note ? `; ${desk.note}` : ""}`,
+        `; ${vol.note}; ${cg.note}; ${edge.note}${es ? `; ${es.note}` : ""}${desk.note ? `; ${desk.note}` : ""}`,
       payload: { order: response, plan, basis } as any,
     }, plan);
     ctx.placed?.add(inst.ins.tradableInstrumentId);
