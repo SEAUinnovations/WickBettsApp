@@ -37,7 +37,8 @@ import { keypairFromSecret, signTransaction } from "./solana.js";
 import { simulateBuy, simulateSell } from "./curve.js";
 import { forget, highSince, originOf, recordOrigin, recordTrade, streamPrice, tradesOf, devSold } from "./tape.js";
 import { checkEntry, jupiterPricesSol, type EntryFeatures } from "./entryChecks.js";
-import { evaluatePlaybooks, playbookStage, pruneShadows, recordShadow, stageSize, trackShadows } from "./shadow.js";
+import { evaluatePlaybooks, playbookRow, playbookStage, pruneShadows, recordShadow, stageSize, trackShadows } from "./shadow.js";
+import { cryptoPlaybookBasis } from "../tradeBasis.js";
 import { reviewCandidate } from "./specialist.js";
 import { MAJORS_STRATEGY, closeMajor, majorsEnabled, manageMajors, scanMajors } from "./majorsRunner.js";
 import {
@@ -692,6 +693,8 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
       }
 
       try {
+        // The playbook's stat card as it stood at entry, plus why this token passed (tradeBasis.ts).
+        const basis = cryptoPlaybookBasis(c.strategy, await playbookRow(c.strategy).catch(() => null), [...c.screen.reasons.slice(0, 3), `specialist: ${read.reason}`].join("; "));
         const fill = await executeBuy(settings, c.pair, sizeSol);
         const entryPrice = fill.entrySol / fill.tokens;
         await db.insert(cryptoPositionsTable).values({
@@ -716,6 +719,7 @@ export async function runCryptoTick(now = Date.now()): Promise<void> {
             v3: true,
             entry: feat,
             stage,
+            basis,
             screen: c.screen,
             specialist: read,
             context: { label: ctx.label, notes: ctx.notes },

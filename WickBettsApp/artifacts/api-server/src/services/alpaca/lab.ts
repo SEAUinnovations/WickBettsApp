@@ -43,6 +43,7 @@ import { confirmedOrb, GENESIS_HISTORY_BARS, replayGenesisDay } from "./lanes.js
 import { flowConfirms, tapeEvidence } from "./flow.js";
 import { planStrike, vol5m, type StrikePlan } from "./liquidity.js";
 import { normCdf, PROB, projectOverTime, targetProbability } from "./targetProb.js";
+import { optionLaneBasis } from "../tradeBasis.js";
 import { blendedScore, clampParams, describeLane, HORIZON_LABEL, STAGE_LABEL, laneKey, laneStats, MAX_ENTRY_PRICE, MIN_ENTRY_PRICE, mutate, nextStage, replayDay, replaySwing, seedLanes, strikeWindow, SWING, swingSignal, swingSignals, type Horizon, type LaneParams, type LaneStats, type OptionBarsDay, type ReplayTrade, type Stage } from "./lanes.js";
 
 export const LAB = {
@@ -743,6 +744,8 @@ let capRun: { equity: number; openCost: number } | null = null;
 
 async function recordEntry(l: OptionLane, p: LaneParams, day: string, side: "call" | "put", pick: Pick | undefined, features: Record<string, unknown>, why: string, skip?: string): Promise<void> {
   const id = randomUUID();
+  // The lane's stat card as it stood at entry, kept with the trade (tradeBasis.ts).
+  features = { ...features, basis: optionLaneBasis(l, why) };
   if (pick && !skip && capRun) {
     const budget = optionsEntryBudget(capRun.equity, capRun.openCost);
     const cost = pick.ask * 100 * LAB.qty;

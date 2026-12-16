@@ -20,12 +20,14 @@ import { termsAcceptedByOwner } from "../terms.js";
 import { closeLink, copyIndex, openLinks, recordLink } from "./groups.js";
 import { COPY_LIMITS, copyCheck, near, withTimeout, type LeaderTrade } from "./plan.js";
 import { lossPeriodKey } from "../sessions.js";
+import type { TradeBasis } from "../../tradeBasis.js";
 
 const sideOf = (s: string) => (/sell|short/i.test(s) ? "sell" : "buy") as "buy" | "sell";
 /** Leader order ids already copied in this process (a second call never double-places). */
 const copied = new Set<string>();
 
-export async function copyTradeLockerEntry(leader: AutotradeAccount, t: LeaderTrade & { symbol: CanonSymbol; orderId: string | null }): Promise<void> {
+/** t.basis: the leader lane's stat card, so each copy shows why it was taken. */
+export async function copyTradeLockerEntry(leader: AutotradeAccount, t: LeaderTrade & { symbol: CanonSymbol; orderId: string | null; basis?: TradeBasis | null }): Promise<void> {
   const g = (await copyIndex()).byLeader.get(leader.id);
   if (!g || g.group.kind !== "tradelocker" || !g.followers.length) return;
   const onceKey = `${leader.id}|${t.orderId ?? `${t.symbol}|${t.side}|${t.entry}|${t.at}`}`;
@@ -48,7 +50,7 @@ export async function copyTradeLockerEntry(leader: AutotradeAccount, t: LeaderTr
   for (const r of results) if (r.status === "rejected") logger.warn(`[copy] ${leader.label}: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`);
 }
 
-async function copyOne(leader: AutotradeAccount, acct: AutotradeAccount, multiplier: number, groupId: string, t: LeaderTrade & { symbol: CanonSymbol }, mode: "demo" | "live") {
+async function copyOne(leader: AutotradeAccount, acct: AutotradeAccount, multiplier: number, groupId: string, t: LeaderTrade & { symbol: CanonSymbol; basis?: TradeBasis | null }, mode: "demo" | "live") {
   const base = { groupId, leaderAccountId: leader.id, followerAccountId: acct.id, symbol: t.symbol, side: t.side, leaderEntry: t.entry, leaderKey: null };
   const skip = async (reason: string) => {
     await recordLink({ ...base, followerEntry: null, stopLoss: t.stop, takeProfit: t.target, qty: null, status: "skipped", reason });
@@ -127,6 +129,7 @@ async function copyOne(leader: AutotradeAccount, acct: AutotradeAccount, multipl
       takeProfit: tp,
       brokerOrderId: orderId,
       message: `[copy of ${leader.label}] ${t.side.toUpperCase()} ${sizing.lots} ${t.symbol} @ ~${price} (leader ${t.entry}), stop ${sl}, target ${tp}, risking ~${sizing.riskAmount.toFixed(2)} ${inst.accountCurrency} (${riskPct.toFixed(2)}%)`,
+      ...(t.basis ? { payload: { basis: { ...t.basis, why: `copy of ${leader.label}: ${t.basis.why ?? ""}` } } as any } : {}),
     });
     await recordLink({ ...base, followerEntry: price, stopLoss: sl, takeProfit: tp, qty: sizing.lots, status: "open", reason: null });
   } catch (err) {
@@ -136,7 +139,7 @@ async function copyOne(leader: AutotradeAccount, acct: AutotradeAccount, multipl
       const after = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum, { fresh: true }).catch(() => null);
       const landed = after?.find((p) => knownOwner(acct.id, p.id) !== "hand" && p.tradableInstrumentId === inst.ins.tradableInstrumentId && sideOf(p.side) === t.side && near(p.avgPrice, price, 0.01));
       if (landed) {
-        await logEvent({ accountId: acct.id, kind: "order_placed", symbol: t.symbol, side: t.side, lots: landed.qty, entryPrice: landed.avgPrice, stopLoss: sl, takeProfit: tp, message: `[copy of ${leader.label}] broker was slow but the order filled: ${t.side.toUpperCase()} ${landed.qty} ${t.symbol} @ ${landed.avgPrice}, stop ${sl}` });
+        await logEvent({ accountId: acct.id, kind: "order_placed", symbol: t.symbol, side: t.side, lots: landed.qty, entryPrice: landed.avgPrice, stopLoss: sl, takeProfit: tp, message: `[copy of ${leader.label}] broker was slow but the order filled: ${t.side.toUpperCase()} ${landed.qty} ${t.symbol} @ ${landed.avgPrice}, stop ${sl}`, ...(t.basis ? { payload: { basis: { ...t.basis, why: `copy of ${leader.label}: ${t.basis.why ?? ""}` } } as any } : {}) });
         await recordLink({ ...base, followerEntry: landed.avgPrice, stopLoss: sl, takeProfit: tp, qty: landed.qty, status: "open", reason: "confirmed after a slow broker answer" });
         return;
       }

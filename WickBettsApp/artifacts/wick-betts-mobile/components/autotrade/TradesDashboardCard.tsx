@@ -10,6 +10,7 @@ import { useColors } from '@/hooks/useColors';
 import { Chips, GREEN, ORANGE, LIVE_RED, fmtPrice, s, type Api } from './shared';
 import { chartHref } from './chart/types';
 import { OptionEstimate } from './OptionEstimate';
+import { TradeBasisCard, type TradeBasis } from './TradeBasisCard';
 import { useActive } from '@/hooks/useActive';
 
 type Filter = 'all' | 'futures' | 'crypto' | 'options';
@@ -33,6 +34,8 @@ interface Trade {
   pnlSol?: number;
   openedAt: string | null;
   link?: string;
+  /** The lane / playbook behind the entry and its stat card. */
+  basis?: TradeBasis | null;
 }
 
 interface Dashboard {
@@ -67,6 +70,8 @@ interface ClosedRow {
   pnlSol?: number;
   closedAt: string | null;
   exitReason: string | null;
+  /** The lane it was taken on. */
+  lane?: string | null;
 }
 
 const money = (n: number | null | undefined) =>
@@ -281,6 +286,7 @@ export function TradesDashboardCard({ api, only, view: viewProp, active }: { api
                     ) : null}
                   </View>
                 </View>
+                <TradeBasisCard basis={t.basis} />
                 {t.category === 'options' ? (
                   <>
                     <Pressable
@@ -365,7 +371,7 @@ function ClosedToday({ rows }: { rows: ClosedRow[] }) {
       {rows.map((r) => (
         <View key={r.id} style={[s.rowBetween, { paddingVertical: 4, borderBottomWidth: 1, borderBottomColor: colors.border }]}>
           <Text style={[s.small, { color: colors.foreground, flex: 1 }]} numberOfLines={1}>
-            {r.side === 'adjust' ? '•' : r.side === 'long' ? '▲' : '▼'} {r.symbol} <Text style={{ color: colors.mutedForeground }}>· {r.account} · {r.size}{r.exitReason ? ` · ${r.exitReason}` : ''}{r.closedAt ? ` · ${new Date(r.closedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}</Text>
+            {r.side === 'adjust' ? '•' : r.side === 'long' ? '▲' : '▼'} {r.symbol} <Text style={{ color: colors.mutedForeground }}>· {r.account} · {r.size}{r.lane ? ` · ${r.lane}` : ''}{r.exitReason ? ` · ${r.exitReason}` : ''}{r.closedAt ? ` · ${new Date(r.closedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}</Text>
           </Text>
           <Text style={{ color: (r.pnlUsd ?? r.pnlSol ?? 0) >= 0 ? GREEN : colors.destructive, fontFamily: 'Inter_700Bold', fontSize: 12 }}>
             {r.pnlUsd !== null ? money(r.pnlUsd) : r.pnlSol !== undefined ? `${r.pnlSol >= 0 ? '+' : '−'}${Math.abs(r.pnlSol).toFixed(4)} SOL` : '—'}

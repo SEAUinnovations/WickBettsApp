@@ -1,5 +1,6 @@
 // Pure helpers for the admin trades dashboard (routes/tradesDashboard.ts).
 
+import type { TradeBasis } from "./tradeBasis.js";
 import { SYMBOL_SPECS, canonicalSymbol } from "./autotrade/symbols.js";
 
 export type TradeCategory = "futures" | "crypto" | "options";
@@ -25,6 +26,8 @@ export interface DashboardTrade {
   pnlSol?: number;
   openedAt: string | null;
   link?: string;
+  /** The lane / playbook behind the entry and its stat card (tradeBasis.ts). */
+  basis?: TradeBasis | null;
 }
 
 /** Buckets a GenesisFX instrument by its canonical symbol's asset class. */

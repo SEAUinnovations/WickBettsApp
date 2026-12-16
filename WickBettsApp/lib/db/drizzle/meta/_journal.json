@@ -386,6 +386,13 @@
       "when": 1797310000000,
       "tag": "0054_admin_alert_log",
       "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1797900000000,
+      "tag": "0055_stock_position_basis",
+      "breakpoints": true
     }
   ]
 }

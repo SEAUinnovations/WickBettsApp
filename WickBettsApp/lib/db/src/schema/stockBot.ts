@@ -48,6 +48,8 @@ export const stockPositionsTable = pgTable(
     exitReason: text("exit_reason"),
     pnl: real("pnl"),
     brokerOrderId: text("broker_order_id"),
+    /** The lane's stat card when the bot bought (api-server services/tradeBasis.ts) (0055). */
+    basis: jsonb("basis"),
     openedAt: timestamp("opened_at").notNull().defaultNow(),
     closedAt: timestamp("closed_at"),
   },

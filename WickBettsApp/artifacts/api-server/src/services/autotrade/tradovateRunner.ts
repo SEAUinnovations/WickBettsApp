@@ -33,6 +33,7 @@ import type { CanonSymbol } from "./symbols.js";
 import { FUTURES_ROOT, contractFor, futuresBars, lastFuturesPrice, startDatabento } from "./databento.js";
 import { TradovateClient, contractsFor, toTick, type TvEnvironment, type TvPosition } from "./tradovate.js";
 import { countTradesSince, logEvent, rulesOf } from "./runner.js";
+import { strategyBasis, type TradeBasis } from "../tradeBasis.js";
 
 // ── Clients ─────────────────────────────────────────────────────────────────
 
@@ -104,8 +105,16 @@ interface Tracked {
   best: number;
   openedAt: number;
   why: string;
+  /** The lane and its stat card behind the entry (tradeBasis.ts). */
+  basis?: TradeBasis | null;
 }
 const tracked = new Map<string, Tracked>(); // `${acctId}:${contractId}`
+
+/** The lane behind one open contract (key "<accountId>:<contractId>"). */
+export function trackedTradovateInfo(key: string): { laneId: string | null; why: string; basis: TradeBasis | null } | null {
+  const t = tracked.get(key);
+  return t ? { laneId: t.laneId, why: t.why, basis: t.basis ?? null } : null;
+}
 const lastSignal = new Map<string, number>(); // `${acctId}:${laneId}` → bar time
 const playedTheses = new Map<string, number>();
 
@@ -349,7 +358,8 @@ async function tickLane(
   const target = toTick(last + dir * targetPts, fut.tick);
   try {
     const r = await client.placeBracket({ accountId: Number(acct.brokerAccountId), accountSpec: acct.brokerAccNum, contract, side: idea.side, qty, stop, target });
-    tracked.set(`${acct.id}:${contractId}`, { laneId: lane.id, symbol: sym, contract, contractId, side: idea.side, qty, entry: last, risk: stopPts, initialStop: stop, stop, target, best: last, openedAt: nowMs, why: idea.reason });
+    const basis = strategyBasis(lane, idea.reason);
+    tracked.set(`${acct.id}:${contractId}`, { laneId: lane.id, symbol: sym, contract, contractId, side: idea.side, qty, entry: last, risk: stopPts, initialStop: stop, stop, target, best: last, openedAt: nowMs, why: idea.reason, basis });
     ctx.placed.add(contract);
     await logEvent({
       ...base,
@@ -360,7 +370,7 @@ async function tickLane(
       takeProfit: target,
       brokerOrderId: r.orderId !== null ? String(r.orderId) : null,
       message: `${idea.side.toUpperCase()} ${qty} ${contract} @ ~${last}, stop ${stop}, target ${target}, risking ~$${(qty * stopPts * fut.pointValue).toFixed(0)}; ${vol.note}`,
-      payload: { order: r.raw } as any,
+      payload: { order: r.raw, basis } as any,
     });
     return true;
   } catch (err) {
@@ -402,6 +412,7 @@ async function manageOpen(acct: AutotradeAccount, client: TradovateClient, posit
           exitReason: reason,
           estimated: true,
           why: `[${t.contract}] ${t.why}`,
+          ...(t.basis ? { meta: { basis: t.basis } } : {}),
           openedAt: new Date(t.openedAt),
           closedAt: new Date(),
         } as any);
