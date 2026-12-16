@@ -29,7 +29,7 @@ import { startOandaStream } from "./oandaStream.js";
 import { deskCheck, dirOf, report, syncAccount } from "../deskBus.js";
 import { confluenceGate, volumeTags, type Tags } from "./confluence.js";
 import { candleTag } from "./candles.js";
-import { RISK_PROFILES, floorRisk, profileOf } from "./riskProfile.js";
+import { RISK_PROFILES, floorRisk, profileOf, laneQualifies, type GateStats } from "./riskProfile.js";
 import { AUTO_LIMITS, marketMinCheck, autoOn, autoRiskPlan, costedStop, drawdownHaltLiftable, sessionStartWithFlows, lossesInARow, nextPeak, riskStateOf, spreadCheck, type AutoRiskPlan } from "./autoRisk.js";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
@@ -1788,6 +1788,14 @@ async function tickStrategy(
   const liveTags: Tags = { ...volumeTags(closed, idea.side), sma: smaLive, session: ctx.session !== null, candles: candleTag(closed, idea.side) };
   const laneConf = (strat.stats as { confluence?: Parameters<typeof confluenceGate>[0] } | null)?.confluence;
   const prof = RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)];
+  // Aggressive: the lane must still be high-probability now (stats can change between gradings).
+  if (prof.laneGate) {
+    const q = laneQualifies(strat.stage, strat.stats as GateStats | null, prof.laneGate);
+    if (!q.ok) {
+      await logEvent({ ...base, kind: "risk_block", message: `Aggressive takes high-probability lanes only: ${q.reason}` });
+      return false;
+    }
+  }
   const cg = confluenceGate(laneConf, liveTags, { minEdgeR: prof.confluenceMinEdgeR, alwaysRequire: prof.alwaysRequire });
   if (!cg.ok) {
     await logEvent({ ...base, kind: "risk_block", message: cg.reason });
@@ -1809,6 +1817,11 @@ async function tickStrategy(
     const cv = contextVerdict(symbolView(inst.symbol, inputs), idea.side, blackoutAt(nowMs, snap.events, inst.symbol));
     if (!cv.ok) {
       await logEvent({ ...base, kind: "risk_block", message: cv.reason });
+      return false;
+    }
+    // Aggressive waits for a setup the market context fully backs, instead of taking it smaller.
+    if (prof.requireFullContext && cv.sizeMultiplier < 1) {
+      await logEvent({ ...base, kind: "risk_block", message: `Aggressive takes full-conviction setups only; market context only partly agrees (${cv.reason})` });
       return false;
     }
     sizeMultiplier = cv.sizeMultiplier;

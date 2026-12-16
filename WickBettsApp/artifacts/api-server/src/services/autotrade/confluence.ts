@@ -82,7 +82,7 @@ export function confluenceGate(
   opts: { minEdgeR?: number; alwaysRequire?: ConfluenceKey[] } = {},
 ): { ok: true; note: string } | { ok: false; reason: string } {
   for (const k of opts.alwaysRequire ?? []) {
-    if (live[k] === false) return { ok: false, reason: `${CONFLUENCE_LABEL[k]} is against this trade (required on the Low risk setting)` };
+    if (live[k] === false) return { ok: false, reason: `${CONFLUENCE_LABEL[k]} is against this trade (required on this risk setting)` };
   }
   const minEdge = opts.minEdgeR ?? PROOF.minEdgeR;
   const proven = CONFLUENCES.filter((k) => {

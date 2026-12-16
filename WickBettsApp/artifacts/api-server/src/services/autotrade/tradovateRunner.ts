@@ -9,7 +9,7 @@
 
 import { accountDayStart, accountTradingEquity } from "../capital.js";
 import { deskCheck, syncAccount } from "../deskBus.js";
-import { floorRisk } from "./riskProfile.js";
+import { RISK_PROFILES, floorRisk, laneQualifies, profileOf, type GateStats, type LaneGate } from "./riskProfile.js";
 import { randomUUID } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
 import { db, autotradeAccountsTable, autotradeStrategiesTable, autotradeTradesTable, type AutotradeAccount, type AutotradeStrategy } from "../../lib/db.js";
@@ -119,12 +119,13 @@ const lastSignal = new Map<string, number>(); // `${acctId}:${laneId}` → bar t
 const playedTheses = new Map<string, number>();
 
 /** Lanes this account trades: proven playbooks on symbols that have a CME micro. */
-async function lanesFor(env: TvEnvironment): Promise<AutotradeStrategy[]> {
+async function lanesFor(env: TvEnvironment, gate?: LaneGate): Promise<AutotradeStrategy[]> {
   const rows = (await db
     .select()
     .from(autotradeStrategiesTable)
     .where(and(eq(autotradeStrategiesTable.managed, true), eq(autotradeStrategiesTable.enabled, true), inArray(autotradeStrategiesTable.symbol, Object.keys(FUTURES_ROOT))))) as AutotradeStrategy[];
-  const ok = rows.filter((l) => l.stage === "active" || (env === "demo" && l.stage === "probation"));
+  // A gated profile (aggressive) takes high-probability lanes only.
+  const ok = rows.filter((l) => (gate ? laneQualifies(l.stage, l.stats as GateStats | null, gate).ok : l.stage === "active" || (env === "demo" && l.stage === "probation")));
   const seen = new Set<string>();
   return ok.filter((l) => {
     const k = `${l.playbook}|${l.symbol}`;
@@ -210,7 +211,7 @@ export async function tickTradovateAccount(acct: AutotradeAccount, now: Date, se
 
   await updateGoal(acct, equity, rules.maxDailyLossPct, now, (e) => logEvent(e)).catch(() => undefined);
 
-  const lanes = await lanesFor(acct.environment as TvEnvironment);
+  const lanes = await lanesFor(acct.environment as TvEnvironment, RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)].laneGate);
   const nowMs = now.getTime();
   let tradesToday = 0;
   // Live: at most LIVE_TRADES_PER_SESSION orders per session.
