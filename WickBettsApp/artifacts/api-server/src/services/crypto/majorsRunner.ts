@@ -45,6 +45,7 @@ import {
   type MajorAsset,
   type MajorSymbol,
 } from "./majors.js";
+import { edgeEngage, edgeScore } from "../autotrade/setupScore.js";
 
 export const MAJORS_STRATEGY = "majors";
 export const majorsEnabled = () => process.env.CRYPTO_MAJORS_ENABLED !== "false";
@@ -100,6 +101,11 @@ async function getJson<T>(url: string): Promise<T> {
 }
 
 /** Hourly candles for the last `hours` (≤ 300 per request). */
+/** 4h candles fetched per coin: enough for the breakout rules and for price action (60+). */
+const EDGE_HISTORY_BARS = 80;
+/** Majors engage at the moderate bar: a non-negative edge and +0.10R expected. */
+export const MAJORS_EDGE_GATE = { minE: 0, minEV: 0.1 } as const;
+
 export async function coinbaseHourly(product: string, hours: number, now = Date.now()): Promise<Candle[]> {
   const key = `${product}:${hours}`;
   const hit = candleCache.get(key);
@@ -287,11 +293,18 @@ export async function scanMajors(d: MajorsDeps, now = Date.now()): Promise<void>
     for (const a of MAJORS) {
       if (held.has(a.symbol)) continue;
       try {
-        const bars = a.symbol === "BTC" ? btc : toFourHour(await coinbaseHourly(a.coinbase, 40 * MAJORS_RULES.barHours, now), now);
+        const bars = a.symbol === "BTC" ? btc : toFourHour(await coinbaseHourly(a.coinbase, EDGE_HISTORY_BARS * MAJORS_RULES.barHours, now), now);
         if (bars[bars.length - 1]?.t !== lastClosed) continue;
         const sig = majorsEntry(bars);
         majorsStatus.signals.push({ symbol: a.symbol, ok: sig.ok, reason: sig.reason });
-        if (sig.ok) hits.push({ symbol: a.symbol, a, sig });
+        // The setup-edge equation (setupScore.ts) on the 4h candles: a breakout also needs price
+        // action, order flow and volume behind it (trend-following exit, so ~2R is the yardstick).
+        if (sig.ok) {
+          const edge = edgeScore(bars, "buy", { rr: 2 });
+          const eg = edgeEngage(edge, MAJORS_EDGE_GATE);
+          majorsStatus.signals[majorsStatus.signals.length - 1] = { symbol: a.symbol, ok: eg.ok, reason: eg.ok ? `${sig.reason}; ${edge.note}` : `breakout, but ${eg.reason}` };
+          if (eg.ok) hits.push({ symbol: a.symbol, a, sig });
+        }
       } catch (err) {
         majorsStatus.signals.push({ symbol: a.symbol, ok: false, reason: err instanceof Error ? err.message : String(err) });
       }

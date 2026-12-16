@@ -22,7 +22,7 @@ import type { Bar, TradeIdea } from "../autotrade/strategy.js";
 import { sessionTag, smaSeriesFrom, smaTag, volumeTags, type Tags } from "../autotrade/confluence.js";
 import { candleTag } from "../autotrade/candles.js";
 import type { VBar } from "../autotrade/volume.js";
-import { edgeTags } from "../autotrade/setupScore.js";
+import { edgeScore, edgeTags, type EdgeRead, type EdgeWeights } from "../autotrade/setupScore.js";
 
 /** "orb" = the original opening-range breakout; the rest are GenesisFX playbook keys. */
 export const OPTION_SIGNALS = ["orb", "smc_15m", "ema_15m", "pattern_15m", "pattern_30m", "pattern_1h", "pattern_1h_orb", "orb_15m", "orb_1h", "candles_5m", "candles_15m"] as const;
@@ -86,6 +86,16 @@ export function entryTags(bars5: Bar[], signal: Exclude<OptionSignal, "orb">, id
   const series = smaSeriesFrom(closedOn(bars5, tfMs, closeT), tfMs);
   return { ...volumeTags(window, idea.side), sma: smaTag(series, closeT, idea.side), session: sessionTag(closeT - FIVE), candles: candleTag(window, idea.side), ...edgeTags(window, idea.side) };
 }
+
+/** The setup-edge read (price action + order flow + volume) on the underlying at entry. */
+export function entryEdge(bars5: Bar[], signal: Exclude<OptionSignal, "orb">, idea: TradeIdea, closeT: number, opts: { baseWinRate?: number | null; rr?: number | null; weights?: EdgeWeights | null }): EdgeRead {
+  const pb = playbookByKey(signal)!;
+  const tfMs = TF_MS[pb.timeframe];
+  return edgeScore(closedOn(bars5, tfMs, closeT).slice(-240) as VBar[], idea.side, opts);
+}
+
+/** Options entries engage at the moderate bar: a non-negative edge and +0.10R expected on the underlying. */
+export const OPTIONS_EDGE_GATE = { minE: 0, minEV: 0.1 } as const;
 
 /** Underlying stop and target levels from an idea. */
 export function underlyingLevels(idea: TradeIdea, fallbackRR: number): { stop: number; target: number } {

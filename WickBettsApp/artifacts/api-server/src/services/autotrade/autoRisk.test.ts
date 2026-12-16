@@ -136,3 +136,21 @@ test("Dec 15: a $150.97 transfer out is not a losing session", async () => {
   assert.equal(start, 768.28);
   assert.equal(Number((768.28 - start).toFixed(2)), 0, "equity 768.28 after the transfer: session flat, not −100.97");
 });
+
+// ── Edge-aware sizing (setupScore.ts → autoRisk.ts edgeSizing) ──
+import { EDGE_FULL_SIZE, edgeSizing } from "./autoRisk.js";
+
+test("auto risk sizes by the setup edge: half at the bar, full from +0.6", () => {
+  assert.equal(edgeSizing({ e: 0.25, p: 0.6 }, 2, 0.25).scale, 0.5);
+  assert.equal(edgeSizing({ e: EDGE_FULL_SIZE, p: 0.6 }, 2, 0.25).scale, 1);
+  assert.equal(edgeSizing({ e: 0.9, p: 0.6 }, 2, 0.25).scale, 1);
+  const mid = edgeSizing({ e: 0.425, p: 0.6 }, 2, 0.25).scale;
+  assert.ok(Math.abs(mid - 0.75) < 1e-9);
+});
+
+test("auto risk never bets more than half the Kelly fraction", () => {
+  // p 45%, 1:2 → f* = (0.9 − 0.55) / 2 = 0.175 → half-Kelly 8.75% of cash (under aggressive's 10%).
+  assert.ok(Math.abs(edgeSizing({ e: 0.3, p: 0.45 }, 2, 0.25).kellyCapPct - 8.75) < 1e-9);
+  // No positive expectancy: nothing.
+  assert.equal(edgeSizing({ e: 0.3, p: 0.3 }, 2, 0.25).kellyCapPct, 0);
+});
