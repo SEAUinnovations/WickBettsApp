@@ -131,8 +131,15 @@ async function lanesFor(env: TvEnvironment, gate?: LaneGate): Promise<AutotradeS
     .select()
     .from(autotradeStrategiesTable)
     .where(and(eq(autotradeStrategiesTable.managed, true), eq(autotradeStrategiesTable.enabled, true), inArray(autotradeStrategiesTable.symbol, Object.keys(FUTURES_ROOT))))) as AutotradeStrategy[];
+  // LIVE: only lanes the live account's grading approved, which includes the demo proof
+  // (consistent and profitable real demo trades, pipeline.ts demoProof). Demo tests from any account.
+  let pool = rows;
+  if (env === "live") {
+    const liveIds = new Set(((await db.select({ id: autotradeAccountsTable.id }).from(autotradeAccountsTable).where(eq(autotradeAccountsTable.environment, "live"))) as Array<{ id: string }>).map((a) => a.id));
+    pool = rows.filter((l) => liveIds.has(l.accountId));
+  }
   // A gated profile (aggressive) takes high-probability lanes only.
-  const ok = rows.filter((l) => (gate ? laneQualifies(l.stage, l.stats as GateStats | null, gate).ok : l.stage === "active" || (env === "demo" && l.stage === "probation")));
+  const ok = pool.filter((l) => (gate ? laneQualifies(l.stage, l.stats as GateStats | null, gate).ok : l.stage === "active" || (env === "demo" && l.stage === "probation")));
   const seen = new Set<string>();
   return ok.filter((l) => {
     const k = `${l.playbook}|${l.symbol}`;

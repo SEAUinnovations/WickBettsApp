@@ -310,7 +310,7 @@ export const GRADING = {
   /** …unless the backtest still loses more than this per trade after costs. */
   floorAvgR: -0.2,
   /** Bump when the rules change so every account is re-graded on the next tick. */
-  version: 11,
+  version: 12,
   /**
    * Bump when backtest trades get new confluence tags or the backtest rules change (9 → never
    * against the 1H / 4H trend, htfTrend.ts; 8 → price action and the
@@ -468,6 +468,10 @@ export interface RealStats {
   /** Average R of the most recent REAL_RULES.recentN trades with a known R. */
   recentAvgR?: number | null;
   recentCount?: number;
+  /** Average winning and losing trade in R (losses as a positive number), over trades with a known R. */
+  avgWinR?: number | null;
+  avgLossR?: number | null;
+  winsR?: number;
 }
 
 /** Real trades, oldest first (recent results are the tail). */
@@ -484,7 +488,30 @@ export function realStats(trades: Array<{ pnl: number | null; r: number | null }
     rCount: rs.length,
     recentAvgR: avg(recent),
     recentCount: recent.length,
+    avgWinR: avg(rs.filter((r) => r > 0)),
+    avgLossR: avg(rs.filter((r) => r < 0).map((r) => -r)),
+    winsR: rs.filter((r) => r > 0).length,
   };
+}
+
+/**
+ * Consistency ratio (owner, Dec 16): how much more often a lane wins than it needs
+ * to, given what its winners and losers pay.
+ *   break-even win rate = avg loss / (avg win + avg loss)
+ *   ratio               = actual win rate / break-even win rate
+ * 1.0 is break-even; 1.25 means winning 25% more often than needed. A 25%-win lane
+ * whose winners are 4× its losers (break-even 20%) scores 1.25, the same as a 60%-win
+ * 1:1 lane (break-even 50%) scores 1.2, so low-probability, high-payoff setups are
+ * judged fairly. No losses yet → Infinity; no wins → 0; no R data → null.
+ */
+export function consistencyRatio(s: Pick<RealStats, "avgWinR" | "avgLossR" | "winsR" | "rCount">): number | null {
+  const n = s.rCount ?? 0;
+  if (!n) return null;
+  const wins = s.winsR ?? 0;
+  if (!wins) return 0;
+  if (!s.avgLossR) return Infinity;
+  const breakEven = s.avgLossR / ((s.avgWinR ?? 0) + s.avgLossR);
+  return wins / n / breakEven;
 }
 
 /**
@@ -520,17 +547,27 @@ export function shrunkR(real: RealStats, backtestAvgR: number | null | undefined
  * needs it (symbols.DEMO_PROOF_SYMBOLS, e.g. the FX majors): real demo trades on
  * the same playbook and market, enough of them, and making money.
  */
-export const DEMO_PROOF = { minClosed: 20, minAvgR: 0.1, minWinRate: 0.4 } as const;
+/**
+ * What LIVE needs from a lane's real DEMO trades (owner, Dec 16): consistent and
+ * profitable, on any number of trades. Consistent = the consistency ratio above
+ * (payoff-adjusted, so low win-rate / high-payoff setups qualify); profitable =
+ * positive average R, profit factor in R and money made. A few winners at least,
+ * so one lucky trade can't pass it.
+ */
+export const DEMO_PROOF = { minRatio: 1.15, minProfitFactor: 1.2, minWins: 3 } as const;
 
-export function demoProof(demo: RealStats | null): { ok: true } | { ok: false; why: string } {
-  if (!demo || demo.closed < DEMO_PROOF.minClosed) {
-    return { ok: false, why: `demo-only until proven: ${demo?.closed ?? 0}/${DEMO_PROOF.minClosed} real demo trades` };
-  }
-  const wr = demo.wins / demo.closed;
-  if (demo.avgR === null || demo.avgR < DEMO_PROOF.minAvgR || wr < DEMO_PROOF.minWinRate || demo.pnl <= 0) {
-    return { ok: false, why: `demo-only until proven: demo ${demo.closed} trades, ${Math.round(wr * 100)}% wins, ${demo.avgR === null ? "no R" : `${demo.avgR >= 0 ? "+" : ""}${demo.avgR.toFixed(2)}R avg`} (needs +${DEMO_PROOF.minAvgR}R, ${DEMO_PROOF.minWinRate * 100}% wins, profit)` };
-  }
-  return { ok: true };
+export function demoProof(demo: RealStats | null): { ok: true; why: string } | { ok: false; why: string } {
+  const n = demo?.rCount ?? 0;
+  if (!demo || !n) return { ok: false, why: "demo-only until proven: no real demo trades yet" };
+  const ratio = consistencyRatio(demo);
+  const wins = demo.winsR ?? 0;
+  const pf = demo.avgLossR && n - wins > 0 ? ((demo.avgWinR ?? 0) * wins) / (demo.avgLossR * (n - wins)) : wins ? Infinity : 0;
+  const wr = Math.round((wins / n) * 100);
+  const be = demo.avgLossR ? Math.round((demo.avgLossR / ((demo.avgWinR ?? 0) + demo.avgLossR)) * 100) : 0;
+  const f = (x: number | null) => (x === null ? "—" : x === Infinity ? "∞" : x.toFixed(2));
+  const line = `demo ${n} trades, ${wr}% wins vs ${be}% needed (consistency ${f(ratio)}), ${demo.avgR === null ? "no R" : `${demo.avgR >= 0 ? "+" : ""}${demo.avgR.toFixed(2)}R avg`}, PF ${f(pf)}`;
+  const ok = wins >= DEMO_PROOF.minWins && ratio !== null && ratio >= DEMO_PROOF.minRatio && pf >= DEMO_PROOF.minProfitFactor && demo.avgR !== null && demo.avgR > 0 && demo.pnl > 0;
+  return ok ? { ok: true, why: `proven on demo: ${line}` } : { ok: false, why: `demo-only until proven: ${line} (needs consistency ${DEMO_PROOF.minRatio}+, PF ${DEMO_PROOF.minProfitFactor}+, ${DEMO_PROOF.minWins}+ wins, a profit)` };
 }
 
 /**

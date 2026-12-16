@@ -18,7 +18,7 @@ import type { Bar } from "./strategy.js";
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import { db, autotradeAccountsTable, autotradeEventsTable, autotradeStrategiesTable, autotradeTradesTable, type AutotradeAccount, type AutotradeStrategy } from "../../lib/db.js";
 import { logger } from "../../lib/logger.js";
-import { ALLOWED_SYMBOLS, DEMO_PROOF_PLAYBOOKS, DEMO_PROOF_SYMBOLS, SYMBOL_SPECS, type CanonSymbol } from "./symbols.js";
+import { ALLOWED_SYMBOLS, SYMBOL_SPECS, type CanonSymbol } from "./symbols.js";
 import { effectiveRiskPct } from "./execution.js";
 import { clientFor, logEvent } from "./runner.js";
 import {
@@ -136,13 +136,14 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     // Collective data: real trades on the same playbook and symbol across every GenesisFX bot account (demo and live).
     const { all: pool, demo: demoPool } = await pooledResults(acct);
     const pooledFor = (lane: AutotradeStrategy) => pool.get(`${lane.playbook}|${lane.symbol}`) ?? null;
-    // Markets like the FX majors: LIVE trades a lane only after the demo has proven it with real trades.
-    const needsDemoProof = (lane: AutotradeStrategy) =>
-      acct.environment === "live" && ((DEMO_PROOF_SYMBOLS as readonly string[]).includes(lane.symbol) || DEMO_PROOF_PLAYBOOKS.includes(lane.playbook ?? ""));
+    // LIVE trades a lane only after the demo has proven it with real trades: consistent
+    // (payoff-adjusted consistency ratio) and profitable, on any number of trades (owner, Dec 16).
+    // Every lane, not just the FX majors; demo and backtests do all the testing.
+    const needsDemoProof = (_lane: AutotradeStrategy) => acct.environment === "live";
     const gateLive = (st: { stage: Stage; why: string }, lane: AutotradeStrategy): { stage: Stage; why: string } => {
       if (!needsDemoProof(lane) || (st.stage !== "active" && st.stage !== "probation")) return st;
       const p = demoProof(demoPool.get(`${lane.playbook}|${lane.symbol}`) ?? null);
-      return p.ok ? { ...st, why: `${st.why}; proven on demo` } : { stage: "learning", why: p.why };
+      return p.ok ? { ...st, why: `${st.why}; ${p.why}` } : { stage: "learning", why: p.why };
     };
     /** Pooled results decide first; then this account's own record can still bench a lane that loses here. */
     const withReal = (st: { stage: Stage; why: string }, lane: AutotradeStrategy, backtestAvgR?: number | null) => {

@@ -107,13 +107,28 @@ test("settled and profitable lanes are promoted to active; unprofitable or bench
   assert.equal(promoteSettled({ stage: "benched", why: "x" }, base, true, null).stage, "benched");
 });
 
-test("demo proof: needs 20 real demo trades, +0.1R, 40% wins and profit", async () => {
-  const { demoProof } = await import("./pipeline.js");
+test("demo proof: consistent (payoff-adjusted) and profitable, on any number of trades", async () => {
+  const { consistencyRatio, demoProof, realStats } = await import("./pipeline.js");
+  const run = (rs: number[]) => realStats(rs.map((r) => ({ pnl: r * 10, r })), rs.length);
   assert.equal(demoProof(null).ok, false);
-  assert.equal(demoProof({ taken: 10, closed: 10, wins: 6, pnl: 20, avgR: 0.4 }).ok, false);
-  assert.equal(demoProof({ taken: 25, closed: 25, wins: 12, pnl: 30, avgR: 0.2 }).ok, true);
-  assert.equal(demoProof({ taken: 25, closed: 25, wins: 8, pnl: 30, avgR: 0.2 }).ok, false); // 32% wins
-  assert.equal(demoProof({ taken: 25, closed: 25, wins: 12, pnl: -5, avgR: 0.2 }).ok, false); // losing money
+  // The owner's kind of setup: 25% wins at +4R vs −1R. Break-even 20% → ratio 1.25, +0.25R a trade.
+  const owner = run(Array.from({ length: 12 }, (_, i) => (i % 4 === 0 ? 4 : -1)));
+  assert.equal(consistencyRatio(owner)!.toFixed(2), "1.25");
+  assert.equal(demoProof(owner).ok, true);
+  // 60% wins at 1:1: break-even 50% → 1.2; passes on 10 trades (no fixed count).
+  const steady = run([1, 1, -1, 1, -1, 1, 1, -1, 1, -1]);
+  assert.equal(consistencyRatio(steady)!.toFixed(2), "1.20");
+  assert.equal(demoProof(steady).ok, true);
+  // Barely above break-even (ratio ~1.05): not consistent enough.
+  const thin = run([1.1, -1, 1.1, -1, 1.1, -1, -1, 1.1, -1, 1.1]);
+  assert.ok(consistencyRatio(thin)! < 1.15);
+  assert.equal(demoProof(thin).ok, false);
+  // One lucky winner isn't proof (needs 3 wins).
+  assert.equal(demoProof(run([5, -1])).ok, false);
+  // Losing money: never.
+  const loser = run([3, -1, -1, -1, -1, 3, -1, -1, -1, -1, 3, -1, -1, -1, -1]);
+  assert.equal(demoProof(loser).ok, false);
+  assert.match(demoProof(loser).why, /consistency/);
 });
 
 test("learning loop: real trades bench, demote and promote lanes", async () => {
