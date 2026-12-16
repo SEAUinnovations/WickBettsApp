@@ -961,6 +961,33 @@ router.post("/accounts/:id/flatten", async (req: Request, res: Response) => {
   }
 });
 
+// POST /api/admin/autotrade/accounts/:id/refresh-balance — read the broker now (no cache), and
+// list every account on the same login with its balance, so a transfer that landed in another
+// account (or hasn't landed yet) is visible.
+router.post("/accounts/:id/refresh-balance", async (req: Request, res: Response) => {
+  const acct = await loadAccount(String(req.params.id));
+  if (!acct) {
+    res.status(404).json({ error: "Account not found" });
+    return;
+  }
+  if (acct.provider === "tradovate") {
+    res.status(400).json({ error: "Tradovate balances refresh on every tick." });
+    return;
+  }
+  try {
+    const client = clientFor(acct);
+    client.forgetAccountCache();
+    await refreshBalance(acct);
+    const fresh = await loadAccount(acct.id);
+    const others = (await client.listAccounts().catch(() => []))
+      .filter((a) => a.accNum !== acct.brokerAccNum || a.id !== acct.brokerAccountId)
+      .map((a) => ({ id: a.id, accNum: a.accNum, name: a.name, balance: a.balance, currency: a.currency }));
+    res.json({ ok: true, at: new Date().toISOString(), cash: fresh?.lastCashBalance ?? null, equity: fresh?.lastEquity ?? null, credit: fresh?.lastCredit ?? null, others });
+  } catch (err) {
+    res.status(502).json({ error: `Could not read the broker: ${errMsg(err)}` });
+  }
+});
+
 // POST /api/admin/autotrade/accounts/:id/balance-is-credit — the owner confirms the
 // broker's Balance is trade credit, not cash (Dec 16: a blown GenesisFX live account showed
 // its leftover credit as Balance with no credit field). Marks the current Balance as credit:

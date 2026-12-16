@@ -15,6 +15,7 @@
 
 import { confluenceGate, mixGate, volumeTags, type ConfluenceStat, type ConfluenceKey, type MixStat, type Tags } from "./confluence.js";
 import { candleTag } from "./candles.js";
+import { gapTag } from "./gap.js";
 import { liveTrendGate } from "./htfTrendLive.js";
 import { laneQualifies, type GateStats, type ProfileSpec } from "./riskProfile.js";
 import { activeSession } from "./sessions.js";
@@ -56,6 +57,7 @@ export async function entryChecks(x: EntryCheckInput): Promise<EntryCheck> {
     session: x.inSession ?? activeSession(new Date(x.nowMs)) !== null,
     candles: candleTag(x.bars, x.side),
     ...edgeTags(x.bars, x.side),
+    gap: gapTag(x.bars, x.side, x.symbol),
   };
 
   if (x.profile.laneGate) {

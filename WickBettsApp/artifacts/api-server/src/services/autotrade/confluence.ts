@@ -14,7 +14,7 @@ import { maConfluence, maSeries, maStateAt, smaGate, SMA_TFS, SMA_TF_MS, type Ma
 import { volumeConfluence, type VBar } from "./volume.js";
 import { activeSession } from "./sessions.js";
 
-export const CONFLUENCES = ["sma", "volume", "flow", "profile", "rvol", "session", "candles", "pa", "edge"] as const;
+export const CONFLUENCES = ["sma", "volume", "flow", "profile", "rvol", "session", "candles", "pa", "edge", "gap"] as const;
 export type ConfluenceKey = (typeof CONFLUENCES)[number];
 export type Tags = Partial<Record<ConfluenceKey, boolean | null>>;
 
@@ -28,6 +28,7 @@ export const CONFLUENCE_LABEL: Record<ConfluenceKey, string> = {
   candles: "Candlestick pattern at a key level",
   pa: "Price action (candle, structure, trend, room)",
   edge: "Setup edge (price action + order flow + volume)",
+  gap: "Toward an open NY opening gap (fill)",
 };
 
 export const PROOF = {
@@ -193,6 +194,7 @@ export const CONFLUENCE_SHORT: Record<ConfluenceKey, string> = {
   candles: "Candle at a level",
   pa: "Price action",
   edge: "Setup edge",
+  gap: "Gap fill",
 };
 
 export interface MixStat {

@@ -4,6 +4,7 @@
 import { CANDLE_EVALUATOR } from "./candles.js";
 import { scalpEvaluator } from "./scalp.js";
 import { LEVEL_REVERSAL_EVALUATOR } from "./levelReversal.js";
+import { gapFillEvaluator, gapGoEvaluator } from "./gap.js";
 import type { AutotradeAccount, AutotradeStrategy } from "../../lib/db.js";
 import type { TlInstrument, TradeLockerClient } from "./tradelocker.js";
 import {
@@ -33,6 +34,8 @@ export function evaluatorFor(s: AutotradeStrategy): Evaluator {
   if (s.type === "candle_confluence") return CANDLE_EVALUATOR;
   if (s.type === "scalp") return scalpEvaluator(s.symbol);
   if (s.type === "level_reversal") return LEVEL_REVERSAL_EVALUATOR;
+  if (s.type === "gap_fill") return gapFillEvaluator(s.symbol);
+  if (s.type === "gap_go") return gapGoEvaluator(s.symbol);
   if (s.type === "smc_confluence") {
     const p = smcParamsFrom(s.params, s.direction);
     const warmup = smcWarmup(p);

@@ -31,6 +31,8 @@ import {
 } from "./strategy.js";
 import { MTF_DEFAULTS, aggregate, detectThesis, ltfEntry, type Thesis } from "./patterns.js";
 import { ORB_DEFAULTS, evaluateOrbRetest } from "./orb.js";
+import { gapFillEvaluator, gapGoEvaluator } from "./gap.js";
+import { INDEX_SYMBOLS, type CanonSymbol } from "./symbols.js";
 import { trailStop } from "./trailing.js";
 
 // ── Playbooks ────────────────────────────────────────────────────────────────
@@ -38,7 +40,9 @@ import { trailStop } from "./trailing.js";
 export interface Playbook {
   key: string;
   name: string;
-  type: "smc_confluence" | "ema_cross" | "mtf_pattern" | "orb_retest" | "candle_confluence" | "scalp" | "level_reversal";
+  type: "smc_confluence" | "ema_cross" | "mtf_pattern" | "orb_retest" | "candle_confluence" | "scalp" | "level_reversal" | "gap_fill" | "gap_go";
+  /** Only these markets get the lane (default: every market). */
+  symbols?: CanonSymbol[];
   /** Timeframe the runner trades on (the entry timeframe for mtf_pattern). */
   timeframe: "5m" | "15m" | "1H";
   /** mtf_pattern: timeframe the chart-pattern thesis comes from. */
@@ -74,6 +78,9 @@ export const PLAYBOOKS: Playbook[] = [
   { key: "scalp_5m", name: "Trend pullback scalp", type: "scalp", timeframe: "5m", rewardRiskRatio: 1.2 },
   // The owner's own most frequent hand trade (manualStudy.ts): a key-level reversal in the Asia session (levelReversal.ts).
   { key: "asia_reversal_5m", name: "Asia level reversal (owner's setup)", type: "level_reversal", timeframe: "5m", rewardRiskRatio: 3 },
+  // New York opening gaps on the indices (gap.ts): fade a failing gap to the prior close, or ride one that holds.
+  { key: "gap_fill_5m", name: "Gap fill", type: "gap_fill", timeframe: "5m", rewardRiskRatio: 2, symbols: INDEX_SYMBOLS },
+  { key: "gap_go_5m", name: "Gap & go", type: "gap_go", timeframe: "5m", rewardRiskRatio: 2, symbols: INDEX_SYMBOLS },
   {
     key: "ema_15m",
     name: "EMA 9/21 trend cross",
@@ -107,6 +114,8 @@ export function evaluatorForPlaybook(pb: Playbook, symbol = ""): { evaluate: (ba
   if (pb.type === "candle_confluence") return CANDLE_EVALUATOR;
   if (pb.type === "scalp") return scalpEvaluator(symbol);
   if (pb.type === "level_reversal") return LEVEL_REVERSAL_EVALUATOR;
+  if (pb.type === "gap_fill") return gapFillEvaluator(symbol);
+  if (pb.type === "gap_go") return gapGoEvaluator(symbol);
   if (pb.type === "smc_confluence") {
     const p = smcParamsFrom({}, "both");
     const warmup = smcWarmup(p);

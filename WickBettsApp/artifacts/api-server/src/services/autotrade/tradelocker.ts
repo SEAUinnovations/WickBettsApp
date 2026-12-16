@@ -302,6 +302,13 @@ export class TradeLockerClient {
     await this.login();
   }
 
+  /** Drops cached account state, positions and the account list, so the next read asks the broker. */
+  forgetAccountCache(): void {
+    for (const k of [...this.getCache.keys()]) {
+      if (k.includes("/state|") || k.includes("/positions|") || k.startsWith("/auth/jwt/all-accounts|")) this.getCache.delete(k);
+    }
+  }
+
   async listAccounts(): Promise<TlAccount[]> {
     const json = await this.call("GET", "/auth/jwt/all-accounts");
     const accounts: any[] = json?.accounts ?? [];
