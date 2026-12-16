@@ -437,7 +437,7 @@ export default function AdminAutotradeScreen() {
               return fut.length && on('futures-accounts') ? (
                 <Collapsible id="futures-accounts" title="Futures · GenesisFX accounts" summary={`${shown} ${sum(shown)}`}>
                   <EnvToggle value={shown} onChange={setFuturesView} active={modeStatus?.mode ?? 'demo'} />
-                  <LivePricesStrip api={adminApi} />
+                  <LivePricesStrip api={adminApi} env={shown} symbols={[...new Set(data.strategies.filter((st) => st.enabled && list.some((a) => a.id === st.accountId)).map((st) => st.symbol))]} />
                   <TradesDashboardCard api={adminApi} only="futures" view={shown} active={modeStatus?.mode ?? 'demo'} />
                   {list.length === 0 ? (
                     <Text style={[ui.small, { color: colors.mutedForeground }]}>No {shown} account connected. Add one in Connect brokers.</Text>

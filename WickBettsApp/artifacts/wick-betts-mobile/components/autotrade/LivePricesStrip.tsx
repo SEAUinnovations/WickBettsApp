@@ -16,7 +16,7 @@ interface Live {
 const SRC: Record<string, string> = { tradelocker: 'GenesisFX', oanda: 'OANDA', databento: 'CME' };
 const fmt = (n: number) => (Math.abs(n) >= 1000 ? n.toFixed(1) : Math.abs(n) >= 10 ? n.toFixed(2) : n.toFixed(4));
 
-export function LivePricesStrip({ api }: { api: Api }) {
+export function LivePricesStrip({ api, symbols, env }: { api: Api; /** Lanes of the side being viewed: only their tickers are shown. */ symbols?: string[]; env?: 'demo' | 'live' }) {
   const active = useActive();
   const colors = useColors();
   const [d, setD] = useState<Live | null>(null);
@@ -29,8 +29,11 @@ export function LivePricesStrip({ api }: { api: Api }) {
     return () => clearInterval(id);
   }, [load, active]);
   if (!d) return null;
-  const rows = Object.entries(d.prices).filter(([, p]) => p !== null) as Array<[string, NonNullable<P>]>;
-  const recent = d.breakouts.filter((b) => Date.now() - b.at < 30 * 60_000);
+  const lanes = symbols ? new Set(symbols.map((x) => x.toUpperCase().replace(/[^A-Z0-9]/g, ''))) : null;
+  const inLanes = (sym: string) => !lanes || lanes.has(sym.toUpperCase().replace(/[^A-Z0-9]/g, ''));
+  const rows = (Object.entries(d.prices).filter(([, p]) => p !== null) as Array<[string, NonNullable<P>]>).filter(([sym]) => inLanes(sym));
+  const recent = d.breakouts.filter((b) => Date.now() - b.at < 30 * 60_000 && inLanes(b.symbol));
+  const side = env === 'live' ? 'LIVE' : env === 'demo' ? 'DEMO' : null;
   return (
     <View style={{ marginBottom: 8 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -69,6 +72,12 @@ export function LivePricesStrip({ api }: { api: Api }) {
           ))}
         </ScrollView>
       ) : null}
+      {side ? (
+        <Text style={{ color: colors.mutedForeground, fontSize: 10, fontFamily: 'Inter_700Bold', letterSpacing: 1, marginTop: 4 }}>
+          BREAKOUTS · {side} LANES{lanes ? ` (${lanes.size} ticker${lanes.size === 1 ? '' : 's'})` : ''} · market heads-ups, not trades
+        </Text>
+      ) : null}
+      {side && !recent.length ? <Text style={[ui.small, { color: colors.mutedForeground }]}>No breakouts on {side.toLowerCase()} lanes in the last 30 minutes.</Text> : null}
       {recent.map((b) => (
         <Text key={`${b.symbol}${b.at}`} style={[ui.small, { color: b.dir === 'up' ? GREEN : colors.destructive }]}>
           {b.symbol} broke {b.dir === 'up' ? 'above' : 'below'} its 15m range at {fmt(b.level)} ({new Date(b.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })})
