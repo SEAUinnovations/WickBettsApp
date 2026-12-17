@@ -518,7 +518,7 @@ export async function repairDec16Credit(): Promise<void> {
           flowsAtBaselineUsd: (a.depositsUsd ?? 0) - (a.withdrawalsUsd ?? 0),
           pendingCashFlow: null,
           dayStartEquity: cash,
-          riskState: { ...rs, peakCash: cash > 0 ? cash : rs.peakCash, peakAt: now.toISOString(), last: undefined },
+          riskState: { ...rs, peakCash: cash > 0 ? cash : rs.peakCash, peakAt: now.toISOString(), last: undefined, ...(rs.session ? { session: { ...rs.session, startEquity: cash, at: now.toISOString() } } : {}) },
           ...(acct.haltedReason && /^Auto risk: down/.test(acct.haltedReason) ? { haltedReason: null, haltedAt: null } : {}),
           updatedAt: now,
         } as any)
@@ -527,5 +527,35 @@ export async function repairDec16Credit(): Promise<void> {
     }
     await db.insert(autotradeEventsTable).values({ id: randomUUID(), accountId: acct.id, kind: "repair", message: "dec16-credit" } as any);
     logger.info(`[autotrade] ${acct.label}: trade credit fixed at ${WICKBOT_CREDIT_USD}`);
+  }
+}
+
+/**
+ * Dec 16 fix to repairDec16Credit: it moved today's start but not the live session's own start
+ * (riskState.session.startEquity), which every pass recomputes today's start from. The 319.76
+ * relabelled as credit then read as a 68% session loss and halted WICKBOT. Moves the session
+ * start down by the credit and lifts that halt. Once.
+ */
+export async function repairDec16CreditSession(): Promise<void> {
+  const accounts = ((await db.select().from(autotradeAccountsTable)) as AutotradeAccount[]).filter((a) => a.label === "WICKBOT" && a.environment === "live");
+  for (const acct of accounts) {
+    const done = (await db.select({ id: autotradeEventsTable.id }).from(autotradeEventsTable).where(and(eq(autotradeEventsTable.accountId, acct.id), eq(autotradeEventsTable.kind, "repair"), eq(autotradeEventsTable.message, "dec16-credit-session"))).limit(1)) as Array<{ id: string }>;
+    if (done.length) continue;
+    const rs = riskStateOf((acct as { riskState?: unknown }).riskState);
+    const cash = acct.lastCashBalance ?? acct.lastEquity ?? 0;
+    if (rs.session && rs.session.startEquity > cash + WICKBOT_CREDIT_USD * 0.5) {
+      const startEquity = Math.max(0, Math.round((rs.session.startEquity - WICKBOT_CREDIT_USD) * 100) / 100);
+      await db
+        .update(autotradeAccountsTable)
+        .set({
+          riskState: { ...rs, session: { ...rs.session, startEquity }, last: undefined },
+          dayStartEquity: startEquity,
+          ...(acct.haltedReason && /^Session loss limit hit/.test(acct.haltedReason) ? { haltedReason: null, haltedAt: null } : {}),
+          updatedAt: new Date(),
+        } as any)
+        .where(eq(autotradeAccountsTable.id, acct.id));
+      await logEvent({ accountId: acct.id, kind: "resume", message: `Session start corrected to ${startEquity.toFixed(2)} cash (the 319.76 trade credit was still in it): the session-loss halt was false and is lifted` });
+    }
+    await db.insert(autotradeEventsTable).values({ id: randomUUID(), accountId: acct.id, kind: "repair", message: "dec16-credit-session" } as any);
   }
 }

@@ -2304,7 +2304,7 @@ export function startAutotradeRunner(): void {
   // One-time balance repairs run before the first tick (the tick waits for them): a pass that read the
   // balance mid-repair would see the old cash and log the difference as a deposit or withdrawal.
   startupRepairs = import("./cashFlows.js")
-    .then(async (m) => { await m.repairDec15Transfers(); await m.repairDec15TransfersV2(); await m.repairDec16Credit(); })
+    .then(async (m) => { await m.repairDec15Transfers(); await m.repairDec15TransfersV2(); await m.repairDec16Credit(); await m.repairDec16CreditSession(); })
     .catch((err) => logger.warn(`[autotrade] balance repairs: ${err instanceof Error ? err.message : String(err)}`));
   setTimeout(() => void clearCreditHalts().catch((err) => logger.warn(`[autotrade] credit halt check: ${err instanceof Error ? err.message : String(err)}`)), 8_000);
   if (started) return;
