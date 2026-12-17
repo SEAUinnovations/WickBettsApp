@@ -96,6 +96,7 @@ const STRATEGY_NAMES: Record<string, string> = {
   candle_confluence: "Candles at key levels",
   scalp: "Trend pullback scalp",
   trend_pullback: "Trend pullback 1:2",
+  sma_entry: "20/50 SMA pullback entry",
   level_reversal: "Asia level reversal",
   key_reversal: "Key-level reversal",
   gap_fill: "Gap fill",

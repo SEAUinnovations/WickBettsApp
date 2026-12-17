@@ -83,6 +83,7 @@ import { currentGoal, effectiveMultiplier, refreshMultiplier } from "../services
 import { GOAL_RULES, GOAL_WINDOWS, WINDOW_LABEL, maxAllowedMultiplier, weekStartNY, windowEnd, type GoalWindow } from "../services/autotrade/goals.js";
 import { RISK_PROFILES, RISK_PROFILE_KEYS, profileOf } from "../services/autotrade/riskProfile.js";
 import { riskStateOf } from "../services/autotrade/autoRisk.js";
+import { SMALL_ACCOUNT } from "../services/autotrade/smallAccount.js";
 import { handLimitStatus } from "../services/autotrade/handLimit.js";
 import { latestChartRead, readScreenshot } from "../services/autotrade/vision/chartRead.js";
 import { imageFromDataUrl } from "../lib/anthropic.js";
@@ -1979,6 +1980,36 @@ router.post("/accounts/:id/auto-risk", async (req: Request, res: Response) => {
   await db.update(autotradeAccountsTable).set({ riskState: { ...rs, auto: on }, updatedAt: new Date() } as any).where(eq(autotradeAccountsTable.id, acct.id));
   await logEvent({ accountId: acct.id, kind: "settings", message: on ? "Auto risk on: settings you changed are used as set; the rest follow the cash. Drawdown, losing-streak and setup-edge protections apply to all" : "Auto risk off: the account's own risk settings apply" });
   res.json({ ok: true, auto: on });
+});
+
+// POST /api/admin/autotrade/accounts/:id/small-account { mode: "auto" | "on" | "off", maxLots?: number | null }
+// Small account mode (services/autotrade/smallAccount.ts): more trades at the minimum lot (or your
+// lot cap), a tighter trail, and a looser bar after a session with no trade. auto = on under $1,000 cash.
+router.post("/accounts/:id/small-account", async (req: Request, res: Response) => {
+  const acct = await loadAccount(String(req.params.id));
+  if (!acct) {
+    res.status(404).json({ error: "Account not found" });
+    return;
+  }
+  const mode = req.body?.mode;
+  if (mode !== "auto" && mode !== "on" && mode !== "off") {
+    res.status(400).json({ error: "mode must be auto, on or off" });
+    return;
+  }
+  const rawLots = req.body?.maxLots;
+  const maxLots = rawLots === null || rawLots === undefined || rawLots === "" ? null : Number(rawLots);
+  if (maxLots !== null && !(Number.isFinite(maxLots) && maxLots > 0 && maxLots <= 1)) {
+    res.status(400).json({ error: "maxLots must be between 0 and 1 lot, or empty for the broker's minimum" });
+    return;
+  }
+  const rs = riskStateOf((acct as { riskState?: unknown }).riskState);
+  await db.update(autotradeAccountsTable).set({ riskState: { ...rs, small: { mode, maxLots } }, updatedAt: new Date() } as any).where(eq(autotradeAccountsTable.id, acct.id));
+  await logEvent({
+    accountId: acct.id,
+    kind: "settings",
+    message: `Small account mode ${mode === "auto" ? `auto (on under $${SMALL_ACCOUNT.autoBelowCash} cash)` : mode}${maxLots ? `, lot cap ${maxLots}` : ", minimum lot"}. Takes effect now; lanes it adds switch on at the next grading.`,
+  });
+  res.json({ ok: true, small: { mode, maxLots } });
 });
 
 // GET /api/admin/autotrade/manual-study — the latest study of trades opened by hand:

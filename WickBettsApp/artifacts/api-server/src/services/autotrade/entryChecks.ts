@@ -26,6 +26,7 @@ import { edgeEngage, edgeScore, edgeTags, learnedWeights, type EdgeRead } from "
 import type { Bar } from "./strategy.js";
 import type { VBar } from "./volume.js";
 import { againstText, patternInputFor } from "./vision/visionAgent.js";
+import { SMALL_ACCOUNT, smallLaneQualifies, type SmallLaneStats } from "./smallAccount.js";
 
 export interface EntryCheckInput {
   /** Canonical market (XAUUSD, NAS100…), for chart patterns. */
@@ -57,11 +58,17 @@ export interface EntryCheckInput {
    * (minimum) size instead of being blocked, whatever its playbook. Needs allowStarter.
    */
   demoTest?: boolean;
+  /**
+   * Small account mode (smallAccount.ts): replaces aggressive's lane gate with the small-lane
+   * test (minimum lot), drops the always-required SMA stack and uses the small edge bar.
+   * drought: the previous session had no bot entry (learning lanes and a lower edge bar).
+   */
+  small?: { drought: boolean } | null;
 }
 
 export type EntryCheck =
   | { ok: false; reason: string }
-  | { ok: true; edge: EdgeRead; tags: Tags; notes: { confluence: string; mix: string; trend: string }; starter: boolean };
+  | { ok: true; edge: EdgeRead; tags: Tags; notes: { confluence: string; mix: string; trend: string }; starter: boolean; small: boolean };
 
 export async function entryChecks(x: EntryCheckInput): Promise<EntryCheck> {
   const stats = (x.lane.stats ?? null) as { winRate?: number; confluence?: Partial<Record<ConfluenceKey, ConfluenceStat>>; mix?: MixStat } | null;
@@ -75,7 +82,13 @@ export async function entryChecks(x: EntryCheckInput): Promise<EntryCheck> {
   }));
 
   let starter = false;
-  if (x.profile.laneGate) {
+  const small = !!x.small;
+  if (small) {
+    // The lane's own grade (LIVE's demo-proof rule may have parked it as "learning"; see pipelineRunner).
+    const own = ((x.lane.stats as { ownStage?: string } | null)?.ownStage ?? x.lane.stage) as string;
+    const q = smallLaneQualifies(own, x.lane.stats as SmallLaneStats | null, x.small!.drought);
+    if (!q.ok) return { ok: false, reason: `Small account: lane not tradable: ${q.reason}` };
+  } else if (x.profile.laneGate) {
     const q = laneQualifies(x.lane.stage as never, x.lane.stats as GateStats | null, x.profile.laneGate);
     if (!q.ok) {
       const st = x.allowStarter && x.demoTest ? ({ ok: true } as const) : x.allowStarter ? starterQualifies(x.lane.playbook, x.lane.stage, x.lane.stats as GateStats | null, x.profile.laneGate.minRecordTrades) : null;
@@ -86,7 +99,8 @@ export async function entryChecks(x: EntryCheckInput): Promise<EntryCheck> {
       starter = true;
     }
   }
-  const cg = confluenceGate(stats?.confluence, tags, { minEdgeR: x.profile.confluenceMinEdgeR, alwaysRequire: x.profile.alwaysRequire });
+  // Small accounts: only confluences the lane's backtest proved can block (no SMA stack on every timeframe).
+  const cg = confluenceGate(stats?.confluence, tags, { minEdgeR: x.profile.confluenceMinEdgeR, alwaysRequire: small ? [] : x.profile.alwaysRequire });
   if (!cg.ok) return { ok: false, reason: cg.reason };
   const mg = mixGate(stats?.mix, tags);
   if (!mg.ok) return { ok: false, reason: mg.reason };
@@ -98,7 +112,8 @@ export async function entryChecks(x: EntryCheckInput): Promise<EntryCheck> {
   const ai = readInputFor(x.symbol, x.side, x.nowMs);
   if (ai.against) return { ok: false, reason: `${readAgainstText(ai.against)}: against this ${x.side === "buy" ? "long" : "short"}` };
   const edge = withProfileSymbol(x.symbol, () => edgeScore(x.bars, x.side, { baseWinRate: stats?.winRate ?? null, rr: x.rr, weights: learnedWeights(stats?.confluence), pattern: pin.pattern, aiRead: ai.part }));
-  const eg = edgeEngage(edge, starter ? STARTER.edge : x.profile.edge);
+  const bar = small ? (x.small!.drought ? SMALL_ACCOUNT.droughtEdge : SMALL_ACCOUNT.edge) : starter ? STARTER.edge : x.profile.edge;
+  const eg = edgeEngage(edge, bar);
   if (!eg.ok) return { ok: false, reason: eg.reason };
-  return { ok: true, edge, tags, notes: { confluence: cg.note, mix: mg.reason, trend: tg.reason }, starter };
+  return { ok: true, edge, tags, notes: { confluence: cg.note, mix: mg.reason, trend: tg.reason }, starter, small };
 }

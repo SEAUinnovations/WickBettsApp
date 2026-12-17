@@ -96,6 +96,16 @@ function alertForEvent(e: AlertableEvent, acct: Pick<AutotradeAccount, "id" | "l
         email: true,
         dedupeKey: `stop_adopted:${acct.id}:${e.symbol}:${e.stopLoss}`,
       };
+    // Small account mode (smallAccount.ts): a whole session went by without a bot trade.
+    case "no_trade_session":
+      return {
+        level: "warning",
+        title: `${live ? "LIVE " : ""}No bot trade last session`,
+        body: `${where}: ${e.message}`,
+        email: true,
+        ...(live ? { live: true } : {}),
+        dedupeKey: `no_trade_session:${acct.id}:${e.message.slice(0, 60)}`,
+      };
     case "hand_no_stop":
       return {
         level: "warning",

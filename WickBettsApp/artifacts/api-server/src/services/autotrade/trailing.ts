@@ -12,6 +12,20 @@ import type { Side } from "./strategy.js";
 export const TRAIL = { distR: 1, lockAtR: 1, lockR: 0.1, tightenAtR: 2, tightDistR: 0.75, minStepR: 0.1 } as const;
 
 /**
+ * Trail settings (TRAIL by default; small account mode passes a tighter set, smallAccount.ts).
+ * breakevenAtR: also arm the break-even floor at this gain in R, if sooner than 20% of the target.
+ */
+export interface TrailParams {
+  distR: number;
+  lockAtR: number;
+  lockR: number;
+  tightenAtR: number;
+  tightDistR: number;
+  minStepR: number;
+  breakevenAtR?: number;
+}
+
+/**
  * Break-even rule (Dec 2026, every bot): once a trade has covered this share
  * of the way to its target, the stop goes to at least entry + a small buffer,
  * so a trade that was in profit can't turn into a loss. The trail above can
@@ -30,20 +44,22 @@ export function breakevenTrigger(side: Side, entry: number, risk: number, target
  * New stop price, or null when the stop should stay where it is.
  * targetDistance: entry → target distance; arms the break-even rule at 20% of it.
  */
-export function trailStop(side: Side, entry: number, risk: number, best: number, currentStop: number, targetDistance?: number | null): number | null {
+export function trailStop(side: Side, entry: number, risk: number, best: number, currentStop: number, targetDistance?: number | null, params: TrailParams = TRAIL): number | null {
   if (!(risk > 0)) return null;
+  const T = params;
   const dir = side === "buy" ? 1 : -1;
   const gainR = (dir * (best - entry)) / risk;
   if (gainR <= 0) return null;
-  const dist = gainR >= TRAIL.tightenAtR ? TRAIL.tightDistR : TRAIL.distR;
+  const dist = gainR >= T.tightenAtR ? T.tightDistR : T.distR;
   let stop = best - dir * dist * risk;
-  if (gainR >= TRAIL.lockAtR) stop = dir === 1 ? Math.max(stop, entry + TRAIL.lockR * risk) : Math.min(stop, entry - TRAIL.lockR * risk);
-  // Break-even floor once 20% of the way to the target.
-  if (dir * (best - breakevenTrigger(side, entry, risk, targetDistance)) >= 0) {
+  if (gainR >= T.lockAtR) stop = dir === 1 ? Math.max(stop, entry + T.lockR * risk) : Math.min(stop, entry - T.lockR * risk);
+  // Break-even floor once 20% of the way to the target (or at breakevenAtR, whichever comes first).
+  const beEarly = T.breakevenAtR !== undefined && gainR >= T.breakevenAtR;
+  if (beEarly || dir * (best - breakevenTrigger(side, entry, risk, targetDistance)) >= 0) {
     const be = entry + dir * BREAKEVEN.bufferR * risk;
     stop = dir === 1 ? Math.max(stop, be) : Math.min(stop, be);
   }
-  return dir * (stop - currentStop) >= TRAIL.minStepR * risk ? stop : null;
+  return dir * (stop - currentStop) >= T.minStepR * risk ? stop : null;
 }
 
 /**
