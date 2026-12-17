@@ -60,7 +60,7 @@ test("context: hammer after a selloff at support is in context; the playbook fir
   const idea = evaluateCandleConfluence(bars)!;
   assert.equal(idea.side, "buy");
   assert.ok(idea.stopDistance > 0);
-  assert.match(idea.reason, /Hammer after a .* drop, at .*confirmed/);
+  assert.match(idea.reason, /Hammer after a .* drop, (long rejecting wick, )?at .*confirmed/);
   assert.equal(candleTag(bars.slice(0, -1), "buy"), true);
   assert.equal(candleTag(bars.slice(0, -1), "sell"), false);
 });
@@ -76,4 +76,36 @@ test("no confirmation, no trade; same shape mid-range is not in context", () => 
   up.push(bar(60, p, p + 0.05, p - 1.6, p - 0.05));
   const reads = readCandlesAt(up, up.length - 1).filter((r) => r.inContext && r.bias > 0);
   assert.equal(reads.length, 0);
+});
+
+test("liquidity grab: a long lower wick runs a swing low and closes back above it", async () => {
+  const { readSweepAt, readCandlesAt, evaluateLiquidityGrab } = await import("./candles.js");
+  const bars: Array<{ t: number; o: number; h: number; l: number; c: number; v: number }> = [];
+  let t = 0;
+  const push = (o: number, c: number, h = Math.max(o, c) + 0.3, l = Math.min(o, c) - 0.3) => bars.push({ t: (t += 300_000), o, h, l, c, v: 100 });
+  // Range, then a drift down to a swing low at ~95, a bounce, then back down toward it.
+  for (let i = 0; i < 70; i++) push(100 + Math.sin(i / 3), 100 + Math.sin((i + 1) / 3));
+  for (let i = 0; i < 8; i++) push(100 - i * 0.6, 99.4 - i * 0.6); // down to ~95.2
+  push(95.2, 95.4, 95.6, 94.6); // swing low 94.6
+  for (let i = 0; i < 5; i++) push(95.4 + i * 0.4, 95.8 + i * 0.4); // bounce
+  for (let i = 0; i < 6; i++) push(97.4 - i * 0.35, 97.05 - i * 0.35); // back down to ~95.3
+  // The grab: wick to 94.2 (through 94.9), closes 95.6, small body.
+  push(95.35, 95.6, 95.7, 94.2);
+  const i = bars.length - 1;
+  const sw = readSweepAt(bars, i, 1);
+  assert.ok(sw, "sweep found");
+  assert.equal(sw!.bias, 1);
+  assert.equal(sw!.pool, 94.6);
+  const reads = readCandlesAt(bars, i);
+  const grab = reads.find((r) => r.key === "liquidity_grab_bull");
+  assert.ok(grab, "read as a liquidity grab");
+  assert.match(grab!.why, /swing low 94\.6/);
+  const idea = evaluateLiquidityGrab(bars);
+  assert.equal(grab!.inContext, true, grab!.why + " score " + grab!.score);
+  assert.ok(idea, "the playbook fires on the grab's close");
+  assert.equal(idea!.side, "buy");
+  assert.ok(idea!.stopDistance > 0);
+  // Not a grab when the close stays below the pool.
+  bars[i] = { ...bars[i]!, c: 94.4, o: 94.5 };
+  assert.equal(readSweepAt(bars, i, 1), null);
 });

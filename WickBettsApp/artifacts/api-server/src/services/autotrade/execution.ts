@@ -1,7 +1,7 @@
 // Shared plumbing for the live runner, the backtester and the risk preview,
 // so all three size and evaluate trades the same way.
 
-import { CANDLE_EVALUATOR } from "./candles.js";
+import { CANDLE_EVALUATOR, LIQUIDITY_GRAB_EVALUATOR } from "./candles.js";
 import { scalpEvaluator } from "./scalp.js";
 import { LEVEL_REVERSAL_EVALUATOR } from "./levelReversal.js";
 import { gapFillEvaluator, gapGoEvaluator } from "./gap.js";
@@ -32,6 +32,7 @@ export interface Evaluator {
 
 export function evaluatorFor(s: AutotradeStrategy): Evaluator {
   if (s.type === "candle_confluence") return CANDLE_EVALUATOR;
+  if (s.type === "liquidity_grab") return LIQUIDITY_GRAB_EVALUATOR;
   if (s.type === "scalp") return scalpEvaluator(s.symbol);
   if (s.type === "level_reversal") return LEVEL_REVERSAL_EVALUATOR;
   if (s.type === "gap_fill") return gapFillEvaluator(s.symbol);

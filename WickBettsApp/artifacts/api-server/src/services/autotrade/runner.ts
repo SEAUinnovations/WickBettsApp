@@ -2110,6 +2110,7 @@ const STRATEGY_LABELS: Record<string, string> = {
   scalp: "Trend pullback scalp (5m, busiest hours)",
   level_reversal: "Asia key-level reversal (the owner's own setup)",
   gap_fill: "Opening gap fill: the gap fails, back to the prior close",
+  liquidity_grab: "Liquidity grab: a long wick runs the stops past a swing high/low and closes back inside",
   gap_go: "Gap & go: the opening gap holds and breaks out",
 };
 

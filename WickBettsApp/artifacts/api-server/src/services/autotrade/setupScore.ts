@@ -4,7 +4,8 @@
 // pipeline tags every backtest trade with it so each lane learns which of the
 // three actually pays on its market (learnedWeights).
 //
-//   PA  price action  = mean of: candle pattern at a key level (in context),
+//   PA  price action  = mean of: candle pattern at a key level (in context; counts double:
+//                       long-wick rejections and liquidity grabs are the priority reads),
 //                       market structure (higher highs/lows for a long), trend
 //                       (EMA20 vs EMA50), room to the next level in the way
 //   OF  order flow    = mean of: cumulative delta slope, the signal bar's delta
@@ -132,7 +133,8 @@ export function volumeRead(bars: VBar[], side: Side): number | null {
  */
 export function edgeScore(bars: VBar[], side: Side, opts: { baseWinRate?: number | null; rr?: number | null; weights?: EdgeWeights | null; pattern?: { side: Side; p: number } | null } = {}): EdgeRead {
   const pa = priceAction(bars, side);
-  const parts = { pa: mean([pa.candles, pa.structure, pa.trend, pa.room]), of: orderFlow(bars, side), vol: volumeRead(bars, side), cp: chartPatternPart(side, opts.pattern) };
+  // Candles (patterns at levels, long-wick rejections, liquidity grabs) count double in PA (owner, Dec 16).
+  const parts = { pa: mean([pa.candles, pa.candles, pa.structure, pa.trend, pa.room]), of: orderFlow(bars, side), vol: volumeRead(bars, side), cp: chartPatternPart(side, opts.pattern) };
   const w = opts.weights ?? DEFAULT_WEIGHTS;
   let wsum = 0;
   let e = 0;

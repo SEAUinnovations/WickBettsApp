@@ -56,6 +56,10 @@ export const CANDLE_BOOK = {
   three_crows: { name: "Three black crows", bias: -1, kind: "continuation", bars: 3, reliability: 0.6, meaning: "Three strong red candles, each closing lower: steady selling, trend likely continues." },
   three_inside_up: { name: "Three inside up", bias: 1, kind: "reversal", bars: 3, reliability: 0.6, meaning: "A bullish harami confirmed by a third candle closing above the first candle's open." },
   three_inside_down: { name: "Three inside down", bias: -1, kind: "reversal", bars: 3, reliability: 0.6, meaning: "A bearish harami confirmed by a third candle closing below the first candle's open." },
+  // Liquidity grabs (Dec 16, owner: prioritise them): found by readSweepAt, not by shape alone,
+  // because they need the pool of stops they ran. The most reliable reversal read the bots have.
+  liquidity_grab_bull: { name: "Liquidity grab (lows swept)", bias: 1, kind: "reversal", bars: 1, reliability: 0.72, meaning: "Price ran the stops under a swing low on a long lower wick, then closed back above it: the sell-side liquidity was taken and buyers stepped in. A reversal signal, strongest after a drop into support." },
+  liquidity_grab_bear: { name: "Liquidity grab (highs swept)", bias: -1, kind: "reversal", bars: 1, reliability: 0.72, meaning: "Price ran the stops above a swing high on a long upper wick, then closed back below it: the buy-side liquidity was taken and sellers stepped in. A reversal signal, strongest after a rally into resistance." },
 } as const satisfies Record<string, CandleDef>;
 export type CandleKey = keyof typeof CANDLE_BOOK;
 
@@ -71,7 +75,63 @@ export const CANDLE_RULES = {
   minSizeAtr: 0.7,
   /** In context = score at or above this. */
   minScore: 0.6,
+  /** Long-wick rejection: the rejecting wick is at least this share of the candle (bonus). */
+  longWick: 0.66,
+  longWickBonus: 0.1,
+  /** Liquidity grab: pools = swing highs/lows (pivot strength) in the last `sweepLookback` bars. */
+  sweepPivot: 3,
+  sweepLookback: 60,
+  /** The wick must run at least this far past the pool (ATR), and the close come back inside. */
+  sweepMinPierceAtr: 0.05,
+  /** …on a long wick: ≥ this share of the range and ≥ 1.5× the body, on a candle ≥ this ATR. */
+  sweepWickShare: 0.5,
+  sweepMinRangeAtr: 0.8,
 } as const;
+
+export interface Sweep {
+  bias: 1 | -1;
+  /** The pool that was run (price) and how many swing points sat there. */
+  pool: number;
+  touches: number;
+  /** Wick tip (the stop goes past it). */
+  tip: number;
+  wickShare: number;
+}
+
+/**
+ * Liquidity grab at bar i: its wick runs past a resting pool of stops (a swing high or
+ * low from the last `sweepLookback` bars not taken out since), and the bar closes back
+ * on the other side, on a long rejecting wick. Equal highs / lows (2+ swing points within
+ * 0.1 ATR) count as a deeper pool. Pure.
+ */
+export function readSweepAt(bars: Bar[], i: number, a: number): Sweep | null {
+  const b = bars[i];
+  if (!b || !(a > 0)) return null;
+  const x = anat(b);
+  if (x.range < CANDLE_RULES.sweepMinRangeAtr * a) return null;
+  const from = Math.max(0, i - CANDLE_RULES.sweepLookback);
+  const piv = swingPivots(bars.slice(from, i), CANDLE_RULES.sweepPivot);
+  let best: Sweep | null = null;
+  for (const side of [1, -1] as const) {
+    // side 1 = lows swept (bullish), −1 = highs swept (bearish)
+    const wick = side === 1 ? x.lower : x.upper;
+    if (wick < CANDLE_RULES.sweepWickShare * x.range || wick < 1.5 * x.body) continue;
+    const pools = piv
+      .filter((p) => (side === 1 ? p.kind === "low" : p.kind === "high"))
+      .map((p) => ({ price: p.price, at: from + p.index }))
+      // Still resting: nothing between the pivot and this bar traded through it.
+      .filter((p) => bars.slice(p.at + 1, i).every((q) => (side === 1 ? q.l > p.price : q.h < p.price)))
+      // Run by this bar's wick, and closed back inside.
+      .filter((p) => (side === 1 ? b.l <= p.price - CANDLE_RULES.sweepMinPierceAtr * a && b.c > p.price : b.h >= p.price + CANDLE_RULES.sweepMinPierceAtr * a && b.c < p.price));
+    if (!pools.length) continue;
+    // The deepest pool run (furthest from the close), and how many swing points sat with it.
+    const pool = pools.reduce((m, p) => (side === 1 ? (p.price < m.price ? p : m) : p.price > m.price ? p : m));
+    const touches = pools.filter((p) => Math.abs(p.price - pool.price) <= 0.1 * a).length;
+    const s: Sweep = { bias: side, pool: pool.price, touches, tip: side === 1 ? b.l : b.h, wickShare: wick / x.range };
+    if (!best || s.wickShare > best.wickShare) best = s;
+  }
+  return best;
+}
 
 interface Anatomy {
   o: number;
@@ -198,14 +258,58 @@ export function readCandlesAt(bars: VBar[], i: number, levels?: Level[]): Candle
       score += level ? 0.2 : -0.15;
       score += sizeAtr >= (nBars === 1 ? CANDLE_RULES.minSizeAtr / 2 : CANDLE_RULES.minSizeAtr) ? 0.05 : -0.2;
       if (rv !== null) score += rv >= 1.2 ? 0.1 : rv < 0.6 ? -0.1 : 0;
+      // Long rejecting wick on a one-candle reversal (hammer, star, dragonfly / gravestone): prioritised.
+      let longWick = false;
+      if (nBars === 1 && def.kind === "reversal" && def.bias !== 0) {
+        const x = anat(bars[i]!);
+        const w = def.bias > 0 ? x.lower : x.upper;
+        if (w >= CANDLE_RULES.longWick * x.range) {
+          score += CANDLE_RULES.longWickBonus;
+          longWick = true;
+        }
+      }
       const inContext = def.bias !== 0 && score >= CANDLE_RULES.minScore;
       const why =
         `${def.name}` +
         (def.kind === "reversal" ? ` after a ${Math.abs(trendAtr).toFixed(1)} ATR ${trendAtr < 0 ? "drop" : "rally"}` : "") +
+        (longWick ? ", long rejecting wick" : "") +
         (level ? `, at ${level.label} ${Number(level.price.toPrecision(6))}` : ", away from key levels") +
         (rv !== null ? `, RVOL ${rv.toFixed(1)}x` : "");
       out.push({ key, name: def.name, bias: def.bias, kind: def.kind, meaning: def.meaning, index: i, high, low, context: { trendAtr, level: level ? `${level.label} ${Number(level.price.toPrecision(6))}` : null, sizeAtr, rvol: rv }, score: Number(score.toFixed(2)), inContext, why });
     }
+  }
+  // Liquidity grab on bar i (needs the pools, so not a plain shape).
+  const sw = readSweepAt(bars, i, a);
+  if (sw) {
+    const key: CandleKey = sw.bias > 0 ? "liquidity_grab_bull" : "liquidity_grab_bear";
+    const def: CandleDef = CANDLE_BOOK[key];
+    const before = i - 1;
+    const trendAtr = (bars[before]!.c - bars[before - CANDLE_RULES.trendBars]!.c) / a;
+    const b = bars[i]!;
+    const sizeAtr = (b.h - b.l) / a;
+    let score = def.reliability + 0.2; // at its own level: the pool it ran
+    score += -def.bias * trendAtr >= CANDLE_RULES.minTrendAtr ? 0.15 : -0.1; // a grab against the move into it
+    if (sw.touches >= 2) score += 0.05; // equal highs / lows: a deeper pool
+    if (sw.wickShare >= CANDLE_RULES.longWick) score += CANDLE_RULES.longWickBonus;
+    // A key level near the swept pool (S/R, profile, SMA) adds to it.
+    const near = lv.find((l) => Math.abs(l.price - sw.pool) <= CANDLE_RULES.levelAtr * a);
+    if (near) score += 0.05;
+    if (rv !== null) score += rv >= 1.2 ? 0.1 : rv < 0.6 ? -0.1 : 0;
+    const poolLabel = `${sw.touches >= 2 ? `equal ${sw.bias > 0 ? "lows" : "highs"} ×${sw.touches}` : `swing ${sw.bias > 0 ? "low" : "high"}`} ${Number(sw.pool.toPrecision(6))}`;
+    out.push({
+      key,
+      name: def.name,
+      bias: def.bias,
+      kind: def.kind,
+      meaning: def.meaning,
+      index: i,
+      high: b.h,
+      low: b.l,
+      context: { trendAtr, level: poolLabel, sizeAtr, rvol: rv },
+      score: Number(score.toFixed(2)),
+      inContext: score >= CANDLE_RULES.minScore,
+      why: `${def.name}: ran the ${poolLabel} and closed back ${sw.bias > 0 ? "above" : "below"} it on a ${Math.round(sw.wickShare * 100)}% wick${Math.abs(trendAtr) >= 0.5 ? ` after a ${Math.abs(trendAtr).toFixed(1)} ATR ${trendAtr < 0 ? "drop" : "rally"}` : ""}${near ? `, at ${near.label}` : ""}${rv !== null ? `, RVOL ${rv.toFixed(1)}x` : ""}`,
+    });
   }
   return out.sort((x, y) => y.score - x.score);
 }
@@ -267,3 +371,38 @@ export function evaluateCandleConfluence(bars: VBar[]): TradeIdea | null {
 
 /** Candlestick playbook: the same evaluator live and in backtests. */
 export const CANDLE_EVALUATOR = { evaluate: evaluateCandleConfluence, warmup: 80, window: 240 };
+
+/**
+ * Playbook: a liquidity grab reversal (readSweepAt), in context, on the last closed bar.
+ * The grab's own close back inside is the confirmation: enter on it, stop past the wick's
+ * tip, target the nearest resting pool or key level the other side (1.5R+, up to 4R), else 2R.
+ */
+export function evaluateLiquidityGrab(bars: VBar[]): TradeIdea | null {
+  const n = bars.length;
+  if (n < 80) return null;
+  const a = atr(bars, CANDLE_RULES.atrPeriod).at(-1);
+  if (!a || !Number.isFinite(a)) return null;
+  const lv = keyLevels(bars.slice(0, n - 1), a);
+  const read = readCandlesAt(bars, n - 1, lv).find((r) => r.inContext && (r.key === "liquidity_grab_bull" || r.key === "liquidity_grab_bear"));
+  if (!read) return null;
+  const last = bars[n - 1]!;
+  const dir = read.bias;
+  const entry = last.c;
+  const stopPx = dir > 0 ? last.l - 0.1 * a : last.h + 0.1 * a;
+  const stopDistance = Math.abs(entry - stopPx);
+  if (stopDistance < 0.3 * a || stopDistance > 3 * a) return null;
+  // Targets: key levels and the opposite swing pools.
+  const piv = swingPivots(bars.slice(-CANDLE_RULES.sweepLookback, -1), CANDLE_RULES.sweepPivot).filter((p) => (dir > 0 ? p.kind === "high" : p.kind === "low")).map((p) => p.price);
+  const beyond = [...lv.map((l) => l.price), ...piv].filter((p) => (dir > 0 ? p > entry : p < entry)).sort((x, y) => (dir > 0 ? x - y : y - x));
+  const next = beyond.find((p) => Math.abs(p - entry) >= 1.5 * stopDistance);
+  return {
+    side: dir > 0 ? "buy" : "sell",
+    referencePrice: entry,
+    stopDistance,
+    ...(next !== undefined && Math.abs(next - entry) <= 4 * stopDistance ? { targetDistance: Math.abs(next - entry) } : {}),
+    barTime: last.t,
+    reason: `${read.why}. ${read.meaning}`,
+  };
+}
+
+export const LIQUIDITY_GRAB_EVALUATOR = { evaluate: evaluateLiquidityGrab, warmup: 100, window: 300 };

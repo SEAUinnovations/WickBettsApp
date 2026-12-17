@@ -97,6 +97,7 @@ const STRATEGY_NAMES: Record<string, string> = {
   scalp: "Trend pullback scalp",
   level_reversal: "Asia level reversal",
   gap_fill: "Gap fill",
+  liquidity_grab: "Liquidity grab reversal",
   gap_go: "Gap & go",
   mtf_pattern: "Pattern → 5m entry",
   orb_retest: "Opening range break & retest",

@@ -17,7 +17,7 @@
 
 import { LEVEL_REVERSAL_EVALUATOR } from "./levelReversal.js";
 import { scalpEvaluator, scalpSpreadCheck } from "./scalp.js";
-import { CANDLE_EVALUATOR } from "./candles.js";
+import { CANDLE_EVALUATOR, LIQUIDITY_GRAB_EVALUATOR } from "./candles.js";
 import { bestMix, confluenceStats, type ConfluenceKey, type ConfluenceStat, type MixStat, type Tags } from "./confluence.js";
 import {
   evaluateEmaCross,
@@ -40,7 +40,7 @@ import { trailStop } from "./trailing.js";
 export interface Playbook {
   key: string;
   name: string;
-  type: "smc_confluence" | "ema_cross" | "mtf_pattern" | "orb_retest" | "candle_confluence" | "scalp" | "level_reversal" | "gap_fill" | "gap_go";
+  type: "smc_confluence" | "ema_cross" | "mtf_pattern" | "orb_retest" | "candle_confluence" | "scalp" | "level_reversal" | "gap_fill" | "gap_go" | "liquidity_grab";
   /** Only these markets get the lane (default: every market). */
   symbols?: CanonSymbol[];
   /** Timeframe the runner trades on (the entry timeframe for mtf_pattern). */
@@ -72,6 +72,10 @@ export const PLAYBOOKS: Playbook[] = [
   { key: "candles_5m", name: "Candles at key levels", type: "candle_confluence", timeframe: "5m", rewardRiskRatio: 2 },
   { key: "candles_15m", name: "Candles at key levels", type: "candle_confluence", timeframe: "15m", rewardRiskRatio: 2 },
   { key: "candles_1h", name: "Candles at key levels", type: "candle_confluence", timeframe: "1H", rewardRiskRatio: 2 },
+  // Liquidity grabs (candles.ts readSweepAt): a long wick runs resting stops past a swing high / low
+  // and closes back inside; enter on that close, stop past the wick (owner, Dec 16: prioritise these).
+  { key: "sweep_5m", name: "Liquidity grab reversal", type: "liquidity_grab", timeframe: "5m", rewardRiskRatio: 2 },
+  { key: "sweep_15m", name: "Liquidity grab reversal", type: "liquidity_grab", timeframe: "15m", rewardRiskRatio: 2 },
   { key: "smc_15m", name: "S/R + FVG + RSI", type: "smc_confluence", timeframe: "15m", rewardRiskRatio: 2 },
   { key: "smc_1h", name: "S/R + FVG + RSI", type: "smc_confluence", timeframe: "1H", rewardRiskRatio: 2 },
   // 5m trend-pullback scalp in each market's busiest hours (scalp.ts): tight stop, 1.2R target.
@@ -112,6 +116,7 @@ export function evaluatorForPlaybook(pb: Playbook, symbol = ""): { evaluate: (ba
     return { evaluate: (b) => evaluateOrbRetest(b, symbol, p), warmup: 60, window: 150 };
   }
   if (pb.type === "candle_confluence") return CANDLE_EVALUATOR;
+  if (pb.type === "liquidity_grab") return LIQUIDITY_GRAB_EVALUATOR;
   if (pb.type === "scalp") return scalpEvaluator(symbol);
   if (pb.type === "level_reversal") return LEVEL_REVERSAL_EVALUATOR;
   if (pb.type === "gap_fill") return gapFillEvaluator(symbol);
