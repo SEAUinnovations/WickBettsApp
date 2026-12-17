@@ -51,6 +51,12 @@ export interface EntryCheckInput {
    * aggressive gate may then still trade at starter size (riskProfile.ts STARTER).
    */
   allowStarter?: boolean;
+  /**
+   * Demo account (owner, Dec 17): demo is where lanes get tested, so every lane grading
+   * switched on trades there; one that misses the aggressive gate trades at starter
+   * (minimum) size instead of being blocked, whatever its playbook. Needs allowStarter.
+   */
+  demoTest?: boolean;
 }
 
 export type EntryCheck =
@@ -72,8 +78,8 @@ export async function entryChecks(x: EntryCheckInput): Promise<EntryCheck> {
   if (x.profile.laneGate) {
     const q = laneQualifies(x.lane.stage as never, x.lane.stats as GateStats | null, x.profile.laneGate);
     if (!q.ok) {
-      const st = x.allowStarter ? starterQualifies(x.lane.playbook, x.lane.stage, x.lane.stats as GateStats | null, x.profile.laneGate.minRecordTrades) : null;
-      if (!st?.ok || x.rr < STARTER.minRR - 1e-9) {
+      const st = x.allowStarter && x.demoTest ? ({ ok: true } as const) : x.allowStarter ? starterQualifies(x.lane.playbook, x.lane.stage, x.lane.stats as GateStats | null, x.profile.laneGate.minRecordTrades) : null;
+      if (!st?.ok || (!x.demoTest && x.rr < STARTER.minRR - 1e-9)) {
         const why = st && !st.ok && st.reason !== "not a trend playbook" ? `; no starter size: ${st.reason}` : st?.ok ? `; no starter size: pays ${x.rr.toFixed(2)}R (needs ${STARTER.minRR}R)` : "";
         return { ok: false, reason: `Aggressive takes high-probability lanes only: ${q.reason}${why}` };
       }

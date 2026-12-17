@@ -1862,8 +1862,11 @@ async function tickStrategy(
   // Weekly goal multiplier: >1 only after you approve a request; 0.5 once the goal is met.
   const goalMult = goalMultiplier(acct.id);
   const riskPct = Math.min(effectiveRiskPct(acct, strat, ctx.equity) * goalMult, RISK_LIMITS.maxRiskPerTradePct);
+  // Demo: minimum-lot lane tests may run beside each other (up to DEMO_TEST_MAX_OPEN); full-size
+  // trades still respect the account's own open-trade limit, checked after the entry checks.
+  const demoAcct = acct.environment !== "live";
   const verdict = checkEntry(
-    { ...rules, riskPerTradePct: riskPct },
+    { ...rules, riskPerTradePct: riskPct, maxOpenPositions: demoAcct ? Math.max(rules.maxOpenPositions, DEMO_TEST_MAX_OPEN) : rules.maxOpenPositions },
     {
       equity: ctx.equity,
       dayStartEquity: ctx.dayStartEquity,
@@ -1917,9 +1920,15 @@ async function tickStrategy(
     inSession: ctx.session !== null,
     // A with-trend 1:2 setup that misses aggressive's gate trades at the minimum lot (STARTER).
     allowStarter: true,
+    // Demo tests every lane grading switched on: one outside aggressive's list trades at the minimum lot.
+    demoTest: acct.environment !== "live",
   });
   if (!ec.ok) {
     await logEvent({ ...base, kind: "risk_block", message: ec.reason });
+    return false;
+  }
+  if (demoAcct && !ec.starter && ctx.positions.length >= rules.maxOpenPositions) {
+    await logEvent({ ...base, kind: "risk_block", message: `Max open positions (${rules.maxOpenPositions}) reached` });
     return false;
   }
   const edge = ec.edge;
@@ -2015,6 +2024,7 @@ async function tickStrategy(
           minLotMaxRiskOfEquity: STARTER.maxRiskOfCash,
         }),
         ctx.equity,
+        acct.environment !== "live",
       )
     : sizePosition({
     equity: ctx.equity,
@@ -2154,12 +2164,15 @@ async function tickStrategy(
   return placeNow();
 }
 
+/** Demo: most minimum-lot lane tests open at once (still one per market). */
+const DEMO_TEST_MAX_OPEN = 8;
+
 /** Starter trades: the minimum lot, with a note saying so; the reason in starter terms when it risks too much. */
-function starterSizing(sz: ReturnType<typeof sizePosition>, equity: number): ReturnType<typeof sizePosition> {
+function starterSizing(sz: ReturnType<typeof sizePosition>, equity: number, demoTest = false): ReturnType<typeof sizePosition> {
   if (!sz.ok) {
     return { ok: false, reason: `Starter size skipped: ${sz.reason.replace(/, over the .* budget$/, "")}, over ${STARTER.maxRiskOfCash * 100}% of cash (${(equity * STARTER.maxRiskOfCash).toFixed(2)})` };
   }
-  return { ...sz, note: `starter size: minimum lot, risks ${sz.riskAmount.toFixed(2)} (${equity > 0 ? ((sz.riskAmount / equity) * 100).toFixed(1) : "?"}% of cash); with-trend 1:2 lane outside aggressive's best-setups list` };
+  return { ...sz, note: `starter size: minimum lot, risks ${sz.riskAmount.toFixed(2)} (${equity > 0 ? ((sz.riskAmount / equity) * 100).toFixed(1) : "?"}% of cash); ${demoTest ? "demo test of a lane" : "with-trend 1:2 lane"} outside aggressive's best-setups list` };
 }
 
 const STRATEGY_LABELS: Record<string, string> = {
