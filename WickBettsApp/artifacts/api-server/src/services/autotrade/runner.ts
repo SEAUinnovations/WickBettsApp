@@ -25,7 +25,7 @@ import { accountDayStart, accountTradingEquity, clearResetHalts } from "../capit
 import { accountFunds, applyMarginCap, blownReason, creditChanged, DEFAULT_LEVERAGE, isCreditHalt, marginCapLots, openPnlOf, stateHasOpenPnl } from "./accountFunds.js";
 import { alpacaStreamStatus, startAlpacaStream } from "../alpaca/stream.js";
 import { foldUnmatchedIntoFlows, insertUnmatched, netFlowsSince, rebaseForCashFlow, trackCashFlows } from "./cashFlows.js";
-import { closedPositions, contractMismatch, fillPnl, fillsForPosition, type HistoryOrder } from "./fills.js";
+import { brokerLevels, closedPositions, contractMismatch, fillPnl, fillsForPosition, type HistoryOrder } from "./fills.js";
 import { normalSpread, recordSpread, wideSpreadCheck } from "./spreadWatch.js";
 import { scalpSpreadCheck } from "./scalp.js";
 import { onBreakout, setLive, type Breakout } from "./livePrices.js";
@@ -1010,12 +1010,21 @@ const trailState = new Map<string, TrackedTrade>();
  * What the bot knows about one open position (key "<accountId>:<positionId>",
  * the trades dashboard's id): its lane and the stat card it entered on.
  */
-export function trackedTradeInfo(key: string): { strategyId: string | null; why: string; basis: TradeBasis | null; hand: boolean; adopted: boolean; stop: number | null; initialStop: number | null; target: number | null; trailed: boolean } | null {
+export function trackedTradeInfo(key: string): { strategyId: string | null; why: string; basis: TradeBasis | null; hand: boolean; adopted: boolean; stop: number | null; initialStop: number | null; target: number | null; trailed: boolean; brokerCheckedAt: number | null } | null {
   const st = trailState.get(key);
   if (!st) return null;
   const px = (v: number | null | undefined) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
-  return { strategyId: st.strategyId, why: st.why, basis: st.basis ?? null, hand: !!st.hand, adopted: !!st.adopted, stop: px(st.stop), initialStop: px(st.initialStop), target: px(st.target), trailed: !!st.trailed };
+  // What's actually set at the broker wins (owner, Dec 17): the SL / TP orders TradeLocker holds on
+  // the position, read every 30 s. A hand trade with none shows none (never the 1% journal reference).
+  const b = brokerSet.get(key);
+  const stop = b ? b.stop : st.hand ? null : px(st.stop);
+  const target = b ? b.target : st.hand ? null : px(st.target);
+  const initialStop = st.hand ? (b?.firstStop ?? null) : px(st.initialStop);
+  return { strategyId: st.strategyId, why: st.why, basis: st.basis ?? null, hand: !!st.hand, adopted: !!st.adopted, stop: px(stop), initialStop: px(initialStop), target: px(target), trailed: !!st.trailed, brokerCheckedAt: b?.at ?? null };
 }
+
+/** The SL / TP TradeLocker holds on each open position ("<accountId>:<positionId>"), from its working orders. */
+const brokerSet = new Map<string, { stop: number | null; target: number | null; firstStop: number | null; at: number }>();
 /** Last time each account's broker stops were read over REST (the stream doesn't carry them). */
 const stopAudit = new Map<string, number>();
 const STOP_AUDIT_MS = 30_000;
@@ -1105,6 +1114,7 @@ async function trailOpenPositions(acct: AutotradeAccount, client: TradeLockerCli
   for (const [k, st] of trailState) {
     if (!k.startsWith(`${acct.id}:`) || liveKeys.has(k)) continue;
     trailState.delete(k);
+    brokerSet.delete(k);
     forgetOwner(acct.id, k.slice(acct.id.length + 1));
     await journalClosedTrade(acct, k.slice(acct.id.length + 1), st).catch((err) =>
       logger.warn(`[autotrade] journal write failed: ${err instanceof Error ? err.message : String(err)}`),
@@ -1120,11 +1130,36 @@ async function trailOpenPositions(acct: AutotradeAccount, client: TradeLockerCli
   // Broker stops: REST every 30s (or now, when there's a position we haven't seen).
   const unseen = positions.some((p) => !trailState.has(`${acct.id}:${p.id}`));
   if (unseen || Date.now() - (stopAudit.get(acct.id) ?? 0) >= STOP_AUDIT_MS) {
-    const fresh = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum, { fresh: true }).catch(() => null);
+    const [fresh, working] = await Promise.all([
+      client.getPositions(acct.brokerAccountId, acct.brokerAccNum, { fresh: true }).catch(() => null),
+      client.getOpenOrders(acct.brokerAccountId, acct.brokerAccNum).catch(() => null),
+    ]);
     if (fresh) {
       stopAudit.set(acct.id, Date.now());
       const byId = new Map(fresh.map((p) => [p.id, p.hasStop ?? null]));
       positions = positions.map((p) => ({ ...p, hasStop: byId.has(p.id) ? byId.get(p.id)! : p.hasStop ?? null }));
+      // The real SL / TP on each position: its stop and limit orders at the broker.
+      if (working) {
+        const at = Date.now();
+        for (const p of fresh) {
+          const lv = brokerLevels(p, working);
+          // hasStop from the row is the tie-breaker when the order list missed the stop.
+          const stop = lv.stop ?? null;
+          const key = `${acct.id}:${p.id}`;
+          const prev = brokerSet.get(key);
+          brokerSet.set(key, { stop, target: lv.target, firstStop: prev?.firstStop ?? stop, at });
+          // Hand trades: the journal's R comes from the owner's real stop, not the 1% reference.
+          const st = trailState.get(key);
+          if (st?.hand && stop !== null) {
+            if (!prev?.firstStop) {
+              st.initialStop = stop;
+              st.risk = Math.abs(st.entry - stop) || st.risk;
+            }
+            st.stop = stop;
+            st.target = lv.target;
+          } else if (st?.hand) st.target = lv.target;
+        }
+      }
     }
   }
 

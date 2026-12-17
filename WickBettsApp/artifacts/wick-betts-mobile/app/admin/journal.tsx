@@ -2,7 +2,7 @@
 // days (lost money) across both bots. Tap a day for every trade closed that
 // day: why it was taken, the grade, P&L, the review and what to do next.
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Card, Tag } from '@/components/WickUI';
@@ -39,8 +39,16 @@ interface Entry {
   grade: Grade;
   review: string[];
   next: string;
+  lots?: number | null;
+  points?: number | null;
+  /** Your strategy tag (or the lane's name / "Opened by hand"). */
+  strategyTag?: string | null;
+  /** Your review: emotion tags, strategy, note (server: services/tradeReview.ts). */
+  tradeReview?: { emotions: string[]; strategy: string | null; note: string; reviewedAt: string } | null;
 }
+type Driver = { tag: string; trades: number; pnlUsd: number };
 interface Journal {
+  emotionTags?: string[];
   tz: string;
   entries: Entry[];
   days: Record<string, { pnlUsd: number; trades: number; wins: number }>;
@@ -311,8 +319,11 @@ export default function AdminJournalScreen() {
         {dayEntries.length === 0 ? (
           <Text style={[ui.small, { color: colors.mutedForeground }]}>No trades closed this day.</Text>
         ) : (
-          dayEntries.map((e) => <TradeCard key={e.id} e={e} />)
+          dayEntries.map((e) => <TradeCard key={e.id} e={e} tags={data?.emotionTags ?? []} onSaved={load} />)
         )}
+
+        <DriversCard entries={entries} />
+        <ExportCsv env={env} month={month} getToken={getToken} />
       </ScrollView>
     </View>
   );
@@ -328,9 +339,10 @@ function Stat({ label, value, color }: { label: string; value: string; color?: s
   );
 }
 
-function TradeCard({ e }: { e: Entry }) {
+function TradeCard({ e, tags, onSaved }: { e: Entry; tags: string[]; onSaved: () => Promise<void> | void }) {
   const colors = useColors();
   const [open, setOpen] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
   const up = (e.pnlUsd ?? e.pnlNative ?? e.r ?? 0) > 0;
   const pnlMain = e.pnlUnit === 'SOL' ? `${(e.pnlNative ?? 0) >= 0 ? '+' : '−'}${Math.abs(e.pnlNative ?? 0).toFixed(4)} SOL` : usd(e.pnlNative);
   return (
@@ -348,6 +360,10 @@ function TradeCard({ e }: { e: Entry }) {
               <Text style={[ui.small, { color: colors.mutedForeground }]} numberOfLines={1}>
                 {e.account} · {new Date(e.closedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · {e.exitReason}
               </Text>
+              <Text style={[ui.small, { color: colors.mutedForeground }]} numberOfLines={1}>
+                {e.lots ? `${e.lots} lots · ` : ''}{price(e.entry)} → {price(e.exit)} · SL {price(e.stop)} · TP {price(e.target)}
+                {e.points !== null && e.points !== undefined ? ` · ${e.points >= 0 ? '+' : ''}${e.points} pts` : ''} · {e.holdMinutes < 60 ? `${Math.round(e.holdMinutes)}m` : `${(e.holdMinutes / 60).toFixed(1)}h`}
+              </Text>
             </View>
           </View>
           <View style={{ alignItems: 'flex-end' }}>
@@ -355,6 +371,18 @@ function TradeCard({ e }: { e: Entry }) {
             {e.r !== null ? <Text style={{ color: up ? GREEN : RED, fontSize: 11 }}>{e.r >= 0 ? '+' : ''}{e.r.toFixed(2)}R</Text> : null}
           </View>
         </View>
+
+        {e.source === 'genesisfx' ? (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8, alignItems: 'center' }}>
+            {e.tradeReview?.emotions.length ? e.tradeReview.emotions.map((t) => <Tag key={t} tone={/followed|patience|confident/i.test(t) ? 'green' : 'red'}>{t}</Tag>) : <Text style={[ui.small, { color: colors.mutedForeground }]}>Not reviewed</Text>}
+            {e.strategyTag ? <Tag tone="muted">{e.strategyTag}</Tag> : null}
+            <Pressable onPress={() => setReviewing((v) => !v)} hitSlop={8} accessibilityRole="button">
+              <Text style={{ color: colors.primary, fontSize: 12, fontFamily: 'Inter_600SemiBold' }}>{reviewing ? 'Close' : e.tradeReview ? 'Edit review' : 'Review'}</Text>
+            </Pressable>
+          </View>
+        ) : null}
+        {e.tradeReview?.note ? <Text style={[ui.small, { color: colors.foreground, marginTop: 4 }]}>“{e.tradeReview.note}”</Text> : null}
+        {reviewing ? <ReviewEditor e={e} tags={tags} onDone={async () => { setReviewing(false); await onSaved(); }} /> : null}
 
         <Text style={[styles.label, { color: colors.mutedForeground }]}>WHY</Text>
         {(open ? e.why : e.why.slice(0, 1)).map((w, i) => (
@@ -386,6 +414,140 @@ function TradeCard({ e }: { e: Entry }) {
         </View>
       </Pressable>
     </Card>
+  );
+}
+
+/** Your review of a trade: what drove it (emotion tags), the strategy, a note. */
+function ReviewEditor({ e, tags, onDone }: { e: Entry; tags: string[]; onDone: () => Promise<void> | void }) {
+  const colors = useColors();
+  const { getToken } = useAuth();
+  const [picked, setPicked] = useState<string[]>(e.tradeReview?.emotions ?? []);
+  const [strategy, setStrategy] = useState(e.tradeReview?.strategy ?? e.strategyTag ?? '');
+  const [note, setNote] = useState(e.tradeReview?.note ?? '');
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  const save = async () => {
+    setBusy(true);
+    try {
+      const token = await getToken();
+      const res = await fetch(`${API_BASE}/admin/journal/trades/${e.id}/review`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify({ emotions: picked, strategy, note }),
+      });
+      const j = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(j.error ?? 'Could not save');
+      await onDone();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : 'Could not save');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <View style={{ marginTop: 8, borderTopWidth: 1, borderColor: colors.border, paddingTop: 8 }}>
+      <Text style={[styles.label, { color: colors.mutedForeground, marginTop: 0 }]}>WHAT DROVE THIS TRADE</Text>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+        {tags.map((t) => {
+          const on = picked.includes(t);
+          return (
+            <Pressable key={t} onPress={() => setPicked((p) => (on ? p.filter((x) => x !== t) : p.length >= 5 ? p : [...p, t]))} accessibilityRole="checkbox" accessibilityState={{ checked: on }}
+              style={{ borderWidth: 1, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 5, borderColor: on ? colors.primary : colors.border, backgroundColor: on ? `${colors.primary}22` : 'transparent' }}>
+              <Text style={{ color: colors.foreground, fontSize: 12 }}>{t}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+      <Text style={[styles.label, { color: colors.mutedForeground }]}>STRATEGY</Text>
+      <TextInput value={strategy} onChangeText={setStrategy} maxLength={60} placeholder="e.g. Key-level reversal" placeholderTextColor={colors.mutedForeground}
+        style={[ui.input, { color: colors.foreground, borderColor: colors.border }]} />
+      <Text style={[styles.label, { color: colors.mutedForeground }]}>NOTE</Text>
+      <TextInput value={note} onChangeText={setNote} multiline maxLength={2000} placeholder="What happened, what you'd do differently" placeholderTextColor={colors.mutedForeground}
+        style={[ui.input, { color: colors.foreground, borderColor: colors.border, minHeight: 60, textAlignVertical: 'top' }]} />
+      <View style={ui.btnRow}>
+        <Btn label={busy ? 'Saving…' : 'Save review'} icon="save-outline" tone="go" onPress={() => void save()} disabled={busy} />
+      </View>
+      {msg ? <Text style={ui.warn}>{msg}</Text> : null}
+    </View>
+  );
+}
+
+/** "What drove your trades": P&L per emotion tag or strategy for this month (like GenesisFX's journal). */
+function DriversCard({ entries }: { entries: Entry[] }) {
+  const colors = useColors();
+  const [by, setBy] = useState<'emotions' | 'strategy'>('emotions');
+  const rows = useMemo(() => {
+    const m = new Map<string, Driver>();
+    for (const e of entries) {
+      const tags = by === 'emotions' ? e.tradeReview?.emotions ?? [] : e.strategyTag ? [e.strategyTag] : [];
+      for (const t of tags) {
+        const r = m.get(t) ?? { tag: t, trades: 0, pnlUsd: 0 };
+        r.trades++;
+        r.pnlUsd += e.pnlUsd ?? 0;
+        m.set(t, r);
+      }
+    }
+    return [...m.values()].sort((a, b) => a.pnlUsd - b.pnlUsd);
+  }, [entries, by]);
+  const max = Math.max(1, ...rows.map((r) => Math.abs(r.pnlUsd)));
+  return (
+    <Card style={{ marginTop: 14 }}>
+      <View style={ui.rowBetween}>
+        <Text style={[ui.cardTitle, { color: colors.foreground }]}>What drove your trades</Text>
+        <Chips options={['emotions', 'strategy'] as const} value={by} onChange={setBy} labels={{ emotions: 'Emotions', strategy: 'Strategy' }} />
+      </View>
+      {rows.length === 0 ? (
+        <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 6 }]}>
+          {by === 'emotions' ? 'Review your trades (tap Review on a trade) to see which emotions cost or made you money.' : 'No closed trades this month.'}
+        </Text>
+      ) : null}
+      {rows.map((r) => (
+        <View key={r.tag} style={{ marginTop: 10 }}>
+          <View style={ui.rowBetween}>
+            <Text style={[ui.small, { color: colors.foreground }]}>{r.tag} <Text style={{ color: colors.mutedForeground }}>({r.trades} trade{r.trades === 1 ? '' : 's'})</Text></Text>
+            <Text style={{ color: r.pnlUsd >= 0 ? GREEN : RED, fontFamily: 'Inter_700Bold', fontSize: 13 }}>{usd(r.pnlUsd)}</Text>
+          </View>
+          <View style={{ height: 6, borderRadius: 3, backgroundColor: colors.secondary, marginTop: 4, overflow: 'hidden' }}>
+            <View style={{ height: 6, width: `${(Math.abs(r.pnlUsd) / max) * 100}%`, backgroundColor: r.pnlUsd >= 0 ? GREEN : RED }} />
+          </View>
+        </View>
+      ))}
+    </Card>
+  );
+}
+
+/** Closed positions with your reviews as CSV: a download on web, the share sheet on phones. */
+function ExportCsv({ env, month, getToken }: { env: 'live' | 'demo'; month: Date; getToken: () => Promise<string | null> }) {
+  const [msg, setMsg] = useState('');
+  const run = async () => {
+    try {
+      const from = new Date(month.getFullYear(), month.getMonth(), 1);
+      const to = new Date(month.getFullYear(), month.getMonth() + 1, 1);
+      const token = await getToken();
+      const res = await fetch(`${API_BASE}/admin/journal/export.csv?env=${env}&from=${from.toISOString()}&to=${to.toISOString()}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+      if (!res.ok) throw new Error(`Export failed (${res.status})`);
+      const csv = await res.text();
+      const name = `wickbetts-journal-${env}-${ymd(from).slice(0, 7)}.csv`;
+      if (Platform.OS === 'web' && typeof document !== 'undefined') {
+        const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = name;
+        a.click();
+        URL.revokeObjectURL(url);
+      } else {
+        await Share.share({ title: name, message: csv });
+      }
+      setMsg('');
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : 'Export failed');
+    }
+  };
+  return (
+    <View style={[ui.btnRow, { marginTop: 10 }]}>
+      <Btn label="Export CSV" icon="download-outline" onPress={() => void run()} />
+      {msg ? <Text style={ui.warn}>{msg}</Text> : null}
+    </View>
   );
 }
 

@@ -35,6 +35,11 @@ export interface JournalEntry {
   grade: Grade;
   review: string[];
   next: string;
+  /** Lots traded (GenesisFX), price move in points, and your own review (tags, strategy, note). */
+  lots?: number | null;
+  points?: number | null;
+  strategyTag?: string | null;
+  tradeReview?: import("./tradeReview.js").TradeReview | null;
 }
 
 export type Grade = "A" | "B" | "C" | "D" | "F";
