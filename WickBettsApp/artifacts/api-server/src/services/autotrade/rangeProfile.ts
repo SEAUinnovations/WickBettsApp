@@ -51,6 +51,11 @@ export function registerProfileBars(symbol: string, hourly: VBar[]): void {
   for (const k of [...cache.keys()]) if (k.startsWith(`${symbol}|`)) cache.delete(k);
 }
 
+/** The registered hourly bars for a market (oldest first). */
+export function profileSeries(symbol: string): VBar[] {
+  return series.get(symbol) ?? [];
+}
+
 /** Last time hourly bars were registered for a market (ms), or 0. */
 export function profileBarsNewest(symbol: string): number {
   const s = series.get(symbol);

@@ -66,7 +66,8 @@ import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { asBasis, handBasis, strategyBasis, unmatchedBasis, type TradeBasis } from "../tradeBasis.js";
 import { accountTradesInMode, getBotMode } from "../botMode.js";
 import { alertFor } from "./alerts.js";
-import { profileBarsNewest, registerProfileBars } from "./rangeProfile.js";
+import { profileBarsNewest, profileSeries, registerProfileBars, withProfileSymbol } from "./rangeProfile.js";
+import { noteChart, noteEvent, noteHigherCharts, noteScan, type ChartTf } from "./decisionBoard.js";
 import { HAND_TRADES_PER_SESSION, handLimitStatus, handLockoutFor, handSeeded, noteHandTrade, positionOpenMs, seedHandTrades } from "./handLimit.js";
 import { decryptSecret, encryptSecret } from "../../lib/secretBox.js";
 import { TradeLockerClient, type TlEnvironment, type TlInstrument, type TlPosition, type TlSession } from "./tradelocker.js";
@@ -199,6 +200,8 @@ type EventInput = Omit<typeof autotradeEventsTable.$inferInsert, "id" | "created
 export async function logEvent(e: EventInput, plan?: TradePlan | null): Promise<void> {
   // Mirror to the server log so trading activity is visible in Railway.
   logger.info(`[autotrade] ${e.kind}${e.symbol ? ` ${e.symbol}` : ""}: ${e.message}`);
+  // The live decision board: how far this lane got on its pass.
+  noteEvent({ strategyId: (e as { strategyId?: string | null }).strategyId ?? null, kind: e.kind, side: (e as { side?: string | null }).side ?? null, message: e.message });
   try {
     await db.insert(autotradeEventsTable).values({ id: randomUUID(), ...e });
   } catch (err) {
@@ -1775,6 +1778,11 @@ async function tickStrategy(
   const bars = await client.getBars(acct.brokerAccNum, inst.ins, strat.timeframe, nowMs - (ev.window + 20) * tfMs * 2, nowMs);
   const closed = closedBars(bars, tfMs, nowMs).slice(-ev.window);
   const idea = ev.evaluate(closed);
+  // The decision board: this chart's read (trend, candle, level), and the hourly / 4H charts.
+  withProfileSymbol(strat.symbol, () => {
+    if (strat.timeframe === "5m" || strat.timeframe === "15m" || strat.timeframe === "1H") noteChart(acct.id, strat.symbol, strat.timeframe as ChartTf, closed, nowMs);
+    noteHigherCharts(acct.id, strat.symbol, profileSeries(strat.symbol).slice(-400), nowMs);
+  });
   // Diagnostics for the pipeline card: when each lane last looked and what it saw.
   const newest = closed[closed.length - 1];
   laneChecks.set(strat.id, {
@@ -1783,7 +1791,10 @@ async function tickStrategy(
     newestBarAt: newest ? newest.t : null,
     note: idea ? `setup: ${idea.side} (${idea.reason.slice(0, 120)})` : closed.length < ev.warmup ? `not enough bars (${closed.length}/${ev.warmup})` : "no setup on the latest closed bar",
   });
-  if (!idea) return false;
+  if (!idea) {
+    noteScan(strat.id, nowMs, closed.length < ev.warmup ? `loading charts (${closed.length}/${ev.warmup} bars)` : "scanning: no setup on the latest closed bar");
+    return false;
+  }
   // Entries only on TradeLocker's own prices; OANDA backup bars can sit a few points off.
   if (isBackup(bars) || (ev as { backup?: boolean }).backup) {
     laneChecks.set(strat.id, { ...laneChecks.get(strat.id)!, note: `setup seen on OANDA backup data while TradeLocker is paused; waiting for TradeLocker prices before entering (${idea.side})` });

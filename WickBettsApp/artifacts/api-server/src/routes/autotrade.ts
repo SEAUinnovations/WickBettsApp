@@ -84,6 +84,8 @@ import { GOAL_RULES, GOAL_WINDOWS, WINDOW_LABEL, maxAllowedMultiplier, weekStart
 import { RISK_PROFILES, RISK_PROFILE_KEYS, profileOf } from "../services/autotrade/riskProfile.js";
 import { riskStateOf } from "../services/autotrade/autoRisk.js";
 import { handLimitStatus } from "../services/autotrade/handLimit.js";
+import { boardFor } from "../services/autotrade/decisionBoard.js";
+import { playbookByKey } from "../services/autotrade/pipeline.js";
 import { manualStudy } from "../services/autotrade/manualEvidence.js";
 import { autotradeGoalsTable, autotradeAnalystReportsTable, cryptoEventsTable, optionProposalsTable } from "../lib/db.js";
 import { ANALYST_SLOTS } from "../services/autotrade/analyst.js";
@@ -1043,6 +1045,30 @@ router.post("/accounts/:id/balance-is-credit", async (req: Request, res: Respons
   } catch (err) {
     res.status(502).json({ error: `Could not read the balance: ${errMsg(err)}` });
   }
+});
+
+// GET /api/admin/autotrade/accounts/:id/decisions — the live decision board: each market's
+// chart reads (5m / 15m / 1H / 4H) and how far each trading lane got on its latest pass.
+router.get("/accounts/:id/decisions", async (req: Request, res: Response) => {
+  const acct = await loadAccount(String(req.params.id));
+  if (!acct) {
+    res.status(404).json({ error: "Account not found" });
+    return;
+  }
+  const lanes = (await db
+    .select({ id: autotradeStrategiesTable.id, symbol: autotradeStrategiesTable.symbol, playbook: autotradeStrategiesTable.playbook, timeframe: autotradeStrategiesTable.timeframe, stage: autotradeStrategiesTable.stage, enabled: autotradeStrategiesTable.enabled })
+    .from(autotradeStrategiesTable)
+    .where(and(eq(autotradeStrategiesTable.accountId, acct.id), eq(autotradeStrategiesTable.enabled, true)))) as Array<{ id: string; symbol: string; playbook: string | null; timeframe: string; stage: string | null; enabled: boolean }>;
+  const board = boardFor(acct.id, lanes);
+  const session = activeSession(new Date());
+  const symbols = [...new Set(lanes.map((l) => l.symbol))].sort().map((symbol) => ({
+    symbol,
+    reads: board.reads[symbol] ?? {},
+    lanes: lanes
+      .filter((l) => l.symbol === symbol)
+      .map((l) => ({ id: l.id, name: playbookByKey(l.playbook ?? "")?.name ?? l.playbook ?? "lane", timeframe: l.timeframe, stage: l.stage, decision: board.decisions[l.id] ?? null })),
+  }));
+  res.json({ at: Date.now(), session, enabled: acct.enabled, halted: acct.haltedReason ?? null, symbols });
 });
 
 // POST /api/admin/autotrade/accounts/:id/resume — clear a halt. Does not turn

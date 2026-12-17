@@ -35,6 +35,7 @@ import { ModeSwitch, modeSummary, type ModeStatus } from '@/components/autotrade
 import { WalletPanel } from '@/components/autotrade/WalletPanel';
 import { BotWorld } from '@/components/autotrade/world3d/BotWorld';
 import { PipelineCard } from '@/components/autotrade/PipelineCard';
+import { DecisionBoard } from '@/components/autotrade/DecisionBoard';
 import { Collapsible } from '@/components/autotrade/Collapsible';
 import { OptionsDeskCard } from '@/components/autotrade/OptionsDeskCard';
 import { RobinhoodLiveCard } from '@/components/autotrade/RobinhoodLiveCard';
@@ -664,6 +665,10 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
       {!a.enabled && isLive && !overview.runner.allowLive ? (
         <Text style={[ui.small, { color: ORANGE, marginTop: 6 }]}>Locked: set AUTOTRADE_ALLOW_LIVE=true in Railway to allow live trading.</Text>
       ) : null}
+
+      <Collapsible id={`board-${a.id}`} title="Live decision board">
+        <DecisionBoard api={api} accountId={a.id} />
+      </Collapsible>
 
       <Collapsible id={`pipeline-${a.id}`} title="Strategy pipeline & confluences">
         <PipelineCard api={api} accountId={a.id} />
