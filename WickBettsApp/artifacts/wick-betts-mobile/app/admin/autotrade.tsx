@@ -649,7 +649,7 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
           <Metric label="Balance (cash)" value={fmtMoney(a.lastCashBalance ?? null, a.currency)} />
           <Metric label={a.tradeCreditUsd ? 'Trade credit (you confirmed)' : 'Trade credit (from broker)'} value={fmtMoney(a.lastCredit ?? 0, a.currency)} />
           <Metric label="Free margin" value={fmtMoney(a.lastMarginAvailable ?? null, a.currency)} />
-          <Metric label="Leverage" value={`1:${a.leverage ?? 500}`} />
+          <Metric label="Leverage" value="1:500" />
         </View>
       ) : null}
       {tradelocker ? (
@@ -768,52 +768,6 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
         <RiskPreviewCard account={a} timeframes={overview.timeframes} maxRiskPct={overview.limits.maxRiskPerTradePct} api={api} run={run} busy={busy} />
       ) : null}
 
-      {tradelocker ? (
-        <>
-          <Disclosure
-            label={isLive ? 'LEVERAGE (THIS LIVE ACCOUNT ONLY)' : 'LEVERAGE'}
-            open={showFunds}
-            onToggle={() => {
-              if (!showFunds)
-                setFunds({
-                  liveCapitalUsd: a.liveCapitalUsd ? String(a.liveCapitalUsd) : '',
-                  tradeCreditUsd: a.tradeCreditUsd === null || a.tradeCreditUsd === undefined ? '' : String(a.tradeCreditUsd),
-                  leverage: String(a.leverage ?? 500),
-                });
-              setShowFunds((v) => !v);
-            }}
-          />
-          {showFunds ? (
-            <>
-              <Field label="Leverage (1:x)" hint="GenesisFX default 500" value={funds.leverage} numeric
-                onChange={(v) => setFunds((f) => ({ ...f, leverage: v }))}
-                help="Free margin (credit included) caps order size; risk still comes from cash." />
-              {fundsMsg ? <Text style={[ui.small, { color: /saved/i.test(fundsMsg) ? GREEN : colors.destructive }]}>{fundsMsg}</Text> : null}
-              <View style={ui.btnRow}>
-                <Btn
-                  label={busy === `funds-${a.id}` ? 'Saving…' : isLive ? 'Save for this LIVE account' : 'Save'}
-                  icon="save-outline"
-                  tone={isLive ? 'danger' : undefined}
-                  disabled={busy !== null}
-                  onPress={() => void run(`funds-${a.id}`, async () => {
-                    setFundsMsg('');
-                    try {
-                      const r = await api<{ account: Account | null; note?: string | null }>(`/accounts/${a.id}`, 'PATCH', {
-                        leverage: Number(funds.leverage) || 500,
-                      });
-                      const acc = r?.account;
-                      setFundsMsg(r?.note ?? (acc ? `Saved. Balance (cash) ${fmtMoney(acc.lastCashBalance ?? null, a.currency)} · trade credit ${fmtMoney(acc.lastCredit ?? 0, a.currency)} (from the broker).` : 'Saved.'));
-                    } catch (e) {
-                      setFundsMsg((e as Error).message);
-                      throw e;
-                    }
-                  })}
-                />
-              </View>
-            </>
-          ) : null}
-        </>
-      ) : null}
 
       <Disclosure
         label="ACCOUNT RISK RULES"
