@@ -172,7 +172,7 @@ export const AGGRESSIVE_GATE: LaneGate = {
  */
 export const STARTER = {
   /** Trend-following playbooks only: pullbacks and EMA trend crosses. */
-  playbooks: ["pullback_5m", "pullback_15m", "ema_15m", "ema_1h"] as string[],
+  playbooks: ["pullback_5m", "pullback_15m", "sma_entry_5m", "sma_entry_15m", "ema_15m", "ema_1h"] as string[],
   minRR: 2,
   minTrades: 20,
   /** Backtest average R must be above this (after costs). */

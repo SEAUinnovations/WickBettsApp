@@ -702,6 +702,16 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
                   disabled={busy !== null}
                   onPress={() => void run(`auto-risk-${a.id}`, () => api(`/accounts/${a.id}/auto-risk`, 'POST', { on: a.riskState?.auto === false }))}
                 />
+                <Text style={[ui.small, { color: colors.foreground, marginTop: 8 }]}>Small account mode</Text>
+                <Chips
+                  options={['auto', 'on', 'off'] as const}
+                  value={a.riskState?.small?.mode ?? 'auto'}
+                  onChange={(m) => void run(`small-${a.id}`, () => api(`/accounts/${a.id}/small-account`, 'POST', { mode: m, maxLots: a.riskState?.small?.maxLots ?? null }))}
+                  labels={{ auto: 'Auto (under $1,000)', on: 'On', off: 'Off' }}
+                />
+                <Text style={[ui.small, { color: colors.mutedForeground }]}>
+                  More trades at the minimum lot (never over 5% of cash at the stop), break-even at +0.4R then a tight trail. After a session with no bot trade it loosens so the next session finds one.
+                </Text>
                 <Text style={[ui.small, { color: colors.mutedForeground }]}>
                   {a.riskState?.auto !== false ? 'Ceiling from settings: ' : ''}Risk per trade: {a.riskPerTradeAmount ? `${fmtMoney(a.riskPerTradeAmount, a.currency)} fixed` : `${a.riskPerTradePct}%`}
                   {a.lastEquity ? ` ≈ ${fmtMoney(a.riskPerTradeAmount ?? (a.lastEquity * a.riskPerTradePct) / 100, a.currency)} now` : ''} · session loss limit {a.maxDailyLossPct}%

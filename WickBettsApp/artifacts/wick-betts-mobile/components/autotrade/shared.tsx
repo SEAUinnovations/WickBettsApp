@@ -49,6 +49,8 @@ export interface Account {
   riskState?: {
     auto?: boolean;
     peakCash?: number;
+    /** Small account mode (smallAccount.ts): auto = on under $1,000 cash. */
+    small?: { mode?: 'auto' | 'on' | 'off'; maxLots?: number | null };
     last?: { riskPct: number; tierRiskPct: number; maxOpen: number; sessionLossPct: number; drawdownPct: number; lossesInARow: number; cash: number; note: string; block: string | null };
   } | null;
   lastCredit?: number | null;

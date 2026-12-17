@@ -13,6 +13,8 @@ import { pickLaneSource, riskFieldsFrom, type RiskFields } from "./laneSource.js
 import { candleTag } from "./candles.js";
 import { gapTag } from "./gap.js";
 import { registerProfileBars, withProfileSymbol } from "./rangeProfile.js";
+import { smallActive, smallLaneQualifies, type SmallLaneStats } from "./smallAccount.js";
+import { riskStateOf } from "./autoRisk.js";
 import { RISK_PROFILES, profileOf, pickGatedLanes, starterQualifies, type GateRecord, type GateStats } from "./riskProfile.js";
 import type { RealStats, Tagger } from "./pipeline.js";
 import { REAL_RULES, liveGate, type LiveApproval } from "./pipeline.js";
@@ -159,7 +161,10 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
       PRE_RULE_PLAYBOOKS.has(lane.playbook ?? "") && !(DEMO_PROOF_SYMBOLS as readonly string[]).includes(lane.symbol) && !DEMO_PROOF_PLAYBOOKS.includes(lane.playbook ?? "");
     const approvals = new Map<string, LiveApproval>();
     const nowIso = new Date().toISOString();
+    // Each lane's own grade before LIVE's demo-proof rule (small account mode reads it).
+    const ownStages = new Map<string, Stage>();
     const gateLive = (st: { stage: Stage; why: string }, lane: AutotradeStrategy): { stage: Stage; why: string } => {
+      ownStages.set(lane.id, st.stage);
       if (acct.environment !== "live") return st;
       const g = liveGate(st, {
         approval: ((lane.stats as { approvedLive?: LiveApproval } | null)?.approvedLive ?? null) as LiveApproval,
@@ -344,6 +349,20 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
         for (const id of gated.on) pickedIds.add(id);
       }
     }
+    // Small account mode (smallAccount.ts): lanes whose backtest still shows an edge trade at the
+    // minimum lot too, LIVE included (the runner allows learning lanes only after a session with no trade).
+    const smallIds = new Set<string>();
+    const smallOn = smallActive((riskStateOf((acct as { riskState?: unknown }).riskState) as { small?: unknown }).small, acct.lastCashBalance ?? acct.lastEquity);
+    if (smallOn) {
+      for (const g of graded) {
+        if (pickedIds.has(g.lane.id)) continue;
+        const own = ownStages.get(g.lane.id) ?? g.stage;
+        if (g.stage === "benched" || g.stage === "retired") continue;
+        if (!smallLaneQualifies(own, { ...(g.stats ?? {}), record: records.get(g.lane.id) ?? null } as SmallLaneStats, true).ok) continue;
+        pickedIds.add(g.lane.id);
+        smallIds.add(g.lane.id);
+      }
+    }
     const baseRisk = effectiveRiskPct(acct, null, acct.lastEquity);
     let trading = 0;
     const changes: string[] = [];
@@ -353,7 +372,9 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
       const scale = gateLimits ? (on ? 1 : 0) : gatePicks.has(g.lane.id) ? 1 : riskScaleFor(g.stage, env, prof.probation);
       if (on) trading++;
       const why = on
-        ? starterIds.has(g.lane.id)
+        ? smallIds.has(g.lane.id)
+          ? `${g.why}; small account mode: minimum lot`
+          : starterIds.has(g.lane.id)
           ? `${g.why}; starter size on aggressive (minimum lot, 1:2+ with the trend): ${gateWhy.get(g.lane.id) ?? "outside the best-setups list"}`
           : g.why
         : gateWhy.has(g.lane.id)
@@ -369,7 +390,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
           stage: g.stage,
           stageReason: why,
           stats: g.stats
-            ? ({ ...g.stats, record: records.get(g.lane.id) ?? null, realOrders: realOrders.get(g.lane.id) ?? 0, version: GRADING.version, tagsVersion: GRADING.tagsVersion, settled: g.settled === true, historyDays: g.historyDays ?? null, ...(g.lane.playbook === "scalp_5m" ? { scalpVersion: SCALP.version } : {}), ...(approvals.has(g.lane.id) ? { approvedLive: approvals.get(g.lane.id) } : {}) } as any)
+            ? ({ ...g.stats, ownStage: ownStages.get(g.lane.id) ?? g.stage, record: records.get(g.lane.id) ?? null, realOrders: realOrders.get(g.lane.id) ?? 0, version: GRADING.version, tagsVersion: GRADING.tagsVersion, settled: g.settled === true, historyDays: g.historyDays ?? null, ...(g.lane.playbook === "scalp_5m" ? { scalpVersion: SCALP.version } : {}), ...(approvals.has(g.lane.id) ? { approvedLive: approvals.get(g.lane.id) } : {}) } as any)
             : approvals.has(g.lane.id) && g.lane.stats
               ? ({ ...(g.lane.stats as object), approvedLive: approvals.get(g.lane.id) } as any)
               : g.lane.stats,
@@ -397,7 +418,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     await logEvent({
       accountId: acct.id,
       kind: "pipeline",
-      message: `Graded ${graded.length} strategy lanes (pooled real results from all bots)${acct.environment === "live" ? ", LIVE grades its own" : ""}: ${trading} trading${prof.laneGate ? ` (aggressive: high-probability lanes only, best per market, ${prof.laneGate.maxLanes} max${starterIds.size ? `; ${starterIds.size} more at starter size` : ""})` : ""}. ${learningSummary(graded, pooledFor)}${changes.length ? `. Changes: ${changes.slice(0, 12).join("; ")}${changes.length > 12 ? ` (+${changes.length - 12} more)` : ""}` : ", no changes"}`,
+      message: `Graded ${graded.length} strategy lanes (pooled real results from all bots)${acct.environment === "live" ? ", LIVE grades its own" : ""}: ${trading} trading${prof.laneGate ? ` (aggressive: high-probability lanes only, best per market, ${prof.laneGate.maxLanes} max${starterIds.size ? `; ${starterIds.size} more at starter size` : ""})` : ""}${smallIds.size ? ` (small account mode: ${smallIds.size} more at the minimum lot)` : ""}. ${learningSummary(graded, pooledFor)}${changes.length ? `. Changes: ${changes.slice(0, 12).join("; ")}${changes.length > 12 ? ` (+${changes.length - 12} more)` : ""}` : ", no changes"}`,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

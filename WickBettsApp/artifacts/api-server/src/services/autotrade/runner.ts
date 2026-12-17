@@ -62,6 +62,7 @@ import { databentoStatus } from "./databento.js";
 
 /** TradeLocker (GenesisFX) vs Tradovate accounts share the table. */
 export const isTradovate = (a: Pick<AutotradeAccount, "provider">) => a.provider === "tradovate";
+import { SMALL_ACCOUNT, SMALL_TRAIL, blockKey, inDrought, smallActive, smallLots, smallSettingsOf, topBlocks } from "./smallAccount.js";
 import { LOSS_LIMIT_HALT, lossHaltExpired, OFF_SESSION_MIN_WINRATE, SESSION_LABEL, activeSession, lossPeriodKey, lossPeriodLabel, sessionWindowStart, type SessionName } from "./sessions.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { asBasis, handBasis, strategyBasis, unmatchedBasis, type TradeBasis } from "../tradeBasis.js";
@@ -201,6 +202,8 @@ type EventInput = Omit<typeof autotradeEventsTable.$inferInsert, "id" | "created
 export async function logEvent(e: EventInput, plan?: TradePlan | null): Promise<void> {
   // Mirror to the server log so trading activity is visible in Railway.
   logger.info(`[autotrade] ${e.kind}${e.symbol ? ` ${e.symbol}` : ""}: ${e.message}`);
+  // Why no trades: tally each account's block reasons this session (small account mode, status line).
+  if (e.kind === "risk_block") noteBlock(e.accountId, e.message);
   // The live decision board: how far this lane got on its pass.
   noteEvent({ strategyId: (e as { strategyId?: string | null }).strategyId ?? null, kind: e.kind, side: (e as { side?: string | null }).side ?? null, message: e.message });
   try {
@@ -492,7 +495,9 @@ export async function runAutotradeTick(now = new Date()): Promise<void> {
                 .map((a: AutotradeAccount) => {
                   const on = strats.filter((x: { accountId: string; enabled: boolean }) => x.accountId === a.id && x.enabled).length;
                   const why = !a.enabled ? "bot off" : !accountTradesInMode(a, modes) ? (a.propFirm ? "funded: Prop is in DEMO (evaluations only)" : `waiting for ${a.environment} mode`) : a.haltedReason ? `halted: ${a.haltedReason}` : on === 0 ? "no lanes qualified yet (pipeline grading)" : a.lastError ? `error: ${a.lastError}` : "trading";
-                  return `${a.label} (${a.environment}): ${why}, ${on} strategies on, equity ${a.lastEquity ?? "?"}`;
+                  const small = smallActive((riskStateOf((a as { riskState?: unknown }).riskState) as { small?: unknown }).small, a.lastCashBalance ?? a.lastEquity) ? ", small account mode" : "";
+                  const blocks = sessionBlocks(a.id);
+                  return `${a.label} (${a.environment}): ${why}, ${on} strategies on, equity ${a.lastEquity ?? "?"}${small}${blocks ? `; blocked this session: ${blocks}` : ""}`;
                 })
                 .join(" | ")
             : "no GenesisFX accounts connected") +
@@ -589,6 +594,66 @@ export async function refreshBalance(acct: AutotradeAccount): Promise<void> {
   const flow = await trackCashFlows(acct, funds.cashBalance);
   // Same as a trading pass: money in or out moves the session start, the risk peak and the goals.
   if (flow !== 0) await rebaseForCashFlow(acct, flow);
+}
+
+// ── Small account mode (smallAccount.ts) ─────────────────────────────────────
+
+/** Block reasons per account, this session window: accountId → { window start, reason → count }. */
+const blockTally = new Map<string, { since: number; counts: Map<string, number> }>();
+function noteBlock(accountId: string, reason: string): void {
+  const since = sessionWindowStart(new Date()).getTime();
+  let t = blockTally.get(accountId);
+  if (!t || t.since !== since) {
+    t = { since, counts: new Map() };
+    blockTally.set(accountId, t);
+  }
+  const k = blockKey(reason);
+  t.counts.set(k, (t.counts.get(k) ?? 0) + 1);
+}
+/** This session's top block reasons for an account ("" when none). */
+export function sessionBlocks(accountId: string): string {
+  const t = blockTally.get(accountId);
+  return t ? topBlocks(t.counts) : "";
+}
+
+/** Start of the last full NY / London / Asia session before the current window (skipping a gap between sessions). */
+export function previousSessionStart(now: Date): Date {
+  let start = sessionWindowStart(now);
+  for (let i = 0; i < 3; i++) {
+    const before = new Date(start.getTime() - 60_000);
+    start = sessionWindowStart(before);
+    if (activeSession(before) !== null) return start;
+  }
+  return start;
+}
+
+async function lastBotEntryMs(accountId: string): Promise<number | null> {
+  const [row] = await db
+    .select({ at: sql<Date | null>`max(${autotradeEventsTable.createdAt})` })
+    .from(autotradeEventsTable)
+    .where(and(eq(autotradeEventsTable.accountId, accountId), eq(autotradeEventsTable.kind, "order_placed")));
+  return row?.at ? new Date(row.at).getTime() : null;
+}
+
+/** Sessions already alerted for "no bot trade" (accountId → session start). */
+const droughtAlerted = new Map<string, number>();
+
+/** Small account mode for this pass: null when off; drought = the previous session had no bot entry. */
+async function smallFor(acct: AutotradeAccount, cash: number | null, now: Date, session: SessionName | null): Promise<{ drought: boolean; maxLots: number | null } | null> {
+  const rs = riskStateOf((acct as { riskState?: unknown }).riskState) as { small?: unknown };
+  if (!smallActive(rs.small, cash)) return null;
+  const prev = previousSessionStart(now).getTime();
+  const last = await lastBotEntryMs(acct.id);
+  const drought = inDrought(last, prev);
+  if (drought && session && droughtAlerted.get(acct.id) !== prev) {
+    droughtAlerted.set(acct.id, prev);
+    await logEvent({
+      accountId: acct.id,
+      kind: "no_trade_session",
+      message: `No bot trade in the last session${last ? ` (last bot entry ${new Date(last).toISOString().slice(0, 16).replace("T", " ")} UTC)` : ""}. Small account mode loosens for this session: learning lanes with a backtest edge may trade, edge bar ${SMALL_ACCOUNT.droughtEdge.minE} / EV ${SMALL_ACCOUNT.droughtEdge.minEV}R, still the minimum lot with a stop and the 1H trend.`,
+    });
+  }
+  return { drought, maxLots: smallSettingsOf(rs.small).maxLots };
 }
 
 async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionName | null = activeSession(now)): Promise<void> {
@@ -760,6 +825,11 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
   }
 
   let positions: TlPosition[] = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum);
+  // Small account mode: more trades at the minimum lot; drought loosens after a session with none.
+  const small = await smallFor(acct, funds.cashBalance ?? equity, now, session).catch((err) => {
+    logger.warn(`[autotrade] small account mode for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  });
   const placedThisPass = new Set<number>();
   // The trades-per-day cap still counts the UTC day (`today` is the loss-limit session key).
   let tradesToday = await countTradesSince(acct.id, new Date(`${utcDate(now)}T00:00:00.000Z`));
@@ -792,6 +862,8 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
         freeMargin: funds.freeMargin,
         leverage: funds.leverage,
         auto,
+        small,
+        cash: funds.cashBalance,
       });
     } catch (err) {
       // One lane's trouble (a symbol with no data, a bad instrument) skips that lane only; the others still trade.
@@ -1360,7 +1432,9 @@ async function protectPosition(
   // 4. Trail profits; break-even once 20% of the way to the target. Hand-opened positions keep their emergency stop.
   st.best = side === "buy" ? Math.max(st.best, price || st.best) : Math.min(st.best, price || st.best);
   if (st.adopted || !price) return;
-  let next = trailStop(side, st.entry, st.risk, st.best, st.stop, st.target !== null ? Math.abs(st.target - st.entry) : null);
+  // Small account mode: a tighter trail (break-even at +0.4R, 0.6R behind the best price) to keep what it gains.
+  const smallTrail = !st.hand && smallActive((riskStateOf((acct as { riskState?: unknown }).riskState) as { small?: unknown }).small, acct.lastCashBalance ?? acct.lastEquity);
+  let next = trailStop(side, st.entry, st.risk, st.best, st.stop, st.target !== null ? Math.abs(st.target - st.entry) : null, smallTrail ? SMALL_TRAIL : undefined);
   // Aggressive: a closed 1H candle that engulfs the one before in the trade's direction
   // pulls the stop to just past its wick, so each strong hourly push locks in its gain.
   let engulfNote = "";
@@ -1770,7 +1844,7 @@ async function tickStrategy(
   strat: AutotradeStrategy,
   rules: RiskRules,
   client: TradeLockerClient,
-  ctx: { now: Date; equity: number; dayStartEquity: number; positions: TlPosition[]; tradesToday: number; sessionTrades?: number; session?: SessionName | null; placed?: Set<number>; freeMargin?: number | null; leverage?: number; auto?: AutoRiskPlan | null },
+  ctx: { now: Date; equity: number; dayStartEquity: number; positions: TlPosition[]; tradesToday: number; sessionTrades?: number; session?: SessionName | null; placed?: Set<number>; freeMargin?: number | null; leverage?: number; auto?: AutoRiskPlan | null; small?: { drought: boolean; maxLots: number | null } | null; cash?: number | null },
 ): Promise<boolean> {
   const tfMs = timeframeMs(strat.timeframe);
   if (!tfMs) throw new Error(`Unknown timeframe "${strat.timeframe}" on ${strat.symbol}`);
@@ -1827,6 +1901,12 @@ async function tickStrategy(
   const base = { accountId: acct.id, strategyId: strat.id, symbol: inst.symbol, side: idea.side };
   await logEvent({ ...base, kind: "signal", message: idea.reason, entryPrice: idea.referencePrice });
 
+  // A lane switched on only by small account mode never trades once the mode is off (until re-graded).
+  if (!ctx.small && /small account mode: minimum lot/.test(strat.stageReason ?? "")) {
+    await logEvent({ ...base, kind: "risk_block", message: "Small account mode is off: this lane was on for minimum-lot trades only" });
+    return false;
+  }
+
   // Ignore signals from bars that closed more than one bar ago (e.g. right
   // after a restart or a broker outage). Chasing an old signal is how bots
   // buy tops.
@@ -1875,7 +1955,7 @@ async function tickStrategy(
   // trades still respect the account's own open-trade limit, checked after the entry checks.
   const demoAcct = acct.environment !== "live";
   const verdict = checkEntry(
-    { ...rules, riskPerTradePct: riskPct, maxOpenPositions: demoAcct ? Math.max(rules.maxOpenPositions, DEMO_TEST_MAX_OPEN) : rules.maxOpenPositions },
+    { ...rules, riskPerTradePct: riskPct, maxOpenPositions: demoAcct ? Math.max(rules.maxOpenPositions, DEMO_TEST_MAX_OPEN) : ctx.small ? Math.max(rules.maxOpenPositions, SMALL_ACCOUNT.maxOpen) : rules.maxOpenPositions },
     {
       equity: ctx.equity,
       dayStartEquity: ctx.dayStartEquity,
@@ -1931,6 +2011,7 @@ async function tickStrategy(
     allowStarter: true,
     // Demo tests every lane grading switched on: one outside aggressive's list trades at the minimum lot.
     demoTest: acct.environment !== "live",
+    small: ctx.small ? { drought: ctx.small.drought } : null,
   });
   if (!ec.ok) {
     await logEvent({ ...base, kind: "risk_block", message: ec.reason });
@@ -1962,7 +2043,7 @@ async function tickStrategy(
     }
     // Aggressive waits for a setup the market context fully backs, instead of taking it smaller.
     // (A starter trade is already the minimum lot: partial backing doesn't stop it.)
-    if (prof.requireFullContext && cv.sizeMultiplier < 1 && !ec.starter) {
+    if (prof.requireFullContext && cv.sizeMultiplier < 1 && !ec.starter && !ec.small) {
       await logEvent({ ...base, kind: "risk_block", message: `Aggressive takes full-conviction setups only; market context only partly agrees (${cv.reason})` });
       return false;
     }
@@ -2019,7 +2100,17 @@ async function tickStrategy(
   const finalRiskPct = auto && es ? Math.min(floored, auto.riskPct * Math.min(1, sizeMultiplier) * es.scale, es.kellyCapPct) : floored;
   // Starter size (riskProfile.ts STARTER): the broker's minimum lot, only if that risks at most
   // STARTER.maxRiskOfCash of cash at the stop; otherwise skipped.
-  const riskSized = ec.starter
+  const smallCash = ctx.cash && ctx.cash > 0 ? ctx.cash : ctx.equity;
+  const riskSized = ec.small
+    ? smallLots({
+        minLot: inst.minLot ?? 0.01,
+        lotStep: inst.lotStep ?? 0.01,
+        maxLots: ctx.small?.maxLots ?? null,
+        // Money lost at the stop per 1.00 lot, spread and slippage included.
+        riskPerLot: costedStop(idea.stopDistance, spread) * inst.contractSize * (inst.quoteToAccount ?? 1),
+        cash: smallCash,
+      })
+    : ec.starter
     ? starterSizing(
         sizePosition({
           equity: ctx.equity,
@@ -2190,6 +2281,7 @@ const STRATEGY_LABELS: Record<string, string> = {
   candle_confluence: "Candlestick pattern at a key level, confirmed",
   scalp: "Trend pullback scalp (5m, busiest hours)",
   trend_pullback: "Trend pullback for 1:2, every session",
+  sma_entry: "Entry agent: pullback to the 20 / 50 SMA, or a rejection from it, in the trend",
   level_reversal: "Asia key-level reversal (the owner's own setup)",
   key_reversal: "Key-level reversal, any session: a 1.5 ATR move into a key level that closes back off it",
   gap_fill: "Opening gap fill: the gap fails, back to the prior close",
