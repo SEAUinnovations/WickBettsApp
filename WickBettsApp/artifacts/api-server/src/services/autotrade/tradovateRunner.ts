@@ -13,6 +13,7 @@ import { approvalChart } from "./approvalChart.js";
 import { needsHuman, requestApproval, staleReason, waitFor } from "./tradeApprovals.js";
 import { accountDayStart, accountTradingEquity } from "../capital.js";
 import { deskCheck, syncAccount } from "../deskBus.js";
+import { customSettings } from "./autoRisk.js";
 import { RISK_PROFILES, floorRisk, laneQualifies, profileOf, type GateStats, type LaneGate } from "./riskProfile.js";
 import { randomUUID } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
@@ -421,7 +422,9 @@ async function tickLane(
   // Size in whole micro contracts: risk $ / (stop points × $ per point).
   const last = lastFuturesPrice(sym)?.price ?? closed.at(-1)!.c;
   const stopPts = Math.max(idea.stopDistance, fut.tick * 4);
-  sizeMult = floorRisk(riskPct * sizeMult, (acct as { riskProfile?: string }).riskProfile, RISK_LIMITS.maxRiskPerTradePct) / riskPct;
+  // A risk you set yourself isn't raised to the profile's floor (autoRisk.ts customSettings).
+  const ownRisk = customSettings(acct as typeof acct & { riskPerTradeAmount?: number | null }, RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)]).riskPct;
+  sizeMult = floorRisk(riskPct * sizeMult, (acct as { riskProfile?: string }).riskProfile, RISK_LIMITS.maxRiskPerTradePct, ownRisk) / riskPct;
   const qty = contractsFor(ctx.equity * (riskPct * sizeMult) / 100, stopPts, fut.pointValue, Math.max(1, Math.floor(ctx.rules.maxLotsPerOrder)));
   if (qty < 1) {
     await logEvent({ ...base, kind: "risk_block", message: `1 ${contract} risks $${(stopPts * fut.pointValue).toFixed(0)}, over the ${(riskPct * sizeMult).toFixed(2)}% budget ($${((ctx.equity * riskPct * sizeMult) / 100).toFixed(0)})` });

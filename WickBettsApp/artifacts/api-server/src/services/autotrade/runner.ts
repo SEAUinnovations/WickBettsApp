@@ -34,6 +34,7 @@ import { deskCheck, dirOf, report, syncAccount } from "../deskBus.js";
 import { confluenceGate, mixGate, volumeTags, type MixStat, type Tags } from "./confluence.js";
 import { candleTag } from "./candles.js";
 import { RISK_PROFILES, STARTER, floorRisk, profileOf, laneQualifies, type GateStats } from "./riskProfile.js";
+import { customSettings, type CustomSettings } from "./autoRisk.js";
 import { AUTO_LIMITS, edgeSizing, marketMinCheck, autoOn, autoRiskPlan, costedStop, drawdownHaltLiftable, sessionStartWithFlows, lossesInARow, nextPeak, riskStateOf, spreadCheck, type AutoRiskPlan } from "./autoRisk.js";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
@@ -319,21 +320,29 @@ async function autoPlanFor(acct: AutotradeAccount, cash: number, rules: RiskRule
     .orderBy(desc(autotradeTradesTable.closedAt))
     .limit(10);
   const peak = nextPeak(st.peakCash, ddCash);
+  // Settings you changed from the profile's defaults are used as set (autoRisk.ts customSettings).
+  const custom = accountCustom(acct);
   const plan = autoRiskPlan({
     cash,
     ddCash,
     peakCash: peak,
     lossesInARow: lossesInARow(recent.map((r: { pnl: number | null }) => r.pnl).reverse()),
-    settingPct: floorRisk(effectiveRiskPct(acct, null, cash), (acct as { riskProfile?: string }).riskProfile, RISK_LIMITS.maxRiskPerTradePct),
+    settingPct: floorRisk(effectiveRiskPct(acct, null, cash), (acct as { riskProfile?: string }).riskProfile, RISK_LIMITS.maxRiskPerTradePct, custom.riskPct),
     settingSessionLossPct: rules.maxDailyLossPct,
     settingMaxOpen: rules.maxOpenPositions,
     mode: profileOf((acct as { riskProfile?: string }).riskProfile) === "aggressive" ? "aggressive" : "standard",
+    custom,
   });
   const last = { riskPct: plan.riskPct, tierRiskPct: plan.tierRiskPct, maxOpen: plan.maxOpen, sessionLossPct: plan.sessionLossPct, drawdownPct: plan.drawdownPct, lossesInARow: plan.lossesInARow, cash, note: plan.note, block: plan.block };
   const next = { ...st, peakCash: peak, peakAt: peak !== st.peakCash ? new Date().toISOString() : st.peakAt, last };
   await db.update(autotradeAccountsTable).set({ riskState: next } as any).where(eq(autotradeAccountsTable.id, acct.id));
   (acct as { riskState?: unknown }).riskState = next;
   return plan;
+}
+
+/** The account's settings that differ from its risk profile's defaults. */
+function accountCustom(acct: AutotradeAccount): CustomSettings {
+  return customSettings(acct as AutotradeAccount & { riskPerTradeAmount?: number | null }, RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)]);
 }
 
 export function rulesOf(a: AutotradeAccount): RiskRules {
@@ -2002,7 +2011,7 @@ async function tickStrategy(
       return false;
     }
   }
-  const floored = floorRisk(riskPct * sizeMultiplier, (acct as { riskProfile?: string }).riskProfile, RISK_LIMITS.maxRiskPerTradePct);
+  const floored = floorRisk(riskPct * sizeMultiplier, (acct as { riskProfile?: string }).riskProfile, RISK_LIMITS.maxRiskPerTradePct, accountCustom(acct).riskPct);
   // Auto risk: never above the engine's %, still scaled down by the market context (never up by goals or profile floors).
   // Auto risk also sizes by the setup edge: half size at the profile's bar, full from +0.6,
   // never above half the Kelly fraction the win odds justify (autoRisk.ts edgeSizing).

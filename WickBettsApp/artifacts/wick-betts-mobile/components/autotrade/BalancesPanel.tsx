@@ -1,6 +1,6 @@
 // Balances: every demo / paper bot's own account (starting capital, equity
 // now, P&L, trades, setups skipped for size) next to the broker's own figure,
-// plus the reset that starts them all over from one amount. Used in Bot World
+// plus a reset and top-up for each bot on its own, and a reset-all. Used in Bot World
 // (overlay) and on the auto-trading screen. Takes the admin API (/api/admin).
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -117,6 +117,39 @@ export function BalancesPanel({ api, theme = 'dark', onClose }: { api: Api; them
     }
   };
 
+  // One bot at a time (Dec 17): each demo starts, resets and gets topped up on its own.
+  const [rowArmed, setRowArmed] = useState<string | null>(null);
+  const resetOne = async (r: BalanceRow) => {
+    if (rowArmed !== r.key) {
+      setRowArmed(r.key);
+      setTimeout(() => setRowArmed((k) => (k === r.key ? null : k)), 6000);
+      return;
+    }
+    setRowArmed(null);
+    setBusy(true);
+    try {
+      await api('/autotrade/capital/reset', 'POST', { startUsd: amount, confirm: 'RESET', keys: [r.key] });
+      setMsg(`${r.label} now starts over from $${amount}; the other bots keep going.`);
+      await load();
+    } catch (e) {
+      setMsg((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const addTo = async (r: BalanceRow, usd: number) => {
+    setBusy(true);
+    try {
+      await api('/autotrade/capital/add', 'POST', { key: r.key, amountUsd: usd });
+      setMsg(`Added $${usd} to ${r.label} (not counted as profit; its trades and P&L stay).`);
+      await load();
+    } catch (e) {
+      setMsg((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <View style={{ borderRadius: 14, padding: 12, backgroundColor: theme === 'dark' ? 'rgba(7,11,20,0.94)' : 'transparent', borderWidth: theme === 'dark' ? 1 : 0, borderColor: '#334155' }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -142,7 +175,7 @@ export function BalancesPanel({ api, theme = 'dark', onClose }: { api: Api; them
       {cap && cap.rows.length ? (
         <>
           <Text style={{ color: muted, fontSize: 11, marginTop: 2 }}>
-            Each demo / paper bot trades its own {money(cap.startUsd ?? 0).replace('.00', '')} account (live is never affected).{' '}
+            Each demo / paper bot trades its own {cap.startUsd !== null ? `${money(cap.startUsd).replace('.00', '')} ` : ''}account (live is never affected).{' '}
             <Text style={{ color: total >= start ? GREEN : ORANGE, fontFamily: 'Inter_700Bold' }}>All bots {money(total)} ({total >= start ? '+' : '−'}{money(Math.abs(total - start))})</Text>
           </Text>
           {cap.rows.map((r) => {
@@ -170,6 +203,17 @@ export function BalancesPanel({ api, theme = 'dark', onClose }: { api: Api; them
                     <Text style={{ color: muted, fontSize: 11 }}>Started with {money(r.startUsd)}{r.brokerEquityUsd !== null ? ` · the broker's own demo balance: ${money(r.brokerEquityUsd)} (not used for sizing)` : ''}</Text>
                     {r.note ? <Text style={{ color: muted, fontSize: 11 }}>{r.note}</Text> : null}
                     {r.sizeSkips ? <Text style={{ color: ORANGE, fontSize: 11 }}>Skipped setups are what this account size can't take yet; the lanes keep learning from the ones it can.</Text> : null}
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                      <Text style={{ color: muted, fontSize: 11 }}>Add</Text>
+                      {[100, 250, 500].map((v) => (
+                        <Pressable key={v} disabled={busy} onPress={() => void addTo(r, v)} style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: '#334155' }}>
+                          <Text style={{ color: GREEN, fontSize: 11 }}>+${v}</Text>
+                        </Pressable>
+                      ))}
+                      <Pressable disabled={busy} onPress={() => void resetOne(r)} style={{ paddingHorizontal: 10, paddingVertical: 3, borderRadius: 999, backgroundColor: rowArmed === r.key ? '#F87171' : '#1E293B' }}>
+                        <Text style={{ color: rowArmed === r.key ? '#0B1220' : '#E2E8F0', fontSize: 11, fontFamily: 'Inter_700Bold' }}>{rowArmed === r.key ? `Tap again: reset this bot to $${amount}` : `Reset this bot to $${amount}`}</Text>
+                      </Pressable>
+                    </View>
                   </View>
                 ) : null}
               </Pressable>
@@ -179,14 +223,14 @@ export function BalancesPanel({ api, theme = 'dark', onClose }: { api: Api; them
       ) : null}
 
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 10, flexWrap: 'wrap' }}>
-        <Text style={{ color: muted, fontSize: 11 }}>Start every demo bot over at</Text>
+        <Text style={{ color: muted, fontSize: 11 }}>Reset amount (open a bot above to reset just that one)</Text>
         {[250, 500, 1000, 2500].map((v) => (
           <Pressable key={v} onPress={() => setAmount(v)} style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: amount === v ? GREEN : '#334155' }}>
             <Text style={{ color: amount === v ? GREEN : muted, fontSize: 11 }}>${v.toLocaleString()}</Text>
           </Pressable>
         ))}
         <Pressable disabled={busy} onPress={() => void reset()} style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999, backgroundColor: armed ? '#F87171' : '#1E293B' }}>
-          <Text style={{ color: armed ? '#0B1220' : '#E2E8F0', fontSize: 11, fontFamily: 'Inter_700Bold' }}>{busy ? 'Resetting…' : armed ? `Tap again: reset all to $${amount}` : 'Reset'}</Text>
+          <Text style={{ color: armed ? '#0B1220' : '#E2E8F0', fontSize: 11, fontFamily: 'Inter_700Bold' }}>{busy ? 'Working…' : armed ? `Tap again: reset ALL to $${amount}` : 'Reset all'}</Text>
         </Pressable>
       </View>
       {msg ? <Text style={{ color: muted, fontSize: 11, marginTop: 4 }}>{msg}</Text> : null}

@@ -594,8 +594,9 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
       {a.riskState?.auto !== false && a.riskState?.last ? (
         <Text style={[ui.small, { color: a.riskState.last.block ? colors.destructive : colors.mutedForeground }]}>
           Auto risk: {a.riskState.last.riskPct}% ≈ {fmtMoney((a.riskState.last.cash * a.riskState.last.riskPct) / 100, a.currency)} a trade · {a.riskState.last.maxOpen} open max · session loss limit {a.riskState.last.sessionLossPct}%
+          {/your [\d.]+% setting/.test(a.riskState.last.note ?? '') ? ' · from your settings' : ' · from the cash tier'}
           {a.riskState.last.drawdownPct > 0 ? ` · down ${a.riskState.last.drawdownPct}% from peak` : ''}
-          {a.riskState.last.lossesInARow >= 3 ? ` · ${a.riskState.last.lossesInARow} losses in a row (half size)` : ''}
+          {/losses in a row/.test(a.riskState.last.note ?? '') ? ` · ${a.riskState.last.lossesInARow} losses in a row (half size)` : ''}
           {a.riskState.last.block ? `\n${a.riskState.last.block}` : ''}
         </Text>
       ) : null}

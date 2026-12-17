@@ -154,3 +154,33 @@ test("auto risk never bets more than half the Kelly fraction", () => {
   // No positive expectancy: nothing.
   assert.equal(edgeSizing({ e: 0.3, p: 0.3 }, 2, 0.25).kellyCapPct, 0);
 });
+
+test("your own setup wins: a customized risk %, session limit and open count are used as set", async () => {
+  const { customSettings } = await import("./autoRisk.js");
+  const { RISK_PROFILES, floorRisk } = await import("./riskProfile.js");
+  const aggr = RISK_PROFILES.aggressive;
+  // Left at Aggressive's defaults (10% / 30% / 3): the cash tiers still decide.
+  const dflt = customSettings({ riskPerTradePct: 10, maxDailyLossPct: 30, maxOpenPositions: 3 }, aggr);
+  assert.deepEqual(dflt, { riskPct: false, sessionLoss: false, maxOpen: false });
+  const tiered = plan(765, { mode: "aggressive", settingPct: 10, settingSessionLossPct: 30, settingMaxOpen: 3, custom: dflt });
+  assert.equal(tiered.riskPct, 10);
+  assert.equal(tiered.maxOpen, 1);
+  // Set to 2% a trade, 8% session stop, 4 open: used as set (not lifted to the 10% floor, not tiered to 1 open).
+  const mine = customSettings({ riskPerTradePct: 2, maxDailyLossPct: 8, maxOpenPositions: 4 }, aggr);
+  assert.deepEqual(mine, { riskPct: true, sessionLoss: true, maxOpen: true });
+  assert.equal(floorRisk(2, "aggressive", 10, mine.riskPct), 2);
+  assert.equal(floorRisk(2, "aggressive", 10), 10);
+  const p = plan(765, { mode: "aggressive", settingPct: 2, settingSessionLossPct: 8, settingMaxOpen: 4, custom: mine });
+  assert.equal(p.riskPct, 2);
+  assert.equal(p.sessionLossPct, 8);
+  assert.equal(p.maxOpen, 4);
+  assert.match(p.note, /your 2% setting/);
+  // Protections still apply on top: a losing streak halves it, open risk stays inside the session limit.
+  assert.equal(plan(765, { mode: "aggressive", settingPct: 2, settingSessionLossPct: 8, settingMaxOpen: 4, custom: mine, lossesInARow: 2 }).riskPct, 1);
+  const tight = plan(765, { mode: "aggressive", settingPct: 4, settingSessionLossPct: 8, settingMaxOpen: 5, custom: { riskPct: true, sessionLoss: true, maxOpen: true } });
+  assert.equal(tight.maxOpen, 2);
+  // A fixed $ risk counts as your own.
+  assert.equal(customSettings({ riskPerTradePct: 10, riskPerTradeAmount: 15, maxDailyLossPct: 30, maxOpenPositions: 3 }, aggr).riskPct, true);
+  // Standard: a 1% setting on a $190 account stays 1% (as before) and is labelled yours.
+  assert.match(plan(190, { settingPct: 1, custom: { riskPct: true } }).note, /your 1% setting/);
+});

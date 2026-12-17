@@ -28,6 +28,7 @@ import {
   type AutotradeAccount,
   type PaperCapital,
 } from "../lib/db.js";
+import { randomUUID } from "node:crypto";
 import { logger } from "../lib/logger.js";
 import { lossPeriodKey } from "./autotrade/sessions.js";
 
@@ -126,16 +127,25 @@ export async function optionsCapital(): Promise<{ startUsd: number; equity: numb
   return { startUsd: row.startUsd, equity, openCost, since: row.resetAt };
 }
 
+/** Every demo / paper capital account there can be: each demo broker account, the crypto wallet, the options lab. */
+async function allDemoKeys(): Promise<{ keys: CapitalKey[]; accounts: AutotradeAccount[] }> {
+  const accounts = ((await db.select().from(autotradeAccountsTable)) as AutotradeAccount[]).filter((a) => a.environment !== "live");
+  return { keys: [...accounts.map((a) => accountKey(a.id)), "pumpfun", "optionslab"], accounts };
+}
+
 /**
- * Reset every demo / paper bot to startUsd from now: each demo broker account,
- * the crypto paper wallet and the options lab. The day's start and this
- * period's goal are rebased so the daily loss limit and the goal % carry over.
+ * Reset demo / paper bots to startUsd from now: every one, or only `only` (owner, Dec 17:
+ * each demo starts and resets on its own, at its own amount and time). The day's start and
+ * this period's goal are rebased so the daily loss limit and the goal % carry over.
  */
-export async function resetCapital(startUsd: number, solUsd: number | null): Promise<CapitalKey[]> {
+export async function resetCapital(startUsd: number, solUsd: number | null, only?: string[]): Promise<CapitalKey[]> {
   if (!(startUsd >= 50 && startUsd <= 1_000_000)) throw new Error("Starting capital must be $50 – $1,000,000");
   const now = new Date();
-  const accounts = ((await db.select().from(autotradeAccountsTable)) as AutotradeAccount[]).filter((a) => a.environment !== "live");
-  const keys: CapitalKey[] = [...accounts.map((a) => accountKey(a.id)), "pumpfun", "optionslab"];
+  const all = await allDemoKeys();
+  const unknown = (only ?? []).filter((k) => !all.keys.includes(k as CapitalKey));
+  if (unknown.length) throw new Error(`Not a demo / paper bot: ${unknown.join(", ")}`);
+  const keys: CapitalKey[] = only?.length ? all.keys.filter((k) => only.includes(k)) : all.keys;
+  const accounts = all.accounts.filter((a) => keys.includes(accountKey(a.id)));
   for (const key of keys) {
     const meta = key === "pumpfun" ? { solUsd } : null;
     await db
@@ -155,8 +165,39 @@ export async function resetCapital(startUsd: number, solUsd: number | null): Pro
       await db.update(autotradeGoalsTable).set({ startEquity: startUsd, targetUsd: target, updatedAt: now }).where(eq(autotradeGoalsTable.id, g.id));
     }
   }
-  logger.info(`[capital] demo / paper bots reset to $${startUsd} (${keys.length} accounts)`);
+  for (const a of accounts) {
+    await db.insert(autotradeEventsTable).values({ id: randomUUID(), accountId: a.id, kind: "settings", message: `Demo balance reset to $${startUsd}` } as any).catch(() => undefined);
+  }
+  logger.info(`[capital] demo / paper bots reset to $${startUsd} (${keys.length} accounts${only?.length ? `: ${keys.join(", ")}` : ""})`);
   return keys;
+}
+
+/**
+ * Adds money to one demo / paper bot without starting it over (owner, Dec 17): its trades,
+ * P&L and reset date stay; the start, its equity and the session's start move up by the
+ * amount, so the top-up never shows as profit or trips the loss limit. A negative amount
+ * takes money out (never below $50).
+ */
+export async function addCapital(key: string, amountUsd: number): Promise<{ startUsd: number; equityUsd: number }> {
+  if (!Number.isFinite(amountUsd) || amountUsd === 0 || Math.abs(amountUsd) > 1_000_000) throw new Error("Amount must be a non-zero number up to $1,000,000");
+  const all = await allDemoKeys();
+  if (!all.keys.includes(key as CapitalKey)) throw new Error(`Not a demo / paper bot: ${key}`);
+  const row = await capitalRow(key as CapitalKey);
+  if (!row) throw new Error("This bot has no demo balance yet: reset it to a starting amount first");
+  const startUsd = Math.round((row.startUsd + amountUsd) * 100) / 100;
+  const equityUsd = Math.round(((row.lastEquity ?? row.startUsd) + amountUsd) * 100) / 100;
+  if (startUsd < 50 || equityUsd < 50) throw new Error("A demo balance can't go below $50");
+  const now = new Date();
+  await db.update(paperCapitalTable).set({ startUsd, lastEquity: equityUsd, updatedAt: now }).where(eq(paperCapitalTable.id, key));
+  cache.delete(key);
+  const acct = all.accounts.find((a) => accountKey(a.id) === key);
+  if (acct) {
+    const dayStart = acct.dayStartEquity !== null && acct.dayStartEquity !== undefined ? acct.dayStartEquity + amountUsd : equityUsd;
+    await db.update(autotradeAccountsTable).set({ dayStartEquity: Math.round(dayStart * 100) / 100, lastEquity: equityUsd, updatedAt: now }).where(eq(autotradeAccountsTable.id, acct.id));
+    await db.insert(autotradeEventsTable).values({ id: randomUUID(), accountId: acct.id, kind: "cash_flow", message: `Demo balance ${amountUsd > 0 ? "topped up" : "reduced"} by $${Math.abs(amountUsd)} (now starts from $${startUsd}); not counted as profit or loss` } as any).catch(() => undefined);
+  }
+  logger.info(`[capital] ${key} ${amountUsd > 0 ? "+" : ""}${amountUsd} → start $${startUsd}`);
+  return { startUsd, equityUsd };
 }
 
 export interface BalanceRow {
@@ -215,7 +256,9 @@ export async function balances(): Promise<{ startUsd: number | null; rows: Balan
   }
   const order = { genesisfx: 0, tradovate: 1, optionslab: 2, pumpfun: 3 } as const;
   rows.sort((a, b) => order[a.bot] - order[b.bot]);
-  return { startUsd: caps[0]!.startUsd, rows };
+  // One shared start only while every bot has the same; separate starts show per row.
+  const starts = new Set(rows.map((r) => r.startUsd));
+  return { startUsd: starts.size === 1 ? rows[0]!.startUsd : null, rows };
 }
 
 

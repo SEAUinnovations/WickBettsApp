@@ -6,7 +6,7 @@
 import { approvalChartFor, approveTrade, listApprovals, skipTrade } from "../services/autotrade/tradeApprovals.js";
 import { latestPictures, patternBookStats, pictureById, runVision, visionStatus } from "../services/autotrade/vision/visionAgent.js";
 import { marketBoard } from "../services/marketBoard.js";
-import { accountTradingEquity, balances, DEFAULT_START_USD, liveBalances, parseLiveCapital, resetCapital } from "../services/capital.js";
+import { accountTradingEquity, balances, DEFAULT_START_USD, liveBalances, addCapital, parseLiveCapital, resetCapital } from "../services/capital.js";
 import { accountFunds, openPnlOf } from "../services/autotrade/accountFunds.js";
 import { currentCryptoContext } from "../services/crypto/cryptoRunner.js";
 import * as alpaca from "../services/alpaca/client.js";
@@ -1796,9 +1796,22 @@ router.post("/capital/reset", async (req: Request, res: Response) => {
   }
   try {
     const startUsd = Number(req.body?.startUsd ?? DEFAULT_START_USD);
+    // keys: only these bots (e.g. ["account:<id>"]); left out = every demo / paper bot.
+    const only = Array.isArray(req.body?.keys) ? (req.body.keys as unknown[]).map(String) : undefined;
     const solUsd = (await currentCryptoContext().catch(() => null))?.solUsd ?? null;
-    const keys = await resetCapital(startUsd, solUsd);
-    res.json({ ok: true, reset: keys.length, startUsd, solUsd });
+    const keys = await resetCapital(startUsd, solUsd, only);
+    res.json({ ok: true, reset: keys.length, keys, startUsd, solUsd });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+// POST /api/admin/autotrade/capital/add — { key, amountUsd }: add money to (or, negative,
+// take it out of) one demo / paper bot without starting it over. Live is never touched.
+router.post("/capital/add", async (req: Request, res: Response) => {
+  try {
+    const r = await addCapital(String(req.body?.key ?? ""), Number(req.body?.amountUsd));
+    res.json({ ok: true, ...r });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }
@@ -1964,7 +1977,7 @@ router.post("/accounts/:id/auto-risk", async (req: Request, res: Response) => {
   const on = req.body?.on !== false;
   const rs = riskStateOf((acct as { riskState?: unknown }).riskState);
   await db.update(autotradeAccountsTable).set({ riskState: { ...rs, auto: on }, updatedAt: new Date() } as any).where(eq(autotradeAccountsTable.id, acct.id));
-  await logEvent({ accountId: acct.id, kind: "settings", message: on ? "Auto risk on: risk, open trades and the session loss limit follow the cash" : "Auto risk off: the account's own risk settings apply" });
+  await logEvent({ accountId: acct.id, kind: "settings", message: on ? "Auto risk on: settings you changed are used as set; the rest follow the cash. Drawdown, losing-streak and setup-edge protections apply to all" : "Auto risk off: the account's own risk settings apply" });
   res.json({ ok: true, auto: on });
 });
 

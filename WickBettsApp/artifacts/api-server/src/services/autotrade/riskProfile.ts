@@ -301,8 +301,11 @@ export function profileOf(v: unknown): RiskProfile {
   return v === "low" || v === "high" || v === "aggressive" ? v : "moderate";
 }
 
-/** Final risk % for an order: the profile's floor, never above the hard cap. */
-export function floorRisk(pct: number, profile: unknown, cap: number): number {
-  const min = RISK_PROFILES[profileOf(profile)].minRiskPct ?? 0;
+/**
+ * Final risk % for an order: the profile's floor, never above the hard cap. A risk you set
+ * yourself (ownRisk: a % other than the profile's, or a fixed $ amount) isn't raised to the floor.
+ */
+export function floorRisk(pct: number, profile: unknown, cap: number, ownRisk = false): number {
+  const min = ownRisk ? 0 : (RISK_PROFILES[profileOf(profile)].minRiskPct ?? 0);
   return Math.min(cap, Math.max(min, pct));
 }
