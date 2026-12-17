@@ -39,6 +39,7 @@ import {
   type CreditPack,
 } from '@/components/members/api';
 import { BotLookCard } from '@/components/ashheads/BotLook';
+import { StrategyDock } from '@/components/members/StrategyDock';
 import { DataFeedCard } from '@/components/members/DataFeedCard';
 import { BotBuilder } from '@/components/members/BotBuilder';
 import { TourTarget, useTour } from '@/components/onboarding/Tour';
@@ -867,136 +868,17 @@ function Orders({ onChange }: { onChange: () => void }) {
 function Strategies({ me, onChange }: { me: MemberMe; onChange: () => void }) {
   const colors = useColors();
   const router = useRouter();
-  const api = useMemberApi();
-  const [mine, setMine] = useState<MemberStrategy[] | null>(null);
-  const [templates, setTemplates] = useState<Template[] | null>(null);
-  const [prompt, setPrompt] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState('');
-  const [questions, setQuestions] = useState<string[]>([]);
-  const [describing, setDescribing] = useState(false);
-
-  const load = useCallback(async () => {
-    const [a, b] = await Promise.all([
-      api<{ strategies: MemberStrategy[] }>('/members/strategies'),
-      api<{ templates: Template[] }>('/members/templates'),
-    ]);
-    setMine(a.strategies);
-    setTemplates(b.templates);
-  }, [api]);
-
-  useEffect(() => {
-    void load().catch((e) => setMsg(e instanceof Error ? e.message : 'Could not load strategies'));
-  }, [load]);
-
-  const copy = async (t: Template) => {
-    setBusy(true);
-    try {
-      const r = await api<{ strategy: MemberStrategy }>(`/members/templates/${t.id}/copy`, 'POST');
-      router.push({ pathname: '/member-bot/strategy', params: { id: r.strategy.id } });
-    } catch (e) {
-      setMsg(e instanceof Error ? e.message : 'Could not copy');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const build = async () => {
-    setBusy(true);
-    setQuestions([]);
-    try {
-      const r = await api<{ reply: { status: string; questions?: string[]; reason?: string; notes?: string[] }; strategy: MemberStrategy | null; charged: number }>('/members/builder', 'POST', { prompt });
-      onChange();
-      if (r.reply.status === 'ok' && r.strategy) {
-        setPrompt('');
-        router.push({ pathname: '/member-bot/strategy', params: { id: r.strategy.id } });
-      } else if (r.reply.status === 'needs_info') {
-        setQuestions(r.reply.questions ?? []);
-        setMsg('Add these details and try again.');
-      } else if (r.reply.status === 'refused') {
-        setMsg(r.reply.reason ?? 'I can only translate rules you write yourself.');
-      } else setMsg("Couldn't build that. Try rewording it.");
-    } catch (e) {
-      setMsg(e instanceof ApiError && e.status === 402 ? 'Out of credits. Top up in the Credits tab.' : e instanceof Error ? e.message : 'Failed');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const canBuild = me.agreement.accepted;
+  // The dock (StrategyDock.tsx): guided steps, drag strategies onto bots, demo training, AI chat.
   return (
     <View>
-      {msg ? <Text style={[ui.warn]}>{msg}</Text> : null}
-
-      <Text style={[ui.section, { color: colors.mutedForeground }]}>MAKE YOUR OWN</Text>
-      <View style={styles.makeRow}>
-        <Pressable onPress={() => router.push({ pathname: '/member-bot/strategy', params: { new: '1' } })} disabled={!canBuild} accessibilityRole="button"
-          style={[styles.makeBtn, { borderColor: colors.primary, backgroundColor: colors.secondary, opacity: canBuild ? 1 : 0.5 }]}>
-          <Ionicons name="construct-outline" size={22} color={colors.primary} />
-          <Text style={[styles.makeLabel, { color: colors.foreground }]}>Build</Text>
-          <Text style={[ui.small, { color: colors.mutedForeground }]}>Pick blocks</Text>
-        </Pressable>
-        <Pressable onPress={() => setDescribing((d) => !d)} disabled={!canBuild || !me.aiBuilder} accessibilityRole="button" accessibilityState={{ expanded: describing }}
-          style={[styles.makeBtn, { borderColor: describing ? colors.primary : colors.border, backgroundColor: describing ? colors.secondary : 'transparent', opacity: canBuild && me.aiBuilder ? 1 : 0.5 }]}>
-          <Ionicons name="sparkles-outline" size={22} color={colors.primary} />
-          <Text style={[styles.makeLabel, { color: colors.foreground }]}>Describe</Text>
-          <Text style={[ui.small, { color: colors.mutedForeground }]}>{me.aiBuilder ? 'In your words' : 'Coming soon'}</Text>
-        </Pressable>
-      </View>
-      {describing ? (
-        <Card style={{ marginTop: 10 }}>
-          <TextInput value={prompt} onChangeText={setPrompt} multiline maxLength={2000} autoFocus
-            placeholder="e.g. 15-minute bars. Buy when price closes above the first 30 minutes' high. Stop 1%, target 2R."
-            placeholderTextColor={colors.mutedForeground}
-            style={[ui.input, styles.promptBox, { color: colors.foreground, borderColor: colors.border, backgroundColor: colors.background }]} />
-          {questions.map((q) => <Text key={q} style={[ui.small, { color: colors.foreground }]}>• {q}</Text>)}
-          <View style={ui.btnRow}>
-            <Btn label={busy ? 'Building…' : 'Build it'} icon="sparkles-outline" onPress={build} tone="go"
-              disabled={busy || prompt.trim().length < 15} />
-          </View>
-          <CreditMeter me={me} />
-          <Text style={[styles.fine, { color: colors.mutedForeground }]}>Your rules, your words. It won't pick a strategy for you.</Text>
-        </Card>
-      ) : null}
-
-      <Text style={[ui.section, { color: colors.mutedForeground }]}>MY STRATEGIES</Text>
-      {mine === null ? <ActivityIndicator color={colors.primary} /> : null}
-      {mine?.length === 0 ? <Text style={[ui.small, { color: colors.mutedForeground }]}>None yet.</Text> : null}
-      {mine?.map((st) => (
-        <Card key={st.id} style={{ marginTop: 8 }} onPress={() => router.push({ pathname: '/member-bot/strategy', params: { id: st.id } })}>
-          <View style={ui.rowBetween}>
-            <Text style={[ui.cardTitle, { color: colors.foreground }]} numberOfLines={1}>{st.name}</Text>
-            <Tag tone={st.status === 'adopted' ? 'green' : 'muted'}>{st.status === 'adopted' ? 'adopted' : 'draft · review'}</Tag>
-          </View>
-          <Text style={[ui.small, { color: colors.mutedForeground }]}>
-            {st.placements?.length ? st.placements.map((p) => p.symbol + (p.enabled ? '' : ' (paused)')).join(', ') : 'No tickers yet'}
-          </Text>
-        </Card>
-      ))}
+      <StrategyDock me={me} onChange={onChange} />
+      <Text style={[ui.section, { color: colors.mutedForeground }]}>OR BUILD WITH BLOCKS</Text>
       <View style={ui.btnRow}>
+        <Btn label="Build with blocks" icon="construct-outline" onPress={() => router.push({ pathname: '/member-bot/strategy', params: { new: '1' } })} disabled={!canBuild} />
         <Btn label="Learn a strategy" icon="school-outline" onPress={() => router.push('/learning' as never)} />
       </View>
-
-      <Text style={[ui.section, { color: colors.mutedForeground }]}>TEMPLATES · EXAMPLES TO MAKE YOUR OWN</Text>
-      <Text style={[ui.small, { color: colors.mutedForeground }]}>
-        Strategies WickBetts has tested, offered as editable starting points, not recommendations. Copy one, change what you like, confirm every rule and adopt it as yours. Statistics are simulated.
-      </Text>
-      {templates?.length === 0 ? <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 6 }]}>No templates published yet.</Text> : null}
-      {templates?.map((t) => (
-        <Card key={t.id} style={{ marginTop: 8 }}>
-          <Text style={[ui.cardTitle, { color: colors.foreground }]}>{t.title}</Text>
-          <Text style={[ui.small, { color: colors.mutedForeground }]}>{t.description}</Text>
-          {t.stats ? (
-            <View style={[styles.metrics, { marginTop: 8 }]}>
-              <Metric label="Sim. trades" value={String(t.stats.trades ?? '—')} />
-              <Metric label="Sim. win rate" value={t.stats.winRate !== undefined ? `${Math.round(t.stats.winRate * 100)}%` : '—'} />
-              <Metric label="Sim. avg" value={t.stats.avgR !== undefined ? `${t.stats.avgR >= 0 ? '+' : ''}${t.stats.avgR.toFixed(2)}R` : '—'} />
-            </View>
-          ) : null}
-          <Text style={[styles.fine, { color: colors.mutedForeground }]}>{SIMULATED_NOTE} Graded on {t.gradedSymbol}.</Text>
-          <View style={ui.btnRow}><Btn label="Copy to my strategies" icon="copy-outline" onPress={() => copy(t)} disabled={busy || !me.agreement.accepted} /></View>
-        </Card>
-      ))}
+      <Text style={[styles.fine, { color: colors.mutedForeground }]}>{SIMULATED_NOTE}</Text>
     </View>
   );
 }

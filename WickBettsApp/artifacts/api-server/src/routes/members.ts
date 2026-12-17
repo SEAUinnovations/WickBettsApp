@@ -40,6 +40,7 @@ import { playbookByKey } from "../services/autotrade/pipeline.js";
 import { AGREEMENT_TEXT, AGREEMENT_VERSION, agreementHash, validTypedName } from "../services/members/agreement.js";
 import { creditBalance, creditHistory, creditsFunded, creditPricing, grantCredits } from "../services/members/credits.js";
 import { runBuilder } from "../services/members/laneBuilder.js";
+import { TRAINING, isBotMarket, strategyFamily, trainingOf, type Training } from "../services/members/training.js";
 import {
   approveOrder,
   closeOrderNow,
@@ -176,6 +177,27 @@ function rulesOf(s: MemberStrategy): MemberRules | null {
   return v.ok ? v.rules : null;
 }
 
+/** Demo training per strategy: its closed paper trades (training.ts). */
+async function trainingFor(userId: string): Promise<Map<string, Training>> {
+  const rows = (await db
+    .select({ strategyId: memberOrdersTable.strategyId, pnlUsd: memberOrdersTable.pnlUsd })
+    .from(memberOrdersTable)
+    .where(and(eq(memberOrdersTable.userId, userId), eq(memberOrdersTable.status, "closed")))) as Array<{ strategyId: string; pnlUsd: number | null }>;
+  const by = new Map<string, number[]>();
+  for (const r of rows) {
+    if (r.pnlUsd === null) continue;
+    by.set(r.strategyId, [...(by.get(r.strategyId) ?? []), r.pnlUsd]);
+  }
+  return new Map([...by.entries()].map(([k, v]) => [k, trainingOf(v)]));
+}
+
+/** Puts a bot's market on the member's profile (attaching a strategy turns its bot on). */
+async function turnBotOn(userId: string, bot: string): Promise<void> {
+  const p = await profileOf(userId);
+  if (!p || p.markets.includes(bot)) return;
+  await db.update(memberProfilesTable).set({ markets: [...p.markets, bot], updatedAt: new Date() }).where(eq(memberProfilesTable.userId, userId));
+}
+
 function strategyView(s: MemberStrategy) {
   const rules = rulesOf(s);
   return { ...s, checklist: rules ? ruleChecklist(rules) : [], valid: !!rules };
@@ -286,7 +308,8 @@ router.get("/templates", async (_req, res) => {
   res.json({
     templates: rows.map((t) => {
       const v = validateRules(t.rules, { allowPlaybook: true });
-      return { ...t, checklist: v.ok ? ruleChecklist(v.rules) : [] };
+      const fam = strategyFamily(t.playbook);
+      return { ...t, family: fam.name, blurb: fam.blurb, checklist: v.ok ? ruleChecklist(v.rules) : [] };
     }),
     disclaimer: "Templates are examples to copy, review and make your own. They are not recommendations. Statistics are simulated (hypothetical) results.",
   });
@@ -298,8 +321,11 @@ router.post("/templates/:id/copy", async (req, res) => {
   if (!t) return void bad(res, "Template not found", 404);
   const count = await db.select({ id: memberStrategiesTable.id }).from(memberStrategiesTable).where(eq(memberStrategiesTable.userId, userId));
   if (count.length >= MAX_STRATEGIES) return void bad(res, `You can keep up to ${MAX_STRATEGIES} strategies; archive one first`, 409);
+  const bot = (req.body as Record<string, unknown> | undefined)?.bot;
+  if (bot !== undefined && bot !== null && !isBotMarket(bot)) return void bad(res, "Unknown bot");
   const id = randomUUID();
-  await db.insert(memberStrategiesTable).values({ id, userId, name: `My ${t.title}`.slice(0, 60), origin: "template", templateId: t.id, rules: t.rules as object, status: "draft" });
+  await db.insert(memberStrategiesTable).values({ id, userId, name: `My ${t.title}`.slice(0, 60), origin: "template", templateId: t.id, rules: t.rules as object, status: "draft", bot: isBotMarket(bot) ? bot : null });
+  if (isBotMarket(bot)) await turnBotOn(userId, bot);
   res.json({ strategy: strategyView((await ownStrategy(userId, id))!) });
 });
 
@@ -308,8 +334,12 @@ router.post("/templates/:id/copy", async (req, res) => {
 router.get("/strategies", async (req, res) => {
   const rows = await db.select().from(memberStrategiesTable).where(eq(memberStrategiesTable.userId, uid(req))).orderBy(desc(memberStrategiesTable.updatedAt));
   const placements = await db.select().from(memberPlacementsTable).where(eq(memberPlacementsTable.userId, uid(req)));
+  const training = await trainingFor(uid(req));
   res.json({
-    strategies: rows.filter((s) => s.status !== "archived").map((s) => ({ ...strategyView(s), placements: placements.filter((p) => p.strategyId === s.id) })),
+    strategies: rows
+      .filter((s) => s.status !== "archived")
+      .map((s) => ({ ...strategyView(s), placements: placements.filter((p) => p.strategyId === s.id), training: training.get(s.id) ?? trainingOf([]) })),
+    training: { minTrades: TRAINING.minTrades, minProfitFactor: TRAINING.minProfitFactor, liveOpen: false },
   });
 });
 
@@ -356,6 +386,28 @@ router.put("/strategies/:id", async (req, res) => {
   }
   await db.update(memberStrategiesTable).set(patch).where(eq(memberStrategiesTable.id, s.id));
   res.json({ strategy: strategyView((await ownStrategy(uid(req), s.id))!) });
+});
+
+/**
+ * Drag a strategy onto a bot (or off it: bot null). Attached strategies train on demo (paper,
+ * approve each order); live needs the demo record (training.ts) and isn't open to members yet.
+ */
+router.post("/strategies/:id/attach", async (req, res) => {
+  const userId = uid(req);
+  const s = await ownStrategy(userId, String(req.params.id));
+  if (!s || s.status === "archived") return void bad(res, "Not found", 404);
+  const b = (req.body ?? {}) as Record<string, unknown>;
+  const bot = b.bot === null ? null : isBotMarket(b.bot) ? b.bot : undefined;
+  if (bot === undefined) return void bad(res, "Pick a bot: stocks, options, futures or crypto");
+  if (b.mode === "live") {
+    const t = (await trainingFor(userId)).get(s.id) ?? trainingOf([]);
+    if (!t.ready) return void bad(res, `Train it on demo first: ${t.next}`, 409);
+    return void bad(res, "Your strategy passed demo training. Live orders for member bots open soon; it keeps trading on demo until then.", 409);
+  }
+  await db.update(memberStrategiesTable).set({ bot, updatedAt: new Date() }).where(eq(memberStrategiesTable.id, s.id));
+  if (bot) await turnBotOn(userId, bot);
+  if (!bot) await db.update(memberPlacementsTable).set({ enabled: false }).where(eq(memberPlacementsTable.strategyId, s.id));
+  res.json({ strategy: strategyView((await ownStrategy(userId, s.id))!) });
 });
 
 router.post("/strategies/:id/archive", async (req, res) => {
@@ -436,7 +488,9 @@ router.post("/builder", aiRateLimit, async (req, res) => {
       strategy = strategyView((await ownStrategy(userId, current.id))!);
     } else {
       const id = randomUUID();
-      await db.insert(memberStrategiesTable).values({ id, userId, name: out.reply.name, origin: "ai", rules: out.reply.rules, status: "draft", sourceText: prompt.trim().slice(0, 2000) });
+      const bot = isBotMarket(b.bot) ? b.bot : null;
+      await db.insert(memberStrategiesTable).values({ id, userId, name: out.reply.name, origin: "ai", rules: out.reply.rules, status: "draft", sourceText: prompt.trim().slice(0, 2000), bot });
+      if (bot) await turnBotOn(userId, bot);
       strategy = strategyView((await ownStrategy(userId, id))!);
     }
   }

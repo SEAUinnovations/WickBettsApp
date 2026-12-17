@@ -8,6 +8,8 @@ import {
   bigint,
   jsonb,
   index,
+  uniqueIndex,
+  doublePrecision,
 } from "drizzle-orm/pg-core";
 
 // ── Admin-only automated trading (docs/adr/0012-admin-autotrade.md) ─────────
@@ -601,3 +603,26 @@ export const chartPatternOutcomesTable = pgTable("chart_pattern_outcomes", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 export type ChartPatternOutcome = typeof chartPatternOutcomesTable.$inferSelect;
+
+/**
+ * Each market's session levels (0059): the open, high, low and close of every Asia / London /
+ * New York session on a chart, kept for break & retest entries (autotrade/sessionLevels.ts).
+ */
+export const marketSessionLevelsTable = pgTable(
+  "market_session_levels",
+  {
+    id: text("id").primaryKey(),
+    symbol: text("symbol").notNull(),
+    timeframe: text("timeframe").notNull(),
+    /** ny | london | asia */
+    session: text("session").notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+    endedAt: timestamp("ended_at", { withTimezone: true }).notNull(),
+    open: doublePrecision("open").notNull(),
+    high: doublePrecision("high").notNull(),
+    low: doublePrecision("low").notNull(),
+    close: doublePrecision("close").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("market_session_levels_key").on(t.symbol, t.timeframe, t.session, t.startedAt), index("market_session_levels_symbol_time").on(t.symbol, t.startedAt)],
+);

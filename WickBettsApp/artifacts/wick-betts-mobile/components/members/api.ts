@@ -20,6 +20,20 @@ export interface MemberStrategy {
   checklist: ChecklistItem[];
   valid: boolean;
   placements?: Placement[];
+  /** The bot it's attached under (Build your bot dock). */
+  bot?: 'stocks' | 'options' | 'futures' | 'crypto' | null;
+  /** Demo (paper) training toward a live bot. */
+  training?: Training;
+}
+
+export interface Training {
+  closed: number;
+  wins: number;
+  winRate: number | null;
+  pnlUsd: number;
+  profitFactor: number | null;
+  ready: boolean;
+  next: string;
 }
 
 export interface Placement { id: string; strategyId: string; symbol: string; enabled: boolean }
@@ -40,6 +54,9 @@ export interface Template {
   description: string;
   gradedSymbol: string;
   playbook: string;
+  /** High-level strategy name and a plain-English line (server: members/training.ts strategyFamily). */
+  family?: string;
+  blurb?: string;
   stats: { trades?: number; winRate?: number; avgR?: number; profitFactor?: number | null } | null;
   checklist: ChecklistItem[];
   publishedAt: string;

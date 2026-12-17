@@ -85,6 +85,7 @@ import { RISK_PROFILES, RISK_PROFILE_KEYS, profileOf } from "../services/autotra
 import { riskStateOf } from "../services/autotrade/autoRisk.js";
 import { SMALL_ACCOUNT } from "../services/autotrade/smallAccount.js";
 import { SPRINT_STEPS, sprintStateOf } from "../services/autotrade/sprint.js";
+import { latestSessionLevels } from "../services/autotrade/sessionStore.js";
 import { handLimitStatus } from "../services/autotrade/handLimit.js";
 import { latestChartRead, readScreenshot } from "../services/autotrade/vision/chartRead.js";
 import { imageFromDataUrl } from "../lib/anthropic.js";
@@ -2041,6 +2042,18 @@ router.post("/accounts/:id/sprint", async (req: Request, res: Response) => {
       : "Sprint off: normal risk",
   });
   res.json({ ok: true, sprint });
+});
+
+// GET /api/admin/autotrade/session-levels?symbol=XAUUSD&timeframe=5m — the market's latest Asia / London /
+// New York sessions: open, high, low, close (services/autotrade/sessionStore.ts).
+router.get("/session-levels", async (req: Request, res: Response) => {
+  const symbol = typeof req.query.symbol === "string" ? req.query.symbol.toUpperCase().slice(0, 20) : "";
+  if (!symbol) {
+    res.status(400).json({ error: "symbol is required" });
+    return;
+  }
+  const timeframe = req.query.timeframe === "5m" || req.query.timeframe === "15m" ? req.query.timeframe : undefined;
+  res.json({ symbol, sessions: await latestSessionLevels(symbol, timeframe) });
 });
 
 // GET /api/admin/autotrade/manual-study — the latest study of trades opened by hand:

@@ -93,6 +93,8 @@ export const memberStrategiesTable = pgTable(
     lastBacktest: jsonb("last_backtest"),
     /** The member's own words the AI builder translated, if any. */
     sourceText: text("source_text"),
+    /** The bot it's attached under (stocks | options | futures | crypto), dragged on in Build your bot (0059). */
+    bot: text("bot"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },

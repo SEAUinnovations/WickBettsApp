@@ -414,6 +414,13 @@
       "when": 1798200000000,
       "tag": "0058_admin_alert_log_again",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1798300000000,
+      "tag": "0059_session_levels_member_bots",
+      "breakpoints": true
     }
   ]
 }

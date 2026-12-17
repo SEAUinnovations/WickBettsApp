@@ -94,6 +94,7 @@ export {
   autotradeAccountsTable,
   autotradeStrategiesTable,
   autotradeEventsTable,
+  marketSessionLevelsTable,
   autotradeContextSnapshotsTable,
   autotradeBacktestsTable,
   autotradeAnalystReportsTable,

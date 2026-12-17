@@ -4,6 +4,9 @@
 import { CANDLE_EVALUATOR, LIQUIDITY_GRAB_EVALUATOR } from "./candles.js";
 import { scalpEvaluator, trendPullbackEvaluator } from "./scalp.js";
 import { smaEntryEvaluator } from "./smaEntry.js";
+import { SMA_BOUNCE_SPECS, smaBounceEvaluator } from "./smaBounce.js";
+import { sessionRetestEvaluator } from "./sessionLevels.js";
+import { timeframeMs } from "./strategy.js";
 import { KEY_REVERSAL_EVALUATOR, LEVEL_REVERSAL_EVALUATOR } from "./levelReversal.js";
 import { gapFillEvaluator, gapGoEvaluator } from "./gap.js";
 import { withProfileSymbol } from "./rangeProfile.js";
@@ -44,6 +47,11 @@ function evaluatorForRaw(s: AutotradeStrategy): Evaluator {
   if (s.type === "scalp") return scalpEvaluator(s.symbol);
   if (s.type === "trend_pullback") return trendPullbackEvaluator(s.symbol);
   if (s.type === "sma_entry") return smaEntryEvaluator(s.rewardRiskRatio);
+  if (s.type === "sma_bounce") {
+    const spec = SMA_BOUNCE_SPECS[s.playbook as keyof typeof SMA_BOUNCE_SPECS];
+    if (spec) return smaBounceEvaluator(spec, timeframeMs(s.timeframe) ?? 3_600_000);
+  }
+  if (s.type === "session_retest") return sessionRetestEvaluator(timeframeMs(s.timeframe) ?? 300_000, s.rewardRiskRatio);
   if (s.type === "level_reversal") return LEVEL_REVERSAL_EVALUATOR;
   if (s.type === "key_reversal") return KEY_REVERSAL_EVALUATOR;
   if (s.type === "gap_fill") return gapFillEvaluator(s.symbol);
