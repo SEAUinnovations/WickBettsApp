@@ -137,10 +137,16 @@ export interface SizingInput {
   /** Broker's minimum lot and lot step (0.01 for most FX). */
   minLot?: number;
   lotStep?: number;
+  /**
+   * Small accounts (owner, Dec 16): when the risk budget buys less than the broker's minimum
+   * lot, take the minimum lot anyway if its loss at the stop is at most this share of equity
+   * (e.g. 0.06 = 6%). Off when absent.
+   */
+  minLotMaxRiskOfEquity?: number;
 }
 
 export type Sizing =
-  | { ok: true; lots: number; riskAmount: number }
+  | { ok: true; lots: number; riskAmount: number; note?: string }
   | { ok: false; reason: string };
 
 /**
@@ -165,6 +171,10 @@ export function sizePosition(i: SizingInput): Sizing {
   lots = Math.round(lots / step) * step;
   lots = Number(lots.toFixed(decimals(step)));
   if (lots < minLot) {
+    const minRisk = minLot * lossPerLot;
+    if (i.minLotMaxRiskOfEquity && i.equity > 0 && minRisk <= i.equity * i.minLotMaxRiskOfEquity) {
+      return { ok: true, lots: minLot, riskAmount: minRisk, note: `minimum ${minLot} lot: risks ${minRisk.toFixed(2)} (${((minRisk / i.equity) * 100).toFixed(1)}% of cash), over the ${riskBudget.toFixed(2)} budget, taken on a small account` };
+    }
     return {
       ok: false,
       reason: `Minimum ${minLot} lot would risk ${(minLot * lossPerLot).toFixed(2)}, over the ${riskBudget.toFixed(2)} budget`,

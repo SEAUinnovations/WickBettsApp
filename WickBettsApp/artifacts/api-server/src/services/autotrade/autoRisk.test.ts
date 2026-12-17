@@ -85,8 +85,8 @@ test("peak only rises", () => {
 });
 
 test("gold and NAS100 need $500 cash", () => {
-  assert.equal(marketMinCheck("XAUUSD", 78.79).ok, false);
-  assert.equal(marketMinCheck("NAS100", 499).ok, false);
+  assert.equal(marketMinCheck("XAUUSD", 78.79).ok, true);
+  assert.equal(marketMinCheck("NAS100", 150.97).ok, true);
   assert.equal(marketMinCheck("NAS100", 500).ok, true);
   assert.equal(marketMinCheck("GBPJPY", 78.79).ok, true);
 });

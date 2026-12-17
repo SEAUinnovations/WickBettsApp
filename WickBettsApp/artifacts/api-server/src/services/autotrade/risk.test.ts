@@ -183,3 +183,14 @@ test("crypto can open on the weekend; everything else can't", () => {
   assert.equal(checkEntry(r, a, saturday).ok, false);
   assert.equal(checkEntry(r, a, saturday, { trades247: true }).ok, true);
 });
+
+test("small account: the minimum lot is taken when it risks at most the allowed share of cash", async () => {
+  const { sizePosition } = await import("./risk.js");
+  // $150.97 at 2% = $3.02 budget; gold 0.01 lot with a $4 stop risks $4 (2.6% of cash).
+  const base = { equity: 150.97, riskPerTradePct: 2, stopDistance: 4, contractSize: 100, maxLotsPerOrder: 5, minLot: 0.01, lotStep: 0.01 };
+  assert.equal(sizePosition(base).ok, false);
+  const r = sizePosition({ ...base, minLotMaxRiskOfEquity: 0.06 });
+  assert.ok(r.ok && r.lots === 0.01 && Math.abs(r.riskAmount - 4) < 1e-9 && /small account/.test(r.note ?? ""));
+  // A $20 stop (0.01 lot risks $20, 13% of cash) is still skipped.
+  assert.equal(sizePosition({ ...base, stopDistance: 20, minLotMaxRiskOfEquity: 0.06 }).ok, false);
+});
