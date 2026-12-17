@@ -156,3 +156,29 @@ test("learning loop: real trades bench, demote and promote lanes", async () => {
   // Mild positive record on probation keeps probation.
   assert.equal(applyRealResults(prob, trades(Array(10).fill(0.05)), 0).stage, "probation");
 });
+
+test("live gate: demo promotes, approvals stick, benching sends back to demo, grandfather once", async () => {
+  const { liveGate } = await import("./pipeline.js");
+  const now = "2026-12-17T00:00:00Z";
+  const no = { ok: false, why: "demo-only until proven" };
+  const yes = { ok: true, why: "proven on demo: 6 trades" };
+  // Not proven, not approved: training on demo.
+  assert.equal(liveGate({ stage: "active", why: "backtest" }, { approval: null, proof: no, grandfather: false, oldRuleTraded: true, now }).stage, "learning");
+  // Grandfathered once: an active lane under the old rule keeps trading.
+  const g = liveGate({ stage: "active", why: "backtest" }, { approval: null, proof: no, grandfather: true, oldRuleTraded: true, now });
+  assert.equal(g.stage, "active");
+  assert.equal(g.approval?.by, "before-demo-proof");
+  // Not for lanes the old rule kept on demo (FX majors, scalping, new playbooks).
+  assert.equal(liveGate({ stage: "active", why: "b" }, { approval: null, proof: no, grandfather: true, oldRuleTraded: false, now }).stage, "learning");
+  // The approval sticks on later gradings.
+  assert.equal(liveGate({ stage: "active", why: "b" }, { approval: g.approval, proof: no, grandfather: false, oldRuleTraded: true, now }).stage, "active");
+  // Passing on demo adds it to live, active.
+  const p = liveGate({ stage: "probation", why: "b" }, { approval: null, proof: yes, grandfather: false, oldRuleTraded: false, now });
+  assert.equal(p.stage, "active");
+  assert.equal(p.approval?.by, "demo");
+  assert.match(p.why, /added to live/);
+  // Live's own results bench it: approval gone.
+  const b = liveGate({ stage: "benched", why: "losing here" }, { approval: p.approval, proof: yes, grandfather: false, oldRuleTraded: false, now });
+  assert.equal(b.stage, "benched");
+  assert.equal(b.approval, null);
+});

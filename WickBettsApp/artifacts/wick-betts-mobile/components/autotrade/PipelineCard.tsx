@@ -162,16 +162,21 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
 
       {acct ? (
         <>
-          {scalpLanes.length ? (
+          {scalpLanes.length && acct.environment !== 'live' ? (
             <Text style={[s.small, { color: colors.mutedForeground, marginTop: 6 }]}>
               SCALPING (5m): {scalpLanes.filter((l) => l.trading).length} of {scalpLanes.length} tickers testing now
               {scalpLanes.filter((l) => l.trading).length ? ` (${scalpLanes.filter((l) => l.trading).map((l) => l.symbol).join(', ')})` : ''}
               {' · '}real {scalpLanes.reduce((a, l) => a + (l.real?.taken ?? 0), 0)} trades {(() => { const p = scalpLanes.reduce((a, l) => a + (l.real?.pnl ?? 0), 0); return `${p >= 0 ? '+' : '−'}$${Math.abs(p).toFixed(2)}`; })()}
             </Text>
           ) : null}
+          {acct.environment === 'live' ? (
+            <Text style={[s.small, { color: colors.mutedForeground, marginTop: 6 }]}>
+              Live trades only approved lanes: ones that passed on demo (consistent and profitable on real demo trades), plus the ones live already traded before that rule. Demo tests everything else; live re-checks demo results within the hour after demo trades close. A lane live benches goes back to demo.
+            </Text>
+          ) : null}
           <View style={[s.btnRow, { marginTop: 8 }]}>
             <StageCount label="Taking trades" sub={`${fullNow} full · ${takingNow.length - fullNow} reduced risk${qualified > takingNow.length ? ` · ${qualified - takingNow.length} graded but held off` : ''}`} n={takingNow.length} color={GREEN} on={filter === 'trading'} onPress={() => setFilter('trading')} />
-            <StageCount label="Learning" sub="not trading yet" n={lanes.filter((l) => !l.trading && l.stage !== 'benched').length} color={colors.mutedForeground} on={filter === 'learning'} onPress={() => setFilter('learning')} />
+            <StageCount label={acct.environment === 'live' ? 'In demo training' : 'Learning'} sub={acct.environment === 'live' ? 'live adds them once demo proves them' : 'not trading yet'} n={lanes.filter((l) => !l.trading && l.stage !== 'benched').length} color={colors.mutedForeground} on={filter === 'learning'} onPress={() => setFilter('learning')} />
             <StageCount label="Benched" sub="lost their edge" n={counts.benched} color={ORANGE} on={filter === 'benched'} onPress={() => setFilter('benched')} />
             <StageCount label="All" sub="every lane" n={lanes.length} color={colors.foreground} on={filter === 'all'} onPress={() => setFilter('all')} />
           </View>
