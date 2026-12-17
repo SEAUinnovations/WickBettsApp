@@ -35,7 +35,7 @@ import { tradovateClientFor, trackedTradovateInfo } from "../services/autotrade/
 import { trackedPropInfo } from "../services/autotrade/propfirm/runner.js";
 import { asBasis, cryptoPlaybookBasis, handBasis, optionLaneBasis, propLaneBasis, strategyBasis, unmatchedBasis, type TradeBasis } from "../services/tradeBasis.js";
 import { FUTURES_ROOT, lastFuturesPrice } from "../services/autotrade/databento.js";
-import { summarize, type DashboardTrade } from "../services/tradesSummary.js";
+import { moneyAt, moneyPerPoint, summarize, type DashboardTrade } from "../services/tradesSummary.js";
 import { forceCloseLabTrade, openLabTrades } from "../services/alpaca/lab.js";
 import { accountKey, capitalRow, optionsCapital } from "../services/capital.js";
 import * as alpaca from "../services/alpaca/client.js";
@@ -193,6 +193,10 @@ router.get("/", async (req: Request, res: Response) => {
           const notional = p.avgPrice * p.qty * (sym ? SYMBOL_SPECS[sym].defaultContractSize : 1);
           const side = /sell|short/i.test(p.side) ? ("short" as const) : ("long" as const);
           const basis = await lanes.tradelocker(a.id, p.id, sym, side).catch(() => null);
+          const current = sym ? livePrice(sym)?.price ?? null : null;
+          const info = trackedTradeInfo(`${a.id}:${p.id}`);
+          const perPoint = moneyPerPoint({ side, entry: p.avgPrice, current, pnl: p.unrealizedPl, lots: p.qty, contractSize: sym ? SYMBOL_SPECS[sym].defaultContractSize : 1 });
+          const at = (lv: number | null | undefined) => moneyAt(lv, { side, entry: p.avgPrice }, perPoint);
           trades.push({
             id: `${a.id}:${p.id}`,
             // Everything a GenesisFX account trades is the Futures bot's, BTCUSD / ETHUSD / SOLUSD included
@@ -207,7 +211,14 @@ router.get("/", async (req: Request, res: Response) => {
             size: `${p.qty} lots`,
             entry: p.avgPrice,
             // Live price: GenesisFX's quote, or the stream adjusted to it.
-            current: sym ? livePrice(sym)?.price ?? null : null,
+            current,
+            stop: info?.stop ?? null,
+            target: info?.target ?? null,
+            initialStop: info?.initialStop ?? null,
+            stopUsd: at(info?.stop),
+            targetUsd: at(info?.target),
+            riskUsd: info?.initialStop ? at(info.initialStop) : null,
+            trailed: info?.trailed ?? false,
             // Fresh from GenesisFX on each request (positions are re-quoted every few seconds).
             pnlUsd: p.unrealizedPl,
             pnlPct: p.unrealizedPl !== null && notional > 0 ? (p.unrealizedPl / notional) * 100 : null,

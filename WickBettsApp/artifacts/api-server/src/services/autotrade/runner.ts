@@ -877,10 +877,11 @@ const trailState = new Map<string, TrackedTrade>();
  * What the bot knows about one open position (key "<accountId>:<positionId>",
  * the trades dashboard's id): its lane and the stat card it entered on.
  */
-export function trackedTradeInfo(key: string): { strategyId: string | null; why: string; basis: TradeBasis | null; hand: boolean; adopted: boolean } | null {
+export function trackedTradeInfo(key: string): { strategyId: string | null; why: string; basis: TradeBasis | null; hand: boolean; adopted: boolean; stop: number | null; initialStop: number | null; target: number | null; trailed: boolean } | null {
   const st = trailState.get(key);
   if (!st) return null;
-  return { strategyId: st.strategyId, why: st.why, basis: st.basis ?? null, hand: !!st.hand, adopted: !!st.adopted };
+  const px = (v: number | null | undefined) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
+  return { strategyId: st.strategyId, why: st.why, basis: st.basis ?? null, hand: !!st.hand, adopted: !!st.adopted, stop: px(st.stop), initialStop: px(st.initialStop), target: px(st.target), trailed: !!st.trailed };
 }
 /** Last time each account's broker stops were read over REST (the stream doesn't carry them). */
 const stopAudit = new Map<string, number>();

@@ -24,3 +24,17 @@ test("filter picks rows; totals always show both categories", () => {
   assert.equal(crypto.totals.byCategory.futures.unrealizedUsd, 100);
   assert.equal(summarize(all, "all").totals.unrealizedUsd, 85);
 });
+
+test("stop and target in money: from the live P&L, else lots × contract size", async () => {
+  const { moneyAt, moneyPerPoint } = await import("./tradesSummary.js");
+  // Long 0.05 NAS100 (contract 1? use P&L): +20 points made +$1.00 → $0.05 a point.
+  const k = moneyPerPoint({ side: "long", entry: 21000, current: 21020, pnl: 1, lots: 0.05, contractSize: 1 });
+  assert.equal(k, 0.05);
+  assert.equal(moneyAt(20980, { side: "long", entry: 21000 }, k), -1);
+  assert.equal(moneyAt(21060, { side: "long", entry: 21000 }, k), 3);
+  // Short with no movement yet: falls back to lots × contract size.
+  const k2 = moneyPerPoint({ side: "short", entry: 2000, current: 2000, pnl: 0, lots: 0.1, contractSize: 100 });
+  assert.equal(k2, 10);
+  assert.equal(moneyAt(2010, { side: "short", entry: 2000 }, k2), -100);
+  assert.equal(moneyAt(null, { side: "short", entry: 2000 }, k2), null);
+});

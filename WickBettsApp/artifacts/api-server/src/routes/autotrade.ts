@@ -979,7 +979,7 @@ router.post("/accounts/:id/refresh-balance", async (req: Request, res: Response)
     client.forgetAccountCache();
     await refreshBalance(acct);
     const fresh = await loadAccount(acct.id);
-    const others = (await client.listAccounts().catch(() => []))
+    const others = (await client.listAccounts().catch(() => [] as Awaited<ReturnType<typeof client.listAccounts>>))
       .filter((a) => a.accNum !== acct.brokerAccNum || a.id !== acct.brokerAccountId)
       .map((a) => ({ id: a.id, accNum: a.accNum, name: a.name, balance: a.balance, currency: a.currency }));
     res.json({ ok: true, at: new Date().toISOString(), cash: fresh?.lastCashBalance ?? null, equity: fresh?.lastEquity ?? null, credit: fresh?.lastCredit ?? null, others });
