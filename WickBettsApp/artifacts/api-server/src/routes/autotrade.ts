@@ -1022,7 +1022,9 @@ router.post("/accounts/:id/balance-is-credit", async (req: Request, res: Respons
     // Money relabelled as credit isn't a trading loss: the drawdown peak and today's start move with it.
     const delta = (credit ?? 0) - (acct.tradeCreditUsd ?? 0);
     const rs = riskStateOf((acct as { riskState?: unknown }).riskState);
-    const riskState = rs.peakCash ? { ...rs, peakCash: Math.max(0, Math.round((rs.peakCash - delta) * 100) / 100), last: undefined } : rs;
+    // The session's own start (riskState.session) moves too: each pass recomputes today's start from it.
+    const session = rs.session ? { ...rs.session, startEquity: Math.max(0, Math.round((rs.session.startEquity - delta) * 100) / 100) } : rs.session;
+    const riskState = { ...rs, ...(rs.peakCash ? { peakCash: Math.max(0, Math.round((rs.peakCash - delta) * 100) / 100) } : {}), session, last: undefined };
     const dayStartEquity = acct.dayStartEquity !== null && acct.dayStartEquity !== undefined ? Math.max(0, acct.dayStartEquity - delta) : acct.dayStartEquity;
     await db
       .update(autotradeAccountsTable)
