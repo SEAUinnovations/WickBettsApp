@@ -41,6 +41,7 @@ import {
 import { BotLookCard } from '@/components/ashheads/BotLook';
 import { DataFeedCard } from '@/components/members/DataFeedCard';
 import { BotBuilder } from '@/components/members/BotBuilder';
+import { TourTarget, useTour } from '@/components/onboarding/Tour';
 import { BotWorld } from '@/components/autotrade/world3d/BotWorld';
 import { useMemberWorld } from '@/components/members/memberWorld';
 import { useActive } from '@/hooks/useActive';
@@ -76,6 +77,11 @@ export default function AutoTraderHub() {
   const [prices, setPrices] = useState<AddonPrices | null>(null);
   const isAdmin = user?.role === 'admin';
   const world = useMemberWorld(api, me);
+  const { wantTab } = useTour();
+  // The getting-started tour opens the tab its step is about.
+  useEffect(() => {
+    if (wantTab) setTab(wantTab);
+  }, [wantTab]);
 
   const loadMe = useCallback(async () => {
     try {
@@ -142,7 +148,7 @@ export default function AutoTraderHub() {
         {me ? (
           <>
             {justPaid && unlocked ? <WelcomeCard ready={me.ready} /> : null}
-            <BotWorld member data={world.data} api={world.api} />
+            <TourTarget id="world"><BotWorld member data={world.data} api={world.api} /></TourTarget>
 
             {isAdmin ? (
               <Card style={{ marginBottom: 12 }} onPress={() => router.push('/admin/autotrade')}>
@@ -155,7 +161,7 @@ export default function AutoTraderHub() {
             ) : null}
 
             {!unlocked && access && !access.access ? (
-              <Paywall access={access} checkoutReady={checkoutReady && prices?.ready !== false} prices={prices} returned={params.checkout === 'success' ? confirming : params.checkout === 'cancelled' ? 'cancelled' : null} onRefresh={loadMe} />
+              <TourTarget id="unlock"><Paywall access={access} checkoutReady={checkoutReady && prices?.ready !== false} prices={prices} returned={params.checkout === 'success' ? confirming : params.checkout === 'cancelled' ? 'cancelled' : null} onRefresh={loadMe} /></TourTarget>
             ) : null}
 
             {unlocked ? (
@@ -174,10 +180,10 @@ export default function AutoTraderHub() {
                 </Card>
                 {!me.ready ? <Setup me={me} onDone={loadMe} /> : <YourBots me={me} onChange={loadMe} />}
                 <BotLookCard />
-                <View style={{ marginTop: 14 }}>
+                <TourTarget id="tabs" style={{ marginTop: 14 }}>
                   <Chips options={['orders', 'strategies', 'credits'] as const} value={tab} onChange={setTab}
                     labels={{ orders: `Orders${me.pendingOrders ? ` (${me.pendingOrders})` : ''}`, strategies: 'Strategies', credits: 'Credits' }} />
-                </View>
+                </TourTarget>
                 {tab === 'orders' ? <Orders onChange={loadMe} /> : null}
                 {tab === 'strategies' ? <Strategies me={me} onChange={loadMe} /> : null}
                 {tab === 'credits' ? <Credits me={me} justBought={params.credits === 'success'} onChange={loadMe} /> : null}
@@ -690,8 +696,9 @@ function Setup({ me, onDone }: { me: MemberMe; onDone: () => void }) {
       <Text style={[ui.small, { color: colors.mutedForeground }]}>Two steps: build your bot, then sign the member agreement.</Text>
 
       <Text style={[ui.section, { color: colors.mutedForeground }]}>1 · BUILD YOUR BOT {profileDone ? '✓' : ''}</Text>
-      <BotBuilder me={me} onSaved={onDone} />
+      <TourTarget id="build"><BotBuilder me={me} onSaved={onDone} /></TourTarget>
 
+      <TourTarget id="agree">
       <Text style={[ui.section, { color: colors.mutedForeground }]}>2 · MEMBER AGREEMENT {me.agreement.accepted ? '✓' : ''}</Text>
       {me.agreement.accepted ? (
         <Text style={[ui.small, { color: colors.mutedForeground }]}>Signed (version {me.agreement.version}).</Text>
@@ -712,6 +719,7 @@ function Setup({ me, onDone }: { me: MemberMe; onDone: () => void }) {
       ) : (
         <ActivityIndicator color={colors.primary} />
       )}
+      </TourTarget>
       {msg ? <Text style={[ui.error, { color: colors.destructive }]}>{msg}</Text> : null}
     </Card>
   );
@@ -722,7 +730,8 @@ function YourBots({ me, onChange }: { me: MemberMe; onChange: () => void }) {
   const colors = useColors();
   const [open, setOpen] = useState(me.openPositions === 0 && me.pendingOrders === 0);
   return (
-    <Card style={{ marginTop: 14 }}>
+    <TourTarget id="bots" style={{ marginTop: 14 }}>
+    <Card>
       <Pressable onPress={() => setOpen((o) => !o)} style={ui.rowBetween} accessibilityRole="button" accessibilityState={{ expanded: open }}>
         <Text style={[ui.cardTitle, { color: colors.foreground }]}>Your bots</Text>
         <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={16} color={colors.mutedForeground} />
@@ -731,6 +740,7 @@ function YourBots({ me, onChange }: { me: MemberMe; onChange: () => void }) {
         <Text style={[ui.small, { color: colors.mutedForeground }]}>{(me.profile?.markets ?? []).join(', ')} · {me.profile?.riskLevel} risk. Tap to change or pick a starter strategy.</Text>
       )}
     </Card>
+    </TourTarget>
   );
 }
 

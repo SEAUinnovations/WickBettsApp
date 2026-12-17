@@ -7,6 +7,7 @@ import { useAuth, type Plan } from '@/context/AuthContext';
 import { useColors } from '@/hooks/useColors';
 import { API_BASE } from '@/lib/apiUrl';
 import { setDisplayTimeZone } from '@/lib/displayTime';
+import { useTour } from '@/components/onboarding/Tour';
 
 const TIMEZONES = [
   { label: 'UTC', value: 'UTC' },
@@ -49,6 +50,7 @@ function formatRenewalDate(iso: string): string {
 
 export default function SettingsScreen() {
   const router = useRouter();
+  const tour = useTour();
   const colors = useColors();
   const { user, getToken, subscription, refreshSubscription, updateNotificationPrefs } = useAuth();
   const [savingTimezone, setSavingTimezone] = useState<string | null>(null);
@@ -212,6 +214,16 @@ export default function SettingsScreen() {
             <Text style={[styles.subtitle, styles.mcpNote, { color: colors.mutedForeground }]}>
               To trade, connect your broker's own agent tools (e.g. Robinhood Agentic) to the same assistant. Wick Betts is read-only: it never sees your brokerage account or places orders. Signals are general research, not personalized advice — you and your assistant decide what to do.
             </Text>
+          </Card>
+        </>
+      ) : null}
+
+      {user?.role !== 'admin' ? (
+        <>
+          <SectionLabel>Getting started</SectionLabel>
+          <Card style={styles.card}>
+            <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>Walk through setting up your bot again, step by step.</Text>
+            <PrimaryButton icon="compass-outline" onPress={() => { tour.restart(); router.replace("/(tabs)"); }}>Show me around again</PrimaryButton>
           </Card>
         </>
       ) : null}
