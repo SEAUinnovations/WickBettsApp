@@ -8,6 +8,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useActive } from '@/hooks/useActive';
 import { GREEN, ORANGE, fmtPrice, s, type Api } from './shared';
+import { ReadRow, type ChartRead as AiRead } from './ChartReads';
 
 type Tf = '5m' | '15m' | '1H' | '4H';
 interface ChartRead {
@@ -31,7 +32,7 @@ interface Board {
   session: string | null;
   enabled: boolean;
   halted: string | null;
-  symbols: Array<{ symbol: string; reads: Partial<Record<Tf, ChartRead>>; lanes: Lane[] }>;
+  symbols: Array<{ symbol: string; reads: Partial<Record<Tf, ChartRead>>; lanes: Lane[]; ai?: AiRead | null }>;
 }
 
 const TFS: Tf[] = ['5m', '15m', '1H', '4H'];
@@ -126,6 +127,7 @@ function Market({ m, open, onToggle }: { m: Board['symbols'][number]; open: bool
           <BiasMeter bias={bias} />
           <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={16} color={colors.mutedForeground} />
         </View>
+        {m.ai ? <ReadRow r={m.ai} compact={!open} /> : null}
         {/* Timeframe strip */}
         <View style={{ flexDirection: 'row', gap: 6, marginTop: 8 }}>
           {TFS.map((tf) => <TfTile key={tf} tf={tf} r={m.reads[tf]} />)}

@@ -84,6 +84,8 @@ import { GOAL_RULES, GOAL_WINDOWS, WINDOW_LABEL, maxAllowedMultiplier, weekStart
 import { RISK_PROFILES, RISK_PROFILE_KEYS, profileOf } from "../services/autotrade/riskProfile.js";
 import { riskStateOf } from "../services/autotrade/autoRisk.js";
 import { handLimitStatus } from "../services/autotrade/handLimit.js";
+import { latestChartRead, readScreenshot } from "../services/autotrade/vision/chartRead.js";
+import { imageFromDataUrl } from "../lib/anthropic.js";
 import { boardFor } from "../services/autotrade/decisionBoard.js";
 import { playbookByKey } from "../services/autotrade/pipeline.js";
 import { manualStudy } from "../services/autotrade/manualEvidence.js";
@@ -1064,6 +1066,7 @@ router.get("/accounts/:id/decisions", async (req: Request, res: Response) => {
   const symbols = [...new Set(lanes.map((l) => l.symbol))].sort().map((symbol) => ({
     symbol,
     reads: board.reads[symbol] ?? {},
+    ai: latestChartRead(symbol),
     lanes: lanes
       .filter((l) => l.symbol === symbol)
       .map((l) => ({ id: l.id, name: playbookByKey(l.playbook ?? "")?.name ?? l.playbook ?? "lane", timeframe: l.timeframe, stage: l.stage, decision: board.decisions[l.id] ?? null })),
@@ -1666,7 +1669,8 @@ router.post("/approvals/:id/skip", (req: Request, res: Response) => {
 router.get("/vision", async (req: Request, res: Response) => {
   try {
     const symbol = typeof req.query.symbol === "string" ? req.query.symbol.toUpperCase() : undefined;
-    res.json({ status: visionStatus(), charts: await latestPictures(symbol), book: patternBookStats() });
+    const reads = (ALLOWED_SYMBOLS as readonly string[]).map((s) => latestChartRead(s)).filter((r): r is NonNullable<typeof r> => !!r);
+    res.json({ status: visionStatus(), charts: await latestPictures(symbol), book: patternBookStats(), reads });
   } catch (err) {
     res.status(500).json({ error: errMsg(err) });
   }
@@ -1686,6 +1690,22 @@ router.get("/vision/image/:id/base64", async (req: Request, res: Response) => {
   const b64 = await pictureById(String(req.params.id)).catch(() => null);
   if (!b64) return void res.status(404).json({ error: "Chart not found" });
   res.json({ uri: `data:image/png;base64,${b64}` });
+});
+
+// POST /api/admin/autotrade/vision/read — your screenshot → the AI chart read: long / short / neutral,
+// confidence, entry, stop, target and why. { image: "data:image/png;base64,…", symbol?, note? }. With a
+// market the bots trade, the levels are checked against its prices and the read counts as its latest.
+router.post("/vision/read", async (req: Request, res: Response) => {
+  const b = (req.body ?? {}) as { image?: unknown; symbol?: unknown; note?: unknown };
+  if (typeof b.image !== "string") return void res.status(400).json({ error: "Send the screenshot as image: a data URL (data:image/png;base64,…)" });
+  const img = imageFromDataUrl(b.image);
+  if (typeof img === "string") return void res.status(400).json({ error: img });
+  try {
+    const read = await readScreenshot(img, { symbol: typeof b.symbol === "string" ? b.symbol.toUpperCase() : null, note: typeof b.note === "string" ? b.note : null });
+    res.json({ read });
+  } catch (err) {
+    res.status(502).json({ error: `Chart read failed: ${errMsg(err)}` });
+  }
 });
 
 // POST /api/admin/autotrade/vision/run — read every market's charts now (a few minutes).

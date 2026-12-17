@@ -61,7 +61,7 @@ test("lanes learn their weights from what their backtest proved", () => {
   // Order flow proved +0.30R: its weight doubles; volume proved nothing useful: it drops.
   const w = learnedWeights({ flow: stat(0.3), volume: stat(-0.1) });
   assert.ok(w.of > DEFAULT_WEIGHTS.of && w.vol < DEFAULT_WEIGHTS.vol);
-  assert.ok(Math.abs(w.pa + w.of + w.vol + w.cp - 1) < 1e-12);
+  assert.ok(Math.abs(w.pa + w.of + w.vol + w.cp + w.ai - 1) < 1e-12);
   // Too few trades on the split: the default holds.
   assert.deepEqual(learnedWeights({ flow: stat(0.3, 5) }), DEFAULT_WEIGHTS);
 });

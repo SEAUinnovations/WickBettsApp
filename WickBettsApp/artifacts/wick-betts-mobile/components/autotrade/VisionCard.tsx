@@ -7,6 +7,7 @@ import { ActivityIndicator, Image, Pressable, Text, View } from 'react-native';
 import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { Btn, GREEN, fmtTime, s, type Api, type Run } from './shared';
+import { ChartReads, type ChartRead } from './ChartReads';
 
 interface Check { label: string; ok: boolean }
 interface Pattern {
@@ -22,6 +23,7 @@ interface VisionData {
   status: { enabled: boolean; running: boolean; lastRunAt: number; lastMode: string | null; confirmed: number; lastError: string | null; model: string };
   charts: Chart[];
   book: BookRow[];
+  reads?: ChartRead[];
 }
 
 const RED = '#EF4444';
@@ -61,7 +63,7 @@ export function VisionCard({ api, busy, run }: { api: Api; busy: string | null; 
   return (
     <Card style={{ marginBottom: 14 }}>
       <View style={s.rowBetween}>
-        <Text style={[s.cardTitle, { color: colors.foreground }]}>Vision agent · daily & 4H chart patterns</Text>
+        <Text style={[s.cardTitle, { color: colors.foreground }]}>Vision agent · chart reads & patterns</Text>
         {st?.lastRunAt ? <Tag tone="muted">{fmtTime(st.lastRunAt)}</Tag> : <Tag tone="muted">NOT RUN</Tag>}
       </View>
       <Text style={[s.small, { color: colors.mutedForeground }]}>
@@ -70,6 +72,7 @@ export function VisionCard({ api, busy, run }: { api: Api; busy: string | null; 
       {st && !st.enabled ? <Text style={[s.small, { color: '#FDBA74', marginTop: 6 }]}>Off: ANTHROPIC_API_KEY not set or VISION_ENABLED=false.</Text> : null}
       {st?.lastError ? <Text style={[s.small, { color: '#FDBA74', marginTop: 6 }]}>Last run: {st.lastError}</Text> : null}
       {!data && !err ? <ActivityIndicator style={{ marginTop: 10 }} /> : null}
+      {data ? <ChartReads api={api} reads={data.reads ?? []} onRead={() => load()} /> : null}
 
       {charts.map((c) => {
         const shown = c.patterns.filter((p) => p.status !== 'rejected');
