@@ -621,3 +621,40 @@ export function applyRealResults(stage: { stage: Stage; why: string }, real: Rea
   }
   return { stage: stage.stage, why: `${stage.why}; ${facts}` };
 }
+
+// ── Demo → live (owner, Dec 16) ──────────────────────────────────────────────
+// Demo is the training pipeline: every playbook × ticker is tested there. A lane that
+// passes demoProof is added to LIVE (approved). Live is its own pipeline over its
+// approved lanes: its own prices, its own trades and the owner's hand trades can bench
+// one, and a benched live lane loses its approval (back to demo to prove itself again).
+// Lanes live had already approved before the demo-proof rule keep their approval.
+
+export type LiveApproval = { by: "demo" | "before-demo-proof"; at: string } | null;
+
+/**
+ * Live's stage for one lane. `st` = live's own grade (its backtest, pooled and own real
+ * results); `grandfather` = the one-time pass that keeps lanes live already traded
+ * (active, under the old rule: not an FX major, scalping, Asia reversal or a newer playbook).
+ * Pure.
+ */
+export function liveGate(
+  st: { stage: Stage; why: string },
+  x: { approval: LiveApproval; proof: { ok: boolean; why: string }; grandfather: boolean; oldRuleTraded: boolean; now: string },
+): { stage: Stage; why: string; approval: LiveApproval } {
+  if (st.stage === "benched" || st.stage === "retired") {
+    return { ...st, why: x.approval ? `${st.why}; lost its live approval: back to demo to prove itself again` : st.why, approval: null };
+  }
+  if (x.proof.ok) {
+    const approval: LiveApproval = x.approval?.by === "demo" ? x.approval : { by: "demo", at: x.now };
+    const added = x.approval?.by === "demo" ? "approved for live" : "passed on demo: added to live";
+    return { stage: "active", why: `${added}; ${x.proof.why}${st.stage !== "active" ? ` (live's own grade: ${st.stage})` : ""}`, approval };
+  }
+  if (x.approval) {
+    const tag = x.approval.by === "before-demo-proof" ? "approved for live before the demo-proof rule" : "approved for live";
+    return { ...st, why: `${tag}; ${st.why}`, approval: x.approval };
+  }
+  if (x.grandfather && x.oldRuleTraded && st.stage === "active") {
+    return { ...st, why: `approved for live before the demo-proof rule; ${st.why}`, approval: { by: "before-demo-proof", at: x.now } };
+  }
+  return { stage: "learning", why: `in demo training: ${x.proof.why}`, approval: null };
+}

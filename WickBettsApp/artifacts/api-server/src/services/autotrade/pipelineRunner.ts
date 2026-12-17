@@ -14,12 +14,13 @@ import { candleTag } from "./candles.js";
 import { gapTag } from "./gap.js";
 import { RISK_PROFILES, profileOf, pickGatedLanes, type GateRecord, type GateStats } from "./riskProfile.js";
 import type { RealStats, Tagger } from "./pipeline.js";
-import { REAL_RULES } from "./pipeline.js";
+import { REAL_RULES, liveGate, type LiveApproval } from "./pipeline.js";
 import type { Bar } from "./strategy.js";
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import { db, autotradeAccountsTable, autotradeEventsTable, autotradeStrategiesTable, autotradeTradesTable, type AutotradeAccount, type AutotradeStrategy } from "../../lib/db.js";
 import { logger } from "../../lib/logger.js";
-import { ALLOWED_SYMBOLS, SYMBOL_SPECS, type CanonSymbol } from "./symbols.js";
+import { ALLOWED_SYMBOLS, DEMO_PROOF_PLAYBOOKS, DEMO_PROOF_SYMBOLS, SYMBOL_SPECS, type CanonSymbol } from "./symbols.js";
+import { randomUUID } from "node:crypto";
 import { effectiveRiskPct } from "./execution.js";
 import { clientFor, logEvent } from "./runner.js";
 import {
@@ -141,11 +142,33 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     // LIVE trades a lane only after the demo has proven it with real trades: consistent
     // (payoff-adjusted consistency ratio) and profitable, on any number of trades (owner, Dec 16).
     // Every lane, not just the FX majors; demo and backtests do all the testing.
-    const needsDemoProof = (_lane: AutotradeStrategy) => acct.environment === "live";
+    // Demo trains, live trades what passed (liveGate in pipeline.ts). The first live grading after
+    // this rule keeps the lanes live already traded under the old rule (one time, per account).
+    const grandfather =
+      acct.environment === "live" &&
+      !(
+        (await db
+          .select({ id: autotradeEventsTable.id })
+          .from(autotradeEventsTable)
+          .where(and(eq(autotradeEventsTable.accountId, acct.id), eq(autotradeEventsTable.kind, "repair"), eq(autotradeEventsTable.message, "live-approvals-grandfathered")))
+          .limit(1)) as unknown[]
+      ).length;
+    const PRE_RULE_PLAYBOOKS = new Set(["pattern_15m", "pattern_30m", "pattern_1h", "pattern_4h", "orb_15m", "orb_1h", "pattern_1h_orb", "candles_5m", "candles_15m", "candles_1h", "smc_15m", "smc_1h", "ema_15m", "ema_1h"]);
+    const oldRuleTraded = (lane: AutotradeStrategy) =>
+      PRE_RULE_PLAYBOOKS.has(lane.playbook ?? "") && !(DEMO_PROOF_SYMBOLS as readonly string[]).includes(lane.symbol) && !DEMO_PROOF_PLAYBOOKS.includes(lane.playbook ?? "");
+    const approvals = new Map<string, LiveApproval>();
+    const nowIso = new Date().toISOString();
     const gateLive = (st: { stage: Stage; why: string }, lane: AutotradeStrategy): { stage: Stage; why: string } => {
-      if (!needsDemoProof(lane) || (st.stage !== "active" && st.stage !== "probation")) return st;
-      const p = demoProof(demoPool.get(`${lane.playbook}|${lane.symbol}`) ?? null);
-      return p.ok ? { ...st, why: `${st.why}; ${p.why}` } : { stage: "learning", why: p.why };
+      if (acct.environment !== "live") return st;
+      const g = liveGate(st, {
+        approval: ((lane.stats as { approvedLive?: LiveApproval } | null)?.approvedLive ?? null) as LiveApproval,
+        proof: demoProof(demoPool.get(`${lane.playbook}|${lane.symbol}`) ?? null),
+        grandfather,
+        oldRuleTraded: oldRuleTraded(lane),
+        now: nowIso,
+      });
+      approvals.set(lane.id, g.approval);
+      return { stage: g.stage, why: g.why };
     };
     /** Pooled results decide first; then this account's own record can still bench a lane that loses here. */
     const withReal = (st: { stage: Stage; why: string }, lane: AutotradeStrategy, backtestAvgR?: number | null) => {
@@ -307,8 +330,10 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
           stage: g.stage,
           stageReason: why,
           stats: g.stats
-            ? ({ ...g.stats, record: records.get(g.lane.id) ?? null, realOrders: realOrders.get(g.lane.id) ?? 0, version: GRADING.version, tagsVersion: GRADING.tagsVersion, settled: g.settled === true, historyDays: g.historyDays ?? null, ...(g.lane.playbook === "scalp_5m" ? { scalpVersion: SCALP.version } : {}) } as any)
-            : g.lane.stats,
+            ? ({ ...g.stats, record: records.get(g.lane.id) ?? null, realOrders: realOrders.get(g.lane.id) ?? 0, version: GRADING.version, tagsVersion: GRADING.tagsVersion, settled: g.settled === true, historyDays: g.historyDays ?? null, ...(g.lane.playbook === "scalp_5m" ? { scalpVersion: SCALP.version } : {}), ...(approvals.has(g.lane.id) ? { approvedLive: approvals.get(g.lane.id) } : {}) } as any)
+            : approvals.has(g.lane.id) && g.lane.stats
+              ? ({ ...(g.lane.stats as object), approvedLive: approvals.get(g.lane.id) } as any)
+              : g.lane.stats,
           gradedAt: new Date(),
           enabled: on,
           riskPerTradePct: on && scale < 1 ? Number((baseRisk * scale).toFixed(3)) : null,
@@ -319,6 +344,9 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
         const pb = playbookByKey(g.lane.playbook ?? "");
         changes.push(`${g.lane.symbol} ${pb?.name ?? g.lane.playbook} ${pb?.timeframe ?? ""}: ${g.lane.stage} → ${g.stage}${on ? " (trading)" : ""}`);
       }
+    }
+    if (grandfather) {
+      await db.insert(autotradeEventsTable).values({ id: randomUUID(), accountId: acct.id, kind: "repair", message: "live-approvals-grandfathered" } as any);
     }
     lastGraded.set(acct.id, Date.now());
     lastChanges.set(acct.id, changes.length);
@@ -422,6 +450,22 @@ function laneTagger(bars: Bar[], tfMs: number, symbol: string): Tagger {
   };
 }
 
+const LIVE_SYNC_MS = 60 * 60_000;
+let demoCloseCache: { at: number; latest: number } = { at: 0, latest: 0 };
+/** Whether a demo account closed a trade after `since` (cached a minute). */
+async function demoClosedSince(since: number): Promise<boolean> {
+  if (Date.now() - demoCloseCache.at > 60_000) {
+    const [r] = (await db
+      .select({ latest: sql<Date | null>`max(${autotradeTradesTable.closedAt})` })
+      .from(autotradeTradesTable)
+      .innerJoin(autotradeAccountsTable, eq(autotradeAccountsTable.id, autotradeTradesTable.accountId))
+      .where(ne(autotradeAccountsTable.environment, "live"))
+      .catch(() => [{ latest: null }])) as Array<{ latest: Date | string | null }>;
+    demoCloseCache = { at: Date.now(), latest: r?.latest ? new Date(r.latest).getTime() : 0 };
+  }
+  return demoCloseCache.latest > since;
+}
+
 /** Called from the runner every minute: grades at most one due account per call. */
 export async function maybeRunPipeline(accounts: AutotradeAccount[]): Promise<void> {
   if (running.size) return;
@@ -436,10 +480,23 @@ export async function maybeRunPipeline(accounts: AutotradeAccount[]): Promise<vo
       const stale =
         PLAYBOOKS.some((p) => !rows.some((r: { playbook: string | null }) => r.playbook === p.key)) ||
         rows.some((r: { stats: unknown; stage: string | null }) => r.stage !== "retired" && (r.stats as { version?: number } | null)?.version !== GRADING.version && r.stats !== null);
-      lastGraded.set(acct.id, stale ? 0 : last);
+      // A live account that hasn't had its approvals set up yet (demo → live rule) grades now.
+      const noApprovals =
+        acct.environment === "live" &&
+        !(
+          (await db
+            .select({ id: autotradeEventsTable.id })
+            .from(autotradeEventsTable)
+            .where(and(eq(autotradeEventsTable.accountId, acct.id), eq(autotradeEventsTable.kind, "repair"), eq(autotradeEventsTable.message, "live-approvals-grandfathered")))
+            .limit(1)) as unknown[]
+        ).length;
+      lastGraded.set(acct.id, stale || noApprovals ? 0 : last);
     }
     if ((retryAfter.get(acct.id) ?? 0) > Date.now()) continue;
-    if (gradeDue(lastGraded.get(acct.id) ?? 0, new Date())) {
+    // Live picks up demo results within the hour: new demo trades closed since live last graded
+    // (a lane may now pass on demo, or stop passing) re-grade it, at most hourly.
+    const liveSync = acct.environment === "live" && (await demoClosedSince(lastGraded.get(acct.id) ?? 0)) && Date.now() - (lastGraded.get(acct.id) ?? 0) >= LIVE_SYNC_MS;
+    if (liveSync || gradeDue(lastGraded.get(acct.id) ?? 0, new Date())) {
       // Fire and forget: grading takes a while and the tick shouldn't wait.
       void gradeAccount(acct);
       return;

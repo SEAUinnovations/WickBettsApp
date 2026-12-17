@@ -1,8 +1,9 @@
 // Overall P&L over the bot world, split futures vs crypto and profits vs
 // losses: green is money made, red is money lost. Collapses to one pill.
 //   Open   = unrealized on trades still running (winners | losers)
-//   Today  = GenesisFX equity change today + pump.fun realized today
-//   Month  = closed trades this month, from the trade journal
+//   Today  = trades closed today (calendar day), from the journal
+//   Month  = trades closed this month, from the journal
+// Every figure follows the DEMO / LIVE side being viewed: demo and live never mix.
 import React, { useCallback, useEffect, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -60,9 +61,11 @@ export function PnlOverlay({ api, rows, today, mode = 'demo', defaultOpen = true
       const d = new Date();
       const from = new Date(d.getFullYear(), d.getMonth(), 1).toISOString();
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      const j = await api<{ entries: Array<{ source: 'genesisfx' | 'pumpfun'; pnlUsd: number | null }> }>(`/journal?from=${from}&tz=${encodeURIComponent(tz)}`);
+      const j = await api<{ entries: Array<{ source: 'genesisfx' | 'pumpfun'; pnlUsd: number | null; live?: boolean }> }>(`/journal?from=${from}&tz=${encodeURIComponent(tz)}`);
       const m = { futures: { win: 0, loss: 0 }, crypto: { win: 0, loss: 0 } };
       for (const e of j.entries) {
+        // Only the side being viewed: demo profits never pad the live month (or the reverse).
+        if (!!e.live !== (mode === 'live')) continue;
         const k = e.source === 'genesisfx' ? 'futures' : 'crypto';
         const v = e.pnlUsd ?? 0;
         if (v >= 0) m[k].win += v;
@@ -72,7 +75,7 @@ export function PnlOverlay({ api, rows, today, mode = 'demo', defaultOpen = true
     } catch {
       /* keep last */
     }
-  }, [api]);
+  }, [api, mode]);
   useEffect(() => {
     if (!active) return; // paused while not visible
     void loadMonth();
@@ -91,9 +94,12 @@ export function PnlOverlay({ api, rows, today, mode = 'demo', defaultOpen = true
   };
   const oF = openSplit('futures');
   const oC = openSplit('crypto');
-  const tF = (today?.genesisfx ?? []).reduce((a, g) => a + (g.todayPnl ?? 0), 0);
-  const tC = today?.pumpfun.realizedUsd ?? 0;
-  const totalToday = tF + tC + oC.win + oC.loss;
+  // Today = trades closed today on this side (the same figures as "ALL BOTS · CLOSED" below), plus what's open now.
+  const day = periods ? periods.day[mode] : null;
+  const tF = day ? day.byBot.genesisfx + day.byBot.tradovate : (today?.genesisfx ?? []).reduce((a, g) => a + (g.todayPnl ?? 0), 0);
+  const tC = day ? day.byBot.pumpfun : today?.pumpfun.realizedUsd ?? 0;
+  const openAll = oF.win + oF.loss + oC.win + oC.loss;
+  const totalToday = (day ? day.pnlUsd : tF + tC) + openAll;
 
   if (!open) {
     return (
@@ -111,15 +117,15 @@ export function PnlOverlay({ api, rows, today, mode = 'demo', defaultOpen = true
     <View style={{ width: maxWidth, maxHeight, borderRadius: 14, padding: 10, backgroundColor: 'rgba(7,11,20,0.94)', borderWidth: 1, borderColor: '#1E293B', overflow: 'hidden' }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
         <Text style={{ color: '#F8FAFC', fontFamily: 'Inter_700Bold', fontSize: 12 }}>P&L</Text>
-        <Text style={{ color: tone(totalToday), fontFamily: 'Inter_700Bold', fontSize: 12 }}>Today {usd(totalToday)}</Text>
+        <Text style={{ color: tone(totalToday), fontFamily: 'Inter_700Bold', fontSize: 12 }}>Today {usd(totalToday)}{openAll !== 0 ? ' incl. open' : ''}</Text>
         <Pressable onPress={() => setOpen(false)} hitSlop={14} accessibilityRole="button" accessibilityLabel="Minimize P&L" style={{ padding: 4 }}>
           <Ionicons name="chevron-up" size={18} color={MUTED} />
         </Pressable>
       </View>
       {/* Scrolls inside its own box so it never runs over the scene or the legend. */}
       <ScrollView style={{ flexGrow: 0 }} nestedScrollEnabled showsVerticalScrollIndicator>
-      <Section title="FUTURES · GenesisFX" open={oF} today={tF} month={month ? month.futures : null} />
-      <Section title="CRYPTO" open={oC} today={tC} month={month ? month.crypto : null} todayLabel="Today closed" />
+      <Section title={`FUTURES · GenesisFX · ${mode === 'live' ? 'LIVE' : 'DEMO'}`} open={oF} today={tF} month={month ? month.futures : null} todayLabel="Today closed" />
+      <Section title={`CRYPTO · ${mode === 'live' ? 'LIVE' : 'PAPER'}`} open={oC} today={tC} month={month ? month.crypto : null} todayLabel="Today closed" />
       <View style={{ marginTop: 6, borderTopWidth: 1, borderTopColor: '#1E293B', paddingTop: 6 }}>
         <Text style={{ color: MUTED, fontSize: 9, fontFamily: 'Inter_700Bold', letterSpacing: 0.8 }}>ALL BOTS · CLOSED · {mode === 'live' ? 'LIVE' : 'DEMO / PAPER'}</Text>
         {periods
