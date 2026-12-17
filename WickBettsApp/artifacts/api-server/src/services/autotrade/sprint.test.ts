@@ -29,11 +29,13 @@ test("day limits: one win, two losses, trades per day, one open", () => {
   assert.match(sprintDayBlock({ entriesToday: 1, winsToday: 0, lossesToday: 0, open: 1 })!, /one trade at a time/);
 });
 
-test("setups: entry agent and trend pullback with an edge at 2R or better", () => {
+test("setups: any playbook with an edge at 2R or better", () => {
   const ok = { trades: 25, avgR: 0.1, profitFactor: 1.2 };
   assert.equal(sprintLaneQualifies("sma_entry_5m", "learning", ok, 2).ok, true);
   assert.equal(sprintLaneQualifies("pullback_15m", "active", ok, 2).ok, true);
-  assert.equal(sprintLaneQualifies("reversal_5m", "active", ok, 3).ok, false);
+  assert.equal(sprintLaneQualifies("reversal_5m", "active", ok, 3).ok, true);
+  assert.equal(sprintLaneQualifies("scalp_5m", "active", ok, 1.2).ok, false);
+  assert.equal(sprintLaneQualifies(null, "active", ok, 2).ok, false);
   assert.equal(sprintLaneQualifies("sma_entry_5m", "active", ok, 1.5).ok, false);
   assert.equal(sprintLaneQualifies("sma_entry_5m", "benched", ok, 2).ok, false);
   assert.equal(sprintLaneQualifies("sma_entry_5m", "active", { ...ok, avgR: -0.1 }, 2).ok, false);

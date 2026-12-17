@@ -2148,7 +2148,9 @@ async function tickStrategy(
   // Auto risk also sizes by the setup edge: half size at the profile's bar, full from +0.6,
   // never above half the Kelly fraction the win odds justify (autoRisk.ts edgeSizing).
   const es = auto ? edgeSizing(edge, (idea.targetDistance ?? idea.stopDistance * strat.rewardRiskRatio) / idea.stopDistance, prof.edge.minE) : null;
-  const finalRiskPct = auto && es ? Math.min(floored, auto.riskPct * Math.min(1, sizeMultiplier) * es.scale, es.kellyCapPct) : floored;
+  // The edge sets the size (entryChecks edgeScale: half size at the hard floor, full at the profile's bar);
+  // auto risk also caps it at half the Kelly fraction the win odds justify.
+  const finalRiskPct = auto && es ? Math.min(floored, auto.riskPct * Math.min(1, sizeMultiplier) * ec.edgeScale, es.kellyCapPct) : floored * ec.edgeScale;
   // Starter size (riskProfile.ts STARTER): the broker's minimum lot, only if that risks at most
   // STARTER.maxRiskOfCash of cash at the stop; otherwise skipped.
   const smallCash = ctx.cash && ctx.cash > 0 ? ctx.cash : ctx.equity;
@@ -2156,7 +2158,7 @@ async function tickStrategy(
     ? (() => {
         const sz = sizePosition({
           equity: ctx.equity,
-          riskPerTradePct: ctx.sprint.riskPct,
+          riskPerTradePct: ctx.sprint.riskPct * ec.edgeScale,
           stopDistance: costedStop(idea.stopDistance, spread),
           contractSize: inst.contractSize,
           quoteToAccount: inst.quoteToAccount,
@@ -2266,7 +2268,7 @@ async function tickStrategy(
         message:
           `${idea.side.toUpperCase()} ${sizing.lots} ${inst.symbol} @ ~${entry}, risking ~${sizing.riskAmount.toFixed(2)} ${inst.accountCurrency}` +
           contextNote +
-          `; ${vol.note}; ${cg.note}; ${edge.note}${es ? `; ${es.note}` : ""}${desk.note ? `; ${desk.note}` : ""}${extraNote}`,
+          `; ${vol.note}; ${cg.note}; ${edge.note}; edge size ${Math.round(ec.edgeScale * 100)}%${es ? `, half-Kelly cap ${es.kellyCapPct.toFixed(1)}%` : ""}${desk.note ? `; ${desk.note}` : ""}${extraNote}`,
         payload: { order: response, plan, basis } as any,
       }, plan);
       ctx.placed?.add(inst.ins.tradableInstrumentId);

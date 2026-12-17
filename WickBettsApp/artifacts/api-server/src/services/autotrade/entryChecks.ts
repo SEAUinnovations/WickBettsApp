@@ -22,7 +22,7 @@ import { readAgainstText, readInputFor } from "./vision/chartReadCore.js";
 import { liveTrendGate } from "./htfTrendLive.js";
 import { laneQualifies, STARTER, starterQualifies, type GateStats, type ProfileSpec } from "./riskProfile.js";
 import { activeSession } from "./sessions.js";
-import { edgeEngage, edgeScore, edgeTags, learnedWeights, type EdgeRead } from "./setupScore.js";
+import { edgeDecision, edgeScore, edgeTags, learnedWeights, styleForPlaybook, type EdgeRead } from "./setupScore.js";
 import type { Bar } from "./strategy.js";
 import type { VBar } from "./volume.js";
 import { againstText, patternInputFor } from "./vision/visionAgent.js";
@@ -71,7 +71,7 @@ export interface EntryCheckInput {
 
 export type EntryCheck =
   | { ok: false; reason: string }
-  | { ok: true; edge: EdgeRead; tags: Tags; notes: { confluence: string; mix: string; trend: string }; starter: boolean; small: boolean; sprint: boolean };
+  | { ok: true; edge: EdgeRead; tags: Tags; notes: { confluence: string; mix: string; trend: string }; starter: boolean; small: boolean; sprint: boolean; edgeScale: number };
 
 export async function entryChecks(x: EntryCheckInput): Promise<EntryCheck> {
   const stats = (x.lane.stats ?? null) as { winRate?: number; confluence?: Partial<Record<ConfluenceKey, ConfluenceStat>>; mix?: MixStat } | null;
@@ -119,9 +119,10 @@ export async function entryChecks(x: EntryCheckInput): Promise<EntryCheck> {
   // The AI chart read (vision/chartRead.ts): 80%+ sure the other way blocks; otherwise a part of the edge.
   const ai = readInputFor(x.symbol, x.side, x.nowMs);
   if (ai.against) return { ok: false, reason: `${readAgainstText(ai.against)}: against this ${x.side === "buy" ? "long" : "short"}` };
-  const edge = withProfileSymbol(x.symbol, () => edgeScore(x.bars, x.side, { baseWinRate: stats?.winRate ?? null, rr: x.rr, weights: learnedWeights(stats?.confluence), pattern: pin.pattern, aiRead: ai.part }));
+  const edge = withProfileSymbol(x.symbol, () => edgeScore(x.bars, x.side, { baseWinRate: stats?.winRate ?? null, rr: x.rr, weights: learnedWeights(stats?.confluence), pattern: pin.pattern, aiRead: ai.part, style: styleForPlaybook(x.lane.playbook) }));
   const bar = sprint ? SPRINT.edge : small ? (x.small!.drought ? SMALL_ACCOUNT.droughtEdge : SMALL_ACCOUNT.edge) : starter ? STARTER.edge : x.profile.edge;
-  const eg = edgeEngage(edge, bar);
+  // EV decides; the edge only blocks when clearly against, otherwise it sets the size (edgeScale).
+  const eg = edgeDecision(edge, bar);
   if (!eg.ok) return { ok: false, reason: eg.reason };
-  return { ok: true, edge, tags, notes: { confluence: cg.note, mix: mg.reason, trend: tg.reason }, starter, small, sprint };
+  return { ok: true, edge, tags, notes: { confluence: cg.note, mix: mg.reason, trend: tg.reason }, starter, small, sprint, edgeScale: eg.scale };
 }

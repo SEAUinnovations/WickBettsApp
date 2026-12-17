@@ -9,8 +9,8 @@
 //                                        account goes back to its normal risk (auto risk /
 //                                        small account mode), more trades at normal size
 //   per day     stops for the day after 1 win or 2 losses; one trade open at a time
-//   setups      the entry agent (20 / 50 SMA pullbacks, smaEntry.ts) and the trend pullback
-//               (scalp.ts PULLBACK) only, with a backtest edge
+//   setups      any playbook (owner, Dec 17) paying 1:2 or better with a backtest edge
+//               (≥ minTrades trades, avg R > 0, PF ≥ minProfitFactor, real record not losing)
 //   checks      1H trend, chart-pattern / AI-read vetoes, market-context vetoes, spreads and the
 //               setup-edge bar (+0 / EV +0.10R); the SMA stack only where the lane proved it
 //   trailing    small account trail: break-even at +0.4R, then 0.6R behind the best price
@@ -28,7 +28,6 @@ export const SPRINT = {
   stopAfterWins: 1,
   stopAfterLosses: 2,
   maxOpen: 1,
-  playbooks: ["sma_entry_5m", "sma_entry_15m", "pullback_5m", "pullback_15m"] as string[],
   minTrades: 20,
   minProfitFactor: 1.1,
   minRecordTrades: 8,
@@ -87,7 +86,7 @@ export function sprintLaneQualifies(
   stats: { trades?: number; avgR?: number; profitFactor?: number | null; record?: { n: number; avgR: number } | null } | null | undefined,
   rr: number,
 ): { ok: true } | { ok: false; reason: string } {
-  if (!playbook || !SPRINT.playbooks.includes(playbook)) return { ok: false, reason: "not a sprint setup (entry agent or trend pullback only)" };
+  if (!playbook) return { ok: false, reason: "not a pipeline lane" };
   if (!["active", "probation", "learning"].includes(stage)) return { ok: false, reason: `${stage} lane` };
   if (rr < SPRINT.minRR - 1e-9) return { ok: false, reason: `pays ${rr.toFixed(2)}R (needs ${SPRINT.minRR}R)` };
   const s = stats ?? {};

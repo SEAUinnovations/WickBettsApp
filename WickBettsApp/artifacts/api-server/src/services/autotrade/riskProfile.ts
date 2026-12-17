@@ -292,7 +292,8 @@ export const RISK_PROFILES: Record<RiskProfile, ProfileSpec> = {
     laneGate: AGGRESSIVE_GATE,
     requireFullContext: true,
     // The strictest: price action, order flow and volume clearly with it, and a solid expected value.
-    edge: { minE: 0.25, minEV: 0.3 },
+    // minE = full size; weaker edges (down to the hard floor) trade smaller (setupScore.ts edgeDecision).
+    edge: { minE: 0.25, minEV: 0.15 },
     summary: "Best setups only: lanes with ≥45% wins (or ≥20% when each trade makes ≥+0.50R), profit factor ≥1.5 and ≥+0.20R a trade in the backtest, or a real record (bot and hand trades on the setup) that good; the best one per market (8 at most), with the trend and full market-context backing. 10% a trade under $1,000, one at a time; steps down to 7.5%, 5% and 3% as it grows (auto risk on). Session stops after two full losses, size halves after two losses in a row, halts 50% below its peak.",
   },
 };
