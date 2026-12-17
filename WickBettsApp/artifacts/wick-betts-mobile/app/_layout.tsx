@@ -3,6 +3,7 @@ import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { Platform } from 'react-native';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { TourProvider } from '@/components/onboarding/Tour';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ClerkProvider, ClerkLoaded } from '@clerk/expo';
@@ -179,7 +180,9 @@ export default function RootLayout() {
                     <SignalProvider>
                       <NotificationsProvider>
                         <AuthGate>
-                          <RootLayoutNav />
+                          <TourProvider>
+                            <RootLayoutNav />
+                          </TourProvider>
                         </AuthGate>
                       </NotificationsProvider>
                     </SignalProvider>
