@@ -20,6 +20,23 @@
 //   p   = σ( logit(p₀) + K·E )            p₀ = the lane's own win rate (clamped 15–85%)
 //   EV  = p·RR − (1 − p)                  in R, RR = target / stop
 //
+// Setup style (Dec 17 review): the equation used to read every trade as a momentum breakout,
+// so on Dec 16–17 its volume part was negative on 93% of signals (−0.50 on 68 of 90) and
+// price action on 73%: buying below value or selling above it, and trading into a level
+// against the 15m trend, is exactly what reversals and pullbacks do. Only 3 of 90 signals
+// reached Aggressive's +0.25. Now, by the lane's playbook (styleForPlaybook):
+//   momentum   (ORB, gap & go, EMA cross, patterns)  as before
+//   pullback   (trend pullback, scalp, 20/50 SMA entry)  the profile reads value-side
+//              entries as + (buying back below value in an uptrend), chasing as −
+//   reversion  (key-level / Asia reversals, liquidity grabs, candles at levels, gap fill,
+//              S/R+FVG)  value-side +, and the 15m trend and structure are left out of
+//              price action (the 1H trend gate already guards direction)
+// Bars whose volume is flat (no real volume on the feed) drop volume and order flow.
+//
+// Engaging (edgeDecision, futures bots): EV must clear the profile's minEV, and only an edge
+// below EDGE_HARD_FLOOR (clearly against) blocks; between the floor and the profile's minE
+// the trade is taken smaller (half size at the floor, full at minE).
+//
 // Default weights 0.40 / 0.25 / 0.20 / 0.15, plus 0.15 for the AI chart read (vision/chartRead.ts),
 // renormalised over the parts present (without a pattern or a read: ~0.47 / 0.29 / 0.24); a
 // lane's backtest re-weights PA / OF / V by how much each has proven to separate winners
@@ -70,6 +87,29 @@ const mean = (xs: Array<number | null>) => {
 };
 const logit = (p: number) => Math.log(p / (1 - p));
 const sigmoid = (x: number) => 1 / (1 + Math.exp(-x));
+
+export type SetupStyle = "momentum" | "pullback" | "reversion";
+
+/** The style a playbook trades in (by its key, e.g. "reversal_15m"). Unknown → momentum. */
+export function styleForPlaybook(key: string | null | undefined): SetupStyle {
+  const k = key ?? "";
+  if (/^(reversal_|asia_reversal_|sweep_|candles_|gap_fill_|smc_)/.test(k)) return "reversion";
+  if (/^(pullback_|scalp_|sma_entry_)/.test(k)) return "pullback";
+  return "momentum";
+}
+
+/** Below this combined edge a setup is clearly against the trade: never taken. */
+export const EDGE_HARD_FLOOR = -0.3;
+
+/** True when the feed's volume barely changes bar to bar (no real volume): volume reads mean nothing. */
+export function flatVolume(bars: VBar[], n = 40): boolean {
+  const v = bars.slice(-n).map((b) => b.v ?? 0);
+  if (v.length < 10) return false;
+  const m = v.reduce((a, b) => a + b, 0) / v.length;
+  if (!(m > 0)) return true;
+  const sd = Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / v.length);
+  return sd / m < 0.05;
+}
 
 /** Price action for the side: candle at a level, structure, trend, room. */
 export function priceAction(bars: VBar[], side: Side): EdgeRead["pa"] {
@@ -123,21 +163,30 @@ export function orderFlow(bars: VBar[], side: Side): number | null {
   return mean([v.cvdSlope === null ? null : clip((v.cvdSlope * dir) / 0.2), barD === null ? null : clip(barD * dir * 1.5)]);
 }
 
-/** Volume for the side: relative volume and the profile's value area. */
-export function volumeRead(bars: VBar[], side: Side): number | null {
+/**
+ * Volume for the side: relative volume and the profile's value area. Momentum setups want
+ * acceptance beyond value; pullbacks and reversions want the entry on the value side
+ * (a long from below value, a short from above it), so the profile part flips for them.
+ */
+export function volumeRead(bars: VBar[], side: Side, style: SetupStyle = "momentum"): number | null {
   const v = volumeConfluence(bars, side);
   if (v.score === null) return null;
-  return mean([v.rvol === null ? null : v.parts.rvol, v.profile === null ? null : v.parts.profile]);
+  const profile = v.profile === null ? null : style === "momentum" ? v.parts.profile : -v.parts.profile;
+  return mean([v.rvol === null ? null : v.parts.rvol, profile]);
 }
 
 /**
  * The whole read. baseWinRate: the lane's own win rate (backtest), rr: target / stop.
  * weights: the lane's learned weights, or the defaults.
  */
-export function edgeScore(bars: VBar[], side: Side, opts: { baseWinRate?: number | null; rr?: number | null; weights?: EdgeWeights | null; pattern?: { side: Side; p: number } | null; aiRead?: number | null } = {}): EdgeRead {
+export function edgeScore(bars: VBar[], side: Side, opts: { baseWinRate?: number | null; rr?: number | null; weights?: EdgeWeights | null; pattern?: { side: Side; p: number } | null; aiRead?: number | null; style?: SetupStyle } = {}): EdgeRead {
+  const style = opts.style ?? "momentum";
   const pa = priceAction(bars, side);
   // Candles (patterns at levels, long-wick rejections, liquidity grabs) count double in PA (owner, Dec 16).
-  const parts = { pa: mean([pa.candles, pa.candles, pa.structure, pa.trend, pa.room]), of: orderFlow(bars, side), vol: volumeRead(bars, side), cp: chartPatternPart(side, opts.pattern), ai: opts.aiRead ?? null };
+  // Reversions trade into a level against the short-term trend by design: trend and structure are left out.
+  const paParts = style === "reversion" ? [pa.candles, pa.candles, pa.room] : [pa.candles, pa.candles, pa.structure, pa.trend, pa.room];
+  const flat = flatVolume(bars);
+  const parts = { pa: mean(paParts), of: flat ? null : orderFlow(bars, side), vol: flat ? null : volumeRead(bars, side, style), cp: chartPatternPart(side, opts.pattern), ai: opts.aiRead ?? null };
   const w = opts.weights ?? DEFAULT_WEIGHTS;
   let wsum = 0;
   let e = 0;
@@ -202,6 +251,18 @@ export interface EdgeGate {
 }
 
 /** Engage or not, with the reason. */
+/**
+ * Futures bots' engage rule: EV must clear the gate's minEV; the edge blocks only below
+ * EDGE_HARD_FLOOR. scale = size for the edge: 0.5 at the floor rising to 1 at the gate's minE.
+ */
+export function edgeDecision(r: EdgeRead, g: EdgeGate): { ok: true; scale: number } | { ok: false; reason: string } {
+  if (r.e < EDGE_HARD_FLOOR) return { ok: false, reason: `setup edge clearly against: ${r.note} (blocks below ${EDGE_HARD_FLOOR.toFixed(2)})` };
+  if (r.ev < g.minEV) return { ok: false, reason: `expected value too low: ${r.note} (needs EV ≥ ${g.minEV >= 0 ? "+" : ""}${g.minEV.toFixed(2)}R)` };
+  if (r.e >= g.minE) return { ok: true, scale: 1 };
+  const span = Math.max(0.05, g.minE - EDGE_HARD_FLOOR);
+  return { ok: true, scale: Math.max(0.5, Math.min(1, 0.5 + (0.5 * (r.e - EDGE_HARD_FLOOR)) / span)) };
+}
+
 export function edgeEngage(r: EdgeRead, g: EdgeGate): { ok: true } | { ok: false; reason: string } {
   if (r.e < g.minE) return { ok: false, reason: `setup edge too weak: ${r.note} (needs edge ≥ ${g.minE >= 0 ? "+" : ""}${g.minE.toFixed(2)})` };
   if (r.ev < g.minEV) return { ok: false, reason: `expected value too low: ${r.note} (needs EV ≥ ${g.minEV >= 0 ? "+" : ""}${g.minEV.toFixed(2)}R)` };

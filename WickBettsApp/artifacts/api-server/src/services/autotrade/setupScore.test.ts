@@ -88,3 +88,35 @@ test("the chart-pattern part: with the pattern lifts the edge, against it lowers
   // A coin-flip pattern adds nothing either way.
   assert.equal(edgeScore(bars, "buy", { pattern: { side: "sell", p: 0.5 } }).parts.cp, -0);
 });
+
+// ── Dec 17 review: setup styles, flat volume, edge sets size instead of blocking ──
+import { EDGE_HARD_FLOOR, edgeDecision, flatVolume, styleForPlaybook } from "./setupScore.js";
+
+test("playbook styles", () => {
+  assert.equal(styleForPlaybook("reversal_15m"), "reversion");
+  assert.equal(styleForPlaybook("sweep_5m"), "reversion");
+  assert.equal(styleForPlaybook("sma_entry_5m"), "pullback");
+  assert.equal(styleForPlaybook("pullback_15m"), "pullback");
+  assert.equal(styleForPlaybook("orb_15m"), "momentum");
+  assert.equal(styleForPlaybook(null), "momentum");
+});
+
+test("flat volume is detected", () => {
+  const flat = Array.from({ length: 40 }, (_, i) => ({ t: i, o: 1, h: 1, l: 1, c: 1, v: 100 }));
+  const real = flat.map((b, i) => ({ ...b, v: 50 + (i % 7) * 30 }));
+  assert.equal(flatVolume(flat), true);
+  assert.equal(flatVolume(real), false);
+});
+
+test("edge decision: EV decides, the edge only blocks when clearly against, and sets the size", () => {
+  const read = (e: number, ev: number) => ({ e, ev, p: 0.5, parts: { pa: null, of: null, vol: null, cp: null, ai: null }, pa: { candles: null, structure: null, trend: null, room: null }, weights: { pa: 0.4, of: 0.25, vol: 0.2, cp: 0.15, ai: 0.15 }, note: "" });
+  const g = { minE: 0.25, minEV: 0.15 };
+  const full = edgeDecision(read(0.3, 0.5), g);
+  assert.ok(full.ok && full.scale === 1);
+  const mid = edgeDecision(read(-0.025, 0.4), g);
+  assert.ok(mid.ok && Math.abs(mid.scale - 0.75) < 1e-9);
+  const floor = edgeDecision(read(EDGE_HARD_FLOOR, 0.4), g);
+  assert.ok(floor.ok && Math.abs(floor.scale - 0.5) < 1e-9);
+  assert.equal(edgeDecision(read(-0.31, 0.4), g).ok, false);
+  assert.equal(edgeDecision(read(0.5, 0.1), g).ok, false);
+});

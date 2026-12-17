@@ -51,6 +51,8 @@ export interface Account {
     peakCash?: number;
     /** Small account mode (smallAccount.ts): auto = on under $1,000 cash. */
     small?: { mode?: 'auto' | 'on' | 'off'; maxLots?: number | null };
+    /** Sprint risk level (sprint.ts), demo only. */
+    sprint?: { on?: boolean; startCash?: number; graduatedAt?: string };
     last?: { riskPct: number; tierRiskPct: number; maxOpen: number; sessionLossPct: number; drawdownPct: number; lossesInARow: number; cash: number; note: string; block: string | null };
   } | null;
   lastCredit?: number | null;
