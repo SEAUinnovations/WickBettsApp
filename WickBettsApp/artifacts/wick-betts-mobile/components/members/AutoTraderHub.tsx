@@ -40,12 +40,12 @@ import {
 } from '@/components/members/api';
 import { BotLookCard } from '@/components/ashheads/BotLook';
 import { DataFeedCard } from '@/components/members/DataFeedCard';
+import { BotBuilder } from '@/components/members/BotBuilder';
 import { BotWorld } from '@/components/autotrade/world3d/BotWorld';
 import { useMemberWorld } from '@/components/members/memberWorld';
 import { useActive } from '@/hooks/useActive';
 
 type Tab = 'orders' | 'strategies' | 'credits';
-const MARKETS = ['stocks', 'options', 'futures', 'crypto'] as const;
 
 const FEATURES: { icon: React.ComponentProps<typeof Ionicons>['name']; title: string; body: string }[] = [
   { icon: 'shield-checkmark-outline', title: 'Every order has a stop', body: 'A stop loss on every entry, and you see the entry, stop and target before you approve.' },
@@ -172,7 +172,7 @@ export default function AutoTraderHub() {
                   </Text>
                   {!me.enabled ? <Text style={ui.warn}>Member bots are paused right now; proposals resume when they're back on.</Text> : null}
                 </Card>
-                {!me.ready ? <Setup me={me} onDone={loadMe} /> : null}
+                {!me.ready ? <Setup me={me} onDone={loadMe} /> : <YourBots me={me} onChange={loadMe} />}
                 <BotLookCard />
                 <View style={{ marginTop: 14 }}>
                   <Chips options={['orders', 'strategies', 'credits'] as const} value={tab} onChange={setTab}
@@ -658,9 +658,6 @@ function YearlySwitch({ onChange }: { onChange: () => void }) {
 function Setup({ me, onDone }: { me: MemberMe; onDone: () => void }) {
   const colors = useColors();
   const api = useMemberApi();
-  const [markets, setMarkets] = useState<string[]>(me.profile?.markets ?? []);
-  const [experience, setExperience] = useState<string | null>(me.profile?.experience ?? null);
-  const [risk, setRisk] = useState<string | null>(me.profile?.riskLevel ?? null);
   const [agreement, setAgreement] = useState<{ version: string; text: string; hash: string } | null>(null);
   const [understood, setUnderstood] = useState(false);
   const [name, setName] = useState('');
@@ -671,19 +668,6 @@ function Setup({ me, onDone }: { me: MemberMe; onDone: () => void }) {
   useEffect(() => {
     void api<{ version: string; text: string; hash: string }>('/members/agreement').then(setAgreement).catch(() => undefined);
   }, [api]);
-
-  const saveProfile = async () => {
-    setBusy(true);
-    try {
-      await api('/members/profile', 'PUT', { markets, experience, riskLevel: risk });
-      setMsg('');
-      onDone();
-    } catch (e) {
-      setMsg(e instanceof Error ? e.message : 'Could not save');
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const sign = async () => {
     if (!agreement) return;
@@ -700,30 +684,13 @@ function Setup({ me, onDone }: { me: MemberMe; onDone: () => void }) {
     }
   };
 
-  const pick = (opt: string, on: boolean) => setMarkets((m) => (on ? m.filter((x) => x !== opt) : [...m, opt]));
-
   return (
     <Card style={{ marginTop: 14 }}>
       <Text style={[ui.cardTitle, { color: colors.foreground }]}>Set up your bot</Text>
-      <Text style={[ui.small, { color: colors.mutedForeground }]}>Two steps: a few answers, then the member agreement.</Text>
+      <Text style={[ui.small, { color: colors.mutedForeground }]}>Two steps: build your bot, then sign the member agreement.</Text>
 
-      <Text style={[ui.section, { color: colors.mutedForeground }]}>1 · ABOUT YOU {profileDone ? '✓' : ''}</Text>
-      <Text style={[ui.fieldLabel, { color: colors.mutedForeground }]}>Markets you want to trade</Text>
-      <View style={ui.chips}>
-        {MARKETS.map((m) => {
-          const on = markets.includes(m);
-          return (
-            <Pressable key={m} onPress={() => pick(m, on)} style={[ui.chip, { borderColor: on ? colors.primary : colors.border, backgroundColor: on ? colors.secondary : 'transparent' }]} accessibilityRole="checkbox" accessibilityState={{ checked: on }}>
-              <Text style={[ui.chipText, { color: on ? colors.primary : colors.mutedForeground }]}>{m}</Text>
-            </Pressable>
-          );
-        })}
-      </View>
-      <Text style={[ui.fieldLabel, { color: colors.mutedForeground, marginTop: 8 }]}>Experience</Text>
-      <NullChips options={['new', 'some', 'experienced']} value={experience} onChange={setExperience} labels={{ new: 'New to trading', some: 'Some', experienced: 'Experienced' }} />
-      <Text style={[ui.fieldLabel, { color: colors.mutedForeground, marginTop: 8 }]}>Risk level (sets position size only)</Text>
-      <NullChips options={['low', 'medium', 'high']} value={risk} onChange={setRisk} labels={{ low: 'Low · 0.5% per trade', medium: 'Medium · 1%', high: 'High · 2%' }} />
-      <View style={ui.btnRow}><Btn label={profileDone ? 'Update answers' : 'Save answers'} icon="save-outline" onPress={saveProfile} disabled={busy} /></View>
+      <Text style={[ui.section, { color: colors.mutedForeground }]}>1 · BUILD YOUR BOT {profileDone ? '✓' : ''}</Text>
+      <BotBuilder me={me} onSaved={onDone} />
 
       <Text style={[ui.section, { color: colors.mutedForeground }]}>2 · MEMBER AGREEMENT {me.agreement.accepted ? '✓' : ''}</Text>
       {me.agreement.accepted ? (
@@ -750,23 +717,22 @@ function Setup({ me, onDone }: { me: MemberMe; onDone: () => void }) {
   );
 }
 
-function NullChips({ options, value, onChange, labels }: { options: string[]; value: string | null; onChange: (v: string) => void; labels?: Record<string, string> }) {
+/** After setup: the bot builder stays here to change bots, with each bot's starter strategy. */
+function YourBots({ me, onChange }: { me: MemberMe; onChange: () => void }) {
   const colors = useColors();
+  const [open, setOpen] = useState(me.openPositions === 0 && me.pendingOrders === 0);
   return (
-    <View style={ui.chips}>
-      {options.map((o) => {
-        const on = o === value;
-        return (
-          <Pressable key={o} onPress={() => onChange(o)} style={[ui.chip, { borderColor: on ? colors.primary : colors.border, backgroundColor: on ? colors.secondary : 'transparent' }]} accessibilityRole="button" accessibilityState={{ selected: on }}>
-            <Text style={[ui.chipText, { color: on ? colors.primary : colors.mutedForeground }]}>{labels?.[o] ?? o}</Text>
-          </Pressable>
-        );
-      })}
-    </View>
+    <Card style={{ marginTop: 14 }}>
+      <Pressable onPress={() => setOpen((o) => !o)} style={ui.rowBetween} accessibilityRole="button" accessibilityState={{ expanded: open }}>
+        <Text style={[ui.cardTitle, { color: colors.foreground }]}>Your bots</Text>
+        <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={16} color={colors.mutedForeground} />
+      </Pressable>
+      {open ? <BotBuilder me={me} onSaved={onChange} /> : (
+        <Text style={[ui.small, { color: colors.mutedForeground }]}>{(me.profile?.markets ?? []).join(', ')} · {me.profile?.riskLevel} risk. Tap to change or pick a starter strategy.</Text>
+      )}
+    </Card>
   );
 }
-
-// ── Orders: approve or skip every one ───────────────────────────────────────
 
 function useNow(ms = 1000) {
   const [now, setNow] = useState(Date.now());
