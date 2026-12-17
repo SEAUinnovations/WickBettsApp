@@ -979,7 +979,7 @@ router.post("/accounts/:id/refresh-balance", async (req: Request, res: Response)
     client.forgetAccountCache();
     await refreshBalance(acct);
     const fresh = await loadAccount(acct.id);
-    const others = (await client.listAccounts().catch(() => []))
+    const others = (await client.listAccounts().catch(() => [] as Awaited<ReturnType<typeof client.listAccounts>>))
       .filter((a) => a.accNum !== acct.brokerAccNum || a.id !== acct.brokerAccountId)
       .map((a) => ({ id: a.id, accNum: a.accNum, name: a.name, balance: a.balance, currency: a.currency }));
     res.json({ ok: true, at: new Date().toISOString(), cash: fresh?.lastCashBalance ?? null, equity: fresh?.lastEquity ?? null, credit: fresh?.lastCredit ?? null, others });
@@ -988,33 +988,56 @@ router.post("/accounts/:id/refresh-balance", async (req: Request, res: Response)
   }
 });
 
-// POST /api/admin/autotrade/accounts/:id/balance-is-credit — the owner confirms the
-// broker's Balance is trade credit, not cash (Dec 16: a blown GenesisFX live account showed
-// its leftover credit as Balance with no credit field). Marks the current Balance as credit:
-// cash drops to zero, the bot stops (account blown), and a later deposit shows as cash.
-// { clear: true } undoes it.
+// POST /api/admin/autotrade/accounts/:id/balance-is-credit — the owner says how much of the
+// broker's Balance is trade credit (GenesisFX shows it inside Balance with no credit field).
+// { amount } = that much is credit (default: all of it, a blown account); { clear: true } undoes.
+// Cash = Balance − credit everywhere (risk, balances, journal). The cash-flow tracker restarts
+// from the new cash, so moving money into "credit" is never read as a withdrawal.
 router.post("/accounts/:id/balance-is-credit", async (req: Request, res: Response) => {
   const acct = await loadAccount(String(req.params.id));
   if (!acct) {
     res.status(404).json({ error: "Account not found" });
     return;
   }
-  if ((req.body as { clear?: boolean } | undefined)?.clear === true) {
-    await db.update(autotradeAccountsTable).set({ tradeCreditUsd: null, updatedAt: new Date() }).where(eq(autotradeAccountsTable.id, acct.id));
-    await logEvent({ accountId: acct.id, kind: "settings", message: "Owner credit mark cleared: credit read from the broker again" });
-    res.json({ ok: true, tradeCreditUsd: null });
-    return;
-  }
+  const body = (req.body ?? {}) as { clear?: boolean; amount?: unknown };
   try {
     const state = await clientFor(acct).getAccountState(acct.brokerAccountId, acct.brokerAccNum);
-    if (state.balance === null || state.balance <= 0) {
-      res.status(400).json({ error: "The broker shows no balance to mark as credit." });
+    if (state.balance === null) {
+      res.status(502).json({ error: "The broker didn't return a balance." });
       return;
     }
-    const credit = Number(state.balance.toFixed(2));
-    await db.update(autotradeAccountsTable).set({ tradeCreditUsd: credit, lastCashBalance: 0, lastCredit: credit, updatedAt: new Date() } as any).where(eq(autotradeAccountsTable.id, acct.id));
-    await logEvent({ accountId: acct.id, kind: "settings", message: `Owner confirmed the broker balance ${credit.toFixed(2)} is trade credit, not cash: cash 0, no more trades until a deposit` });
-    res.json({ ok: true, tradeCreditUsd: credit });
+    let credit: number | null = null;
+    if (body.clear !== true) {
+      const amt = body.amount === undefined || body.amount === null || body.amount === "" ? state.balance : Number(body.amount);
+      if (!Number.isFinite(amt) || amt <= 0 || amt > state.balance + 0.005) {
+        res.status(400).json({ error: `Credit must be above 0 and at most the balance (${state.balance.toFixed(2)}).` });
+        return;
+      }
+      credit = Math.round(amt * 100) / 100;
+    }
+    const cash = Math.max(0, Math.round((state.balance - (credit ?? 0)) * 100) / 100);
+    const a = acct as typeof acct & { depositsUsd?: number | null; withdrawalsUsd?: number | null };
+    const flows = (a.depositsUsd ?? 0) - (a.withdrawalsUsd ?? 0);
+    const now = new Date();
+    // Money relabelled as credit isn't a trading loss: the drawdown peak and today's start move with it.
+    const delta = (credit ?? 0) - (acct.tradeCreditUsd ?? 0);
+    const rs = riskStateOf((acct as { riskState?: unknown }).riskState);
+    const riskState = rs.peakCash ? { ...rs, peakCash: Math.max(0, Math.round((rs.peakCash - delta) * 100) / 100), last: undefined } : rs;
+    const dayStartEquity = acct.dayStartEquity !== null && acct.dayStartEquity !== undefined ? Math.max(0, acct.dayStartEquity - delta) : acct.dayStartEquity;
+    await db
+      .update(autotradeAccountsTable)
+      .set({ tradeCreditUsd: credit, lastCashBalance: credit === null ? acct.lastCashBalance : cash, lastCredit: credit ?? 0, cashBaselineUsd: cash, cashBaselineAt: now, flowsAtBaselineUsd: flows, pendingCashFlow: null, riskState, dayStartEquity, updatedAt: now } as any)
+      .where(eq(autotradeAccountsTable.id, acct.id));
+    await refreshBalance({ ...acct, tradeCreditUsd: credit } as typeof acct).catch(() => undefined);
+    await logEvent({
+      accountId: acct.id,
+      kind: "settings",
+      message:
+        credit === null
+          ? "Owner credit cleared: credit read from the broker again"
+          : `Owner set trade credit ${credit.toFixed(2)} of the broker balance ${state.balance.toFixed(2)}: cash ${cash.toFixed(2)}${cash <= 0 ? " (account blown, no more trades until a deposit)" : ""}`,
+    });
+    res.json({ ok: true, tradeCreditUsd: credit, cash });
   } catch (err) {
     res.status(502).json({ error: `Could not read the balance: ${errMsg(err)}` });
   }
@@ -1026,7 +1049,10 @@ router.post("/accounts/:id/resume", async (req: Request, res: Response) => {
   const before = await loadAccount(String(req.params.id));
   // Resuming starts a new peak for the auto risk engine, so its drawdown cut starts fresh.
   const rs = riskStateOf((before as { riskState?: unknown } | null)?.riskState);
-  const riskState = before?.lastEquity && before.lastEquity > 0 ? { ...rs, peakCash: before.lastEquity, peakAt: new Date().toISOString() } : rs;
+  // The new peak is today's cash (credit out; the drawdown is measured on cash), and the
+  // last plan is dropped so the app doesn't keep showing the old "no new trades" until the next pass.
+  const cashNow = before?.lastCashBalance && before.lastCashBalance > 0 ? before.lastCashBalance : before?.lastEquity;
+  const riskState = cashNow && cashNow > 0 ? { ...rs, peakCash: cashNow, peakAt: new Date().toISOString(), last: undefined } : { ...rs, last: undefined };
   const result = await db
     .update(autotradeAccountsTable)
     .set({ haltedReason: null, haltedAt: null, updatedAt: new Date(), riskState } as any)

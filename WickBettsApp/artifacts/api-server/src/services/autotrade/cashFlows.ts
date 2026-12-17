@@ -486,3 +486,46 @@ export async function deleteCashFlow(acct: AutotradeAccount, flowId: string): Pr
   await logEvent({ accountId: acct.id, kind: "settings", message: `${p.kind === "deposit" ? "Deposit" : "Withdrawal"} of $${p.amount.toFixed(2)} logged by hand was removed` });
   return { ok: true };
 }
+
+/**
+ * Dec 16 (owner): WICKBOT's trade credit is a fixed 319.76, left in Balance when the cash
+ * ran out. It never changes and only backs margin; everything above it is cash. Sets the
+ * credit once, so cash = balance − 319.76 everywhere, and starts the drawdown peak and
+ * today's session from that cash (the owner measures from the starting cash). The cash-flow
+ * tracker restarts there too, so the relabel isn't read as a withdrawal.
+ */
+export const WICKBOT_CREDIT_USD = 319.76;
+export async function repairDec16Credit(): Promise<void> {
+  const accounts = ((await db.select().from(autotradeAccountsTable)) as AutotradeAccount[]).filter((a) => a.label === "WICKBOT" && a.environment === "live");
+  for (const acct of accounts) {
+    const done = (await db.select({ id: autotradeEventsTable.id }).from(autotradeEventsTable).where(and(eq(autotradeEventsTable.accountId, acct.id), eq(autotradeEventsTable.kind, "repair"), eq(autotradeEventsTable.message, "dec16-credit"))).limit(1)) as Array<{ id: string }>;
+    if (done.length) continue;
+    if (acct.tradeCreditUsd === null || acct.tradeCreditUsd === undefined) {
+      const balance = (acct.lastCashBalance ?? 0) + (acct.lastCredit ?? 0);
+      const cash = Math.max(0, Math.round((balance - WICKBOT_CREDIT_USD) * 100) / 100);
+      const a = acct as AutotradeAccount & { depositsUsd?: number | null; withdrawalsUsd?: number | null };
+      const rs = riskStateOf((acct as { riskState?: unknown }).riskState);
+      const now = new Date();
+      await db
+        .update(autotradeAccountsTable)
+        .set({
+          tradeCreditUsd: WICKBOT_CREDIT_USD,
+          lastCredit: WICKBOT_CREDIT_USD,
+          lastCashBalance: cash,
+          lastEquity: cash,
+          cashBaselineUsd: cash,
+          cashBaselineAt: now,
+          flowsAtBaselineUsd: (a.depositsUsd ?? 0) - (a.withdrawalsUsd ?? 0),
+          pendingCashFlow: null,
+          dayStartEquity: cash,
+          riskState: { ...rs, peakCash: cash > 0 ? cash : rs.peakCash, peakAt: now.toISOString(), last: undefined },
+          ...(acct.haltedReason && /^Auto risk: down/.test(acct.haltedReason) ? { haltedReason: null, haltedAt: null } : {}),
+          updatedAt: now,
+        } as any)
+        .where(eq(autotradeAccountsTable.id, acct.id));
+      await logEvent({ accountId: acct.id, kind: "settings", message: `Trade credit fixed at ${WICKBOT_CREDIT_USD.toFixed(2)} (margin only, never risked): cash ${cash.toFixed(2)} of the ${balance.toFixed(2)} balance. The drawdown peak and today's session start from that cash.` });
+    }
+    await db.insert(autotradeEventsTable).values({ id: randomUUID(), accountId: acct.id, kind: "repair", message: "dec16-credit" } as any);
+    logger.info(`[autotrade] ${acct.label}: trade credit fixed at ${WICKBOT_CREDIT_USD}`);
+  }
+}

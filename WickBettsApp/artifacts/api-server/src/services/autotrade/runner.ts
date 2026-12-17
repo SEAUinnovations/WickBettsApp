@@ -292,6 +292,16 @@ function checkDataHealth() {
  * Tracks the peak cash and keeps the latest plan on the account for the app.
  */
 async function autoPlanFor(acct: AutotradeAccount, cash: number, rules: RiskRules, closedCash: number | null = null): Promise<AutoRiskPlan | null> {
+  // Fresh from the database: clearing a halt (a new peak) while this pass ran must not be overwritten by its old copy.
+  const [row] = (await db
+    .select({ riskState: autotradeAccountsTable.riskState, haltedReason: autotradeAccountsTable.haltedReason })
+    .from(autotradeAccountsTable)
+    .where(eq(autotradeAccountsTable.id, acct.id))
+    .limit(1)) as Array<{ riskState: unknown; haltedReason: string | null }>;
+  if (row) {
+    (acct as { riskState?: unknown }).riskState = row.riskState;
+    acct.haltedReason = row.haltedReason;
+  }
   const st = riskStateOf((acct as { riskState?: unknown }).riskState);
   if (!autoOn(st) || !(cash > 0)) return null;
   // The peak and the drawdown follow the closed cash, not open P&L: a run of open hand trades
@@ -425,6 +435,7 @@ export const agentSchedule = {
 export async function runAutotradeTick(now = new Date()): Promise<void> {
   if (running) return;
   running = true;
+  if (startupRepairs) await Promise.race([startupRepairs, new Promise((r) => setTimeout(r, 60_000))]);
   // Let a fast position pass finish first so two passes never move the same stop.
   for (let i = 0; i < 25 && fastRunning; i++) await new Promise((r) => setTimeout(r, 200));
   try {
@@ -867,10 +878,11 @@ const trailState = new Map<string, TrackedTrade>();
  * What the bot knows about one open position (key "<accountId>:<positionId>",
  * the trades dashboard's id): its lane and the stat card it entered on.
  */
-export function trackedTradeInfo(key: string): { strategyId: string | null; why: string; basis: TradeBasis | null; hand: boolean; adopted: boolean } | null {
+export function trackedTradeInfo(key: string): { strategyId: string | null; why: string; basis: TradeBasis | null; hand: boolean; adopted: boolean; stop: number | null; initialStop: number | null; target: number | null; trailed: boolean } | null {
   const st = trailState.get(key);
   if (!st) return null;
-  return { strategyId: st.strategyId, why: st.why, basis: st.basis ?? null, hand: !!st.hand, adopted: !!st.adopted };
+  const px = (v: number | null | undefined) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
+  return { strategyId: st.strategyId, why: st.why, basis: st.basis ?? null, hand: !!st.hand, adopted: !!st.adopted, stop: px(st.stop), initialStop: px(st.initialStop), target: px(st.target), trailed: !!st.trailed };
 }
 /** Last time each account's broker stops were read over REST (the stream doesn't carry them). */
 const stopAudit = new Map<string, number>();
@@ -2283,11 +2295,17 @@ async function fastPositionPass(): Promise<void> {
 
 let started = false;
 let lastStatusLogAt = 0;
+/** One-time balance repairs at start; ticks wait for them (at most a minute). */
+let startupRepairs: Promise<void> | null = null;
 
 export function startAutotradeRunner(): void {
   // A capital reset that raced a tick could trip a fake daily-loss halt: clear those (once, at start).
   setTimeout(() => void clearResetHalts().then((names) => names.forEach((n) => logger.info(`[autotrade] ${n}: false halt from the capital reset cleared`))).catch(() => undefined), 5_000);
-  setTimeout(() => void import("./cashFlows.js").then(async (m) => { await m.repairDec15Transfers(); await m.repairDec15TransfersV2(); }).catch((err) => logger.warn(`[autotrade] Dec 15 transfer repair: ${err instanceof Error ? err.message : String(err)}`)), 12_000);
+  // One-time balance repairs run before the first tick (the tick waits for them): a pass that read the
+  // balance mid-repair would see the old cash and log the difference as a deposit or withdrawal.
+  startupRepairs = import("./cashFlows.js")
+    .then(async (m) => { await m.repairDec15Transfers(); await m.repairDec15TransfersV2(); await m.repairDec16Credit(); })
+    .catch((err) => logger.warn(`[autotrade] balance repairs: ${err instanceof Error ? err.message : String(err)}`));
   setTimeout(() => void clearCreditHalts().catch((err) => logger.warn(`[autotrade] credit halt check: ${err instanceof Error ? err.message : String(err)}`)), 8_000);
   if (started) return;
   started = true;

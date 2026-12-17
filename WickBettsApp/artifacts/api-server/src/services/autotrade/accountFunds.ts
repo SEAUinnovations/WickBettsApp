@@ -66,7 +66,8 @@ export function accountFunds(x: {
   /** Sum of open positions' P&L, when the caller has it (else read from the broker's state). */
   openPnl?: number | null;
 }): AccountFunds {
-  const leverage = x.leverage && x.leverage >= 1 ? x.leverage : DEFAULT_LEVERAGE;
+  // GenesisFX accounts are always 1:500 (owner, Dec 16); a saved leverage is ignored.
+  const leverage = DEFAULT_LEVERAGE;
   const reported = find(x.raw, CREDIT_KEYS);
   const openPnl = x.openPnl ?? find(x.raw, OPEN_PNL_KEYS);
   // Auto: what equity holds beyond the balance and the open trades.

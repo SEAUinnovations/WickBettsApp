@@ -136,6 +136,7 @@ export default function AdminJournalScreen() {
   const envStats = (data?.accountStats ?? []).filter((r) => (env === 'live' ? r.live : !r.live));
   const balRows = envStats.filter((r) => r.cashUsd !== null);
   const balTotal = balRows.reduce((a, r) => a + (r.cashUsd ?? 0), 0);
+  const creditTotal = balRows.reduce((a, r) => a + (r.creditUsd ?? 0), 0);
   const entries = (data?.entries ?? []).filter((e) => (source === 'all' || e.source === source) && (env === 'live' ? e.live : !e.live));
   const days = useMemo(() => {
     const f = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -206,6 +207,12 @@ export default function AdminJournalScreen() {
                 <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 14 }}>${(r.cashUsd ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</Text>
               </View>
             )) : <Text style={{ color: colors.mutedForeground, fontSize: 11, alignSelf: 'flex-end' }}>{balRows[0]!.account} · cash at the broker</Text>}
+            {creditTotal > 0 ? (
+              <View style={{ justifyContent: 'flex-end' }}>
+                <Text style={{ color: colors.mutedForeground, fontSize: 11 }}>Trade credit (fixed, margin only)</Text>
+                <Text style={{ color: colors.mutedForeground, fontFamily: 'Inter_700Bold', fontSize: 14 }}>{usd(creditTotal).replace(/^\+/, '')}</Text>
+              </View>
+            ) : null}
           </View>
         ) : null}
 
@@ -223,7 +230,7 @@ export default function AdminJournalScreen() {
           </View>
 
           <View style={[ui.rowBetween, { marginTop: 8 }]}>
-            <Stat label="Month P&L" value={usd(monthPnl)} color={monthPnl >= 0 ? GREEN : RED} />
+            <Stat label="Month trade P&L" value={usd(monthPnl)} color={monthPnl >= 0 ? GREEN : RED} />
             <Stat label="Trades" value={String(monthTrades)} />
             <Stat label="Win rate" value={monthTrades ? `${Math.round((monthWins / monthTrades) * 100)}%` : '—'} />
             <Stat label="Days" value={`${greenDays}G / ${redDays}R`} />

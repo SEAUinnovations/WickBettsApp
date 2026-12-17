@@ -28,6 +28,39 @@ export interface DashboardTrade {
   link?: string;
   /** The lane / playbook behind the entry and its stat card (tradeBasis.ts). */
   basis?: TradeBasis | null;
+  /** Stop and take-profit prices, and what the position makes or loses at each (estimates, account currency). */
+  stop?: number | null;
+  target?: number | null;
+  initialStop?: number | null;
+  stopUsd?: number | null;
+  targetUsd?: number | null;
+  /** Loss at the stop as first placed: 1R in money. */
+  riskUsd?: number | null;
+  trailed?: boolean;
+}
+
+/**
+ * Money per 1.0 of price for a whole position, from its live P&L when price has moved
+ * enough to read it (exact: includes contract size and currency conversion), else from
+ * lots × contract size (USD-quoted markets). Pure.
+ */
+export function moneyPerPoint(x: { side: "long" | "short"; entry: number; current: number | null; pnl: number | null; lots: number; contractSize: number }): number | null {
+  const dir = x.side === "long" ? 1 : -1;
+  if (x.current !== null && x.pnl !== null && x.entry > 0) {
+    const move = dir * (x.current - x.entry);
+    if (Math.abs(move) / x.entry > 0.0002 && Math.abs(x.pnl) > 0.5) {
+      const k = x.pnl / move;
+      if (k > 0 && Number.isFinite(k)) return k;
+    }
+  }
+  const k = x.lots * x.contractSize;
+  return k > 0 ? k : null;
+}
+
+/** P&L if price reaches `level` (positive = profit). Pure. */
+export function moneyAt(level: number | null | undefined, x: { side: "long" | "short"; entry: number }, perPoint: number | null): number | null {
+  if (level === null || level === undefined || perPoint === null) return null;
+  return Math.round((x.side === "long" ? level - x.entry : x.entry - level) * perPoint * 100) / 100;
 }
 
 /** Buckets a GenesisFX instrument by its canonical symbol's asset class. */

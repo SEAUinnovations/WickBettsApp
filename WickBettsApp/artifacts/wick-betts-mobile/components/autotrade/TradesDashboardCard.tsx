@@ -11,6 +11,7 @@ import { Chips, GREEN, ORANGE, LIVE_RED, fmtPrice, s, type Api } from './shared'
 import { chartHref } from './chart/types';
 import { OptionEstimate } from './OptionEstimate';
 import { TradeBasisCard, type TradeBasis } from './TradeBasisCard';
+import { TradeRail } from './TradeRail';
 import { useActive } from '@/hooks/useActive';
 import { fmtClock } from '@/lib/displayTime';
 
@@ -37,6 +38,13 @@ interface Trade {
   link?: string;
   /** The lane / playbook behind the entry and its stat card. */
   basis?: TradeBasis | null;
+  /** Stop / take-profit prices and the estimated money at each (GenesisFX). */
+  stop?: number | null;
+  target?: number | null;
+  stopUsd?: number | null;
+  targetUsd?: number | null;
+  riskUsd?: number | null;
+  trailed?: boolean;
 }
 
 interface Dashboard {
@@ -287,6 +295,7 @@ export function TradesDashboardCard({ api, only, view: viewProp, active }: { api
                     ) : null}
                   </View>
                 </View>
+                {t.source === 'genesisfx' ? <TradeRail t={t} /> : null}
                 <TradeBasisCard basis={t.basis} />
                 {t.category === 'options' ? (
                   <>
