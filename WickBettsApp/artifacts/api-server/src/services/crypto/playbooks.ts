@@ -23,12 +23,12 @@ export const STUDY_PAPER_SIZE = 0.25;
 export type PlaybookId = "new_launch" | "trending" | "majors";
 
 /**
- * v5 (Dec 2026): the quarter-size study trades above apply to majors only.
- * The memecoin record (66 trades, −9.5%/trade, t = −2.31) showed a negative
- * edge, so a memecoin playbook in study is back to shadow trades only and
- * must earn "test" on its shadow record before it gets paper capital again.
+ * v6 (Dec 16, owner): every playbook in study paper-trades at a quarter size again, memecoins
+ * included. v5 had cut memecoins to shadow trades only after a negative record (66 trades,
+ * −9.5%/trade), which stopped paper trades altogether and left no paper stats to judge the
+ * bot on. Paper is free; live money still needs "active", earned on the paper record.
  */
-export const studyPaperSize = (id: PlaybookId) => (id === "majors" ? STUDY_PAPER_SIZE : 0);
+export const studyPaperSize = (_id: PlaybookId) => STUDY_PAPER_SIZE;
 
 /** Costs per round trip in the replay: slippage both ways plus pump.fun / PumpPortal fees. */
 export const REPLAY_COST_PCT = 7;

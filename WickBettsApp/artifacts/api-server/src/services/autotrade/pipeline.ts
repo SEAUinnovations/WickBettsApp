@@ -15,9 +15,9 @@
 //   active    → proven edge; trades at full risk (demo and live)
 //   benched   → edge gone or never there; stops trading, keeps being graded
 
-import { LEVEL_REVERSAL_EVALUATOR } from "./levelReversal.js";
+import { KEY_REVERSAL_EVALUATOR, LEVEL_REVERSAL_EVALUATOR } from "./levelReversal.js";
 import { scalpEvaluator, scalpSpreadCheck } from "./scalp.js";
-import { CANDLE_EVALUATOR } from "./candles.js";
+import { CANDLE_EVALUATOR, LIQUIDITY_GRAB_EVALUATOR } from "./candles.js";
 import { bestMix, confluenceStats, type ConfluenceKey, type ConfluenceStat, type MixStat, type Tags } from "./confluence.js";
 import {
   evaluateEmaCross,
@@ -32,6 +32,7 @@ import {
 import { MTF_DEFAULTS, aggregate, detectThesis, ltfEntry, type Thesis } from "./patterns.js";
 import { ORB_DEFAULTS, evaluateOrbRetest } from "./orb.js";
 import { gapFillEvaluator, gapGoEvaluator } from "./gap.js";
+import { withProfileSymbol } from "./rangeProfile.js";
 import { INDEX_SYMBOLS, type CanonSymbol } from "./symbols.js";
 import { trailStop } from "./trailing.js";
 
@@ -40,7 +41,7 @@ import { trailStop } from "./trailing.js";
 export interface Playbook {
   key: string;
   name: string;
-  type: "smc_confluence" | "ema_cross" | "mtf_pattern" | "orb_retest" | "candle_confluence" | "scalp" | "level_reversal" | "gap_fill" | "gap_go";
+  type: "smc_confluence" | "ema_cross" | "mtf_pattern" | "orb_retest" | "candle_confluence" | "scalp" | "level_reversal" | "gap_fill" | "gap_go" | "liquidity_grab" | "key_reversal";
   /** Only these markets get the lane (default: every market). */
   symbols?: CanonSymbol[];
   /** Timeframe the runner trades on (the entry timeframe for mtf_pattern). */
@@ -72,12 +73,19 @@ export const PLAYBOOKS: Playbook[] = [
   { key: "candles_5m", name: "Candles at key levels", type: "candle_confluence", timeframe: "5m", rewardRiskRatio: 2 },
   { key: "candles_15m", name: "Candles at key levels", type: "candle_confluence", timeframe: "15m", rewardRiskRatio: 2 },
   { key: "candles_1h", name: "Candles at key levels", type: "candle_confluence", timeframe: "1H", rewardRiskRatio: 2 },
+  // Liquidity grabs (candles.ts readSweepAt): a long wick runs resting stops past a swing high / low
+  // and closes back inside; enter on that close, stop past the wick (owner, Dec 16: prioritise these).
+  { key: "sweep_5m", name: "Liquidity grab reversal", type: "liquidity_grab", timeframe: "5m", rewardRiskRatio: 2 },
+  { key: "sweep_15m", name: "Liquidity grab reversal", type: "liquidity_grab", timeframe: "15m", rewardRiskRatio: 2 },
   { key: "smc_15m", name: "S/R + FVG + RSI", type: "smc_confluence", timeframe: "15m", rewardRiskRatio: 2 },
   { key: "smc_1h", name: "S/R + FVG + RSI", type: "smc_confluence", timeframe: "1H", rewardRiskRatio: 2 },
   // 5m trend-pullback scalp in each market's busiest hours (scalp.ts): tight stop, 1.2R target.
   { key: "scalp_5m", name: "Trend pullback scalp", type: "scalp", timeframe: "5m", rewardRiskRatio: 1.2 },
   // The owner's own most frequent hand trade (manualStudy.ts): a key-level reversal in the Asia session (levelReversal.ts).
   { key: "asia_reversal_5m", name: "Asia level reversal (owner's setup)", type: "level_reversal", timeframe: "5m", rewardRiskRatio: 3 },
+  // The same reversal in every session, long or short (levelReversal.ts anySession).
+  { key: "reversal_5m", name: "Key-level reversal", type: "key_reversal", timeframe: "5m", rewardRiskRatio: 3 },
+  { key: "reversal_15m", name: "Key-level reversal", type: "key_reversal", timeframe: "15m", rewardRiskRatio: 3 },
   // New York opening gaps on the indices (gap.ts): fade a failing gap to the prior close, or ride one that holds.
   { key: "gap_fill_5m", name: "Gap fill", type: "gap_fill", timeframe: "5m", rewardRiskRatio: 2, symbols: INDEX_SYMBOLS },
   { key: "gap_go_5m", name: "Gap & go", type: "gap_go", timeframe: "5m", rewardRiskRatio: 2, symbols: INDEX_SYMBOLS },
@@ -106,14 +114,22 @@ export function playbookByKey(key: string): Playbook | null {
 }
 
 export function evaluatorForPlaybook(pb: Playbook, symbol = ""): { evaluate: (bars: Bar[]) => TradeIdea | null; warmup: number; window: number } {
+  const ev = evaluatorForPlaybookRaw(pb, symbol);
+  // Key levels include the market's month / week volume profiles (rangeProfile.ts).
+  return { ...ev, evaluate: (b) => withProfileSymbol(symbol || null, () => ev.evaluate(b)) };
+}
+
+function evaluatorForPlaybookRaw(pb: Playbook, symbol = ""): { evaluate: (bars: Bar[]) => TradeIdea | null; warmup: number; window: number } {
   if (pb.type === "mtf_pattern") throw new Error("mtf_pattern lanes use simulateMtfLane");
   if (pb.type === "orb_retest") {
     const p = orbParams(pb.orbMinutes);
     return { evaluate: (b) => evaluateOrbRetest(b, symbol, p), warmup: 60, window: 150 };
   }
   if (pb.type === "candle_confluence") return CANDLE_EVALUATOR;
+  if (pb.type === "liquidity_grab") return LIQUIDITY_GRAB_EVALUATOR;
   if (pb.type === "scalp") return scalpEvaluator(symbol);
   if (pb.type === "level_reversal") return LEVEL_REVERSAL_EVALUATOR;
+  if (pb.type === "key_reversal") return KEY_REVERSAL_EVALUATOR;
   if (pb.type === "gap_fill") return gapFillEvaluator(symbol);
   if (pb.type === "gap_go") return gapGoEvaluator(symbol);
   if (pb.type === "smc_confluence") {
