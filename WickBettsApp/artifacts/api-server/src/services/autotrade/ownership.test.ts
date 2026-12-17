@@ -91,8 +91,9 @@ test("hand trade: one attempt only, and alert / off modes never set a stop", () 
   assert.equal(handTradeAction({ ...base, mode: "off", alreadyTried: false }).kind, "none");
 });
 
-test("hand mode from env defaults to guard", () => {
-  assert.equal(handModeFromEnv(undefined), "guard");
+test("hand mode from env defaults to alert", () => {
+  assert.equal(handModeFromEnv(undefined), "alert"); // guard only when set (owner, Dec 17)
   assert.equal(handModeFromEnv("OFF"), "off");
-  assert.equal(handModeFromEnv("nonsense"), "guard");
+  assert.equal(handModeFromEnv("nonsense"), "alert");
+  assert.equal(handModeFromEnv("guard"), "guard");
 });

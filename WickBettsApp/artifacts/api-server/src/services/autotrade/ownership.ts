@@ -107,7 +107,8 @@ export type HandMode = "off" | "alert" | "guard";
 
 export function handModeFromEnv(v: string | undefined): HandMode {
   const s = (v ?? "").trim().toLowerCase();
-  return s === "off" || s === "alert" || s === "guard" ? s : "guard";
+  // Default "alert" (owner, Dec 17): no automatic safety stop on hand trades unless AUTOTRADE_HAND_TRADES=guard.
+  return s === "off" || s === "alert" || s === "guard" ? s : "alert";
 }
 
 /** Default grace for the owner to set their own stop. AUTOTRADE_HAND_STOP_GRACE_SEC overrides. */
