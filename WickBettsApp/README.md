@@ -56,13 +56,32 @@ follows the same stop, break-even and trailing rules.
 
 ### Futures bot (GenesisFX on TradeLocker + Tradovate micros)
 
-Every few hours the strategy pipeline replays each playbook × symbol
-("lane") on broker history, grades it and stages it
-(learning → probation → active → benched). Every minute, only the proven
-lanes look for a signal, which then has to pass the session, desk bus,
-risk, confluence and market-context gates before one bracket order goes
-out. Code: `services/autotrade/` (`runner.ts`, `pipeline.ts`,
-`pipelineRunner.ts`, `tradovateRunner.ts`).
+Before each New York, London and Asia session the strategy pipeline replays
+each playbook × symbol ("lane") on broker history, grades it and stages it
+(learning → probation → active → benched → retired). Every minute, only the
+proven lanes look for a signal, which then has to pass the session, desk
+bus, risk, confluence, higher-timeframe trend, chart-read and setup-edge
+gates before one bracket order goes out. Code: `services/autotrade/`
+(`runner.ts`, `pipeline.ts`, `pipelineRunner.ts`, `entryChecks.ts`,
+`tradovateRunner.ts`).
+
+- **Demo trains, live trades.** Demo tests every lane (probation at half
+  size). A lane reaches live only after its real demo trades prove it
+  (`demoProof`: consistency ratio ≥ 1.15, profit factor ≥ 1.2, 3+ wins, a
+  profit). Live grades only its approved lanes, re-checks demo within the
+  hour after demo trades close, and benches a lane that loses on live (it
+  goes back to demo).
+- **Reads.** Candlesticks and liquidity grabs at key levels (`candles.ts`);
+  key levels include month and week volume profiles (`rangeProfile.ts`);
+  the setup edge combines price action, order flow, volume, chart patterns
+  and the vision agent's AI chart read (`setupScore.ts`,
+  `vision/chartRead.ts`).
+- **Risk.** Sized from cash only (trade credit backs margin), by the auto
+  risk engine's tier, drawdown and streak throttles, and the setup edge
+  (`autoRisk.ts`, `risk.ts`); free margin at 1:500 caps the size.
+- **In the app.** The account card (gear for per-account settings), the
+  live decision board, the trades card's stop-to-target rail, the strategy
+  pipeline and the journal.
 
 ![Futures bot workflow](./docs/diagrams/futures-bot.drawio.svg)
 
