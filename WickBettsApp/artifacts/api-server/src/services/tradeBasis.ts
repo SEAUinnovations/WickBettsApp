@@ -97,6 +97,8 @@ const STRATEGY_NAMES: Record<string, string> = {
   scalp: "Trend pullback scalp",
   trend_pullback: "Trend pullback 1:2",
   sma_entry: "20/50 SMA pullback entry",
+  sma_bounce: "20 / 50 / 100 SMA bounce or rejection",
+  session_retest: "Session level break & retest",
   level_reversal: "Asia level reversal",
   key_reversal: "Key-level reversal",
   gap_fill: "Gap fill",

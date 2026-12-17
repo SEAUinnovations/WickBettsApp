@@ -18,6 +18,8 @@
 import { KEY_REVERSAL_EVALUATOR, LEVEL_REVERSAL_EVALUATOR } from "./levelReversal.js";
 import { scalpEvaluator, scalpSpreadCheck, trendPullbackEvaluator } from "./scalp.js";
 import { smaEntryEvaluator } from "./smaEntry.js";
+import { SMA_BOUNCE_SPECS, smaBounceEvaluator } from "./smaBounce.js";
+import { sessionRetestEvaluator } from "./sessionLevels.js";
 import { CANDLE_EVALUATOR, LIQUIDITY_GRAB_EVALUATOR } from "./candles.js";
 import { bestMix, confluenceStats, type ConfluenceKey, type ConfluenceStat, type MixStat, type Tags } from "./confluence.js";
 import {
@@ -42,7 +44,7 @@ import { trailStop } from "./trailing.js";
 export interface Playbook {
   key: string;
   name: string;
-  type: "smc_confluence" | "ema_cross" | "mtf_pattern" | "orb_retest" | "candle_confluence" | "scalp" | "level_reversal" | "gap_fill" | "gap_go" | "liquidity_grab" | "key_reversal" | "trend_pullback" | "sma_entry";
+  type: "smc_confluence" | "ema_cross" | "mtf_pattern" | "orb_retest" | "candle_confluence" | "scalp" | "level_reversal" | "gap_fill" | "gap_go" | "liquidity_grab" | "key_reversal" | "trend_pullback" | "sma_entry" | "sma_bounce" | "session_retest";
   /** Only these markets get the lane (default: every market). */
   symbols?: CanonSymbol[];
   /** Timeframe the runner trades on (the entry timeframe for mtf_pattern). */
@@ -88,6 +90,13 @@ export const PLAYBOOKS: Playbook[] = [
   // Entry agent (smaEntry.ts, owner Dec 17): pullbacks to the 20 / 50 SMA, and rejections from them, in the trend.
   { key: "sma_entry_5m", name: "20/50 SMA pullback entry", type: "sma_entry", timeframe: "5m", rewardRiskRatio: 2 },
   { key: "sma_entry_15m", name: "20/50 SMA pullback entry", type: "sma_entry", timeframe: "15m", rewardRiskRatio: 2 },
+  // SMA bounces and rejections (smaBounce.ts, owner Dec 17): the longer the average, the longer the hold.
+  { key: "sma20_bounce_15m", name: "20 SMA bounce / rejection", type: "sma_bounce", timeframe: "15m", rewardRiskRatio: 2 },
+  { key: "sma50_bounce_1h", name: "50 SMA bounce / rejection", type: "sma_bounce", timeframe: "1H", rewardRiskRatio: 3 },
+  { key: "sma100_bounce_4h", name: "100 SMA (4H) bounce / rejection", type: "sma_bounce", timeframe: "1H", rewardRiskRatio: 4 },
+  // Session levels (sessionLevels.ts): Asia / London / New York highs, lows, opens and closes, broken and retested.
+  { key: "session_retest_5m", name: "Session level break & retest", type: "session_retest", timeframe: "5m", rewardRiskRatio: 2 },
+  { key: "session_retest_15m", name: "Session level break & retest", type: "session_retest", timeframe: "15m", rewardRiskRatio: 2 },
   // The owner's own most frequent hand trade (manualStudy.ts): a key-level reversal in the Asia session (levelReversal.ts).
   { key: "asia_reversal_5m", name: "Asia level reversal (owner's setup)", type: "level_reversal", timeframe: "5m", rewardRiskRatio: 3 },
   // The same reversal in every session, long or short (levelReversal.ts anySession).
@@ -137,6 +146,8 @@ function evaluatorForPlaybookRaw(pb: Playbook, symbol = ""): { evaluate: (bars: 
   if (pb.type === "scalp") return scalpEvaluator(symbol);
   if (pb.type === "trend_pullback") return trendPullbackEvaluator(symbol);
   if (pb.type === "sma_entry") return smaEntryEvaluator(pb.rewardRiskRatio);
+  if (pb.type === "sma_bounce") return smaBounceEvaluator(SMA_BOUNCE_SPECS[pb.key as keyof typeof SMA_BOUNCE_SPECS], TF_MS[pb.timeframe]);
+  if (pb.type === "session_retest") return sessionRetestEvaluator(TF_MS[pb.timeframe], pb.rewardRiskRatio);
   if (pb.type === "level_reversal") return LEVEL_REVERSAL_EVALUATOR;
   if (pb.type === "key_reversal") return KEY_REVERSAL_EVALUATOR;
   if (pb.type === "gap_fill") return gapFillEvaluator(symbol);

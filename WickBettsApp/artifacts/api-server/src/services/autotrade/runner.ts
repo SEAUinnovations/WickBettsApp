@@ -62,6 +62,7 @@ import { databentoStatus } from "./databento.js";
 
 /** TradeLocker (GenesisFX) vs Tradovate accounts share the table. */
 export const isTradovate = (a: Pick<AutotradeAccount, "provider">) => a.provider === "tradovate";
+import { recordSessionLevels } from "./sessionStore.js";
 import { SPRINT, nyDayStart, sprintDayBlock, sprintOn, sprintStateOf, sprintStep } from "./sprint.js";
 import { nyClock } from "./sessions.js";
 import { SMALL_ACCOUNT, SMALL_TRAIL, blockKey, inDrought, smallActive, smallLots, smallSettingsOf, topBlocks } from "./smallAccount.js";
@@ -1906,6 +1907,8 @@ async function tickStrategy(
   await ensureProfileBars(client, acct, inst.ins, strat.symbol, nowMs);
   const bars = await client.getBars(acct.brokerAccNum, inst.ins, strat.timeframe, nowMs - (ev.window + 20) * tfMs * 2, nowMs);
   const closed = closedBars(bars, tfMs, nowMs).slice(-ev.window);
+  // Keep the market's session levels (open / high / low / close of each Asia, London and New York session).
+  if (strat.timeframe === "5m" || strat.timeframe === "15m") void recordSessionLevels(strat.symbol, strat.timeframe, tfMs, closed, nowMs).catch(() => undefined);
   const idea = ev.evaluate(closed);
   // The decision board: this chart's read (trend, candle, level), and the hourly / 4H charts.
   withProfileSymbol(strat.symbol, () => {
@@ -2350,6 +2353,8 @@ const STRATEGY_LABELS: Record<string, string> = {
   scalp: "Trend pullback scalp (5m, busiest hours)",
   trend_pullback: "Trend pullback for 1:2, every session",
   sma_entry: "Entry agent: pullback to the 20 / 50 SMA, or a rejection from it, in the trend",
+  sma_bounce: "SMA bounce or rejection: 20 SMA (15m) 2R, 50 SMA (1H) 3R, 100 SMA (4H, the last line of defense) 4R",
+  session_retest: "Session level break & retest: Asia / London / New York highs, lows, opens and closes",
   level_reversal: "Asia key-level reversal (the owner's own setup)",
   key_reversal: "Key-level reversal, any session: a 1.5 ATR move into a key level that closes back off it",
   gap_fill: "Opening gap fill: the gap fails, back to the prior close",

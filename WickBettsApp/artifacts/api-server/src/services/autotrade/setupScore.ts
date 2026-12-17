@@ -94,7 +94,7 @@ export type SetupStyle = "momentum" | "pullback" | "reversion";
 export function styleForPlaybook(key: string | null | undefined): SetupStyle {
   const k = key ?? "";
   if (/^(reversal_|asia_reversal_|sweep_|candles_|gap_fill_|smc_)/.test(k)) return "reversion";
-  if (/^(pullback_|scalp_|sma_entry_)/.test(k)) return "pullback";
+  if (/^(pullback_|scalp_|sma_entry_|sma\d+_bounce_)/.test(k)) return "pullback";
   return "momentum";
 }
 
