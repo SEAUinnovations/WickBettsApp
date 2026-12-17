@@ -33,7 +33,8 @@ import { startOandaStream } from "./oandaStream.js";
 import { deskCheck, dirOf, report, syncAccount } from "../deskBus.js";
 import { confluenceGate, mixGate, volumeTags, type MixStat, type Tags } from "./confluence.js";
 import { candleTag } from "./candles.js";
-import { RISK_PROFILES, floorRisk, profileOf, laneQualifies, type GateStats } from "./riskProfile.js";
+import { RISK_PROFILES, STARTER, floorRisk, profileOf, laneQualifies, type GateStats } from "./riskProfile.js";
+import { customSettings, type CustomSettings } from "./autoRisk.js";
 import { AUTO_LIMITS, edgeSizing, marketMinCheck, autoOn, autoRiskPlan, costedStop, drawdownHaltLiftable, sessionStartWithFlows, lossesInARow, nextPeak, riskStateOf, spreadCheck, type AutoRiskPlan } from "./autoRisk.js";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
@@ -319,21 +320,29 @@ async function autoPlanFor(acct: AutotradeAccount, cash: number, rules: RiskRule
     .orderBy(desc(autotradeTradesTable.closedAt))
     .limit(10);
   const peak = nextPeak(st.peakCash, ddCash);
+  // Settings you changed from the profile's defaults are used as set (autoRisk.ts customSettings).
+  const custom = accountCustom(acct);
   const plan = autoRiskPlan({
     cash,
     ddCash,
     peakCash: peak,
     lossesInARow: lossesInARow(recent.map((r: { pnl: number | null }) => r.pnl).reverse()),
-    settingPct: floorRisk(effectiveRiskPct(acct, null, cash), (acct as { riskProfile?: string }).riskProfile, RISK_LIMITS.maxRiskPerTradePct),
+    settingPct: floorRisk(effectiveRiskPct(acct, null, cash), (acct as { riskProfile?: string }).riskProfile, RISK_LIMITS.maxRiskPerTradePct, custom.riskPct),
     settingSessionLossPct: rules.maxDailyLossPct,
     settingMaxOpen: rules.maxOpenPositions,
     mode: profileOf((acct as { riskProfile?: string }).riskProfile) === "aggressive" ? "aggressive" : "standard",
+    custom,
   });
   const last = { riskPct: plan.riskPct, tierRiskPct: plan.tierRiskPct, maxOpen: plan.maxOpen, sessionLossPct: plan.sessionLossPct, drawdownPct: plan.drawdownPct, lossesInARow: plan.lossesInARow, cash, note: plan.note, block: plan.block };
   const next = { ...st, peakCash: peak, peakAt: peak !== st.peakCash ? new Date().toISOString() : st.peakAt, last };
   await db.update(autotradeAccountsTable).set({ riskState: next } as any).where(eq(autotradeAccountsTable.id, acct.id));
   (acct as { riskState?: unknown }).riskState = next;
   return plan;
+}
+
+/** The account's settings that differ from its risk profile's defaults. */
+function accountCustom(acct: AutotradeAccount): CustomSettings {
+  return customSettings(acct as AutotradeAccount & { riskPerTradeAmount?: number | null }, RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)]);
 }
 
 export function rulesOf(a: AutotradeAccount): RiskRules {
@@ -1862,8 +1871,11 @@ async function tickStrategy(
   // Weekly goal multiplier: >1 only after you approve a request; 0.5 once the goal is met.
   const goalMult = goalMultiplier(acct.id);
   const riskPct = Math.min(effectiveRiskPct(acct, strat, ctx.equity) * goalMult, RISK_LIMITS.maxRiskPerTradePct);
+  // Demo: minimum-lot lane tests may run beside each other (up to DEMO_TEST_MAX_OPEN); full-size
+  // trades still respect the account's own open-trade limit, checked after the entry checks.
+  const demoAcct = acct.environment !== "live";
   const verdict = checkEntry(
-    { ...rules, riskPerTradePct: riskPct },
+    { ...rules, riskPerTradePct: riskPct, maxOpenPositions: demoAcct ? Math.max(rules.maxOpenPositions, DEMO_TEST_MAX_OPEN) : rules.maxOpenPositions },
     {
       equity: ctx.equity,
       dayStartEquity: ctx.dayStartEquity,
@@ -1915,9 +1927,17 @@ async function tickStrategy(
     rr: (idea.targetDistance ?? idea.stopDistance * strat.rewardRiskRatio) / idea.stopDistance,
     sma: smaLive,
     inSession: ctx.session !== null,
+    // A with-trend 1:2 setup that misses aggressive's gate trades at the minimum lot (STARTER).
+    allowStarter: true,
+    // Demo tests every lane grading switched on: one outside aggressive's list trades at the minimum lot.
+    demoTest: acct.environment !== "live",
   });
   if (!ec.ok) {
     await logEvent({ ...base, kind: "risk_block", message: ec.reason });
+    return false;
+  }
+  if (demoAcct && !ec.starter && ctx.positions.length >= rules.maxOpenPositions) {
+    await logEvent({ ...base, kind: "risk_block", message: `Max open positions (${rules.maxOpenPositions}) reached` });
     return false;
   }
   const edge = ec.edge;
@@ -1941,7 +1961,8 @@ async function tickStrategy(
       return false;
     }
     // Aggressive waits for a setup the market context fully backs, instead of taking it smaller.
-    if (prof.requireFullContext && cv.sizeMultiplier < 1) {
+    // (A starter trade is already the minimum lot: partial backing doesn't stop it.)
+    if (prof.requireFullContext && cv.sizeMultiplier < 1 && !ec.starter) {
       await logEvent({ ...base, kind: "risk_block", message: `Aggressive takes full-conviction setups only; market context only partly agrees (${cv.reason})` });
       return false;
     }
@@ -1990,13 +2011,31 @@ async function tickStrategy(
       return false;
     }
   }
-  const floored = floorRisk(riskPct * sizeMultiplier, (acct as { riskProfile?: string }).riskProfile, RISK_LIMITS.maxRiskPerTradePct);
+  const floored = floorRisk(riskPct * sizeMultiplier, (acct as { riskProfile?: string }).riskProfile, RISK_LIMITS.maxRiskPerTradePct, accountCustom(acct).riskPct);
   // Auto risk: never above the engine's %, still scaled down by the market context (never up by goals or profile floors).
   // Auto risk also sizes by the setup edge: half size at the profile's bar, full from +0.6,
   // never above half the Kelly fraction the win odds justify (autoRisk.ts edgeSizing).
   const es = auto ? edgeSizing(edge, (idea.targetDistance ?? idea.stopDistance * strat.rewardRiskRatio) / idea.stopDistance, prof.edge.minE) : null;
   const finalRiskPct = auto && es ? Math.min(floored, auto.riskPct * Math.min(1, sizeMultiplier) * es.scale, es.kellyCapPct) : floored;
-  const riskSized = sizePosition({
+  // Starter size (riskProfile.ts STARTER): the broker's minimum lot, only if that risks at most
+  // STARTER.maxRiskOfCash of cash at the stop; otherwise skipped.
+  const riskSized = ec.starter
+    ? starterSizing(
+        sizePosition({
+          equity: ctx.equity,
+          riskPerTradePct: 0,
+          stopDistance: auto ? costedStop(idea.stopDistance, spread) : idea.stopDistance,
+          contractSize: inst.contractSize,
+          quoteToAccount: inst.quoteToAccount,
+          maxLotsPerOrder: rules.maxLotsPerOrder,
+          minLot: inst.minLot,
+          lotStep: inst.lotStep,
+          minLotMaxRiskOfEquity: STARTER.maxRiskOfCash,
+        }),
+        ctx.equity,
+        acct.environment !== "live",
+      )
+    : sizePosition({
     equity: ctx.equity,
     riskPerTradePct: finalRiskPct,
     // Auto risk counts spread and expected slippage as part of the loss, so a stop-out costs what was planned.
@@ -2134,11 +2173,23 @@ async function tickStrategy(
   return placeNow();
 }
 
+/** Demo: most minimum-lot lane tests open at once (still one per market). */
+const DEMO_TEST_MAX_OPEN = 8;
+
+/** Starter trades: the minimum lot, with a note saying so; the reason in starter terms when it risks too much. */
+function starterSizing(sz: ReturnType<typeof sizePosition>, equity: number, demoTest = false): ReturnType<typeof sizePosition> {
+  if (!sz.ok) {
+    return { ok: false, reason: `Starter size skipped: ${sz.reason.replace(/, over the .* budget$/, "")}, over ${STARTER.maxRiskOfCash * 100}% of cash (${(equity * STARTER.maxRiskOfCash).toFixed(2)})` };
+  }
+  return { ...sz, note: `starter size: minimum lot, risks ${sz.riskAmount.toFixed(2)} (${equity > 0 ? ((sz.riskAmount / equity) * 100).toFixed(1) : "?"}% of cash); ${demoTest ? "demo test of a lane" : "with-trend 1:2 lane"} outside aggressive's best-setups list` };
+}
+
 const STRATEGY_LABELS: Record<string, string> = {
   ema_cross: "EMA cross",
   smc_confluence: "Support/resistance + fair value gap + RSI confluence",
   candle_confluence: "Candlestick pattern at a key level, confirmed",
   scalp: "Trend pullback scalp (5m, busiest hours)",
+  trend_pullback: "Trend pullback for 1:2, every session",
   level_reversal: "Asia key-level reversal (the owner's own setup)",
   key_reversal: "Key-level reversal, any session: a 1.5 ATR move into a key level that closes back off it",
   gap_fill: "Opening gap fill: the gap fails, back to the prior close",

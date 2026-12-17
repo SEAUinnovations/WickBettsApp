@@ -3,7 +3,8 @@
 // Tradovate and prop never got the confluence or mixed-lane checks, so a lane
 // graded as "mixed" traded there without its mix. One function now, in this order:
 //
-//   1. aggressive: the lane must still be high-probability (laneQualifies)
+//   1. aggressive: the lane must still be high-probability (laneQualifies), or, where
+//      the bot allows it, a with-trend 1:2+ lane with an edge at starter size (STARTER)
 //   2. confluences the lane's backtest proved (and the profile always requires)
 //   3. mixed lanes: every confluence in the mix agrees
 //   4. never against the 1H trend (4H for 1H / 4H lanes)        htfTrend.ts
@@ -19,7 +20,7 @@ import { gapTag } from "./gap.js";
 import { withProfileSymbol } from "./rangeProfile.js";
 import { readAgainstText, readInputFor } from "./vision/chartReadCore.js";
 import { liveTrendGate } from "./htfTrendLive.js";
-import { laneQualifies, type GateStats, type ProfileSpec } from "./riskProfile.js";
+import { laneQualifies, STARTER, starterQualifies, type GateStats, type ProfileSpec } from "./riskProfile.js";
 import { activeSession } from "./sessions.js";
 import { edgeEngage, edgeScore, edgeTags, learnedWeights, type EdgeRead } from "./setupScore.js";
 import type { Bar } from "./strategy.js";
@@ -37,7 +38,7 @@ export interface EntryCheckInput {
   /** Cache key for this market's 1H bars, and how to fetch them. */
   trendKey: string;
   fetch1h: (fromMs: number, toMs: number) => Promise<Bar[]>;
-  lane: { stage: string; stats: unknown };
+  lane: { stage: string; stats: unknown; playbook?: string | null };
   profile: ProfileSpec;
   /** Reward / risk of this trade. */
   rr: number;
@@ -45,11 +46,22 @@ export interface EntryCheckInput {
   sma?: boolean | null;
   /** In a trading session; defaults to the session clock. */
   inSession?: boolean;
+  /**
+   * The bot can size a trade at the broker's minimum lot: a lane that misses the
+   * aggressive gate may then still trade at starter size (riskProfile.ts STARTER).
+   */
+  allowStarter?: boolean;
+  /**
+   * Demo account (owner, Dec 17): demo is where lanes get tested, so every lane grading
+   * switched on trades there; one that misses the aggressive gate trades at starter
+   * (minimum) size instead of being blocked, whatever its playbook. Needs allowStarter.
+   */
+  demoTest?: boolean;
 }
 
 export type EntryCheck =
   | { ok: false; reason: string }
-  | { ok: true; edge: EdgeRead; tags: Tags; notes: { confluence: string; mix: string; trend: string } };
+  | { ok: true; edge: EdgeRead; tags: Tags; notes: { confluence: string; mix: string; trend: string }; starter: boolean };
 
 export async function entryChecks(x: EntryCheckInput): Promise<EntryCheck> {
   const stats = (x.lane.stats ?? null) as { winRate?: number; confluence?: Partial<Record<ConfluenceKey, ConfluenceStat>>; mix?: MixStat } | null;
@@ -62,9 +74,17 @@ export async function entryChecks(x: EntryCheckInput): Promise<EntryCheck> {
     gap: gapTag(x.bars, x.side, x.symbol),
   }));
 
+  let starter = false;
   if (x.profile.laneGate) {
     const q = laneQualifies(x.lane.stage as never, x.lane.stats as GateStats | null, x.profile.laneGate);
-    if (!q.ok) return { ok: false, reason: `Aggressive takes high-probability lanes only: ${q.reason}` };
+    if (!q.ok) {
+      const st = x.allowStarter && x.demoTest ? ({ ok: true } as const) : x.allowStarter ? starterQualifies(x.lane.playbook, x.lane.stage, x.lane.stats as GateStats | null, x.profile.laneGate.minRecordTrades) : null;
+      if (!st?.ok || (!x.demoTest && x.rr < STARTER.minRR - 1e-9)) {
+        const why = st && !st.ok && st.reason !== "not a trend playbook" ? `; no starter size: ${st.reason}` : st?.ok ? `; no starter size: pays ${x.rr.toFixed(2)}R (needs ${STARTER.minRR}R)` : "";
+        return { ok: false, reason: `Aggressive takes high-probability lanes only: ${q.reason}${why}` };
+      }
+      starter = true;
+    }
   }
   const cg = confluenceGate(stats?.confluence, tags, { minEdgeR: x.profile.confluenceMinEdgeR, alwaysRequire: x.profile.alwaysRequire });
   if (!cg.ok) return { ok: false, reason: cg.reason };
@@ -78,7 +98,7 @@ export async function entryChecks(x: EntryCheckInput): Promise<EntryCheck> {
   const ai = readInputFor(x.symbol, x.side, x.nowMs);
   if (ai.against) return { ok: false, reason: `${readAgainstText(ai.against)}: against this ${x.side === "buy" ? "long" : "short"}` };
   const edge = withProfileSymbol(x.symbol, () => edgeScore(x.bars, x.side, { baseWinRate: stats?.winRate ?? null, rr: x.rr, weights: learnedWeights(stats?.confluence), pattern: pin.pattern, aiRead: ai.part }));
-  const eg = edgeEngage(edge, x.profile.edge);
+  const eg = edgeEngage(edge, starter ? STARTER.edge : x.profile.edge);
   if (!eg.ok) return { ok: false, reason: eg.reason };
-  return { ok: true, edge, tags, notes: { confluence: cg.note, mix: mg.reason, trend: tg.reason } };
+  return { ok: true, edge, tags, notes: { confluence: cg.note, mix: mg.reason, trend: tg.reason }, starter };
 }

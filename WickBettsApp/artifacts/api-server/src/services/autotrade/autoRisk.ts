@@ -23,6 +23,13 @@
 //                     risk setting's edge bar, full size from an edge of +0.6, and
 //                     never above half the Kelly fraction its win odds justify
 // The final % is never above the account's own setting or the 3% ceiling.
+//
+// Your own setup wins (owner, Dec 17). A setting you changed from the risk profile's
+// default (risk % or a fixed $ amount, session loss limit, open trades) is used as is:
+// the engine no longer swaps it for the cash tier. Its protections still apply on top:
+// drawdown and losing-streak cuts, setup-edge and half-Kelly sizing, costs in the stop,
+// the margin buffer, and open risk never above the session loss limit. Settings left at
+// the profile's default still follow the cash tiers.
 
 export interface AutoTier {
   /** Applies while cash is below this. */
@@ -157,6 +164,29 @@ export interface AutoRiskPlan {
   block: string | null;
 }
 
+/** Which of the account's settings were changed from the risk profile's defaults. */
+export interface CustomSettings {
+  riskPct?: boolean;
+  sessionLoss?: boolean;
+  maxOpen?: boolean;
+}
+
+/**
+ * Settings the account set itself: a risk % other than the profile's, any fixed $ risk,
+ * a session loss limit or open-trade count other than the profile's. Pure.
+ */
+export function customSettings(
+  acct: { riskPerTradePct: number; riskPerTradeAmount?: number | null; maxDailyLossPct: number; maxOpenPositions: number },
+  defaults: { riskPerTradePct: number; maxDailyLossPct: number; maxOpenPositions: number },
+): CustomSettings {
+  const diff = (a: number, b: number) => Math.abs(a - b) > 1e-9;
+  return {
+    riskPct: (acct.riskPerTradeAmount ?? 0) > 0 || diff(acct.riskPerTradePct, defaults.riskPerTradePct),
+    sessionLoss: diff(acct.maxDailyLossPct, defaults.maxDailyLossPct),
+    maxOpen: diff(acct.maxOpenPositions, defaults.maxOpenPositions),
+  };
+}
+
 export function autoRiskPlan(x: {
   cash: number;
   /** Closed cash (no open P&L) the drawdown is measured on; defaults to `cash`. */
@@ -171,22 +201,33 @@ export function autoRiskPlan(x: {
   settingMaxOpen: number;
   /** "aggressive" for the Aggressive risk profile; standard otherwise. */
   mode?: AutoMode;
+  /** Settings the account changed from its profile's default: these are used as set, not tiered. */
+  custom?: CustomSettings;
 }): AutoRiskPlan {
   const mode = x.mode ?? "standard";
   const m = MODES[mode];
   const tier = tierFor(x.cash, mode);
-  const base = Math.min(tier.riskPct, x.settingPct > 0 ? x.settingPct : tier.riskPct, m.maxRiskPct);
+  const c = x.custom ?? {};
+  const ownRisk = !!c.riskPct && x.settingPct > 0;
+  const base = ownRisk ? Math.min(x.settingPct, m.maxRiskPct) : Math.min(tier.riskPct, x.settingPct > 0 ? x.settingPct : tier.riskPct, m.maxRiskPct);
   const dd = drawdownPct(x.ddCash ?? x.cash, x.peakCash);
   const ddF = drawdownFactor(dd, mode);
   const stF = streakFactor(x.lossesInARow, mode);
   const riskPct = round2(base * ddF * stF);
-  const sessionLossPct = round2(Math.min(x.settingSessionLossPct, base * m.sessionLosses));
-  // Open trades: the tier's count, the setting, and what the open-risk budget allows at this risk.
-  const budget = m.openRiskPct(base, tier.maxOpen);
+  const ownSession = !!c.sessionLoss && x.settingSessionLossPct > 0;
+  const sessionLossPct = round2(ownSession ? x.settingSessionLossPct : Math.min(x.settingSessionLossPct, base * m.sessionLosses));
+  // Open trades: the tier's count (or your own), the setting, and what the open-risk budget allows at
+  // this risk. With your own count, open risk may use up to the session loss limit, never more.
+  const ownOpen = !!c.maxOpen && x.settingMaxOpen > 0;
+  const budget = ownOpen ? Math.max(m.openRiskPct(base, tier.maxOpen), sessionLossPct) : m.openRiskPct(base, tier.maxOpen);
   const byBudget = riskPct > 0 ? Math.max(1, Math.floor(budget / riskPct + 1e-9)) : 0;
-  const maxOpen = Math.max(0, Math.min(tier.maxOpen, x.settingMaxOpen, byBudget));
-  const parts = [`${mode === "aggressive" ? "aggressive, " : ""}cash ${x.cash.toFixed(2)} → ${tier.riskPct}% tier`];
-  if (base < tier.riskPct) parts.push(`setting ${base}%`);
+  const maxOpen = Math.max(0, Math.min(ownOpen ? x.settingMaxOpen : tier.maxOpen, x.settingMaxOpen, byBudget));
+  const parts = ownRisk
+    ? [`${mode === "aggressive" ? "aggressive, " : ""}your ${base}% setting`]
+    : [`${mode === "aggressive" ? "aggressive, " : ""}cash ${x.cash.toFixed(2)} → ${tier.riskPct}% tier`];
+  if (!ownRisk && base < tier.riskPct) parts.push(`setting ${base}%`);
+  if (ownSession) parts.push(`your ${sessionLossPct}% session limit`);
+  if (ownOpen) parts.push(maxOpen < x.settingMaxOpen ? `${maxOpen} of your ${x.settingMaxOpen} open (session limit caps open risk)` : `your ${maxOpen} open`);
   if (ddF < 1) parts.push(`down ${dd.toFixed(1)}% from peak ×${ddF}`);
   if (stF < 1) parts.push(`${x.lossesInARow} losses in a row ×${stF}`);
   const block =

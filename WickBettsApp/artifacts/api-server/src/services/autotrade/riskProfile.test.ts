@@ -80,3 +80,26 @@ test("aggressive: live never trades probation lanes (demo tests them), trend mus
   // The other profiles are unchanged by the gate.
   for (const k of ["low", "moderate", "high"] as const) assert.equal(RISK_PROFILES[k].laneGate, undefined);
 });
+
+test("starter size: with-trend 1:2 lanes with an edge that miss the aggressive gate", async () => {
+  const { starterQualifies, laneQualifies, AGGRESSIVE_GATE } = await import("./riskProfile.js");
+  // EURUSD on Dec 17: profit factor 1.47 missed aggressive's 1.5, but the edge is real.
+  const eur = { trades: 60, winRate: 0.42, avgR: 0.18, profitFactor: 1.47 };
+  assert.equal(laneQualifies("active", eur, AGGRESSIVE_GATE).ok, false);
+  assert.equal(starterQualifies("pullback_5m", "active", eur).ok, true);
+  // Probation lanes may start small too.
+  assert.equal(starterQualifies("pullback_15m", "probation", eur).ok, true);
+  // Trend playbooks only: reversals and scalps never get starter size.
+  assert.equal(starterQualifies("reversal_5m", "active", eur).ok, false);
+  assert.equal(starterQualifies("scalp_5m", "active", eur).ok, false);
+  // Still needs an edge, a sample and a stage that trades.
+  assert.equal(starterQualifies("pullback_5m", "learning", eur).ok, false);
+  assert.equal(starterQualifies("pullback_5m", "active", { ...eur, trades: 12 }).ok, false);
+  assert.equal(starterQualifies("pullback_5m", "active", { ...eur, avgR: -0.02 }).ok, false);
+  assert.equal(starterQualifies("pullback_5m", "active", { ...eur, profitFactor: 1.05 }).ok, false);
+  // A losing real record keeps it out.
+  const losing = { ...eur, record: { n: 10, winRate: 0.3, avgR: -0.2, hand: 0 } };
+  const r = starterQualifies("ema_15m", "active", losing);
+  assert.equal(r.ok, false);
+  assert.match((r as { reason: string }).reason, /real record loses/);
+});
