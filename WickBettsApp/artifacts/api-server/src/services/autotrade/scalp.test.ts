@@ -130,3 +130,43 @@ test("backtest skips scalps the spread doesn't allow", async () => {
   assert.ok(cheap.length > 0);
   assert.equal(costly.length, 0, "a spread wider than 10% of every stop allows no scalps");
 });
+
+test("trend pullback 1:2: same entry as the scalp, 2R target, Asia and London hours too", async () => {
+  const { evaluateTrendPullback, PULLBACK } = await import("./scalp.js");
+  // 09:00 UTC is outside NAS100's scalp window (and 03:00 UTC is the Asia session).
+  for (const hhmm of ["09:00", "03:00", "14:00"]) {
+    const idea = evaluateTrendPullback(longSetup(at(hhmm)), "NAS100");
+    assert.ok(idea, `expected a pullback signal at ${hhmm}`);
+    assert.equal(idea!.side, "buy");
+    assert.ok(Math.abs(idea!.targetDistance! - idea!.stopDistance * PULLBACK.rr) < 1e-9);
+    assert.match(idea!.reason, /^Trend pullback:/);
+  }
+  const short = evaluateTrendPullback(longSetup(at("03:00"), -1), "EURUSD");
+  assert.equal(short?.side, "sell");
+  // The scalp itself is unchanged: still busy hours only, still 1.2R.
+  assert.equal(evaluateScalp(longSetup(at("09:00")), "NAS100"), null);
+  assert.equal(evaluateScalp(longSetup(at("14:00")), "NAS100")!.targetDistance, evaluateScalp(longSetup(at("14:00")), "NAS100")!.stopDistance * SCALP.rr);
+});
+
+test("pullback_5m / pullback_15m playbooks replay in the backtest at 2R", async () => {
+  for (const key of ["pullback_5m", "pullback_15m"]) {
+    const pb = playbookByKey(key)!;
+    assert.equal(pb.type, "trend_pullback");
+    assert.equal(pb.rewardRiskRatio, 2);
+  }
+  const pb = playbookByKey("pullback_5m")!;
+  const bars: Bar[] = [];
+  let p = 100;
+  // Around the clock, Asia hours included.
+  const start = Date.parse("2026-11-02T00:00:00Z");
+  for (let k = 0; k < 2000; k++) {
+    const t = start + k * M5;
+    const leg = k % 14;
+    const o = p;
+    p += leg < 10 ? 0.12 : -0.25;
+    bars.push({ t, o, h: Math.max(o, p) + 0.04, l: Math.min(o, p) - 0.04, c: p });
+  }
+  const trades = await simulateLane(bars, pb, { spread: 0.01, symbol: "NAS100" });
+  assert.ok(trades.length > 0);
+  assert.ok(trades.some((t) => new Date(t.t).getUTCHours() < 13), "takes setups outside NY hours");
+});

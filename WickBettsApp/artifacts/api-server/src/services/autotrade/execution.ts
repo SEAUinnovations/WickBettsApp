@@ -2,7 +2,7 @@
 // so all three size and evaluate trades the same way.
 
 import { CANDLE_EVALUATOR, LIQUIDITY_GRAB_EVALUATOR } from "./candles.js";
-import { scalpEvaluator } from "./scalp.js";
+import { scalpEvaluator, trendPullbackEvaluator } from "./scalp.js";
 import { KEY_REVERSAL_EVALUATOR, LEVEL_REVERSAL_EVALUATOR } from "./levelReversal.js";
 import { gapFillEvaluator, gapGoEvaluator } from "./gap.js";
 import { withProfileSymbol } from "./rangeProfile.js";
@@ -41,6 +41,7 @@ function evaluatorForRaw(s: AutotradeStrategy): Evaluator {
   if (s.type === "candle_confluence") return CANDLE_EVALUATOR;
   if (s.type === "liquidity_grab") return LIQUIDITY_GRAB_EVALUATOR;
   if (s.type === "scalp") return scalpEvaluator(s.symbol);
+  if (s.type === "trend_pullback") return trendPullbackEvaluator(s.symbol);
   if (s.type === "level_reversal") return LEVEL_REVERSAL_EVALUATOR;
   if (s.type === "key_reversal") return KEY_REVERSAL_EVALUATOR;
   if (s.type === "gap_fill") return gapFillEvaluator(s.symbol);

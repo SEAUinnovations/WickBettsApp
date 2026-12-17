@@ -16,7 +16,7 @@
 //   benched   → edge gone or never there; stops trading, keeps being graded
 
 import { KEY_REVERSAL_EVALUATOR, LEVEL_REVERSAL_EVALUATOR } from "./levelReversal.js";
-import { scalpEvaluator, scalpSpreadCheck } from "./scalp.js";
+import { scalpEvaluator, scalpSpreadCheck, trendPullbackEvaluator } from "./scalp.js";
 import { CANDLE_EVALUATOR, LIQUIDITY_GRAB_EVALUATOR } from "./candles.js";
 import { bestMix, confluenceStats, type ConfluenceKey, type ConfluenceStat, type MixStat, type Tags } from "./confluence.js";
 import {
@@ -41,7 +41,7 @@ import { trailStop } from "./trailing.js";
 export interface Playbook {
   key: string;
   name: string;
-  type: "smc_confluence" | "ema_cross" | "mtf_pattern" | "orb_retest" | "candle_confluence" | "scalp" | "level_reversal" | "gap_fill" | "gap_go" | "liquidity_grab" | "key_reversal";
+  type: "smc_confluence" | "ema_cross" | "mtf_pattern" | "orb_retest" | "candle_confluence" | "scalp" | "level_reversal" | "gap_fill" | "gap_go" | "liquidity_grab" | "key_reversal" | "trend_pullback";
   /** Only these markets get the lane (default: every market). */
   symbols?: CanonSymbol[];
   /** Timeframe the runner trades on (the entry timeframe for mtf_pattern). */
@@ -81,6 +81,9 @@ export const PLAYBOOKS: Playbook[] = [
   { key: "smc_1h", name: "S/R + FVG + RSI", type: "smc_confluence", timeframe: "1H", rewardRiskRatio: 2 },
   // 5m trend-pullback scalp in each market's busiest hours (scalp.ts): tight stop, 1.2R target.
   { key: "scalp_5m", name: "Trend pullback scalp", type: "scalp", timeframe: "5m", rewardRiskRatio: 1.2 },
+  // The same trend pullback for 1:2 in every session, Asia and London included (scalp.ts PULLBACK).
+  { key: "pullback_5m", name: "Trend pullback 1:2", type: "trend_pullback", timeframe: "5m", rewardRiskRatio: 2 },
+  { key: "pullback_15m", name: "Trend pullback 1:2", type: "trend_pullback", timeframe: "15m", rewardRiskRatio: 2 },
   // The owner's own most frequent hand trade (manualStudy.ts): a key-level reversal in the Asia session (levelReversal.ts).
   { key: "asia_reversal_5m", name: "Asia level reversal (owner's setup)", type: "level_reversal", timeframe: "5m", rewardRiskRatio: 3 },
   // The same reversal in every session, long or short (levelReversal.ts anySession).
@@ -128,6 +131,7 @@ function evaluatorForPlaybookRaw(pb: Playbook, symbol = ""): { evaluate: (bars: 
   if (pb.type === "candle_confluence") return CANDLE_EVALUATOR;
   if (pb.type === "liquidity_grab") return LIQUIDITY_GRAB_EVALUATOR;
   if (pb.type === "scalp") return scalpEvaluator(symbol);
+  if (pb.type === "trend_pullback") return trendPullbackEvaluator(symbol);
   if (pb.type === "level_reversal") return LEVEL_REVERSAL_EVALUATOR;
   if (pb.type === "key_reversal") return KEY_REVERSAL_EVALUATOR;
   if (pb.type === "gap_fill") return gapFillEvaluator(symbol);

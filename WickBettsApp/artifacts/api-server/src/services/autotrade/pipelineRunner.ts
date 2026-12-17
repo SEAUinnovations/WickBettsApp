@@ -13,7 +13,7 @@ import { pickLaneSource, riskFieldsFrom, type RiskFields } from "./laneSource.js
 import { candleTag } from "./candles.js";
 import { gapTag } from "./gap.js";
 import { registerProfileBars, withProfileSymbol } from "./rangeProfile.js";
-import { RISK_PROFILES, profileOf, pickGatedLanes, type GateRecord, type GateStats } from "./riskProfile.js";
+import { RISK_PROFILES, profileOf, pickGatedLanes, starterQualifies, type GateRecord, type GateStats } from "./riskProfile.js";
 import type { RealStats, Tagger } from "./pipeline.js";
 import { REAL_RULES, liveGate, type LiveApproval } from "./pipeline.js";
 import type { Bar } from "./strategy.js";
@@ -317,6 +317,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     // the best per market, a handful at most. Lanes still learning or on probation can get in
     // on their real record; benched and retired lanes can't.
     const gateWhy = new Map<string, string>();
+    const starterIds = new Set<string>();
     // Aggressive's gate (best setups only) picks what LIVE trades. On demo the gate's picks
     // trade full size and the other proven / probation lanes keep being tested by stage.
     const gateLimits = !!prof.laneGate && env === "live";
@@ -328,8 +329,17 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
       );
       gatePicks = gated.on;
       if (gateLimits) {
-        pickedIds = gated.on;
+        pickedIds = new Set(gated.on);
         for (const [id, r] of gated.why) gateWhy.set(id, r);
+        // Starter size (riskProfile.ts STARTER): with-trend lanes with an edge that missed the
+        // gate stay on too; the runner trades them at the broker's minimum lot only.
+        for (const g of graded) {
+          if (pickedIds.has(g.lane.id)) continue;
+          const st = starterQualifies(g.lane.playbook, g.stage, { ...(g.stats ?? {}), record: records.get(g.lane.id) ?? null } as GateStats, prof.laneGate.minRecordTrades);
+          if (!st.ok) continue;
+          pickedIds.add(g.lane.id);
+          starterIds.add(g.lane.id);
+        }
       } else {
         for (const id of gated.on) pickedIds.add(id);
       }
@@ -343,7 +353,9 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
       const scale = gateLimits ? (on ? 1 : 0) : gatePicks.has(g.lane.id) ? 1 : riskScaleFor(g.stage, env, prof.probation);
       if (on) trading++;
       const why = on
-        ? g.why
+        ? starterIds.has(g.lane.id)
+          ? `${g.why}; starter size on aggressive (minimum lot, 1:2+ with the trend): ${gateWhy.get(g.lane.id) ?? "outside the best-setups list"}`
+          : g.why
         : gateWhy.has(g.lane.id)
           ? `${g.why}; off on aggressive: ${gateWhy.get(g.lane.id)}`
           : riskScaleFor(g.stage, env, prof.probation) > 0
@@ -385,7 +397,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     await logEvent({
       accountId: acct.id,
       kind: "pipeline",
-      message: `Graded ${graded.length} strategy lanes (pooled real results from all bots)${acct.environment === "live" ? ", LIVE grades its own" : ""}: ${trading} trading${prof.laneGate ? ` (aggressive: high-probability lanes only, best per market, ${prof.laneGate.maxLanes} max)` : ""}. ${learningSummary(graded, pooledFor)}${changes.length ? `. Changes: ${changes.slice(0, 12).join("; ")}${changes.length > 12 ? ` (+${changes.length - 12} more)` : ""}` : ", no changes"}`,
+      message: `Graded ${graded.length} strategy lanes (pooled real results from all bots)${acct.environment === "live" ? ", LIVE grades its own" : ""}: ${trading} trading${prof.laneGate ? ` (aggressive: high-probability lanes only, best per market, ${prof.laneGate.maxLanes} max${starterIds.size ? `; ${starterIds.size} more at starter size` : ""})` : ""}. ${learningSummary(graded, pooledFor)}${changes.length ? `. Changes: ${changes.slice(0, 12).join("; ")}${changes.length > 12 ? ` (+${changes.length - 12} more)` : ""}` : ", no changes"}`,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

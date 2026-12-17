@@ -33,7 +33,7 @@ import { startOandaStream } from "./oandaStream.js";
 import { deskCheck, dirOf, report, syncAccount } from "../deskBus.js";
 import { confluenceGate, mixGate, volumeTags, type MixStat, type Tags } from "./confluence.js";
 import { candleTag } from "./candles.js";
-import { RISK_PROFILES, floorRisk, profileOf, laneQualifies, type GateStats } from "./riskProfile.js";
+import { RISK_PROFILES, STARTER, floorRisk, profileOf, laneQualifies, type GateStats } from "./riskProfile.js";
 import { AUTO_LIMITS, edgeSizing, marketMinCheck, autoOn, autoRiskPlan, costedStop, drawdownHaltLiftable, sessionStartWithFlows, lossesInARow, nextPeak, riskStateOf, spreadCheck, type AutoRiskPlan } from "./autoRisk.js";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
@@ -1915,6 +1915,8 @@ async function tickStrategy(
     rr: (idea.targetDistance ?? idea.stopDistance * strat.rewardRiskRatio) / idea.stopDistance,
     sma: smaLive,
     inSession: ctx.session !== null,
+    // A with-trend 1:2 setup that misses aggressive's gate trades at the minimum lot (STARTER).
+    allowStarter: true,
   });
   if (!ec.ok) {
     await logEvent({ ...base, kind: "risk_block", message: ec.reason });
@@ -1941,7 +1943,8 @@ async function tickStrategy(
       return false;
     }
     // Aggressive waits for a setup the market context fully backs, instead of taking it smaller.
-    if (prof.requireFullContext && cv.sizeMultiplier < 1) {
+    // (A starter trade is already the minimum lot: partial backing doesn't stop it.)
+    if (prof.requireFullContext && cv.sizeMultiplier < 1 && !ec.starter) {
       await logEvent({ ...base, kind: "risk_block", message: `Aggressive takes full-conviction setups only; market context only partly agrees (${cv.reason})` });
       return false;
     }
@@ -1996,7 +1999,24 @@ async function tickStrategy(
   // never above half the Kelly fraction the win odds justify (autoRisk.ts edgeSizing).
   const es = auto ? edgeSizing(edge, (idea.targetDistance ?? idea.stopDistance * strat.rewardRiskRatio) / idea.stopDistance, prof.edge.minE) : null;
   const finalRiskPct = auto && es ? Math.min(floored, auto.riskPct * Math.min(1, sizeMultiplier) * es.scale, es.kellyCapPct) : floored;
-  const riskSized = sizePosition({
+  // Starter size (riskProfile.ts STARTER): the broker's minimum lot, only if that risks at most
+  // STARTER.maxRiskOfCash of cash at the stop; otherwise skipped.
+  const riskSized = ec.starter
+    ? starterSizing(
+        sizePosition({
+          equity: ctx.equity,
+          riskPerTradePct: 0,
+          stopDistance: auto ? costedStop(idea.stopDistance, spread) : idea.stopDistance,
+          contractSize: inst.contractSize,
+          quoteToAccount: inst.quoteToAccount,
+          maxLotsPerOrder: rules.maxLotsPerOrder,
+          minLot: inst.minLot,
+          lotStep: inst.lotStep,
+          minLotMaxRiskOfEquity: STARTER.maxRiskOfCash,
+        }),
+        ctx.equity,
+      )
+    : sizePosition({
     equity: ctx.equity,
     riskPerTradePct: finalRiskPct,
     // Auto risk counts spread and expected slippage as part of the loss, so a stop-out costs what was planned.
@@ -2134,11 +2154,20 @@ async function tickStrategy(
   return placeNow();
 }
 
+/** Starter trades: the minimum lot, with a note saying so; the reason in starter terms when it risks too much. */
+function starterSizing(sz: ReturnType<typeof sizePosition>, equity: number): ReturnType<typeof sizePosition> {
+  if (!sz.ok) {
+    return { ok: false, reason: `Starter size skipped: ${sz.reason.replace(/, over the .* budget$/, "")}, over ${STARTER.maxRiskOfCash * 100}% of cash (${(equity * STARTER.maxRiskOfCash).toFixed(2)})` };
+  }
+  return { ...sz, note: `starter size: minimum lot, risks ${sz.riskAmount.toFixed(2)} (${equity > 0 ? ((sz.riskAmount / equity) * 100).toFixed(1) : "?"}% of cash); with-trend 1:2 lane outside aggressive's best-setups list` };
+}
+
 const STRATEGY_LABELS: Record<string, string> = {
   ema_cross: "EMA cross",
   smc_confluence: "Support/resistance + fair value gap + RSI confluence",
   candle_confluence: "Candlestick pattern at a key level, confirmed",
   scalp: "Trend pullback scalp (5m, busiest hours)",
+  trend_pullback: "Trend pullback for 1:2, every session",
   level_reversal: "Asia key-level reversal (the owner's own setup)",
   key_reversal: "Key-level reversal, any session: a 1.5 ATR move into a key level that closes back off it",
   gap_fill: "Opening gap fill: the gap fails, back to the prior close",

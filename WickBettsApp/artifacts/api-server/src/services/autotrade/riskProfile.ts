@@ -162,6 +162,49 @@ export const AGGRESSIVE_GATE: LaneGate = {
   maxLanes: 8,
 };
 
+/**
+ * Starter size (owner, Dec 17): a with-trend setup for 1:2 or better that misses the
+ * aggressive gate is taken at the broker's minimum lot instead of being skipped, as
+ * long as its backtest still shows an edge. It keeps every other entry check (the
+ * SMA stack, the 1H trend, chart patterns, market-context vetoes, spreads), uses a
+ * milder setup-edge bar, and is skipped when the minimum lot would risk more than
+ * maxRiskOfCash. LIVE included: the lane must have an edge, not yet a proven record.
+ */
+export const STARTER = {
+  /** Trend-following playbooks only: pullbacks and EMA trend crosses. */
+  playbooks: ["pullback_5m", "pullback_15m", "ema_15m", "ema_1h"] as string[],
+  minRR: 2,
+  minTrades: 20,
+  /** Backtest average R must be above this (after costs). */
+  minAvgR: 0,
+  minProfitFactor: 1.1,
+  /** Minimum lot at the stop may risk at most this share of cash. */
+  maxRiskOfCash: 0.03,
+  /** Setup-edge bar for starter trades (Moderate's, not Aggressive's). */
+  edge: { minE: 0, minEV: 0.1 } as EdgeGate,
+};
+
+/** Whether a lane that missed the gate may still trade at starter (minimum) size. */
+export function starterQualifies(
+  playbook: string | null | undefined,
+  stage: string,
+  stats: GateStats | null | undefined,
+  minRecordTrades = AGGRESSIVE_GATE.minRecordTrades,
+): { ok: true } | { ok: false; reason: string } {
+  if (!playbook || !STARTER.playbooks.includes(playbook)) return { ok: false, reason: "not a trend playbook" };
+  if (stage !== "active" && stage !== "probation") return { ok: false, reason: `${stage} lane` };
+  const s = stats ?? {};
+  const n = s.trades ?? 0;
+  if (n < STARTER.minTrades) return { ok: false, reason: `${n} backtest trades (starter needs ${STARTER.minTrades})` };
+  if (!((s.avgR ?? 0) > STARTER.minAvgR)) return { ok: false, reason: `backtest ${rr(s.avgR ?? 0)} a trade (starter needs it positive)` };
+  if (s.profitFactor !== null && s.profitFactor !== undefined && s.profitFactor < STARTER.minProfitFactor) {
+    return { ok: false, reason: `profit factor ${s.profitFactor.toFixed(2)} (starter needs ${STARTER.minProfitFactor})` };
+  }
+  const rec = s.record;
+  if (rec && rec.n >= minRecordTrades && rec.avgR < 0) return { ok: false, reason: `its real record loses: ${recText(rec)}` };
+  return { ok: true };
+}
+
 export type RiskProfile = "low" | "moderate" | "high" | "aggressive";
 export const RISK_PROFILE_KEYS: RiskProfile[] = ["low", "moderate", "high", "aggressive"];
 

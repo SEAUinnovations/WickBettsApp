@@ -10,6 +10,10 @@
 //   Hours     the market's busiest window (UTC): FX and metals 07:00–11:00 and 13:00–16:00,
 //             indexes 13:30–17:00, crypto 13:00–21:00
 // Shorts mirror longs. Pure (scalp.test.ts); the spread guards still decide live.
+//
+// Trend pullback (Dec 17, pullback_5m / pullback_15m): the same entry, but a 2R target
+// and no busy-hours window, so it joins trends in the Asia, London and New York
+// sessions alike (the session clock in sessions.ts still decides when the bot trades).
 
 import { atr, ema, type Bar, type Side, type TradeIdea } from "./strategy.js";
 import { canonicalSymbol, SYMBOL_SPECS, type CanonSymbol } from "./symbols.js";
@@ -52,12 +56,31 @@ export function inScalpHours(symbol: string, t: number): boolean {
   return w.some(([a, b]) => m >= a && m < b);
 }
 
+/** The 2R trend pullback: the scalp's entry, a 2R target, every session. */
+export const PULLBACK = {
+  ...SCALP,
+  /** Bump when these rules change: pullback lanes are backtested again. */
+  version: 1,
+  rr: 2,
+} as const;
+
+type PullbackRules = Omit<typeof SCALP, "version" | "rr"> & { rr: number };
+
 export function evaluateScalp(bars: Bar[], symbol = ""): TradeIdea | null {
+  return evaluateEmaPullback(bars, symbol, SCALP, true, "Scalp");
+}
+
+/** 2R trend pullback in any session (no busy-hours window). */
+export function evaluateTrendPullback(bars: Bar[], symbol = ""): TradeIdea | null {
+  return evaluateEmaPullback(bars, symbol, PULLBACK, false, "Trend pullback");
+}
+
+function evaluateEmaPullback(bars: Bar[], symbol: string, SCALP: PullbackRules, busyHoursOnly: boolean, label: string): TradeIdea | null {
   const need = SCALP.slow + SCALP.pullbackBars + 5;
   if (bars.length < need) return null;
   const i = bars.length - 1;
   const bar = bars[i]!;
-  if (!inScalpHours(symbol, bar.t)) return null;
+  if (busyHoursOnly && !inScalpHours(symbol, bar.t)) return null;
   const closes = bars.map((b) => b.c);
   const f = ema(closes, SCALP.fast);
   const s = ema(closes, SCALP.slow);
@@ -102,7 +125,7 @@ export function evaluateScalp(bars: Bar[], symbol = ""): TradeIdea | null {
     stopDistance,
     targetDistance: stopDistance * SCALP.rr,
     barTime: bar.t,
-    reason: `Scalp: ${side === "buy" ? "uptrend" : "downtrend"} (EMA${SCALP.fast} ${side === "buy" ? "above" : "below"} EMA${SCALP.slow}), pullback to EMA${SCALP.fast}, momentum bar ${side === "buy" ? "closed above" : "closed below"} the prior bar; stop past the pullback, target ${SCALP.rr}R`,
+    reason: `${label}: ${side === "buy" ? "uptrend" : "downtrend"} (EMA${SCALP.fast} ${side === "buy" ? "above" : "below"} EMA${SCALP.slow}), pullback to EMA${SCALP.fast}, momentum bar ${side === "buy" ? "closed above" : "closed below"} the prior bar; stop past the pullback, target ${SCALP.rr}R`,
   };
 }
 
@@ -140,4 +163,8 @@ export function scalpSpreadCheck(x: { spread: number; stopDistance: number; targ
 
 export function scalpEvaluator(symbol: string): { evaluate: (bars: Bar[]) => TradeIdea | null; warmup: number; window: number } {
   return { evaluate: (b) => evaluateScalp(b, symbol), warmup: SCALP.slow + SCALP.pullbackBars + 5, window: 250 };
+}
+
+export function trendPullbackEvaluator(symbol: string): { evaluate: (bars: Bar[]) => TradeIdea | null; warmup: number; window: number } {
+  return { evaluate: (b) => evaluateTrendPullback(b, symbol), warmup: PULLBACK.slow + PULLBACK.pullbackBars + 5, window: 250 };
 }
