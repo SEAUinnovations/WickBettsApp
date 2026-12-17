@@ -319,7 +319,7 @@ export async function runStockPass(now = new Date(), opts: { force?: boolean } =
       } else {
         await db.insert(stockOrdersTable).values({ id: randomUUID(), action: "buy", symbol: lane.symbol, qty, limitPrice: limitFor("buy", quote), stopPrice: stop, laneId: lane.id, reason: why, status: "pending" } as any);
         entries.push(`proposed LIVE buy ${qty} ${lane.symbol}`);
-        notifyAdmins({ level: "info", title: `Stock bot: approve buying ${qty} ${lane.symbol}?`, body: `${why}. About $${(qty * price).toFixed(0)}, stop $${stop.toFixed(2)}. Open the Stock bot panel to approve (30 minutes).`, live: true, dedupeKey: `stock-propose:${lane.id}:${idea.barTime}` });
+        notifyAdmins({ level: "warning", email: true, title: `Stock bot: approve buying ${qty} ${lane.symbol}?`, body: `${why}. About $${(qty * price).toFixed(0)}, stop $${stop.toFixed(2)}. Open the Stock bot panel to approve (30 minutes).`, live: true, dedupeKey: `stock-propose:${lane.id}:${idea.barTime}` });
       }
       cash -= qty * price;
     }

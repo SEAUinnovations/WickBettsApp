@@ -9,6 +9,8 @@ setApprovalNotifier((t, key) => {
   const mins = Math.round((t.expiresAt - t.createdAt) / 60_000);
   notifyAdmins({
     level: "warning",
+    // Always emailed to every admin's sign-up email (and ADMIN_ALERT_EMAILS), on its own (live: true).
+    email: true,
     title: `Approve LIVE ${t.side.toUpperCase()} ${t.symbol}?`,
     body: `${t.lane} wins ${Math.round(t.laneWinRate * 100)}% of the time${t.laneAvgR !== null ? ` (${t.laneAvgR >= 0 ? "+" : ""}${t.laneAvgR.toFixed(2)}R a trade)` : ""}, so it asks first. ${t.size} @ ~${t.entry}, stop ${t.stop}, target ${t.target}, risking ~${t.riskAmount.toFixed(2)} ${t.currency}.${t.edgeP !== null ? ` Equation: ${Math.round(t.edgeP * 100)}% win odds, EV ${t.edgeEv !== null ? `${t.edgeEv >= 0 ? "+" : ""}${t.edgeEv.toFixed(2)}R` : "—"}.` : ""} Open the bot panel to approve (${mins} min).`,
     details: [t.why],

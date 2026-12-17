@@ -85,7 +85,7 @@ export async function executeInCode(p: OptionProposal): Promise<{ placed: boolea
 
 async function decide(p: OptionProposal, s: Settings): Promise<void> {
   if (s.mode !== "auto" || !autoAllowed()) {
-    notifyAdmins({ level: "info", title: `Options: approve ${p.action === "open" ? "BUY" : "SELL TO CLOSE"} ${(p.data as any).quantity}× ${(p.data as any).contract}?`, body: String((p.data as any).reason ?? "").slice(0, 300), live: true, dedupeKey: `option-prop:${p.id}`, nySessionOnly: true });
+    notifyAdmins({ level: "warning", email: true, title: `Options: approve ${p.action === "open" ? "BUY" : "SELL TO CLOSE"} ${(p.data as any).quantity}× ${(p.data as any).contract}?`, body: String((p.data as any).reason ?? "").slice(0, 300), live: true, dedupeKey: `option-prop:${p.id}`, nySessionOnly: true });
     return;
   }
   const { executeProposal } = await import("./optionsAgents.js");
