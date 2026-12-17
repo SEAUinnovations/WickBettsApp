@@ -34,11 +34,16 @@ export function inAsia(t: number): boolean {
   return h >= LEVEL_REVERSAL.asiaFromUtc && h < LEVEL_REVERSAL.asiaToUtc;
 }
 
-export function evaluateLevelReversal(bars: Bar[]): TradeIdea | null {
+/**
+ * asiaOnly (default): the owner's original setup, Asia hours, fading the 1H trend.
+ * anySession (owner, Dec 16: "reversals happen in all time frames"): any hour, either way:
+ * a 1.5 ATR+ move into a key level that closes back off it, long after a drop, short after a rally.
+ */
+export function evaluateLevelReversal(bars: Bar[], opts: { anySession?: boolean } = {}): TradeIdea | null {
   if (bars.length < 200) return null;
   const i = bars.length - 1;
   const bar = bars[i]!;
-  if (!inAsia(bar.t)) return null;
+  if (!opts.anySession && !inAsia(bar.t)) return null;
   const a = atr(bars, 14)[i];
   if (!a || !Number.isFinite(a) || a <= 0) return null;
 
@@ -49,13 +54,15 @@ export function evaluateLevelReversal(bars: Bar[]): TradeIdea | null {
   const f = ema(hc, 20).at(-1)!;
   const s = ema(hc, 50).at(-1)!;
   if (!Number.isFinite(f) || !Number.isFinite(s) || f === s) return null;
-  const side: Side = f < s ? "buy" : "sell";
-  const dir = side === "buy" ? 1 : -1;
-
-  // The move into the level.
+  // The move into the level: down into it for a long, up into it for a short.
   const start = bars[i - LEVEL_REVERSAL.dropBars]!;
-  const extreme = dir === 1 ? Math.min(...bars.slice(i - LEVEL_REVERSAL.dropBars).map((b) => b.l)) : Math.max(...bars.slice(i - LEVEL_REVERSAL.dropBars).map((b) => b.h));
-  const move = dir === 1 ? start.c - extreme : extreme - start.c;
+  const seg = bars.slice(i - LEVEL_REVERSAL.dropBars);
+  const drop = start.c - Math.min(...seg.map((b) => b.l));
+  const rally = Math.max(...seg.map((b) => b.h)) - start.c;
+  // Asia: fade the 1H trend only. Any session: whichever move ran into the level, against the trend or not.
+  const side: Side = opts.anySession ? (drop >= rally ? "buy" : "sell") : f < s ? "buy" : "sell";
+  const dir = side === "buy" ? 1 : -1;
+  const move = dir === 1 ? drop : rally;
   if (move < a * LEVEL_REVERSAL.minDropAtr) return null;
 
   // The bar tagged a key level...
@@ -79,8 +86,10 @@ export function evaluateLevelReversal(bars: Bar[]): TradeIdea | null {
     stopDistance,
     targetDistance: stopDistance * LEVEL_REVERSAL.rr,
     barTime: bar.t,
-    reason: `Asia level reversal (owner's setup): ${(move / a).toFixed(1)} ATR ${dir === 1 ? "drop" : "rally"} against the 1H trend into ${level.label} ${Number(level.price.toPrecision(6))}, bar closed back ${dir === 1 ? "up" : "down"} off it; stop past the bar, target ${LEVEL_REVERSAL.rr}R`,
+    reason: `${opts.anySession ? "Key-level reversal" : "Asia level reversal (owner's setup)"}: ${(move / a).toFixed(1)} ATR ${dir === 1 ? "drop" : "rally"}${opts.anySession ? "" : " against the 1H trend"} into ${level.label} ${Number(level.price.toPrecision(6))}, bar closed back ${dir === 1 ? "up" : "down"} off it; stop past the bar, target ${LEVEL_REVERSAL.rr}R`,
   };
 }
 
-export const LEVEL_REVERSAL_EVALUATOR = { evaluate: evaluateLevelReversal, warmup: 200, window: 900 };
+export const LEVEL_REVERSAL_EVALUATOR = { evaluate: (b: Bar[]) => evaluateLevelReversal(b), warmup: 200, window: 900 };
+/** Any session, either direction (owner, Dec 16). */
+export const KEY_REVERSAL_EVALUATOR = { evaluate: (b: Bar[]) => evaluateLevelReversal(b, { anySession: true }), warmup: 200, window: 900 };

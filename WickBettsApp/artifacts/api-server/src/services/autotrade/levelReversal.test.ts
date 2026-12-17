@@ -60,3 +60,13 @@ test("the pipeline seeds and replays the lane", async () => {
   const trades = await simulateLane(setup(Date.parse("2026-12-15T02:00:00Z")).concat([]), pb, { spread: 0.02, symbol: "XAUUSD" });
   assert.ok(Array.isArray(trades));
 });
+
+test("key-level reversal (any session): the same chart trades in New York too", () => {
+  const ny = Date.parse("2026-12-15T14:00:00Z");
+  assert.equal(evaluateLevelReversal(setup(ny)), null, "the Asia playbook stays Asia-only");
+  const idea = evaluateLevelReversal(setup(ny), { anySession: true });
+  assert.ok(idea, "expected a long in New York");
+  assert.equal(idea!.side, "buy");
+  assert.match(idea!.reason, /Key-level reversal/);
+  assert.ok(playbookByKey("reversal_5m") && playbookByKey("reversal_15m"));
+});

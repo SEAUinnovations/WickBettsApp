@@ -3,7 +3,7 @@
 
 import { CANDLE_EVALUATOR, LIQUIDITY_GRAB_EVALUATOR } from "./candles.js";
 import { scalpEvaluator } from "./scalp.js";
-import { LEVEL_REVERSAL_EVALUATOR } from "./levelReversal.js";
+import { KEY_REVERSAL_EVALUATOR, LEVEL_REVERSAL_EVALUATOR } from "./levelReversal.js";
 import { gapFillEvaluator, gapGoEvaluator } from "./gap.js";
 import { withProfileSymbol } from "./rangeProfile.js";
 import type { AutotradeAccount, AutotradeStrategy } from "../../lib/db.js";
@@ -42,6 +42,7 @@ function evaluatorForRaw(s: AutotradeStrategy): Evaluator {
   if (s.type === "liquidity_grab") return LIQUIDITY_GRAB_EVALUATOR;
   if (s.type === "scalp") return scalpEvaluator(s.symbol);
   if (s.type === "level_reversal") return LEVEL_REVERSAL_EVALUATOR;
+  if (s.type === "key_reversal") return KEY_REVERSAL_EVALUATOR;
   if (s.type === "gap_fill") return gapFillEvaluator(s.symbol);
   if (s.type === "gap_go") return gapGoEvaluator(s.symbol);
   if (s.type === "smc_confluence") {

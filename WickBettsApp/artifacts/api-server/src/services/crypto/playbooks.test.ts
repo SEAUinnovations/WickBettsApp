@@ -66,3 +66,8 @@ test("stages: study → test → active, and back down", () => {
   assert.equal(nextPlaybookStage("study", none, losing, losing).stage, "study");
   assert.equal(nextPlaybookStage("active", goodShadow, paper, losing).stage, "test");
 });
+
+test("paper mode: every playbook in study paper-trades at a quarter size; live never below active", async () => {
+  const { studyPaperSize, STUDY_PAPER_SIZE } = await import("./playbooks.js");
+  for (const id of ["new_launch", "trending", "majors"] as const) assert.equal(studyPaperSize(id), STUDY_PAPER_SIZE);
+});

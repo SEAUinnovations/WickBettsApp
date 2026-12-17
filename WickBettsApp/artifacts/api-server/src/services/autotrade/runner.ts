@@ -2126,6 +2126,7 @@ const STRATEGY_LABELS: Record<string, string> = {
   candle_confluence: "Candlestick pattern at a key level, confirmed",
   scalp: "Trend pullback scalp (5m, busiest hours)",
   level_reversal: "Asia key-level reversal (the owner's own setup)",
+  key_reversal: "Key-level reversal, any session: a 1.5 ATR move into a key level that closes back off it",
   gap_fill: "Opening gap fill: the gap fails, back to the prior close",
   liquidity_grab: "Liquidity grab: a long wick runs the stops past a swing high/low and closes back inside",
   gap_go: "Gap & go: the opening gap holds and breaks out",
