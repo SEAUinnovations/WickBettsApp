@@ -5,7 +5,7 @@
 // market-context agents and everything the bot does. Members never see this
 // screen, and the API behind it is requireAdmin.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Switch, Text, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -541,6 +541,8 @@ export default function AdminAutotradeScreen() {
   );
 }
 
+type SettingsTab = 'risk' | 'balance' | 'alerts' | 'account';
+
 function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, armed, run, confirmTap, api }: {
   account: Account; overview: Overview; mode: 'demo' | 'live'; propMode?: 'demo' | 'live'; strategies: Strategy[]; busy: string | null; armed: string | null;
   run: Run; confirmTap: ConfirmTap; api: Api;
@@ -550,6 +552,8 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
   const [showRisk, setShowRisk] = useState(false);
   const [rules, setRules] = useState<Record<string, string>>({});
   const [showFunds, setShowFunds] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('risk');
   const [funds, setFunds] = useState({ liveCapitalUsd: '', tradeCreditUsd: '', leverage: '500' });
   const [fundsMsg, setFundsMsg] = useState('');
   const [brokerRead, setBrokerRead] = useState('');
@@ -574,25 +578,18 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
     <Card style={[styles.card, isLive ? { borderColor: ORANGE, borderWidth: 1 } : null]}>
       <View style={ui.rowBetween}>
         <Text style={[ui.cardTitle, { color: colors.foreground }]} numberOfLines={1}>{a.label}</Text>
-        <View style={{ flexDirection: 'row', gap: 6 }}>
+        <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
           <Tag tone={isLive ? 'red' : 'green'}>{isLive ? 'LIVE · REAL MONEY' : 'DEMO'}</Tag>
           <Tag tone={status === 'ON' ? 'green' : status === 'HALTED' ? 'orange' : 'muted'}>{status}</Tag>
+          <Pressable onPress={() => setSettingsOpen(true)} hitSlop={10} accessibilityRole="button" accessibilityLabel={`Settings for ${a.label}`}
+            style={({ pressed }) => ({ padding: 6, borderRadius: 999, borderWidth: 1, borderColor: colors.border, opacity: pressed ? 0.6 : 1 })}>
+            <Ionicons name="settings-outline" size={16} color={colors.foreground} />
+          </Pressable>
         </View>
       </View>
       <Text style={[ui.small, { color: colors.mutedForeground }]}>
         {(a as { provider?: string }).provider === 'tradovate' ? `Tradovate · ${(a as { brokerAccNum?: string }).brokerAccNum ?? ''} · CME micro futures` : `${a.email} · ${a.server}`}
       </Text>
-      {(a as { provider?: string }).provider === 'tradovate' ? (
-        <View style={[ui.btnRow, { marginTop: 6 }]}>
-          <Btn label="Sign in with Tradovate" icon="log-in-outline" disabled={busy !== null}
-            onPress={() => void run(`tv-in-${a.id}`, async () => {
-              const r = await api<{ url: string }>('/tradovate/oauth/start', 'POST', { environment: a.environment, accountId: a.id });
-              await WebBrowser.openBrowserAsync(r.url);
-            })} />
-          <Btn label="Sign out" icon="log-out-outline" tone="danger" disabled={busy !== null}
-            onPress={() => confirmTap(`tv-out-${a.id}`, () => api(`/accounts/${a.id}/tradovate/signout`, 'POST'))} />
-        </View>
-      ) : null}
       {a.riskState?.auto !== false && a.riskState?.last ? (
         <Text style={[ui.small, { color: a.riskState.last.block ? colors.destructive : colors.mutedForeground }]}>
           Auto risk: {a.riskState.last.riskPct}% ≈ {fmtMoney((a.riskState.last.cash * a.riskState.last.riskPct) / 100, a.currency)} a trade · {a.riskState.last.maxOpen} open max · session loss limit {a.riskState.last.sessionLossPct}%
@@ -601,29 +598,12 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
           {a.riskState.last.block ? `\n${a.riskState.last.block}` : ''}
         </Text>
       ) : null}
-      <Btn
-        label={a.riskState?.auto === false ? 'Turn auto risk on' : 'Turn auto risk off'}
-        icon="speedometer-outline"
-        disabled={busy !== null}
-        onPress={() => void run(`auto-risk-${a.id}`, () => api(`/accounts/${a.id}/auto-risk`, 'POST', { on: a.riskState?.auto === false }))}
-      />
-      <Text style={[ui.small, { color: colors.mutedForeground }]}>
-        {a.riskState?.auto !== false ? 'Ceiling from settings: ' : ''}Risk per trade: {a.riskPerTradeAmount ? `${fmtMoney(a.riskPerTradeAmount, a.currency)} fixed` : `${a.riskPerTradePct}%`}
-        {a.lastEquity ? ` ≈ ${fmtMoney(a.riskPerTradeAmount ?? (a.lastEquity * a.riskPerTradePct) / 100, a.currency)} now` : ''} · session loss limit {a.maxDailyLossPct}%
-        {a.lastEquity ? ` (${fmtMoney((a.lastEquity * a.maxDailyLossPct) / 100, a.currency)})` : ''}
-      </Text>
-
-      <View style={[ui.rowBetween, { marginTop: 8 }]}>
-        <Text style={[ui.small, { color: colors.mutedForeground, flex: 1 }]}>
-          Notifications {notificationsOn ? 'on' : isLive ? 'off (critical LIVE alerts still come through)' : 'off'}
+      <Pressable onPress={() => { setSettingsTab('risk'); setSettingsOpen(true); }} hitSlop={6} style={{ alignSelf: 'flex-start', marginTop: 4 }} accessibilityRole="button">
+        <Text style={[ui.small, { color: colors.primary, fontFamily: 'Inter_600SemiBold' }]}>
+          Risk: {(a.riskProfile ?? 'moderate').replace(/^./, (x) => x.toUpperCase())} · {a.riskPerTradeAmount ? `${fmtMoney(a.riskPerTradeAmount, a.currency)} fixed` : `${a.riskPerTradePct}%`} a trade · auto risk {a.riskState?.auto === false ? 'off' : 'on'} · change in settings
         </Text>
-        <Switch
-          value={notificationsOn}
-          disabled={busy !== null}
-          onValueChange={(v) => void run(`notify-${a.id}`, () => api(`/accounts/${a.id}`, 'PATCH', { notificationsEnabled: v }))}
-          accessibilityLabel={`Notifications for ${a.label}`}
-        />
-      </View>
+      </Pressable>
+
 
       {a.handLimit?.locked ? (
         <View style={{ marginTop: 12, padding: 12, borderRadius: 10, borderWidth: 1, borderColor: colors.destructive, backgroundColor: 'rgba(239,68,68,0.10)' }}>
@@ -647,61 +627,11 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
       {tradelocker ? (
         <View style={[ui.btnRow, { marginTop: 6 }]}>
           <Metric label="Balance (cash)" value={fmtMoney(a.lastCashBalance ?? null, a.currency)} />
-          <Metric label={a.tradeCreditUsd ? 'Trade credit (you confirmed)' : 'Trade credit (from broker)'} value={fmtMoney(a.lastCredit ?? 0, a.currency)} />
+          <Metric label={a.tradeCreditUsd ? 'Trade credit (fixed, margin only)' : 'Trade credit (from broker)'} value={fmtMoney(a.lastCredit ?? 0, a.currency)} />
           <Metric label="Free margin" value={fmtMoney(a.lastMarginAvailable ?? null, a.currency)} />
           <Metric label="Leverage" value="1:500" />
         </View>
       ) : null}
-      {tradelocker ? (
-        <View style={[ui.btnRow, { marginTop: 6, alignItems: 'center' }]}>
-          <Btn
-            label={busy === `bal-${a.id}` ? 'Reading the broker…' : 'Refresh balance from broker'}
-            icon="refresh"
-            disabled={busy !== null}
-            onPress={() =>
-              void run(`bal-${a.id}`, async () => {
-                const r = await api<{ cash: number | null; equity: number | null; others: Array<{ accNum: string; name: string; balance: number | null }> }>(`/accounts/${a.id}/refresh-balance`, 'POST');
-                const others = r.others.filter((o) => o.balance !== null);
-                setBrokerRead(
-                  `Broker says ${fmtMoney(r.equity, a.currency)} equity, ${fmtMoney(r.cash, a.currency)} cash on this account.` +
-                    (others.length
-                      ? ` Other accounts on this login: ${others.map((o) => `#${o.accNum} ${o.name} ${fmtMoney(o.balance, a.currency)}`).join(' · ')}. A transfer that doesn't show here may have gone to one of those.`
-                      : ' No other accounts on this login. A transfer shows once the broker posts it to the account.'),
-                );
-              })
-            }
-          />
-          {brokerRead ? <Text style={[ui.small, { color: colors.mutedForeground, flex: 1 }]}>{brokerRead}</Text> : null}
-        </View>
-      ) : null}
-      {isLive ? (
-        <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>
-          Risk is sized from this account's real cash balance at the broker (trade credit never counts). Deposits and withdrawals move the session start, so they never count as profit or loss.
-        </Text>
-      ) : null}
-      {isLive && tradelocker ? (
-        <View style={{ marginTop: 8, gap: 6 }}>
-          <Text style={[ui.small, { color: colors.mutedForeground }]}>
-            {a.tradeCreditUsd
-              ? `Balance ${fmtMoney((a.lastCashBalance ?? 0) + (a.lastCredit ?? 0), a.currency)} = cash ${fmtMoney(a.lastCashBalance ?? 0, a.currency)} + trade credit ${fmtMoney(a.lastCredit ?? 0, a.currency)} (fixed, backs margin only). Cash is the real money: risk, P&L, the session and the drawdown use it. Deposits add to cash.`
-              : 'GenesisFX may show trade credit inside Balance without listing it. If part of the balance is credit, enter how much so cash = balance − credit.'}
-          </Text>
-          <View style={[ui.btnRow, { alignItems: 'flex-end' }]}>
-            <View style={{ flex: 1, minWidth: 160 }}>
-              <Field label="Trade credit inside the balance ($)" value={creditInput} numeric placeholder={a.tradeCreditUsd ? String(a.tradeCreditUsd) : 'e.g. 319.76'} onChange={setCreditInput} />
-            </View>
-            <Btn
-              label={busy === `credit-${a.id}` ? 'Saving…' : 'Set credit'}
-              disabled={busy !== null || !(Number(creditInput) > 0)}
-              onPress={() => void run(`credit-${a.id}`, () => api(`/accounts/${a.id}/balance-is-credit`, 'POST', { amount: Number(creditInput) }).then(() => setCreditInput('')))}
-            />
-            {a.tradeCreditUsd ? (
-              <Btn label="Clear" disabled={busy !== null} onPress={() => void run(`credit-${a.id}`, () => api(`/accounts/${a.id}/balance-is-credit`, 'POST', { clear: true }))} />
-            ) : null}
-          </View>
-        </View>
-      ) : null}
-
       {a.haltedReason ? <Text style={ui.warn}>Halted: {a.haltedReason}</Text> : null}
       {a.lastError ? <Text style={[ui.error, { color: colors.destructive }]}>Last error: {a.lastError}</Text> : null}
 
@@ -731,79 +661,209 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
             : `On, but idle: this is a ${a.environment.toUpperCase()} account and Futures is switched to ${isLive ? 'DEMO' : 'LIVE'}.`}
         </Text>
       ) : null}
-      {isLive && tradelocker ? (
-        <View style={[ui.btnRow, { marginTop: 6 }]}>
-          <Btn
-            label={armed === `copy-${a.id}` ? 'Tap again: copy & turn demo off' : busy === `copy-${a.id}` ? 'Copying…' : 'Copy risk settings from demo'}
-            icon="copy-outline"
-            disabled={busy !== null}
-            onPress={() => confirmTap(`copy-${a.id}`, () => api(`/accounts/${a.id}/copy-from-demo`, 'POST', { turnDemoOff: true }))}
-          />
-        </View>
-      ) : null}
-      {isLive && tradelocker ? (
-        <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>
-          Live finds its own trades: it grades its own lanes on its own prices, using the real results of every bot (demo and live) as shared data, and benches a lane that loses here even if demo likes it. Going live copies only the demo's risk settings and switches the demo bot off; turn the demo back on to keep testing lanes.
-        </Text>
-      ) : null}
       {!a.enabled && isLive && !overview.runner.allowLive ? (
         <Text style={[ui.small, { color: ORANGE, marginTop: 6 }]}>Locked: set AUTOTRADE_ALLOW_LIVE=true in Railway to allow live trading.</Text>
-      ) : null}
-
-      <Text style={[ui.fieldLabel, { color: colors.mutedForeground, marginTop: 10 }]}>RISK LEVEL</Text>
-      {/* Picking a level (or "?") opens the simulator on this account's capital; nothing changes until Apply. */}
-      <RiskLevelPicker
-        api={api}
-        profiles={overview.riskProfiles}
-        value={(a.riskProfile ?? 'moderate') as Level}
-        capital={a.lastEquity ?? 500}
-        maxRiskPct={overview.limits.maxRiskPerTradePct}
-        applyLabel={isLive ? 'Apply to this LIVE account' : 'Apply to this account'}
-        note={isLive ? 'LIVE money: this changes a real account.' : undefined}
-        onApply={(v) => void run(`profile-${a.id}`, () => api(`/accounts/${a.id}`, 'PATCH', { riskProfile: v }))}
-      />
-
-      <Disclosure label="RISK CALCULATOR · SIZE & STOP PER SYMBOL" open={showRisk} onToggle={() => setShowRisk((v) => !v)} />
-      {showRisk ? (
-        <RiskPreviewCard account={a} timeframes={overview.timeframes} maxRiskPct={overview.limits.maxRiskPerTradePct} api={api} run={run} busy={busy} />
-      ) : null}
-
-
-      <Disclosure
-        label="ACCOUNT RISK RULES"
-        open={showRules}
-        onToggle={() => {
-          if (!showRules) setRules(Object.fromEntries(RISK_FIELDS.map((f) => [f.key, a[f.key] === null || a[f.key] === undefined ? '' : String(a[f.key])])));
-          setShowRules((v) => !v);
-        }}
-      />
-      {showRules ? (
-        <>
-          {RISK_FIELDS.map((f) => (
-            <Field key={f.key} label={f.label} hint={f.hint} value={rules[f.key] ?? ''} numeric={NUMERIC_RULES.has(f.key) || f.key === 'riskPerTradeAmount'}
-              onChange={(v) => setRules((p) => ({ ...p, [f.key]: v }))} />
-          ))}
-          <RiskExample account={a} rules={rules} maxPct={overview.limits.maxRiskPerTradePct} />
-          <View style={ui.btnRow}>
-            <Btn
-              label={busy === `rules-${a.id}` ? 'Saving…' : 'Save rules'}
-              icon="save-outline"
-              disabled={busy !== null}
-              onPress={() => void run(`rules-${a.id}`, () =>
-                api(`/accounts/${a.id}`, 'PATCH', Object.fromEntries(Object.entries(rules).map(([k, v]) => [
-                  k,
-                  k === 'riskPerTradeAmount' ? (v.trim() === '' ? null : Number(v)) : NUMERIC_RULES.has(k) ? Number(v) : v.trim(),
-                ]))))}
-            />
-            <Btn label={armed === `del-${a.id}` ? 'Tap again to remove' : 'Remove account'} icon="trash-outline" tone="danger" disabled={busy !== null}
-              onPress={() => confirmTap(`del-${a.id}`, () => api(`/accounts/${a.id}`, 'DELETE'))} />
-          </View>
-        </>
       ) : null}
 
       <Collapsible id={`pipeline-${a.id}`} title="Strategy pipeline & confluences">
         <PipelineCard api={api} accountId={a.id} />
       </Collapsible>
+
+      <Modal visible={settingsOpen} animationType="slide" transparent onRequestClose={() => setSettingsOpen(false)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'flex-end' }}>
+          <View style={{ maxHeight: '92%', backgroundColor: colors.background, borderTopLeftRadius: 18, borderTopRightRadius: 18, borderWidth: 1, borderColor: isLive ? ORANGE : colors.border, padding: 16 }}>
+            <View style={ui.rowBetween}>
+              <View style={{ flex: 1 }}>
+                <Text style={[ui.cardTitle, { color: colors.foreground }]} numberOfLines={1}>{a.label} settings</Text>
+                <Text style={[ui.small, { color: isLive ? ORANGE : colors.mutedForeground }]}>{isLive ? 'LIVE · real money: changes apply to this account only' : 'DEMO: changes apply to this account only'}</Text>
+              </View>
+              <Pressable onPress={() => setSettingsOpen(false)} hitSlop={10} accessibilityRole="button" accessibilityLabel="Close settings">
+                <Ionicons name="close" size={22} color={colors.foreground} />
+              </Pressable>
+            </View>
+            <Chips
+              options={(tradelocker ? ['risk', 'balance', 'alerts', 'account'] : ['risk', 'alerts', 'account']) as readonly SettingsTab[]}
+              value={settingsTab}
+              onChange={setSettingsTab}
+              labels={{ risk: 'Risk', balance: 'Balance & credit', alerts: 'Alerts', account: 'Account' }}
+            />
+            <ScrollView style={{ marginTop: 8 }} contentContainerStyle={{ paddingBottom: 30 }}>
+              {settingsTab === 'risk' ? (
+                <>
+                <Btn
+                  label={a.riskState?.auto === false ? 'Turn auto risk on' : 'Turn auto risk off'}
+                  icon="speedometer-outline"
+                  disabled={busy !== null}
+                  onPress={() => void run(`auto-risk-${a.id}`, () => api(`/accounts/${a.id}/auto-risk`, 'POST', { on: a.riskState?.auto === false }))}
+                />
+                <Text style={[ui.small, { color: colors.mutedForeground }]}>
+                  {a.riskState?.auto !== false ? 'Ceiling from settings: ' : ''}Risk per trade: {a.riskPerTradeAmount ? `${fmtMoney(a.riskPerTradeAmount, a.currency)} fixed` : `${a.riskPerTradePct}%`}
+                  {a.lastEquity ? ` ≈ ${fmtMoney(a.riskPerTradeAmount ?? (a.lastEquity * a.riskPerTradePct) / 100, a.currency)} now` : ''} · session loss limit {a.maxDailyLossPct}%
+                  {a.lastEquity ? ` (${fmtMoney((a.lastEquity * a.maxDailyLossPct) / 100, a.currency)})` : ''}
+                </Text>
+                {isLive && tradelocker ? (
+                  <View style={[ui.btnRow, { marginTop: 6 }]}>
+                    <Btn
+                      label={armed === `copy-${a.id}` ? 'Tap again: copy & turn demo off' : busy === `copy-${a.id}` ? 'Copying…' : 'Copy risk settings from demo'}
+                      icon="copy-outline"
+                      disabled={busy !== null}
+                      onPress={() => confirmTap(`copy-${a.id}`, () => api(`/accounts/${a.id}/copy-from-demo`, 'POST', { turnDemoOff: true }))}
+                    />
+                  </View>
+                ) : null}
+                {isLive && tradelocker ? (
+                  <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>
+                    Live finds its own trades: it grades its own lanes on its own prices, using the real results of every bot (demo and live) as shared data, and benches a lane that loses here even if demo likes it. Going live copies only the demo's risk settings and switches the demo bot off; turn the demo back on to keep testing lanes.
+                  </Text>
+                ) : null}
+                <Text style={[ui.fieldLabel, { color: colors.mutedForeground, marginTop: 10 }]}>RISK LEVEL</Text>
+                {/* Picking a level (or "?") opens the simulator on this account's capital; nothing changes until Apply. */}
+                <RiskLevelPicker
+                  api={api}
+                  profiles={overview.riskProfiles}
+                  value={(a.riskProfile ?? 'moderate') as Level}
+                  capital={a.lastEquity ?? 500}
+                  maxRiskPct={overview.limits.maxRiskPerTradePct}
+                  applyLabel={isLive ? 'Apply to this LIVE account' : 'Apply to this account'}
+                  note={isLive ? 'LIVE money: this changes a real account.' : undefined}
+                  onApply={(v) => void run(`profile-${a.id}`, () => api(`/accounts/${a.id}`, 'PATCH', { riskProfile: v }))}
+                />
+
+                <Disclosure label="RISK CALCULATOR · SIZE & STOP PER SYMBOL" open={showRisk} onToggle={() => setShowRisk((v) => !v)} />
+                {showRisk ? (
+                  <RiskPreviewCard account={a} timeframes={overview.timeframes} maxRiskPct={overview.limits.maxRiskPerTradePct} api={api} run={run} busy={busy} />
+                ) : null}
+
+
+                <Disclosure
+                  label="ACCOUNT RISK RULES"
+                  open={showRules}
+                  onToggle={() => {
+                    if (!showRules) setRules(Object.fromEntries(RISK_FIELDS.map((f) => [f.key, a[f.key] === null || a[f.key] === undefined ? '' : String(a[f.key])])));
+                    setShowRules((v) => !v);
+                  }}
+                />
+                {showRules ? (
+                  <>
+                    {RISK_FIELDS.map((f) => (
+                      <Field key={f.key} label={f.label} hint={f.hint} value={rules[f.key] ?? ''} numeric={NUMERIC_RULES.has(f.key) || f.key === 'riskPerTradeAmount'}
+                        onChange={(v) => setRules((p) => ({ ...p, [f.key]: v }))} />
+                    ))}
+                    <RiskExample account={a} rules={rules} maxPct={overview.limits.maxRiskPerTradePct} />
+                    <View style={ui.btnRow}>
+                      <Btn
+                        label={busy === `rules-${a.id}` ? 'Saving…' : 'Save rules'}
+                        icon="save-outline"
+                        disabled={busy !== null}
+                        onPress={() => void run(`rules-${a.id}`, () =>
+                          api(`/accounts/${a.id}`, 'PATCH', Object.fromEntries(Object.entries(rules).map(([k, v]) => [
+                            k,
+                            k === 'riskPerTradeAmount' ? (v.trim() === '' ? null : Number(v)) : NUMERIC_RULES.has(k) ? Number(v) : v.trim(),
+                          ]))))}
+                      />
+                    </View>
+                  </>
+                ) : null}
+
+                </>
+              ) : null}
+              {settingsTab === 'balance' ? (
+                <>
+                {tradelocker ? (
+                  <View style={[ui.btnRow, { marginTop: 6, alignItems: 'center' }]}>
+                    <Btn
+                      label={busy === `bal-${a.id}` ? 'Reading the broker…' : 'Refresh balance from broker'}
+                      icon="refresh"
+                      disabled={busy !== null}
+                      onPress={() =>
+                        void run(`bal-${a.id}`, async () => {
+                          const r = await api<{ cash: number | null; equity: number | null; others: Array<{ accNum: string; name: string; balance: number | null }> }>(`/accounts/${a.id}/refresh-balance`, 'POST');
+                          const others = r.others.filter((o) => o.balance !== null);
+                          setBrokerRead(
+                            `Broker says ${fmtMoney(r.equity, a.currency)} equity, ${fmtMoney(r.cash, a.currency)} cash on this account.` +
+                              (others.length
+                                ? ` Other accounts on this login: ${others.map((o) => `#${o.accNum} ${o.name} ${fmtMoney(o.balance, a.currency)}`).join(' · ')}. A transfer that doesn't show here may have gone to one of those.`
+                                : ' No other accounts on this login. A transfer shows once the broker posts it to the account.'),
+                          );
+                        })
+                      }
+                    />
+                    {brokerRead ? <Text style={[ui.small, { color: colors.mutedForeground, flex: 1 }]}>{brokerRead}</Text> : null}
+                  </View>
+                ) : null}
+                {isLive ? (
+                  <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>
+                    Risk is sized from this account's real cash balance at the broker (trade credit never counts). Deposits and withdrawals move the session start, so they never count as profit or loss.
+                  </Text>
+                ) : null}
+                {isLive && tradelocker ? (
+                  <View style={{ marginTop: 8, gap: 6 }}>
+                    <Text style={[ui.small, { color: colors.mutedForeground }]}>
+                      {a.tradeCreditUsd
+                        ? `Balance ${fmtMoney((a.lastCashBalance ?? 0) + (a.lastCredit ?? 0), a.currency)} = cash ${fmtMoney(a.lastCashBalance ?? 0, a.currency)} + trade credit ${fmtMoney(a.lastCredit ?? 0, a.currency)} (fixed, backs margin only). Cash is the real money: risk, P&L, the session and the drawdown use it. Deposits add to cash.`
+                        : 'GenesisFX may show trade credit inside Balance without listing it. If part of the balance is credit, enter how much so cash = balance − credit.'}
+                    </Text>
+                    <View style={[ui.btnRow, { alignItems: 'flex-end' }]}>
+                      <View style={{ flex: 1, minWidth: 160 }}>
+                        <Field label="Trade credit inside the balance ($)" value={creditInput} numeric placeholder={a.tradeCreditUsd ? String(a.tradeCreditUsd) : 'e.g. 319.76'} onChange={setCreditInput} />
+                      </View>
+                      <Btn
+                        label={busy === `credit-${a.id}` ? 'Saving…' : 'Set credit'}
+                        disabled={busy !== null || !(Number(creditInput) > 0)}
+                        onPress={() => void run(`credit-${a.id}`, () => api(`/accounts/${a.id}/balance-is-credit`, 'POST', { amount: Number(creditInput) }).then(() => setCreditInput('')))}
+                      />
+                      {a.tradeCreditUsd ? (
+                        <Btn label="Clear" disabled={busy !== null} onPress={() => void run(`credit-${a.id}`, () => api(`/accounts/${a.id}/balance-is-credit`, 'POST', { clear: true }))} />
+                      ) : null}
+                    </View>
+                  </View>
+                ) : null}
+
+                </>
+              ) : null}
+              {settingsTab === 'alerts' ? (
+                <>
+                <View style={[ui.rowBetween, { marginTop: 8 }]}>
+                  <Text style={[ui.small, { color: colors.mutedForeground, flex: 1 }]}>
+                    Notifications {notificationsOn ? 'on' : isLive ? 'off (critical LIVE alerts still come through)' : 'off'}
+                  </Text>
+                  <Switch
+                    value={notificationsOn}
+                    disabled={busy !== null}
+                    onValueChange={(v) => void run(`notify-${a.id}`, () => api(`/accounts/${a.id}`, 'PATCH', { notificationsEnabled: v }))}
+                    accessibilityLabel={`Notifications for ${a.label}`}
+                  />
+                </View>
+                  <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 6 }]}>Trade, halt and error alerts for this account. Critical LIVE alerts (a halt, an unprotected trade, the hand-trade lockout) always come through.</Text>
+                </>
+              ) : null}
+              {settingsTab === 'account' ? (
+                <>
+                  <Text style={[ui.small, { color: colors.mutedForeground }]}>
+                    {(a as { provider?: string }).provider === 'tradovate' ? `Tradovate · ${(a as { brokerAccNum?: string }).brokerAccNum ?? ''}` : `${a.email} · ${a.server}`}
+                  </Text>
+                {(a as { provider?: string }).provider === 'tradovate' ? (
+                  <View style={[ui.btnRow, { marginTop: 6 }]}>
+                    <Btn label="Sign in with Tradovate" icon="log-in-outline" disabled={busy !== null}
+                      onPress={() => void run(`tv-in-${a.id}`, async () => {
+                        const r = await api<{ url: string }>('/tradovate/oauth/start', 'POST', { environment: a.environment, accountId: a.id });
+                        await WebBrowser.openBrowserAsync(r.url);
+                      })} />
+                    <Btn label="Sign out" icon="log-out-outline" tone="danger" disabled={busy !== null}
+                      onPress={() => confirmTap(`tv-out-${a.id}`, () => api(`/accounts/${a.id}/tradovate/signout`, 'POST'))} />
+                  </View>
+                ) : null}
+                  <View style={[ui.btnRow, { marginTop: 12 }]}>
+                    <Btn label={armed === `del-${a.id}` ? 'Tap again to remove' : 'Remove account'} icon="trash-outline" tone="danger" disabled={busy !== null}
+                      onPress={() => confirmTap(`del-${a.id}`, () => api(`/accounts/${a.id}`, 'DELETE'))} />
+                  </View>
+                  <Text style={[ui.small, { color: colors.mutedForeground, marginTop: 4 }]}>Removes the saved login, lanes and log here. It doesn't close positions: Stop & flatten first if any are open.</Text>
+                </>
+              ) : null}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </Card>
   );
 }
