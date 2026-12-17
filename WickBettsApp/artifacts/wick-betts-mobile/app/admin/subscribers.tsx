@@ -7,6 +7,7 @@ import { Card, Tag } from '@/components/WickUI';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { API_BASE } from '@/lib/apiUrl';
+import { SignupFunnel } from '@/components/admin/SignupFunnel';
 
 interface Row {
   subscriptionId: string;
@@ -101,6 +102,8 @@ export default function AdminSubscribersScreen() {
             <Text style={[styles.title, { color: colors.foreground }]}>Auto Trader subscribers</Text>
           </View>
         </View>
+
+        <SignupFunnel />
 
         {!configured ? <Text style={[styles.note, { color: colors.mutedForeground }]}>Stripe isn't configured in this environment.</Text> : null}
         {error ? <Text style={[styles.note, { color: colors.destructive }]}>{error}</Text> : null}
