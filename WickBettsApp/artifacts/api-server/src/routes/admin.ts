@@ -9,6 +9,7 @@ import { aiRateLimit } from "../middlewares/rateLimit.js";
 import { sendMentorshipRequestConfirmed, sendMentorshipDeclined } from "../utils/emailNotifications.js";
 import { REFERRAL_HOLD_DAYS } from "../lib/referralConfig.js";
 import { listAutotraderSubscribers } from "../lib/autotraderSubscribers.js";
+import { signupFunnel } from "../lib/signupFunnel.js";
 import { runSignalScan } from "../services/signalScanner.js";
 
 const router = Router();
@@ -293,6 +294,18 @@ router.get("/autotrader-subscribers", requireAuth, requireAdmin, async (_req: Re
   } catch (err) {
     logger.error(err, "Auto Trader subscribers list failed");
     res.status(500).json({ error: "Could not read subscribers from Stripe" });
+  }
+});
+
+// Sign-up funnel: of the members who signed up (last N days, or all), how many reached each step.
+router.get("/signup-funnel", requireAuth, requireAdmin, async (req: Request, res: Response) => {
+  const raw = Number(req.query.days);
+  const days = Number.isFinite(raw) && raw > 0 ? Math.min(Math.round(raw), 3650) : null;
+  try {
+    res.json(await signupFunnel(days));
+  } catch (err) {
+    logger.error(err, "Sign-up funnel failed");
+    res.status(500).json({ error: "Could not build the sign-up funnel" });
   }
 });
 
