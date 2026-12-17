@@ -86,7 +86,7 @@ import { riskStateOf } from "../services/autotrade/autoRisk.js";
 import { SMALL_ACCOUNT } from "../services/autotrade/smallAccount.js";
 import { SPRINT_STEPS, sprintStateOf } from "../services/autotrade/sprint.js";
 import { latestSessionLevels } from "../services/autotrade/sessionStore.js";
-import { handLimitStatus } from "../services/autotrade/handLimit.js";
+import { handLimitStatus, handLockoutLimit } from "../services/autotrade/handLimit.js";
 import { latestChartRead, readScreenshot } from "../services/autotrade/vision/chartRead.js";
 import { imageFromDataUrl } from "../lib/anthropic.js";
 import { boardFor } from "../services/autotrade/decisionBoard.js";
@@ -362,7 +362,7 @@ const HOUR = 3_600_000;
 
 function publicAccount(a: AutotradeAccount) {
   const { passwordCiphertext: _omit, sessionCiphertext: _session, apiSecretCiphertext: _secret, ...rest } = a;
-  return { ...rest, handLimit: a.provider === "tradelocker" ? handLimitStatus(a.id) : null };
+  return { ...rest, handLimit: a.provider === "tradelocker" ? handLimitStatus(a.id, new Date(), handLockoutLimit((a as { riskState?: unknown }).riskState)) : null };
 }
 
 function errMsg(err: unknown): string {
@@ -2054,6 +2054,24 @@ router.get("/session-levels", async (req: Request, res: Response) => {
   }
   const timeframe = req.query.timeframe === "5m" || req.query.timeframe === "15m" ? req.query.timeframe : undefined;
   res.json({ symbol, sessions: await latestSessionLevels(symbol, timeframe) });
+});
+
+// POST /api/admin/autotrade/accounts/:id/hand-lockout { on: boolean, limit?: number }
+// Optional hand-trade lockout (services/autotrade/handLimit.ts), off by default: once on, a hand
+// position opened past `limit` hand trades in a session is closed at once.
+router.post("/accounts/:id/hand-lockout", async (req: Request, res: Response) => {
+  const acct = await loadAccount(String(req.params.id));
+  if (!acct) {
+    res.status(404).json({ error: "Account not found" });
+    return;
+  }
+  const on = req.body?.on === true;
+  const limit = Number(req.body?.limit);
+  const lim = Number.isFinite(limit) && limit >= 1 && limit <= 100 ? Math.floor(limit) : 10;
+  const rs = riskStateOf((acct as { riskState?: unknown }).riskState);
+  await db.update(autotradeAccountsTable).set({ riskState: { ...rs, handLockout: { on, limit: lim } }, updatedAt: new Date() } as any).where(eq(autotradeAccountsTable.id, acct.id));
+  await logEvent({ accountId: acct.id, kind: "settings", message: on ? `Hand-trade lockout on: after ${lim} hand trades in a session, new hand trades are closed until the next session` : "Hand-trade lockout off" });
+  res.json({ ok: true, handLockout: { on, limit: lim } });
 });
 
 // GET /api/admin/autotrade/manual-study — the latest study of trades opened by hand:

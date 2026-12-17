@@ -614,7 +614,7 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
             {a.handLimit.used} of {a.handLimit.limit} hand trades used this {a.handLimit.sessionLabel}. Any new trade you open by hand is closed right away until {fmtTime(a.handLimit.unlocksAt)}. The bot's own lanes keep running.
           </Text>
         </View>
-      ) : a.handLimit && a.handLimit.used > 0 ? (
+      ) : a.handLimit?.enabled && a.handLimit.used > 0 ? (
         <Text style={[ui.small, { color: a.handLimit.used >= a.handLimit.limit - 2 ? ORANGE : colors.mutedForeground, marginTop: 10 }]}>
           Hand trades this {a.handLimit.sessionLabel}: {a.handLimit.used} of {a.handLimit.limit} (then locked out until the next session)
         </Text>
@@ -717,6 +717,15 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
                     </Text>
                   </>
                 ) : null}
+                <Btn
+                  label={a.riskState?.handLockout?.on ? `Hand-trade lockout: on (${a.riskState.handLockout.limit ?? 10} a session)` : 'Hand-trade lockout: off'}
+                  icon="lock-closed-outline"
+                  disabled={busy !== null}
+                  onPress={() => void run(`hand-lockout-${a.id}`, () => api(`/accounts/${a.id}/hand-lockout`, 'POST', { on: !a.riskState?.handLockout?.on, limit: a.riskState?.handLockout?.limit ?? 10 }))}
+                />
+                <Text style={[ui.small, { color: colors.mutedForeground }]}>
+                  Optional. When on, a trade you open by hand past the session's limit is closed right away, until the next session. Bot trades are never affected.
+                </Text>
                 <Text style={[ui.small, { color: colors.foreground, marginTop: 8 }]}>Small account mode</Text>
                 <Chips
                   options={['auto', 'on', 'off'] as const}

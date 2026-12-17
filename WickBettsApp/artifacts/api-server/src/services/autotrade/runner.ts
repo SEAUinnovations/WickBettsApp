@@ -73,7 +73,7 @@ import { accountTradesInMode, getBotMode } from "../botMode.js";
 import { alertFor } from "./alerts.js";
 import { profileBarsNewest, profileSeries, registerProfileBars, withProfileSymbol } from "./rangeProfile.js";
 import { noteChart, noteEvent, noteHigherCharts, noteScan, type ChartTf } from "./decisionBoard.js";
-import { HAND_TRADES_PER_SESSION, handLimitStatus, handLockoutFor, handSeeded, noteHandTrade, positionOpenMs, seedHandTrades } from "./handLimit.js";
+import { handLimitStatus, handLockoutFor, handLockoutLimit, handSeeded, noteHandTrade, positionOpenMs, seedHandTrades } from "./handLimit.js";
 import { decryptSecret, encryptSecret } from "../../lib/secretBox.js";
 import { TradeLockerClient, type TlEnvironment, type TlInstrument, type TlPosition, type TlSession } from "./tradelocker.js";
 import { atr, closedBars, srZones, swingPivots, timeframeMs, type Bar, type Side } from "./strategy.js";
@@ -1378,10 +1378,12 @@ async function protectPosition(
       const inWindow = openMs === null || openMs >= sessionWindowStart(now).getTime();
       // Only positions opened while the bot runs: one already open at a restart is left alone.
       const fresh = inWindow && (openMs !== null ? nowMs - openMs < 10 * 60_000 : process.uptime() > 180);
+      // Off unless the owner switched the lockout on for this account (handLimit.ts).
+      const lockLimit = handLockoutLimit((acct as { riskState?: unknown }).riskState);
       if (inWindow) {
-        if (handLockoutFor(acct.id, p.id, now, fresh)) {
+        if (lockLimit !== null && handLockoutFor(acct.id, p.id, now, fresh, lockLimit)) {
           noteHandTrade(acct.id, p.id, now);
-          const lim = handLimitStatus(acct.id, now);
+          const lim = handLimitStatus(acct.id, now, lockLimit);
           const until = new Date(lim.unlocksAt).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
           try {
             await client.closePosition(acct.brokerAccNum, p.id);
@@ -1394,7 +1396,7 @@ async function protectPosition(
             kind: "hand_lockout",
             symbol: st.symbol,
             side,
-            message: `${side === "buy" ? "Long" : "Short"} ${p.qty} ${st.symbol ?? p.tradableInstrumentId} opened by hand was closed: ${HAND_TRADES_PER_SESSION} hand trades already used this ${lim.sessionLabel}. Locked out of hand trades until ${until} ET.`,
+            message: `${side === "buy" ? "Long" : "Short"} ${p.qty} ${st.symbol ?? p.tradableInstrumentId} opened by hand was closed: ${lockLimit} hand trades already used this ${lim.sessionLabel}. Locked out of hand trades until ${until} ET.`,
           });
         } else {
           noteHandTrade(acct.id, p.id, now);

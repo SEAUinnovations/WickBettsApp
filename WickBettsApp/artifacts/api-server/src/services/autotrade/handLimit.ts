@@ -1,5 +1,7 @@
 // Hand-trade cap (owner, Dec 16: 24 hand trades on NAS100 in one New York session,
-// every one a loss). Each account may open HAND_TRADES_PER_SESSION positions by hand per
+// every one a loss). OPTIONAL per account and OFF by default (owner, Dec 17: it was closing
+// trades on every account): riskState.handLockout = { on, limit }, set in the account's risk
+// settings (POST /accounts/:id/hand-lockout). Each account may open HAND_TRADES_PER_SESSION positions by hand per
 // session window (New York / London / Asia, or the gap between them). After that the
 // account is locked out for hand trades until the next window: any new position opened
 // by hand is closed straight away. Bot lanes are not affected.
@@ -77,14 +79,23 @@ export type HandLimitStatus = {
   unlocksAt: string;
 };
 
-/** For the account card: hand trades used this window and whether the lockout is on. */
-export function handLimitStatus(accountId: string, now = new Date()): HandLimitStatus {
+/** The account's lockout limit when the owner switched it on, else null (off: the default). */
+export function handLockoutLimit(riskState: unknown): number | null {
+  const v = riskState && typeof riskState === "object" ? (riskState as { handLockout?: { on?: unknown; limit?: unknown } }).handLockout : undefined;
+  if (!v || v.on !== true) return null;
+  const n = Number(v.limit);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : HAND_TRADES_PER_SESSION;
+}
+
+/** For the account card: hand trades used this window and whether the lockout is on. limit null = lockout off. */
+export function handLimitStatus(accountId: string, now = new Date(), limit: number | null = null): HandLimitStatus & { enabled: boolean } {
   const w = windowFor(accountId, now);
   const session = activeSession(now);
   return {
+    enabled: limit !== null,
     used: w.ids.size,
-    limit: HAND_TRADES_PER_SESSION,
-    locked: w.ids.size >= HAND_TRADES_PER_SESSION,
+    limit: limit ?? HAND_TRADES_PER_SESSION,
+    locked: limit !== null && w.ids.size >= limit,
     session,
     sessionLabel: session ? SESSION_LABEL[session] : "between sessions",
     windowStart: new Date(w.start).toISOString(),
