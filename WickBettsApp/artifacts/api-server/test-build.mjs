@@ -41,6 +41,7 @@ const testEntries = {
   "gap.test": path.resolve(artifactDir, "src/services/autotrade/gap.test.ts"),
   "range-profile.test": path.resolve(artifactDir, "src/services/autotrade/rangeProfile.test.ts"),
   "decision-board.test": path.resolve(artifactDir, "src/services/autotrade/decisionBoard.test.ts"),
+  "chart-read.test": path.resolve(artifactDir, "src/services/autotrade/vision/chartRead.test.ts"),
   "autotrade-auto-risk.test": path.resolve(artifactDir, "src/services/autotrade/autoRisk.test.ts"),
   "autotrade-fills.test": path.resolve(artifactDir, "src/services/autotrade/fills.test.ts"),
   "autotrade-ownership.test": path.resolve(artifactDir, "src/services/autotrade/ownership.test.ts"),

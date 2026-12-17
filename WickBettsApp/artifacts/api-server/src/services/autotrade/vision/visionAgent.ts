@@ -31,6 +31,7 @@ import { hourlyBars, type SeriesKey } from "../../marketData.js";
 import type { Bar, Side } from "../strategy.js";
 import { ALLOWED_SYMBOLS } from "../symbols.js";
 import { chartPng, rollUp } from "./chartImage.js";
+import { runChartReads } from "./chartRead.js";
 import { PATTERN_BOOK, PATTERN_KEYS, type PatternKey } from "./patternBook.js";
 import { biasOf, checkPattern, fmt, overlaysFor, parseModel, remapToWindow, SYSTEM, VISION, type CheckedPattern, type RawPattern, type VisionBias } from "./patternCheck.js";
 import { MAX_HOLD_BARS, TF_MS, patternProbability, recordOf, resolveOutcome, scanDetector, type HistEvent, type PatternProb, type Tf } from "./patternStats.js";
@@ -272,6 +273,8 @@ export function startVisionAgent(): void {
     })
     .catch((err) => logger.warn(`[vision] warm start: ${err instanceof Error ? err.message : String(err)}`));
   timer = setInterval(() => {
+    // AI chart reads (chartRead.ts): every hour of the sessions, per market.
+    if (visionEnabled()) void runChartReads(symbolsToRead()).catch((err) => logger.warn(`[vision] chart reads: ${err instanceof Error ? err.message : String(err)}`));
     if (!visionEnabled() || status.running) return;
     const d = bucketOf("1D");
     const h = bucketOf("4H");

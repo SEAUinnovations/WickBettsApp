@@ -20,7 +20,8 @@
 //   p   = σ( logit(p₀) + K·E )            p₀ = the lane's own win rate (clamped 15–85%)
 //   EV  = p·RR − (1 − p)                  in R, RR = target / stop
 //
-// Default weights 0.40 / 0.25 / 0.20 / 0.15 (without a pattern: ~0.47 / 0.29 / 0.24); a
+// Default weights 0.40 / 0.25 / 0.20 / 0.15, plus 0.15 for the AI chart read (vision/chartRead.ts),
+// renormalised over the parts present (without a pattern or a read: ~0.47 / 0.29 / 0.24); a
 // lane's backtest re-weights PA / OF / V by how much each has proven to separate winners
 // from losers there. Pure.
 
@@ -35,8 +36,10 @@ export interface EdgeWeights {
   vol: number;
   /** Chart pattern (vision agent). */
   cp: number;
+  /** AI chart read (vision/chartRead.ts): long / short with a confidence. */
+  ai: number;
 }
-export const DEFAULT_WEIGHTS: EdgeWeights = { pa: 0.4, of: 0.25, vol: 0.2, cp: 0.15 };
+export const DEFAULT_WEIGHTS: EdgeWeights = { pa: 0.4, of: 0.25, vol: 0.2, cp: 0.15, ai: 0.15 };
 
 /** The chart-pattern part for a side: + with the pattern, − against, scaled by its probability. */
 export function chartPatternPart(side: Side, pattern: { side: Side; p: number } | null | undefined): number | null {
@@ -50,7 +53,7 @@ export const EDGE_K = 1.5;
 export interface EdgeRead {
   /** −1..+1: the setup's edge for this side. */
   e: number;
-  parts: { pa: number | null; of: number | null; vol: number | null; cp: number | null };
+  parts: { pa: number | null; of: number | null; vol: number | null; cp: number | null; ai: number | null };
   /** Price-action sub-reads (−1..+1, null without data). */
   pa: { candles: number | null; structure: number | null; trend: number | null; room: number | null };
   weights: EdgeWeights;
@@ -131,14 +134,14 @@ export function volumeRead(bars: VBar[], side: Side): number | null {
  * The whole read. baseWinRate: the lane's own win rate (backtest), rr: target / stop.
  * weights: the lane's learned weights, or the defaults.
  */
-export function edgeScore(bars: VBar[], side: Side, opts: { baseWinRate?: number | null; rr?: number | null; weights?: EdgeWeights | null; pattern?: { side: Side; p: number } | null } = {}): EdgeRead {
+export function edgeScore(bars: VBar[], side: Side, opts: { baseWinRate?: number | null; rr?: number | null; weights?: EdgeWeights | null; pattern?: { side: Side; p: number } | null; aiRead?: number | null } = {}): EdgeRead {
   const pa = priceAction(bars, side);
   // Candles (patterns at levels, long-wick rejections, liquidity grabs) count double in PA (owner, Dec 16).
-  const parts = { pa: mean([pa.candles, pa.candles, pa.structure, pa.trend, pa.room]), of: orderFlow(bars, side), vol: volumeRead(bars, side), cp: chartPatternPart(side, opts.pattern) };
+  const parts = { pa: mean([pa.candles, pa.candles, pa.structure, pa.trend, pa.room]), of: orderFlow(bars, side), vol: volumeRead(bars, side), cp: chartPatternPart(side, opts.pattern), ai: opts.aiRead ?? null };
   const w = opts.weights ?? DEFAULT_WEIGHTS;
   let wsum = 0;
   let e = 0;
-  for (const k of ["pa", "of", "vol", "cp"] as const) {
+  for (const k of ["pa", "of", "vol", "cp", "ai"] as const) {
     const x = parts[k];
     if (x === null) continue;
     e += w[k] * x;
@@ -157,7 +160,7 @@ export function edgeScore(bars: VBar[], side: Side, opts: { baseWinRate?: number
     weights: w,
     p,
     ev,
-    note: `edge ${f(e)} (price action ${f(parts.pa)}, order flow ${f(parts.of)}, volume ${f(parts.vol)}${parts.cp !== null ? `, chart pattern ${f(parts.cp)}` : ""}) → ${Math.round(p * 100)}% win odds, EV ${f(ev)}R at 1:${rr.toFixed(1)}`,
+    note: `edge ${f(e)} (price action ${f(parts.pa)}, order flow ${f(parts.of)}, volume ${f(parts.vol)}${parts.cp !== null ? `, chart pattern ${f(parts.cp)}` : ""}${parts.ai !== null ? `, AI chart read ${f(parts.ai)}` : ""}) → ${Math.round(p * 100)}% win odds, EV ${f(ev)}R at 1:${rr.toFixed(1)}`,
   };
 }
 
@@ -177,14 +180,18 @@ export function edgeTags(bars: VBar[], side: Side): { edge: boolean | null; pa: 
 export function learnedWeights(conf: Partial<Record<string, ConfluenceStat>> | null | undefined, minTrades = { with: 12, against: 6 }): EdgeWeights {
   const pick = { pa: conf?.pa, of: conf?.flow, vol: conf?.volume };
   const w = { ...DEFAULT_WEIGHTS };
+  let learned = false;
   for (const k of ["pa", "of", "vol"] as const) {
     const c = pick[k];
     if (!c || c.with.n < minTrades.with || c.against.n < minTrades.against) continue;
+    learned = true;
     // +0.30R edge doubles the weight; 0R or worse drops it to a quarter.
     w[k] = DEFAULT_WEIGHTS[k] * Math.max(0.25, Math.min(2, 1 + c.edgeR / 0.3));
   }
-  const s = w.pa + w.of + w.vol + w.cp;
-  return { pa: w.pa / s, of: w.of / s, vol: w.vol / s, cp: w.cp / s };
+  // Nothing proven: the defaults as they are (the equation renormalises over the parts present anyway).
+  if (!learned) return w;
+  const s = w.pa + w.of + w.vol + w.cp + w.ai;
+  return { pa: w.pa / s, of: w.of / s, vol: w.vol / s, cp: w.cp / s, ai: w.ai / s };
 }
 
 export interface EdgeGate {

@@ -17,6 +17,7 @@ import { confluenceGate, mixGate, volumeTags, type ConfluenceStat, type Confluen
 import { candleTag } from "./candles.js";
 import { gapTag } from "./gap.js";
 import { withProfileSymbol } from "./rangeProfile.js";
+import { readAgainstText, readInputFor } from "./vision/chartReadCore.js";
 import { liveTrendGate } from "./htfTrendLive.js";
 import { laneQualifies, type GateStats, type ProfileSpec } from "./riskProfile.js";
 import { activeSession } from "./sessions.js";
@@ -73,7 +74,10 @@ export async function entryChecks(x: EntryCheckInput): Promise<EntryCheck> {
   if (!tg.ok) return { ok: false, reason: tg.reason };
   const pin = patternInputFor(x.symbol, x.side);
   if (pin.against) return { ok: false, reason: `Chart pattern: ${againstText(pin.against)}` };
-  const edge = withProfileSymbol(x.symbol, () => edgeScore(x.bars, x.side, { baseWinRate: stats?.winRate ?? null, rr: x.rr, weights: learnedWeights(stats?.confluence), pattern: pin.pattern }));
+  // The AI chart read (vision/chartRead.ts): 80%+ sure the other way blocks; otherwise a part of the edge.
+  const ai = readInputFor(x.symbol, x.side, x.nowMs);
+  if (ai.against) return { ok: false, reason: `${readAgainstText(ai.against)}: against this ${x.side === "buy" ? "long" : "short"}` };
+  const edge = withProfileSymbol(x.symbol, () => edgeScore(x.bars, x.side, { baseWinRate: stats?.winRate ?? null, rr: x.rr, weights: learnedWeights(stats?.confluence), pattern: pin.pattern, aiRead: ai.part }));
   const eg = edgeEngage(edge, x.profile.edge);
   if (!eg.ok) return { ok: false, reason: eg.reason };
   return { ok: true, edge, tags, notes: { confluence: cg.note, mix: mg.reason, trend: tg.reason } };
