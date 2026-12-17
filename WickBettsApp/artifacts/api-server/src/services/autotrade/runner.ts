@@ -2006,7 +2006,10 @@ async function tickStrategy(
     maxLotsPerOrder: rules.maxLotsPerOrder,
     minLot: inst.minLot,
     lotStep: inst.lotStep,
+    // A small account still takes the setup at the minimum lot, up to 6% of cash at the stop.
+    minLotMaxRiskOfEquity: 0.06,
   });
+  if (riskSized.ok && riskSized.note) contextNote += ` (${riskSized.note})`;
   if (!riskSized.ok) {
     await logEvent({ ...base, kind: "risk_block", message: riskSized.reason, entryPrice: entry, stopLoss, takeProfit });
     return false;

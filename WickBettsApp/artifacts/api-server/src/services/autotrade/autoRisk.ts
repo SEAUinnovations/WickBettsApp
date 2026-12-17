@@ -196,8 +196,12 @@ export function autoRiskPlan(x: {
   return { riskPct, tierRiskPct: tier.riskPct, maxOpen, sessionLossPct, drawdownPct: round2(dd), lossesInARow: x.lossesInARow, note: `auto risk ${riskPct}% (${parts.join(", ")})`, block };
 }
 
-/** Cash a market needs before the bot trades it at all (the sizing check still applies above it). */
-export const MARKET_MIN_CASH: Record<string, number> = { XAUUSD: 500, NAS100: 500 };
+/**
+ * Cash a market needs before the bot trades it at all. Emptied Dec 16 (owner): a fixed $500
+ * floor skipped a NAS100 setup on a $150 account whose minimum lot risked well under 1%. The
+ * sizing check (risk per trade, minimum lot) and the 1:500 margin cap decide instead.
+ */
+export const MARKET_MIN_CASH: Record<string, number> = {};
 
 export function marketMinCheck(symbol: string, cash: number): { ok: true } | { ok: false; reason: string } {
   const min = MARKET_MIN_CASH[symbol];
