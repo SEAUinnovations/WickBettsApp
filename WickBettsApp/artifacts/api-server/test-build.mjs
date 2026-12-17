@@ -94,6 +94,7 @@ const testEntries = {
   "autotrade-sma-bounce.test": path.resolve(artifactDir, "src/services/autotrade/smaBounce.test.ts"),
   "autotrade-session-levels.test": path.resolve(artifactDir, "src/services/autotrade/sessionLevels.test.ts"),
   "member-training.test": path.resolve(artifactDir, "src/services/members/training.test.ts"),
+  "trade-review.test": path.resolve(artifactDir, "src/services/tradeReview.test.ts"),
   "streams.test": path.resolve(artifactDir, "src/services/autotrade/streams.test.ts"),
   "wsClient.test": path.resolve(artifactDir, "src/services/autotrade/wsClient.test.ts"),
   "oanda.test": path.resolve(artifactDir, "src/services/autotrade/oanda.test.ts"),

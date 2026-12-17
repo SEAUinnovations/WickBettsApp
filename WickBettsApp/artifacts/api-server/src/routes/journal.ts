@@ -14,6 +14,7 @@ import { playbookByKey } from "../services/autotrade/pipeline.js";
 import { dayTotals, gradeTrade, money, reviewTrade, type JournalEntry } from "../services/journal.js";
 import { rollUp, type ClosedPnl } from "../services/pnlPeriods.js";
 import { tradeStats } from "../services/tradeStats.js";
+import { drivers, EMOTIONS, journalCsv, parseReview, reviewOf } from "../services/tradeReview.js";
 import { responseCache } from "../middlewares/responseCache.js";
 
 const router = Router();
@@ -92,7 +93,13 @@ router.get("/", async (req: Request, res: Response) => {
     const pnlText = money(t.pnl, "USD");
     const { review, next } = reviewTrade({ source: "genesisfx", r, mfeR, exitReason: t.exitReason ?? "closed", holdMinutes, pnlText, win, estimated: t.estimated });
     const pb = st?.playbook ? playbookByKey(st.playbook) : null;
+    const tradeReview = reviewOf(t.meta);
+    const hand = /by hand/i.test(String(t.why ?? "")) || t.meta?.manual === true || t.meta?.hand === true || t.meta?.owner === "hand";
     entries.push({
+      lots: t.lots ?? null,
+      points: t.exitPrice !== null ? Number((dir * (t.exitPrice - t.entryPrice)).toPrecision(6)) : null,
+      strategyTag: tradeReview?.strategy ?? (pb ? pb.name : hand ? "Opened by hand" : null),
+      tradeReview,
       id: t.id,
       source: "genesisfx",
       account: a?.label ?? "GenesisFX",
@@ -257,6 +264,9 @@ router.get("/", async (req: Request, res: Response) => {
     from: from.toISOString(),
     to: to.toISOString(),
     entries,
+    // "What drove your trades" (GenesisFX-style): your emotion tags and strategies, by P&L.
+    drivers: drivers(entries.map((e) => ({ pnlUsd: e.pnlUsd, strategyTag: e.strategyTag ?? null, tradeReview: e.tradeReview ?? null }))),
+    emotionTags: EMOTIONS,
     days,
     stats: rangeStats,
     accountStats,
@@ -270,6 +280,68 @@ router.get("/", async (req: Request, res: Response) => {
       grades,
     },
   });
+});
+
+// POST /api/admin/journal/trades/:id/review { emotions: string[], strategy?: string, note?: string }
+// Your review of one closed GenesisFX trade (services/tradeReview.ts), stored on the trade.
+router.post("/trades/:id/review", async (req: Request, res: Response) => {
+  const parsed = parseReview(req.body);
+  if (!parsed.ok) {
+    res.status(400).json({ error: parsed.error });
+    return;
+  }
+  const [t] = await db.select({ id: autotradeTradesTable.id, meta: autotradeTradesTable.meta }).from(autotradeTradesTable).where(eq(autotradeTradesTable.id, String(req.params.id))).limit(1);
+  if (!t) {
+    res.status(404).json({ error: "Trade not found" });
+    return;
+  }
+  const meta = { ...((t.meta as Record<string, unknown> | null) ?? {}), review: parsed.review };
+  await db.update(autotradeTradesTable).set({ meta } as any).where(eq(autotradeTradesTable.id, t.id));
+  res.json({ ok: true, review: parsed.review });
+});
+
+// GET /api/admin/journal/export.csv?from&to&env=live|demo — closed GenesisFX positions with your reviews.
+router.get("/export.csv", async (req: Request, res: Response) => {
+  const to = req.query.to ? new Date(String(req.query.to)) : new Date();
+  const from = req.query.from ? new Date(String(req.query.from)) : new Date(to.getTime() - 90 * 86_400_000);
+  const env = req.query.env === "demo" ? "demo" : req.query.env === "live" ? "live" : null;
+  const [accounts, trades] = await Promise.all([
+    db.select().from(autotradeAccountsTable),
+    db.select().from(autotradeTradesTable).where(and(gte(autotradeTradesTable.closedAt, from), lte(autotradeTradesTable.closedAt, to))).orderBy(desc(autotradeTradesTable.closedAt)).limit(5000),
+  ]);
+  const acctById = new Map((accounts as any[]).map((a) => [a.id, a]));
+  const rows = (trades as any[])
+    .filter((t) => t.side !== "adjust")
+    .filter((t) => !env || ((acctById.get(t.accountId) as any)?.environment === "live") === (env === "live"))
+    .map((t) => {
+      const a = acctById.get(t.accountId) as any;
+      const dir = t.side === "sell" ? -1 : 1;
+      const rv = reviewOf(t.meta);
+      return {
+        closedAt: new Date(t.closedAt).toISOString(),
+        openedAt: new Date(t.openedAt).toISOString(),
+        account: a?.label ?? "",
+        live: a?.environment === "live",
+        symbol: t.symbol,
+        side: t.side,
+        lots: t.lots,
+        entry: t.entryPrice,
+        exit: t.exitPrice,
+        stop: t.stopLoss,
+        target: t.takeProfit,
+        points: t.exitPrice !== null ? Number((dir * (t.exitPrice - t.entryPrice)).toPrecision(6)) : null,
+        r: t.risk && t.exitPrice !== null ? Number(((dir * (t.exitPrice - t.entryPrice)) / t.risk).toFixed(2)) : null,
+        pnlUsd: t.pnl,
+        holdMinutes: Math.round((new Date(t.closedAt).getTime() - new Date(t.openedAt).getTime()) / 60_000),
+        exitReason: t.exitReason,
+        strategy: rv?.strategy ?? "",
+        emotions: (rv?.emotions ?? []).join("; "),
+        note: rv?.note ?? "",
+      };
+    });
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="wickbetts-journal-${new Date().toISOString().slice(0, 10)}.csv"`);
+  res.send(journalCsv(rows));
 });
 
 // POST /api/admin/journal/notes { date: "YYYY-MM-DD", env: "live" | "demo", text } — your own note for a
