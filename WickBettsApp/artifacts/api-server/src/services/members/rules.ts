@@ -542,7 +542,7 @@ export async function backtestRules(bars: VBar[], r: MemberRules, opts: { symbol
 
 // ── Sizing and the order preview ─────────────────────────────────────────────
 
-export const RISK_LEVEL_PCT: Record<string, number> = { low: 0.5, medium: 1, high: 2 };
+export const RISK_LEVEL_PCT: Record<string, number> = { low: 2, medium: 5, high: 10 };
 
 /** Units for a paper order: balance × risk % ÷ stop distance. Whole units when at least one. */
 export function paperQuantity(balance: number, riskLevel: string | null | undefined, stopDistance: number): { quantity: number; riskUsd: number } | null {

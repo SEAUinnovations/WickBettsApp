@@ -15,7 +15,7 @@ export const memberProfilesTable = pgTable("member_profiles", {
   markets: jsonb("markets").$type<string[]>().notNull().default([]),
   /** "new" | "some" | "experienced" */
   experience: text("experience"),
-  /** Sizing only: "low" | "medium" | "high" (0.5% / 1% / 2% of paper balance per trade). */
+  /** Sizing only: "low" | "medium" | "high" (2% / 5% / 10% of paper balance per trade). */
   riskLevel: text("risk_level"),
   /** Paper account balance in USD. */
   paperBalance: real("paper_balance").notNull().default(10000),

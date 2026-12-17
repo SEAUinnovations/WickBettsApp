@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dropCard, hitBot, initialBuild, lossesToTenPercent, marketOfLane, missing, riskUsd, STAT_CARDS, starterFor, toggleBot } from './botBuilder';
+import { dropCard, hitBot, initialBuild, lossStreak, marketOfLane, missing, riskUsd, STAT_CARDS, starterFor, toggleBot } from './botBuilder';
 
 const risk = (v: string) => STAT_CARDS.find((c) => c.kind === 'risk' && c.value === v)!;
 const exp = (v: string) => STAT_CARDS.find((c) => c.kind === 'experience' && c.value === v)!;
@@ -24,13 +24,18 @@ test('lists what is missing in order', () => {
   assert.deepEqual(missing(initialBuild(null)), ['Drop a card on at least one bot', 'Give your bots a risk card', 'Give your bots an experience card']);
 });
 
-test('risk in dollars and losing streak to -10%', () => {
-  assert.equal(riskUsd(10000, 'medium'), 100);
-  assert.equal(riskUsd(10000, 'low'), 50);
+test('risk cards match the sizing: 2% / 5% / 10%', () => {
+  assert.deepEqual(STAT_CARDS.filter((c) => c.kind === 'risk').map((c) => c.detail), ['2% a trade', '5% a trade', '10% a trade']);
+});
+
+test('risk in dollars and the losing streak for each level', () => {
+  assert.equal(riskUsd(10000, 'medium'), 500);
+  assert.equal(riskUsd(10000, 'low'), 200);
   assert.equal(riskUsd(10000, null), null);
-  assert.equal(lossesToTenPercent('high'), 6);
-  assert.equal(lossesToTenPercent('medium'), 11);
-  assert.equal(lossesToTenPercent('low'), 22);
+  assert.deepEqual(lossStreak('low'), { losses: 10, drawdownPct: 18 });
+  assert.deepEqual(lossStreak('medium'), { losses: 5, drawdownPct: 23 });
+  assert.deepEqual(lossStreak('high'), { losses: 3, drawdownPct: 27 });
+  assert.equal(lossStreak(null), null);
 });
 
 test('maps graded symbols to bots', () => {

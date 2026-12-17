@@ -13,7 +13,7 @@ import { useColors } from '@/hooks/useColors';
 import { Btn, s as ui, GREEN } from '@/components/autotrade/shared';
 import { useMemberApi, usd, type MemberMe, type MemberStrategy, type Template } from '@/components/members/api';
 import {
-  BOTS, STAT_CARDS, cardKey, dropCard, hitBot, initialBuild, lossesToTenPercent, missing, riskUsd, starterFor, toggleBot,
+  BOTS, RISK_PCT, STAT_CARDS, cardKey, dropCard, hitBot, initialBuild, lossStreak, missing, riskUsd, starterFor, toggleBot,
   type BotDef, type BotMarket, type BuildState, type StatCard,
 } from '@/lib/botBuilder';
 
@@ -180,8 +180,8 @@ function BotCard({ bot, on, state, balance, hover, bounce, onBounced, onPress }:
   }, [bounce, onBounced, scale]);
   const style = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
   const risk = on ? state.risk : null;
-  const losses = lossesToTenPercent(risk);
-  const fill = risk ? (risk === 'low' ? 0.25 : risk === 'medium' ? 0.5 : 1) : 0;
+  const streak = lossStreak(risk);
+  const fill = risk ? RISK_PCT[risk] / RISK_PCT.high : 0;
 
   return (
     <Pressable onPress={onPress} accessibilityRole="switch" accessibilityState={{ checked: on }} accessibilityLabel={`${bot.name}, ${on ? 'on' : 'off'}`}>
@@ -206,7 +206,7 @@ function BotCard({ bot, on, state, balance, hover, bounce, onBounced, onPress }:
             <View style={[styles.bar, { backgroundColor: colors.secondary }]}>
               <View style={[styles.barFill, { width: `${fill * 100}%`, backgroundColor: bot.color }]} />
             </View>
-            <Text style={[styles.statValue, { color: colors.foreground }]}>{risk ? `${usd(riskUsd(balance, risk))} · ${losses} losses in a row = −10%` : 'Drop a risk card'}</Text>
+            <Text style={[styles.statValue, { color: colors.foreground }]}>{risk ? `${usd(riskUsd(balance, risk))} · ${streak!.losses} losses in a row = −${streak!.drawdownPct}%` : 'Drop a risk card'}</Text>
             <Text style={[styles.statLabel, { color: colors.mutedForeground }]}>EXPERIENCE</Text>
             <Text style={[styles.statValue, { color: colors.foreground }]}>
               {state.experience === 'new' ? 'New trader' : state.experience === 'some' ? 'Some experience' : state.experience === 'experienced' ? 'Experienced' : 'Drop an experience card'}
