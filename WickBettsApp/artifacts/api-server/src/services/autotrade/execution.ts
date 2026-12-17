@@ -5,6 +5,7 @@ import { CANDLE_EVALUATOR, LIQUIDITY_GRAB_EVALUATOR } from "./candles.js";
 import { scalpEvaluator } from "./scalp.js";
 import { LEVEL_REVERSAL_EVALUATOR } from "./levelReversal.js";
 import { gapFillEvaluator, gapGoEvaluator } from "./gap.js";
+import { withProfileSymbol } from "./rangeProfile.js";
 import type { AutotradeAccount, AutotradeStrategy } from "../../lib/db.js";
 import type { TlInstrument, TradeLockerClient } from "./tradelocker.js";
 import {
@@ -31,6 +32,12 @@ export interface Evaluator {
 }
 
 export function evaluatorFor(s: AutotradeStrategy): Evaluator {
+  const ev = evaluatorForRaw(s);
+  // Key levels include the market's month / week volume profiles (rangeProfile.ts).
+  return { ...ev, evaluate: (b) => withProfileSymbol(s.symbol, () => ev.evaluate(b)) };
+}
+
+function evaluatorForRaw(s: AutotradeStrategy): Evaluator {
   if (s.type === "candle_confluence") return CANDLE_EVALUATOR;
   if (s.type === "liquidity_grab") return LIQUIDITY_GRAB_EVALUATOR;
   if (s.type === "scalp") return scalpEvaluator(s.symbol);

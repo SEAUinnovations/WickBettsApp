@@ -47,7 +47,7 @@ export const VOLUME_RULES = {
 const hasVolume = (bars: VBar[]) => bars.length > 0 && bars.filter((b) => (b.v ?? 0) > 0).length >= bars.length * 0.8;
 
 /** Fixed-range volume profile: each bar's volume spread evenly over its high–low range. */
-export function volumeProfile(bars: VBar[], bins = VOLUME_RULES.profileBins, valueArea = VOLUME_RULES.valueArea): VolumeProfile | null {
+export function volumeProfile(bars: VBar[], bins: number = VOLUME_RULES.profileBins, valueArea: number = VOLUME_RULES.valueArea): VolumeProfile | null {
   if (!bars.length || !hasVolume(bars)) return null;
   const lo = Math.min(...bars.map((b) => b.l));
   const hi = Math.max(...bars.map((b) => b.h));

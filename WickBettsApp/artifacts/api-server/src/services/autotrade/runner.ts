@@ -66,6 +66,7 @@ import { notifyAdmins } from "../../utils/adminAlerts.js";
 import { asBasis, handBasis, strategyBasis, unmatchedBasis, type TradeBasis } from "../tradeBasis.js";
 import { accountTradesInMode, getBotMode } from "../botMode.js";
 import { alertFor } from "./alerts.js";
+import { profileBarsNewest, registerProfileBars } from "./rangeProfile.js";
 import { HAND_TRADES_PER_SESSION, handLimitStatus, handLockoutFor, handSeeded, noteHandTrade, positionOpenMs, seedHandTrades } from "./handLimit.js";
 import { decryptSecret, encryptSecret } from "../../lib/secretBox.js";
 import { TradeLockerClient, type TlEnvironment, type TlInstrument, type TlPosition, type TlSession } from "./tradelocker.js";
@@ -1737,6 +1738,21 @@ async function journalClosedTrade(acct: AutotradeAccount, positionId: string, st
   });
 }
 
+/** Month / week volume-profile levels (rangeProfile.ts): 35 days of hourly bars per market, refreshed hourly. */
+const profileFetch = new Map<string, Promise<void>>();
+async function ensureProfileBars(client: TradeLockerClient, acct: AutotradeAccount, ins: TlInstrument, symbol: string, nowMs: number): Promise<void> {
+  if (nowMs - profileBarsNewest(symbol) < 2 * 3_600_000) return;
+  const running = profileFetch.get(symbol);
+  if (running) return running;
+  const p = client
+    .getBars(acct.brokerAccNum, ins, "1H", nowMs - 35 * 86_400_000, nowMs)
+    .then((bars) => registerProfileBars(symbol, closedBars(bars, 3_600_000, nowMs)))
+    .catch((err) => logger.debug(`[autotrade] profile bars ${symbol}: ${err instanceof Error ? err.message : String(err)}`))
+    .finally(() => profileFetch.delete(symbol));
+  profileFetch.set(symbol, p);
+  return p;
+}
+
 async function tickStrategy(
   acct: AutotradeAccount,
   strat: AutotradeStrategy,
@@ -1755,6 +1771,7 @@ async function tickStrategy(
       : strat.type === "orb_retest"
         ? { evaluate: (b: Bar[]) => evaluateOrbRetest(b, strat.symbol, orbParams(Number((strat.params as Record<string, unknown> | null)?.orbMinutes) || 15)), warmup: 60, window: 150 }
         : evaluatorFor(strat);
+  await ensureProfileBars(client, acct, inst.ins, strat.symbol, nowMs);
   const bars = await client.getBars(acct.brokerAccNum, inst.ins, strat.timeframe, nowMs - (ev.window + 20) * tfMs * 2, nowMs);
   const closed = closedBars(bars, tfMs, nowMs).slice(-ev.window);
   const idea = ev.evaluate(closed);

@@ -16,6 +16,7 @@
 import { confluenceGate, mixGate, volumeTags, type ConfluenceStat, type ConfluenceKey, type MixStat, type Tags } from "./confluence.js";
 import { candleTag } from "./candles.js";
 import { gapTag } from "./gap.js";
+import { withProfileSymbol } from "./rangeProfile.js";
 import { liveTrendGate } from "./htfTrendLive.js";
 import { laneQualifies, type GateStats, type ProfileSpec } from "./riskProfile.js";
 import { activeSession } from "./sessions.js";
@@ -51,14 +52,14 @@ export type EntryCheck =
 
 export async function entryChecks(x: EntryCheckInput): Promise<EntryCheck> {
   const stats = (x.lane.stats ?? null) as { winRate?: number; confluence?: Partial<Record<ConfluenceKey, ConfluenceStat>>; mix?: MixStat } | null;
-  const tags: Tags = {
+  const tags: Tags = withProfileSymbol(x.symbol, () => ({
     ...volumeTags(x.bars, x.side),
     sma: x.sma ?? null,
     session: x.inSession ?? activeSession(new Date(x.nowMs)) !== null,
     candles: candleTag(x.bars, x.side),
     ...edgeTags(x.bars, x.side),
     gap: gapTag(x.bars, x.side, x.symbol),
-  };
+  }));
 
   if (x.profile.laneGate) {
     const q = laneQualifies(x.lane.stage as never, x.lane.stats as GateStats | null, x.profile.laneGate);
@@ -72,7 +73,7 @@ export async function entryChecks(x: EntryCheckInput): Promise<EntryCheck> {
   if (!tg.ok) return { ok: false, reason: tg.reason };
   const pin = patternInputFor(x.symbol, x.side);
   if (pin.against) return { ok: false, reason: `Chart pattern: ${againstText(pin.against)}` };
-  const edge = edgeScore(x.bars, x.side, { baseWinRate: stats?.winRate ?? null, rr: x.rr, weights: learnedWeights(stats?.confluence), pattern: pin.pattern });
+  const edge = withProfileSymbol(x.symbol, () => edgeScore(x.bars, x.side, { baseWinRate: stats?.winRate ?? null, rr: x.rr, weights: learnedWeights(stats?.confluence), pattern: pin.pattern }));
   const eg = edgeEngage(edge, x.profile.edge);
   if (!eg.ok) return { ok: false, reason: eg.reason };
   return { ok: true, edge, tags, notes: { confluence: cg.note, mix: mg.reason, trend: tg.reason } };

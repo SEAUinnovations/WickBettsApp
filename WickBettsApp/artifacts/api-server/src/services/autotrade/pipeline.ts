@@ -32,6 +32,7 @@ import {
 import { MTF_DEFAULTS, aggregate, detectThesis, ltfEntry, type Thesis } from "./patterns.js";
 import { ORB_DEFAULTS, evaluateOrbRetest } from "./orb.js";
 import { gapFillEvaluator, gapGoEvaluator } from "./gap.js";
+import { withProfileSymbol } from "./rangeProfile.js";
 import { INDEX_SYMBOLS, type CanonSymbol } from "./symbols.js";
 import { trailStop } from "./trailing.js";
 
@@ -110,6 +111,12 @@ export function playbookByKey(key: string): Playbook | null {
 }
 
 export function evaluatorForPlaybook(pb: Playbook, symbol = ""): { evaluate: (bars: Bar[]) => TradeIdea | null; warmup: number; window: number } {
+  const ev = evaluatorForPlaybookRaw(pb, symbol);
+  // Key levels include the market's month / week volume profiles (rangeProfile.ts).
+  return { ...ev, evaluate: (b) => withProfileSymbol(symbol || null, () => ev.evaluate(b)) };
+}
+
+function evaluatorForPlaybookRaw(pb: Playbook, symbol = ""): { evaluate: (bars: Bar[]) => TradeIdea | null; warmup: number; window: number } {
   if (pb.type === "mtf_pattern") throw new Error("mtf_pattern lanes use simulateMtfLane");
   if (pb.type === "orb_retest") {
     const p = orbParams(pb.orbMinutes);

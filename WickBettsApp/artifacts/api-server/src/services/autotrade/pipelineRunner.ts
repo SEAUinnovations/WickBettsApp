@@ -12,6 +12,7 @@ import { sessionTag, smaSeriesFrom, smaTag, volumeTags } from "./confluence.js";
 import { pickLaneSource, riskFieldsFrom, type RiskFields } from "./laneSource.js";
 import { candleTag } from "./candles.js";
 import { gapTag } from "./gap.js";
+import { registerProfileBars, withProfileSymbol } from "./rangeProfile.js";
 import { RISK_PROFILES, profileOf, pickGatedLanes, type GateRecord, type GateStats } from "./riskProfile.js";
 import type { RealStats, Tagger } from "./pipeline.js";
 import { REAL_RULES, liveGate, type LiveApproval } from "./pipeline.js";
@@ -232,12 +233,20 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
       // at grading time can be an off-hours spread far wider than the hours the lanes trade.
       const typical = normalSpread(`${acct.id}:${sym}`);
       if (typical !== null && typical > 0) spread = typical;
+      // Hourly history first: the month / week volume profiles (rangeProfile.ts) are key levels for every lane.
+      let hourly: Bar[] | null = null;
+      try {
+        hourly = (await client.getBarsRange(acct.brokerAccNum, ins, "1H", TF_MS["1H"], now - HISTORY_DAYS["1H"] * 86_400_000, now)).filter((b) => b.t + TF_MS["1H"] <= now);
+        registerProfileBars(sym, hourly);
+      } catch (err) {
+        if (/rate/i.test(err instanceof Error ? err.message : String(err))) throw err;
+      }
       for (const tf of ["5m", "15m", "1H"] as const) {
         const tfLanes = symLanes.filter((l) => playbookByKey(l.playbook ?? "")?.timeframe === tf);
         if (!tfLanes.length) continue;
         let bars;
         try {
-          bars = await client.getBarsRange(acct.brokerAccNum, ins, tf, TF_MS[tf], now - HISTORY_DAYS[tf] * 86_400_000, now);
+          bars = tf === "1H" && hourly ? hourly : await client.getBarsRange(acct.brokerAccNum, ins, tf, TF_MS[tf], now - HISTORY_DAYS[tf] * 86_400_000, now);
           bars = bars.filter((b) => b.t + TF_MS[tf] <= now);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -446,7 +455,7 @@ function laneTagger(bars: Bar[], tfMs: number, symbol: string): Tagger {
   return (window, idea) => {
     const at = idea.barTime + tfMs;
     // edge / pa: the setup-edge equation (setupScore.ts), so every lane learns whether it pays here.
-    return { ...volumeTags(window, idea.side), sma: smaTag(series, at, idea.side), session: sessionTag(at), candles: candleTag(window, idea.side), ...edgeTags(window, idea.side), gap: gapTag(window, idea.side, symbol) };
+    return withProfileSymbol(symbol, () => ({ ...volumeTags(window, idea.side), sma: smaTag(series, at, idea.side), session: sessionTag(at), candles: candleTag(window, idea.side), ...edgeTags(window, idea.side), gap: gapTag(window, idea.side, symbol) }));
   };
 }
 

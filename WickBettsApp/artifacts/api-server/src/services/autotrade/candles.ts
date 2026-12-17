@@ -16,6 +16,7 @@
 
 import { atr, swingPivots, srZones, type Bar, type TradeIdea } from "./strategy.js";
 import { relativeVolume, volumeProfile, type VBar } from "./volume.js";
+import { rangeProfileLevels } from "./rangeProfile.js";
 
 export type CandleKind = "reversal" | "continuation" | "indecision";
 
@@ -216,7 +217,7 @@ export interface Level {
   label: string;
 }
 
-/** Key levels from the bars themselves: S/R zones, volume profile, 20/50 SMA. */
+/** Key levels: S/R zones, the session volume profile, 20/50 SMA, and the month / week fixed-range profiles. */
 export function keyLevels(bars: VBar[], a: number): Level[] {
   const out: Level[] = [];
   for (const z of srZones(swingPivots(bars, 3), a * 0.5).filter((z) => z.touches >= 2)) out.push({ price: z.mid, label: `S/R ×${z.touches}` });
@@ -224,6 +225,12 @@ export function keyLevels(bars: VBar[], a: number): Level[] {
   if (prof) out.push({ price: prof.poc, label: "POC" }, { price: prof.vah, label: "VAH" }, { price: prof.val, label: "VAL" });
   for (const n of [20, 50]) {
     if (bars.length >= n) out.push({ price: bars.slice(-n).reduce((s, b) => s + b.c, 0) / n, label: `SMA${n}` });
+  }
+  // Fixed-range volume profiles over the past month and week (rangeProfile.ts), as of this bar's close.
+  const last = bars[bars.length - 1];
+  if (last) {
+    const tf = bars.length >= 2 ? Math.max(60_000, last.t - bars[bars.length - 2]!.t) : 300_000;
+    out.push(...rangeProfileLevels(last.t + tf));
   }
   return out;
 }
