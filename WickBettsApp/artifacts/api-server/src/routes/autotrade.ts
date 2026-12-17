@@ -1019,9 +1019,14 @@ router.post("/accounts/:id/balance-is-credit", async (req: Request, res: Respons
     const a = acct as typeof acct & { depositsUsd?: number | null; withdrawalsUsd?: number | null };
     const flows = (a.depositsUsd ?? 0) - (a.withdrawalsUsd ?? 0);
     const now = new Date();
+    // Money relabelled as credit isn't a trading loss: the drawdown peak and today's start move with it.
+    const delta = (credit ?? 0) - (acct.tradeCreditUsd ?? 0);
+    const rs = riskStateOf((acct as { riskState?: unknown }).riskState);
+    const riskState = rs.peakCash ? { ...rs, peakCash: Math.max(0, Math.round((rs.peakCash - delta) * 100) / 100), last: undefined } : rs;
+    const dayStartEquity = acct.dayStartEquity !== null && acct.dayStartEquity !== undefined ? Math.max(0, acct.dayStartEquity - delta) : acct.dayStartEquity;
     await db
       .update(autotradeAccountsTable)
-      .set({ tradeCreditUsd: credit, lastCashBalance: credit === null ? acct.lastCashBalance : cash, lastCredit: credit ?? 0, cashBaselineUsd: cash, cashBaselineAt: now, flowsAtBaselineUsd: flows, pendingCashFlow: null, updatedAt: now } as any)
+      .set({ tradeCreditUsd: credit, lastCashBalance: credit === null ? acct.lastCashBalance : cash, lastCredit: credit ?? 0, cashBaselineUsd: cash, cashBaselineAt: now, flowsAtBaselineUsd: flows, pendingCashFlow: null, riskState, dayStartEquity, updatedAt: now } as any)
       .where(eq(autotradeAccountsTable.id, acct.id));
     await refreshBalance({ ...acct, tradeCreditUsd: credit } as typeof acct).catch(() => undefined);
     await logEvent({
@@ -1044,7 +1049,10 @@ router.post("/accounts/:id/resume", async (req: Request, res: Response) => {
   const before = await loadAccount(String(req.params.id));
   // Resuming starts a new peak for the auto risk engine, so its drawdown cut starts fresh.
   const rs = riskStateOf((before as { riskState?: unknown } | null)?.riskState);
-  const riskState = before?.lastEquity && before.lastEquity > 0 ? { ...rs, peakCash: before.lastEquity, peakAt: new Date().toISOString() } : rs;
+  // The new peak is today's cash (credit out; the drawdown is measured on cash), and the
+  // last plan is dropped so the app doesn't keep showing the old "no new trades" until the next pass.
+  const cashNow = before?.lastCashBalance && before.lastCashBalance > 0 ? before.lastCashBalance : before?.lastEquity;
+  const riskState = cashNow && cashNow > 0 ? { ...rs, peakCash: cashNow, peakAt: new Date().toISOString(), last: undefined } : { ...rs, last: undefined };
   const result = await db
     .update(autotradeAccountsTable)
     .set({ haltedReason: null, haltedAt: null, updatedAt: new Date(), riskState } as any)

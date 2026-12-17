@@ -292,6 +292,16 @@ function checkDataHealth() {
  * Tracks the peak cash and keeps the latest plan on the account for the app.
  */
 async function autoPlanFor(acct: AutotradeAccount, cash: number, rules: RiskRules, closedCash: number | null = null): Promise<AutoRiskPlan | null> {
+  // Fresh from the database: clearing a halt (a new peak) while this pass ran must not be overwritten by its old copy.
+  const [row] = (await db
+    .select({ riskState: autotradeAccountsTable.riskState, haltedReason: autotradeAccountsTable.haltedReason })
+    .from(autotradeAccountsTable)
+    .where(eq(autotradeAccountsTable.id, acct.id))
+    .limit(1)) as Array<{ riskState: unknown; haltedReason: string | null }>;
+  if (row) {
+    (acct as { riskState?: unknown }).riskState = row.riskState;
+    acct.haltedReason = row.haltedReason;
+  }
   const st = riskStateOf((acct as { riskState?: unknown }).riskState);
   if (!autoOn(st) || !(cash > 0)) return null;
   // The peak and the drawdown follow the closed cash, not open P&L: a run of open hand trades
