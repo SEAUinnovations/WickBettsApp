@@ -202,7 +202,25 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     // Retired lanes are done: never graded or backtested again (unless the retirement was copied from demo).
     // Scalp lanes graded under older scalp rules (retired ones too) are backtested again.
     const staleScalp = (l: AutotradeStrategy) => l.playbook === "scalp_5m" && ((l.stats as { scalpVersion?: number } | null)?.scalpVersion ?? 1) < SCALP.version;
-    const live = lanes.filter((l) => (l.stage !== "retired" || copied(l) || staleScalp(l)) && playbookByKey(l.playbook ?? ""));
+    let live = lanes.filter((l) => (l.stage !== "retired" || copied(l) || staleScalp(l)) && playbookByKey(l.playbook ?? ""));
+    // LIVE grades only its approved lanes and the ones demo has proven (they're added now). Every other
+    // lane is in demo training: no live backtest, never benched or retired by live (retired ones come
+    // back), so a lane demo proves later can still be added.
+    if (acct.environment === "live") {
+      const approvedOf = (l: AutotradeStrategy) => (l.stats as { approvedLive?: LiveApproval } | null)?.approvedLive ?? null;
+      const training = lanes.filter((l) => {
+        if (!playbookByKey(l.playbook ?? "") || approvedOf(l)) return false;
+        if (grandfather && oldRuleTraded(l)) return false;
+        return !demoProof(demoPool.get(`${l.playbook}|${l.symbol}`) ?? null).ok;
+      });
+      const ids = new Set(training.map((l) => l.id));
+      for (const lane of training) {
+        const p = demoProof(demoPool.get(`${lane.playbook}|${lane.symbol}`) ?? null);
+        approvals.set(lane.id, null);
+        graded.push({ lane, stats: null, stage: "learning", why: `in demo training: ${p.why}` });
+      }
+      live = live.filter((l) => !ids.has(l.id));
+    }
     // Settled lanes keep their stored backtest; only real trades move them (a copied backtest doesn't count).
     const storedOf = (l: AutotradeStrategy) => (copied(l) || staleScalp(l) ? null : ((l.stats as (LaneStats & { settled?: boolean; historyDays?: number }) | null) ?? null));
     // Settled lanes without a confluence study get one more backtest to measure it.
@@ -357,6 +375,10 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     if (grandfather) {
       await db.insert(autotradeEventsTable).values({ id: randomUUID(), accountId: acct.id, kind: "repair", message: "live-approvals-grandfathered" } as any);
     }
+    if (acct.environment === "live") {
+      const seen = (await db.select({ id: autotradeEventsTable.id }).from(autotradeEventsTable).where(and(eq(autotradeEventsTable.accountId, acct.id), eq(autotradeEventsTable.kind, "repair"), eq(autotradeEventsTable.message, LIVE_RULES_MARKER))).limit(1)) as unknown[];
+      if (!seen.length) await db.insert(autotradeEventsTable).values({ id: randomUUID(), accountId: acct.id, kind: "repair", message: LIVE_RULES_MARKER } as any);
+    }
     lastGraded.set(acct.id, Date.now());
     lastChanges.set(acct.id, changes.length);
     pipelineStatus[acct.id] = { at: Date.now(), lanes: graded.length, trading, error: null, running: false };
@@ -460,6 +482,8 @@ function laneTagger(bars: Bar[], tfMs: number, symbol: string): Tagger {
 }
 
 const LIVE_SYNC_MS = 60 * 60_000;
+/** Bumped when live's grading rules change: a live account without it grades right away. */
+const LIVE_RULES_MARKER = "live-rules-v2";
 let demoCloseCache: { at: number; latest: number } = { at: 0, latest: 0 };
 /** Whether a demo account closed a trade after `since` (cached a minute). */
 async function demoClosedSince(since: number): Promise<boolean> {
@@ -496,7 +520,7 @@ export async function maybeRunPipeline(accounts: AutotradeAccount[]): Promise<vo
           (await db
             .select({ id: autotradeEventsTable.id })
             .from(autotradeEventsTable)
-            .where(and(eq(autotradeEventsTable.accountId, acct.id), eq(autotradeEventsTable.kind, "repair"), eq(autotradeEventsTable.message, "live-approvals-grandfathered")))
+            .where(and(eq(autotradeEventsTable.accountId, acct.id), eq(autotradeEventsTable.kind, "repair"), eq(autotradeEventsTable.message, LIVE_RULES_MARKER)))
             .limit(1)) as unknown[]
         ).length;
       lastGraded.set(acct.id, stale || noApprovals ? 0 : last);
