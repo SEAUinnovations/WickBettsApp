@@ -31,6 +31,7 @@ import {
 import { autotraderAccess } from "../../lib/autotraderAccess.js";
 import { logger } from "../../lib/logger.js";
 import { sendExpoPush } from "../../utils/pushNotifications.js";
+import { escapeHtml, sendEmail, wrapHtml } from "../../utils/emailNotifications.js";
 import { fetchYahooIntervalBars } from "../intradayData.js";
 import { decryptSecret } from "../../lib/secretBox.js";
 import { FeedError, feedBars, type FeedCreds, type FeedProvider } from "./dataFeeds.js";
@@ -169,6 +170,23 @@ async function pushTo(userId: string, title: string, body: string, data: Record<
   }
 }
 
+/**
+ * Email to the address the member signed up with. Trade approvals need an answer before they
+ * expire, so they go by email as well as push (a member without the app, or with push off,
+ * still sees them).
+ */
+async function emailTo(userId: string, subject: string, lines: string[], path: string, cta: string): Promise<void> {
+  try {
+    const [u] = await db.select({ email: usersTable.email }).from(usersTable).where(eq(usersTable.id, userId)).limit(1);
+    if (!u?.email) return;
+    const html = wrapHtml(subject, lines.map((l) => `<p>${escapeHtml(l)}</p>`).join(""), cta, path, "You're receiving this because your WickBetts Auto Trader asks for your approval before each order.");
+    const r = await sendEmail({ to: u.email, subject, html, text: lines.join("\n\n") });
+    if (!r.ok) logger.warn({ userId, error: r.error }, "[members] approval email not sent");
+  } catch (err) {
+    logger.warn({ err: err instanceof Error ? err.message : String(err) }, "[members] approval email failed");
+  }
+}
+
 // ── Proposals ────────────────────────────────────────────────────────────────
 
 async function proposeFor(p: { placementId: string; userId: string; strategyId: string; symbol: string; lastSignalBarTime: number | null; rules: MemberRules; riskLevel: string | null; balance: number }, now: number): Promise<void> {
@@ -216,12 +234,19 @@ async function proposeFor(p: { placementId: string; userId: string; strategyId: 
     expiresAt: new Date(now + proposalTtlMs(p.rules.timeframe)),
     maxHoldBars: p.rules.exits.timeExitBars ?? null,
   });
-  await pushTo(
-    p.userId,
-    `Approve? ${idea.side === "buy" ? "BUY" : "SELL"} ${size.quantity} ${p.symbol}`,
-    `Stop ${stop.toFixed(2)}${target ? ` · target ${target.toFixed(2)}` : ""} · risk $${size.riskUsd.toFixed(0)} (paper). Tap to approve or skip.`,
-    { type: "member_order", orderId: id },
-  );
+  const title = `Approve? ${idea.side === "buy" ? "BUY" : "SELL"} ${size.quantity} ${p.symbol}`;
+  const line = `Stop ${stop.toFixed(2)}${target ? ` · target ${target.toFixed(2)}` : ""} · risk $${size.riskUsd.toFixed(0)} (paper).`;
+  const mins = Math.round(proposalTtlMs(p.rules.timeframe) / 60_000);
+  await Promise.all([
+    pushTo(p.userId, title, `${line} Tap to approve or skip.`, { type: "member_order", orderId: id }),
+    emailTo(
+      p.userId,
+      `WickBetts: ${title}`,
+      [`Your bot found a ${idea.side === "buy" ? "long" : "short"} on ${p.symbol} and needs your approval.`, `Entry ~${entry.toFixed(2)} · ${line}`, idea.reason, `Approve or skip it in the app within ${mins} minutes; after that it's skipped.`],
+      "/member-bot",
+      "Review the trade",
+    ),
+  ]);
 }
 
 // ── Approve / reject / close (called from routes) ────────────────────────────
