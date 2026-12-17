@@ -90,6 +90,7 @@ const testEntries = {
   "trailing.test": path.resolve(artifactDir, "src/services/autotrade/trailing.test.ts"),
   "autotrade-small-account.test": path.resolve(artifactDir, "src/services/autotrade/smallAccount.test.ts"),
   "autotrade-sma-entry.test": path.resolve(artifactDir, "src/services/autotrade/smaEntry.test.ts"),
+  "autotrade-sprint.test": path.resolve(artifactDir, "src/services/autotrade/sprint.test.ts"),
   "streams.test": path.resolve(artifactDir, "src/services/autotrade/streams.test.ts"),
   "wsClient.test": path.resolve(artifactDir, "src/services/autotrade/wsClient.test.ts"),
   "oanda.test": path.resolve(artifactDir, "src/services/autotrade/oanda.test.ts"),

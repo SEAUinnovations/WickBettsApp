@@ -14,6 +14,7 @@ import { candleTag } from "./candles.js";
 import { gapTag } from "./gap.js";
 import { registerProfileBars, withProfileSymbol } from "./rangeProfile.js";
 import { smallActive, smallLaneQualifies, type SmallLaneStats } from "./smallAccount.js";
+import { sprintLaneQualifies, sprintOn } from "./sprint.js";
 import { riskStateOf } from "./autoRisk.js";
 import { RISK_PROFILES, profileOf, pickGatedLanes, starterQualifies, type GateRecord, type GateStats } from "./riskProfile.js";
 import type { RealStats, Tagger } from "./pipeline.js";
@@ -363,6 +364,18 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
         smallIds.add(g.lane.id);
       }
     }
+    // Sprint (sprint.ts, demo only): the entry agent and trend pullback lanes with a backtest edge,
+    // learning ones included, switch on for sprint trades.
+    const sprintIds = new Set<string>();
+    if (sprintOn((riskStateOf((acct as { riskState?: unknown }).riskState) as { sprint?: unknown }).sprint, acct.environment)) {
+      for (const g of graded) {
+        if (g.stage === "benched" || g.stage === "retired") continue;
+        const own = ownStages.get(g.lane.id) ?? g.stage;
+        if (!sprintLaneQualifies(g.lane.playbook, own, { ...(g.stats ?? {}), record: records.get(g.lane.id) ?? null } as never, g.lane.rewardRiskRatio).ok) continue;
+        if (!pickedIds.has(g.lane.id)) sprintIds.add(g.lane.id);
+        pickedIds.add(g.lane.id);
+      }
+    }
     const baseRisk = effectiveRiskPct(acct, null, acct.lastEquity);
     let trading = 0;
     const changes: string[] = [];
@@ -372,7 +385,9 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
       const scale = gateLimits ? (on ? 1 : 0) : gatePicks.has(g.lane.id) ? 1 : riskScaleFor(g.stage, env, prof.probation);
       if (on) trading++;
       const why = on
-        ? smallIds.has(g.lane.id)
+        ? sprintIds.has(g.lane.id)
+          ? `${g.why}; sprint setup: on for sprint trades`
+          : smallIds.has(g.lane.id)
           ? `${g.why}; small account mode: minimum lot`
           : starterIds.has(g.lane.id)
           ? `${g.why}; starter size on aggressive (minimum lot, 1:2+ with the trend): ${gateWhy.get(g.lane.id) ?? "outside the best-setups list"}`
@@ -418,7 +433,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     await logEvent({
       accountId: acct.id,
       kind: "pipeline",
-      message: `Graded ${graded.length} strategy lanes (pooled real results from all bots)${acct.environment === "live" ? ", LIVE grades its own" : ""}: ${trading} trading${prof.laneGate ? ` (aggressive: high-probability lanes only, best per market, ${prof.laneGate.maxLanes} max${starterIds.size ? `; ${starterIds.size} more at starter size` : ""})` : ""}${smallIds.size ? ` (small account mode: ${smallIds.size} more at the minimum lot)` : ""}. ${learningSummary(graded, pooledFor)}${changes.length ? `. Changes: ${changes.slice(0, 12).join("; ")}${changes.length > 12 ? ` (+${changes.length - 12} more)` : ""}` : ", no changes"}`,
+      message: `Graded ${graded.length} strategy lanes (pooled real results from all bots)${acct.environment === "live" ? ", LIVE grades its own" : ""}: ${trading} trading${prof.laneGate ? ` (aggressive: high-probability lanes only, best per market, ${prof.laneGate.maxLanes} max${starterIds.size ? `; ${starterIds.size} more at starter size` : ""})` : ""}${smallIds.size ? ` (small account mode: ${smallIds.size} more at the minimum lot)` : ""}${sprintIds.size ? ` (sprint: ${sprintIds.size} more sprint setups)` : ""}. ${learningSummary(graded, pooledFor)}${changes.length ? `. Changes: ${changes.slice(0, 12).join("; ")}${changes.length > 12 ? ` (+${changes.length - 12} more)` : ""}` : ", no changes"}`,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

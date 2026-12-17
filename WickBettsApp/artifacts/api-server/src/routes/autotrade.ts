@@ -84,6 +84,7 @@ import { GOAL_RULES, GOAL_WINDOWS, WINDOW_LABEL, maxAllowedMultiplier, weekStart
 import { RISK_PROFILES, RISK_PROFILE_KEYS, profileOf } from "../services/autotrade/riskProfile.js";
 import { riskStateOf } from "../services/autotrade/autoRisk.js";
 import { SMALL_ACCOUNT } from "../services/autotrade/smallAccount.js";
+import { SPRINT_STEPS, sprintStateOf } from "../services/autotrade/sprint.js";
 import { handLimitStatus } from "../services/autotrade/handLimit.js";
 import { latestChartRead, readScreenshot } from "../services/autotrade/vision/chartRead.js";
 import { imageFromDataUrl } from "../lib/anthropic.js";
@@ -2010,6 +2011,36 @@ router.post("/accounts/:id/small-account", async (req: Request, res: Response) =
     message: `Small account mode ${mode === "auto" ? `auto (on under $${SMALL_ACCOUNT.autoBelowCash} cash)` : mode}${maxLots ? `, lot cap ${maxLots}` : ", minimum lot"}. Takes effect now; lanes it adds switch on at the next grading.`,
   });
   res.json({ ok: true, small: { mode, maxLots } });
+});
+
+// POST /api/admin/autotrade/accounts/:id/sprint { on: boolean } — Sprint risk level (services/autotrade/sprint.ts):
+// 25% a trade at 1:2, 2 trades a day, stepping down as the balance grows and back to normal risk at 5×.
+// Demo accounts only for now.
+router.post("/accounts/:id/sprint", async (req: Request, res: Response) => {
+  const acct = await loadAccount(String(req.params.id));
+  if (!acct) {
+    res.status(404).json({ error: "Account not found" });
+    return;
+  }
+  if (acct.environment === "live") {
+    res.status(400).json({ error: "Sprint runs on demo accounts only until its demo record is reviewed" });
+    return;
+  }
+  const on = req.body?.on === true;
+  const rs = riskStateOf((acct as { riskState?: unknown }).riskState);
+  const prev = sprintStateOf((rs as { sprint?: unknown }).sprint);
+  // The bot's trading equity (the demo balance setting, if set): the sprint's growth is measured from it.
+  const cash = acct.lastEquity && acct.lastEquity > 0 ? acct.lastEquity : (acct.lastCashBalance ?? null);
+  const sprint = on ? { on: true, startCash: cash ?? undefined, at: new Date().toISOString() } : { ...prev, on: false };
+  await db.update(autotradeAccountsTable).set({ riskState: { ...rs, sprint }, updatedAt: new Date() } as any).where(eq(autotradeAccountsTable.id, acct.id));
+  await logEvent({
+    accountId: acct.id,
+    kind: "settings",
+    message: on
+      ? `Sprint on from ${cash?.toFixed(2) ?? "?"} cash: ${SPRINT_STEPS.filter((s) => !s.graduate).map((s) => `${s.riskPct}% a trade, ${s.tradesPerDay} a day from ${s.from}×`).join("; ")}; back to normal risk at ${SPRINT_STEPS.find((s) => s.graduate)?.from}×. Its setups switch on at the next grading.`
+      : "Sprint off: normal risk",
+  });
+  res.json({ ok: true, sprint });
 });
 
 // GET /api/admin/autotrade/manual-study — the latest study of trades opened by hand:

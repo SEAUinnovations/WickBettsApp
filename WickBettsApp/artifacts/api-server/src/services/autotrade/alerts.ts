@@ -96,6 +96,15 @@ function alertForEvent(e: AlertableEvent, acct: Pick<AutotradeAccount, "id" | "l
         email: true,
         dedupeKey: `stop_adopted:${acct.id}:${e.symbol}:${e.stopLoss}`,
       };
+    // Sprint (sprint.ts): graduations and daily stops.
+    case "sprint":
+      return {
+        level: "info",
+        title: /graduated/.test(e.message) ? "Sprint graduated: back to normal risk" : "Sprint: done for the day",
+        body: `${where}: ${e.message}`,
+        email: /graduated/.test(e.message),
+        dedupeKey: `sprint:${acct.id}:${e.message.slice(0, 60)}`,
+      };
     // Small account mode (smallAccount.ts): a whole session went by without a bot trade.
     case "no_trade_session":
       return {

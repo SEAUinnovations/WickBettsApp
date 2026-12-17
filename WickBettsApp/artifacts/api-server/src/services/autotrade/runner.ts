@@ -62,6 +62,8 @@ import { databentoStatus } from "./databento.js";
 
 /** TradeLocker (GenesisFX) vs Tradovate accounts share the table. */
 export const isTradovate = (a: Pick<AutotradeAccount, "provider">) => a.provider === "tradovate";
+import { SPRINT, nyDayStart, sprintDayBlock, sprintOn, sprintStateOf, sprintStep } from "./sprint.js";
+import { nyClock } from "./sessions.js";
 import { SMALL_ACCOUNT, SMALL_TRAIL, blockKey, inDrought, smallActive, smallLots, smallSettingsOf, topBlocks } from "./smallAccount.js";
 import { LOSS_LIMIT_HALT, lossHaltExpired, OFF_SESSION_MIN_WINRATE, SESSION_LABEL, activeSession, lossPeriodKey, lossPeriodLabel, sessionWindowStart, type SessionName } from "./sessions.js";
 import { notifyAdmins } from "../../utils/adminAlerts.js";
@@ -656,6 +658,40 @@ async function smallFor(acct: AutotradeAccount, cash: number | null, now: Date, 
   return { drought, maxLots: smallSettingsOf(rs.small).maxLots };
 }
 
+// ── Sprint risk level (sprint.ts, demo only) ──────────────────────────────────
+
+const sprintLastBlock = new Map<string, string>();
+
+/** Sprint for this pass: null when off (or just graduated); block = no more entries today. */
+async function sprintFor(acct: AutotradeAccount, cash: number, now: Date, openPositions: number): Promise<{ riskPct: number; note: string; block: string | null } | null> {
+  const rs = riskStateOf((acct as { riskState?: unknown }).riskState) as { sprint?: unknown };
+  if (!sprintOn(rs.sprint, acct.environment)) return null;
+  const st = sprintStateOf(rs.sprint);
+  const step = sprintStep(cash, st.startCash);
+  if (step.graduate) {
+    // Grown 5× from the start: back to normal risk (auto risk / small account mode), more trades.
+    const next = { ...rs, sprint: { ...st, on: false, graduatedAt: now.toISOString() } };
+    await db.update(autotradeAccountsTable).set({ riskState: next, updatedAt: now } as any).where(eq(autotradeAccountsTable.id, acct.id));
+    (acct as { riskState?: unknown }).riskState = next;
+    await logEvent({ accountId: acct.id, kind: "sprint", message: `${step.note}: cash ${cash.toFixed(2)}. Normal risk and more trades from here.` });
+    return null;
+  }
+  const dayStart = nyDayStart(now, nyClock(now).minutes);
+  const entriesToday = await countTradesSince(acct.id, dayStart);
+  const closed = (await db
+    .select({ pnl: autotradeTradesTable.pnl })
+    .from(autotradeTradesTable)
+    .where(and(eq(autotradeTradesTable.accountId, acct.id), sql`${autotradeTradesTable.strategyId} is not null`, sql`${autotradeTradesTable.side} <> 'adjust'`, gte(autotradeTradesTable.closedAt, dayStart)))) as Array<{ pnl: number | null }>;
+  const winsToday = closed.filter((r) => (r.pnl ?? 0) > 0).length;
+  const lossesToday = closed.filter((r) => (r.pnl ?? 0) < 0).length;
+  const block = sprintDayBlock({ entriesToday, winsToday, lossesToday, open: openPositions, maxTrades: step.tradesPerDay, maxWins: step.winsPerDay });
+  if (block && sprintLastBlock.get(acct.id) !== block && !/one trade at a time/.test(block)) {
+    await logEvent({ accountId: acct.id, kind: "sprint", message: `${block} (${step.note})` });
+  }
+  sprintLastBlock.set(acct.id, block ?? "");
+  return { riskPct: step.riskPct, note: step.note, block };
+}
+
 async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionName | null = activeSession(now)): Promise<void> {
   if (acct.environment === "live" && !liveTradingAllowed()) {
     throw new Error("Live account skipped: set AUTOTRADE_ALLOW_LIVE=true to trade live");
@@ -826,10 +862,19 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
 
   let positions: TlPosition[] = await client.getPositions(acct.brokerAccountId, acct.brokerAccNum);
   // Small account mode: more trades at the minimum lot; drought loosens after a session with none.
-  const small = await smallFor(acct, funds.cashBalance ?? equity, now, session).catch((err) => {
-    logger.warn(`[autotrade] small account mode for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`);
+  // Sprint (demo only) comes first; it hands back to normal risk once it graduates.
+  // The bot's trading equity (your demo balance setting, if set), so a $100 demo sprint sizes from $100.
+  const sprint = await sprintFor(acct, equity, now, positions.length).catch((err) => {
+    logger.warn(`[autotrade] sprint for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`);
     return null;
   });
+  if (sprint?.block) return;
+  const small = sprint
+    ? null
+    : await smallFor(acct, funds.cashBalance ?? equity, now, session).catch((err) => {
+        logger.warn(`[autotrade] small account mode for ${acct.label}: ${err instanceof Error ? err.message : String(err)}`);
+        return null;
+      });
   const placedThisPass = new Set<number>();
   // The trades-per-day cap still counts the UTC day (`today` is the loss-limit session key).
   let tradesToday = await countTradesSince(acct.id, new Date(`${utcDate(now)}T00:00:00.000Z`));
@@ -863,6 +908,7 @@ async function tickAccount(acct: AutotradeAccount, now: Date, session: SessionNa
         leverage: funds.leverage,
         auto,
         small,
+        sprint,
         cash: funds.cashBalance,
       });
     } catch (err) {
@@ -1433,7 +1479,7 @@ async function protectPosition(
   st.best = side === "buy" ? Math.max(st.best, price || st.best) : Math.min(st.best, price || st.best);
   if (st.adopted || !price) return;
   // Small account mode: a tighter trail (break-even at +0.4R, 0.6R behind the best price) to keep what it gains.
-  const smallTrail = !st.hand && smallActive((riskStateOf((acct as { riskState?: unknown }).riskState) as { small?: unknown }).small, acct.lastCashBalance ?? acct.lastEquity);
+  const smallTrail = !st.hand && (sprintOn((riskStateOf((acct as { riskState?: unknown }).riskState) as { sprint?: unknown }).sprint, acct.environment) || smallActive((riskStateOf((acct as { riskState?: unknown }).riskState) as { small?: unknown }).small, acct.lastCashBalance ?? acct.lastEquity));
   let next = trailStop(side, st.entry, st.risk, st.best, st.stop, st.target !== null ? Math.abs(st.target - st.entry) : null, smallTrail ? SMALL_TRAIL : undefined);
   // Aggressive: a closed 1H candle that engulfs the one before in the trade's direction
   // pulls the stop to just past its wick, so each strong hourly push locks in its gain.
@@ -1844,7 +1890,7 @@ async function tickStrategy(
   strat: AutotradeStrategy,
   rules: RiskRules,
   client: TradeLockerClient,
-  ctx: { now: Date; equity: number; dayStartEquity: number; positions: TlPosition[]; tradesToday: number; sessionTrades?: number; session?: SessionName | null; placed?: Set<number>; freeMargin?: number | null; leverage?: number; auto?: AutoRiskPlan | null; small?: { drought: boolean; maxLots: number | null } | null; cash?: number | null },
+  ctx: { now: Date; equity: number; dayStartEquity: number; positions: TlPosition[]; tradesToday: number; sessionTrades?: number; session?: SessionName | null; placed?: Set<number>; freeMargin?: number | null; leverage?: number; auto?: AutoRiskPlan | null; small?: { drought: boolean; maxLots: number | null } | null; sprint?: { riskPct: number; note: string } | null; cash?: number | null },
 ): Promise<boolean> {
   const tfMs = timeframeMs(strat.timeframe);
   if (!tfMs) throw new Error(`Unknown timeframe "${strat.timeframe}" on ${strat.symbol}`);
@@ -1902,7 +1948,11 @@ async function tickStrategy(
   await logEvent({ ...base, kind: "signal", message: idea.reason, entryPrice: idea.referencePrice });
 
   // A lane switched on only by small account mode never trades once the mode is off (until re-graded).
-  if (!ctx.small && /small account mode: minimum lot/.test(strat.stageReason ?? "")) {
+  if (!ctx.sprint && /sprint setup:/.test(strat.stageReason ?? "")) {
+    await logEvent({ ...base, kind: "risk_block", message: "Sprint is off: this lane was on for sprint trades only" });
+    return false;
+  }
+  if (!ctx.small && !ctx.sprint && /small account mode: minimum lot/.test(strat.stageReason ?? "")) {
     await logEvent({ ...base, kind: "risk_block", message: "Small account mode is off: this lane was on for minimum-lot trades only" });
     return false;
   }
@@ -1955,7 +2005,7 @@ async function tickStrategy(
   // trades still respect the account's own open-trade limit, checked after the entry checks.
   const demoAcct = acct.environment !== "live";
   const verdict = checkEntry(
-    { ...rules, riskPerTradePct: riskPct, maxOpenPositions: demoAcct ? Math.max(rules.maxOpenPositions, DEMO_TEST_MAX_OPEN) : ctx.small ? Math.max(rules.maxOpenPositions, SMALL_ACCOUNT.maxOpen) : rules.maxOpenPositions },
+    { ...rules, riskPerTradePct: riskPct, maxOpenPositions: ctx.sprint ? SPRINT.maxOpen : demoAcct ? Math.max(rules.maxOpenPositions, DEMO_TEST_MAX_OPEN) : ctx.small ? Math.max(rules.maxOpenPositions, SMALL_ACCOUNT.maxOpen) : rules.maxOpenPositions },
     {
       equity: ctx.equity,
       dayStartEquity: ctx.dayStartEquity,
@@ -2010,8 +2060,9 @@ async function tickStrategy(
     // A with-trend 1:2 setup that misses aggressive's gate trades at the minimum lot (STARTER).
     allowStarter: true,
     // Demo tests every lane grading switched on: one outside aggressive's list trades at the minimum lot.
-    demoTest: acct.environment !== "live",
+    demoTest: acct.environment !== "live" && !ctx.sprint,
     small: ctx.small ? { drought: ctx.small.drought } : null,
+    sprint: !!ctx.sprint,
   });
   if (!ec.ok) {
     await logEvent({ ...base, kind: "risk_block", message: ec.reason });
@@ -2043,7 +2094,7 @@ async function tickStrategy(
     }
     // Aggressive waits for a setup the market context fully backs, instead of taking it smaller.
     // (A starter trade is already the minimum lot: partial backing doesn't stop it.)
-    if (prof.requireFullContext && cv.sizeMultiplier < 1 && !ec.starter && !ec.small) {
+    if (prof.requireFullContext && cv.sizeMultiplier < 1 && !ec.starter && !ec.small && !ec.sprint) {
       await logEvent({ ...base, kind: "risk_block", message: `Aggressive takes full-conviction setups only; market context only partly agrees (${cv.reason})` });
       return false;
     }
@@ -2101,7 +2152,22 @@ async function tickStrategy(
   // Starter size (riskProfile.ts STARTER): the broker's minimum lot, only if that risks at most
   // STARTER.maxRiskOfCash of cash at the stop; otherwise skipped.
   const smallCash = ctx.cash && ctx.cash > 0 ? ctx.cash : ctx.equity;
-  const riskSized = ec.small
+  const riskSized = ec.sprint && ctx.sprint
+    ? (() => {
+        const sz = sizePosition({
+          equity: ctx.equity,
+          riskPerTradePct: ctx.sprint.riskPct,
+          stopDistance: costedStop(idea.stopDistance, spread),
+          contractSize: inst.contractSize,
+          quoteToAccount: inst.quoteToAccount,
+          maxLotsPerOrder: rules.maxLotsPerOrder,
+          minLot: inst.minLot,
+          lotStep: inst.lotStep,
+          minLotMaxRiskOfEquity: ctx.sprint.riskPct / 100,
+        });
+        return sz.ok ? { ...sz, note: `${ctx.sprint.note}; risks ${sz.riskAmount.toFixed(2)}` } : sz;
+      })()
+    : ec.small
     ? smallLots({
         minLot: inst.minLot ?? 0.01,
         lotStep: inst.lotStep ?? 0.01,

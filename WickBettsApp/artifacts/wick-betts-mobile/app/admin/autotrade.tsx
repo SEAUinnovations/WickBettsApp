@@ -702,6 +702,21 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
                   disabled={busy !== null}
                   onPress={() => void run(`auto-risk-${a.id}`, () => api(`/accounts/${a.id}/auto-risk`, 'POST', { on: a.riskState?.auto === false }))}
                 />
+                {!isLive ? (
+                  <>
+                    <Btn
+                      label={a.riskState?.sprint?.on ? 'Turn Sprint off' : 'Turn Sprint on (demo)'}
+                      icon="flash-outline"
+                      disabled={busy !== null}
+                      onPress={() => void run(`sprint-${a.id}`, () => api(`/accounts/${a.id}/sprint`, 'POST', { on: !a.riskState?.sprint?.on }))}
+                    />
+                    <Text style={[ui.small, { color: colors.mutedForeground }]}>
+                      Sprint: 25% a trade at 1:2, 2 trades a day, done after a win or two losses; 20/50 SMA entries and trend pullbacks only. 15% and 3 a day from 2.5× the start; back to normal risk at 5×.
+                      {a.riskState?.sprint?.on && a.riskState.sprint.startCash ? ` Started at ${fmtMoney(a.riskState.sprint.startCash, a.currency)}.` : ''}
+                      {a.riskState?.sprint?.graduatedAt ? ' Graduated: normal risk now.' : ''}
+                    </Text>
+                  </>
+                ) : null}
                 <Text style={[ui.small, { color: colors.foreground, marginTop: 8 }]}>Small account mode</Text>
                 <Chips
                   options={['auto', 'on', 'off'] as const}
