@@ -137,10 +137,6 @@ export default function AdminJournalScreen() {
   const balRows = envStats.filter((r) => r.cashUsd !== null);
   const balTotal = balRows.reduce((a, r) => a + (r.cashUsd ?? 0), 0);
   const creditTotal = balRows.reduce((a, r) => a + (r.creditUsd ?? 0), 0);
-  // What the account really did: cash now against the money put in (deposits − withdrawals).
-  const flowRows = balRows.filter((r) => r.depositsUsd !== null);
-  const netIn = flowRows.reduce((a, r) => a + (r.depositsUsd ?? 0) - (r.withdrawalsUsd ?? 0), 0);
-  const accountResult = flowRows.length === balRows.length && balRows.length ? balTotal - netIn : null;
   const entries = (data?.entries ?? []).filter((e) => (source === 'all' || e.source === source) && (env === 'live' ? e.live : !e.live));
   const days = useMemo(() => {
     const f = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -213,14 +209,8 @@ export default function AdminJournalScreen() {
             )) : <Text style={{ color: colors.mutedForeground, fontSize: 11, alignSelf: 'flex-end' }}>{balRows[0]!.account} · cash at the broker</Text>}
             {creditTotal > 0 ? (
               <View style={{ justifyContent: 'flex-end' }}>
-                <Text style={{ color: colors.mutedForeground, fontSize: 11 }}>Trade credit (not cash, not counted)</Text>
+                <Text style={{ color: colors.mutedForeground, fontSize: 11 }}>Trade credit (fixed, margin only)</Text>
                 <Text style={{ color: colors.mutedForeground, fontFamily: 'Inter_700Bold', fontSize: 14 }}>{usd(creditTotal).replace(/^\+/, '')}</Text>
-              </View>
-            ) : null}
-            {accountResult !== null ? (
-              <View style={{ justifyContent: 'flex-end' }}>
-                <Text style={{ color: colors.mutedForeground, fontSize: 11 }}>Account result (cash − ${netIn.toFixed(2)} put in)</Text>
-                <Text style={{ color: accountResult >= 0 ? GREEN : RED, fontFamily: 'Inter_700Bold', fontSize: 14 }}>{usd(accountResult)}</Text>
               </View>
             ) : null}
           </View>

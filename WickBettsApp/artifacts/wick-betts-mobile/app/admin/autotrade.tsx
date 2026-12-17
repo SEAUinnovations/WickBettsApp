@@ -683,7 +683,7 @@ function AccountCard({ account: a, overview, mode, propMode = 'demo', busy, arme
         <View style={{ marginTop: 8, gap: 6 }}>
           <Text style={[ui.small, { color: colors.mutedForeground }]}>
             {a.tradeCreditUsd
-              ? `Balance ${fmtMoney((a.lastCashBalance ?? 0) + (a.lastCredit ?? 0), a.currency)} = cash ${fmtMoney(a.lastCashBalance ?? 0, a.currency)} + trade credit ${fmtMoney(a.lastCredit ?? 0, a.currency)} (you set the credit). Cash is the real money: risk, balances and the journal use it. Deposits show as cash on top.`
+              ? `Balance ${fmtMoney((a.lastCashBalance ?? 0) + (a.lastCredit ?? 0), a.currency)} = cash ${fmtMoney(a.lastCashBalance ?? 0, a.currency)} + trade credit ${fmtMoney(a.lastCredit ?? 0, a.currency)} (fixed, backs margin only). Cash is the real money: risk, P&L, the session and the drawdown use it. Deposits add to cash.`
               : 'GenesisFX may show trade credit inside Balance without listing it. If part of the balance is credit, enter how much so cash = balance − credit.'}
           </Text>
           <View style={[ui.btnRow, { alignItems: 'flex-end' }]}>
