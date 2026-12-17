@@ -6,7 +6,7 @@ test("reviews: tags, strategy and note, cleaned", () => {
   const r = parseReview({ emotions: ["Impatience", " Impatience ", "Revenge trading", "", 3], strategy: "  Key-level reversal ", note: "chased it" });
   assert.ok(r.ok);
   if (r.ok) {
-    assert.deepEqual(r.review.emotions, ["Impatience", "Revenge trading", "3"]);
+    assert.deepEqual(r.review.emotions, ["Impatience", "Revenge trading"]);
     assert.equal(r.review.strategy, "Key-level reversal");
   }
   assert.equal(parseReview({}).ok, false);
