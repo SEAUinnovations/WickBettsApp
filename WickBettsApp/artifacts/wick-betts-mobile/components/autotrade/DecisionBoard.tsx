@@ -123,23 +123,23 @@ function Market({ m, open, onToggle }: { m: Board['symbols'][number]; open: bool
     <View style={{ borderWidth: 1, borderColor: furthest >= 3 ? GREEN : furthest >= 1 ? ORANGE : colors.border, borderRadius: 12, padding: 10, marginTop: 8 }}>
       <Pressable onPress={onToggle} accessibilityRole="button" accessibilityLabel={`${m.symbol} decision details`}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 14, minWidth: 64 }}>{m.symbol}</Text>
+          <View style={{ minWidth: 72 }}>
+            <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold', fontSize: 14 }}>{m.symbol}</Text>
+            <Text style={{ color: furthest >= 3 ? GREEN : furthest >= 1 ? ORANGE : colors.mutedForeground, fontSize: 10 }}>
+              {furthest >= 3 ? 'trade placed' : hot?.decision?.step === 'asking' ? 'asking you' : furthest >= 1 ? 'setup found' : `${m.lanes.length} scanning`}
+            </Text>
+          </View>
           <BiasMeter bias={bias} />
           <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={16} color={colors.mutedForeground} />
         </View>
-        {m.ai ? <ReadRow r={m.ai} compact={!open} /> : null}
-        {/* Timeframe strip */}
-        <View style={{ flexDirection: 'row', gap: 6, marginTop: 8 }}>
-          {TFS.map((tf) => <TfTile key={tf} tf={tf} r={m.reads[tf]} />)}
-        </View>
-        {!open && hot?.decision ? (
-          <Text style={[s.small, { color: colors.mutedForeground, marginTop: 6 }]} numberOfLines={1}>
-            {hot.name} · {hot.timeframe}: {labelOf(hot.decision.step, hot.decision.blockedBy)} · {hot.decision.message}
-          </Text>
-        ) : null}
       </Pressable>
       {open ? (
         <View style={{ marginTop: 8, gap: 10 }}>
+          {m.ai ? <ReadRow r={m.ai} /> : null}
+          {/* Timeframe strip */}
+          <View style={{ flexDirection: 'row', gap: 6 }}>
+            {TFS.map((tf) => <TfTile key={tf} tf={tf} r={m.reads[tf]} />)}
+          </View>
           {TFS.map((tf) => m.reads[tf] ? (
             <Text key={tf} style={[s.small, { color: colors.mutedForeground }]}>
               <Text style={{ color: colors.foreground, fontFamily: 'Inter_700Bold' }}>{tf}</Text> {trendWord(m.reads[tf]!)}
@@ -149,11 +149,7 @@ function Market({ m, open, onToggle }: { m: Board['symbols'][number]; open: bool
           ) : null)}
           {m.lanes.map((l) => <LaneTrack key={l.id} l={l} />)}
         </View>
-      ) : (
-        <View style={{ marginTop: 6, gap: 6 }}>
-          {m.lanes.map((l) => <LaneTrack key={l.id} l={l} compact />)}
-        </View>
-      )}
+      ) : null}
     </View>
   );
 }
@@ -227,10 +223,10 @@ function LaneTrack({ l, compact }: { l: Lane; compact?: boolean }) {
   const side = d?.side === 'buy' ? '▲' : d?.side === 'sell' ? '▼' : '';
   return (
     <View>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-        <Text style={{ color: colors.foreground, fontSize: 11, fontFamily: 'Inter_600SemiBold', width: compact ? 130 : 150 }} numberOfLines={1}>
-          {side} {l.name} · {l.timeframe}
-        </Text>
+      <Text style={{ color: colors.foreground, fontSize: 11, fontFamily: 'Inter_600SemiBold' }}>
+        {side} {l.name} · {l.timeframe}
+      </Text>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 7 }}>
         <View style={{ flex: 1, height: 18, justifyContent: 'center' }}>
           <View style={{ height: 2, backgroundColor: colors.border }} />
           <Animated.View style={{ position: 'absolute', height: 2, left: 0, backgroundColor: color, width: pos.interpolate({ inputRange: [0, 1], outputRange: ['0%', '100%'] }) }} />
@@ -243,7 +239,7 @@ function LaneTrack({ l, compact }: { l: Lane; compact?: boolean }) {
       </View>
       {!compact ? (
         <>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginLeft: 158 }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginRight: 100 }}>
             {STEPS.map((x) => <Text key={x} style={{ color: colors.mutedForeground, fontSize: 9 }}>{x}</Text>)}
           </View>
           {d ? <Text style={[s.small, { color: colors.mutedForeground }]} numberOfLines={2}>{d.message} · {ago(d.at)}</Text> : null}
