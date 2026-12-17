@@ -435,6 +435,7 @@ export const agentSchedule = {
 export async function runAutotradeTick(now = new Date()): Promise<void> {
   if (running) return;
   running = true;
+  if (startupRepairs) await Promise.race([startupRepairs, new Promise((r) => setTimeout(r, 60_000))]);
   // Let a fast position pass finish first so two passes never move the same stop.
   for (let i = 0; i < 25 && fastRunning; i++) await new Promise((r) => setTimeout(r, 200));
   try {
@@ -2294,11 +2295,17 @@ async function fastPositionPass(): Promise<void> {
 
 let started = false;
 let lastStatusLogAt = 0;
+/** One-time balance repairs at start; ticks wait for them (at most a minute). */
+let startupRepairs: Promise<void> | null = null;
 
 export function startAutotradeRunner(): void {
   // A capital reset that raced a tick could trip a fake daily-loss halt: clear those (once, at start).
   setTimeout(() => void clearResetHalts().then((names) => names.forEach((n) => logger.info(`[autotrade] ${n}: false halt from the capital reset cleared`))).catch(() => undefined), 5_000);
-  setTimeout(() => void import("./cashFlows.js").then(async (m) => { await m.repairDec15Transfers(); await m.repairDec15TransfersV2(); await m.repairDec16Credit(); }).catch((err) => logger.warn(`[autotrade] Dec 15 transfer repair: ${err instanceof Error ? err.message : String(err)}`)), 12_000);
+  // One-time balance repairs run before the first tick (the tick waits for them): a pass that read the
+  // balance mid-repair would see the old cash and log the difference as a deposit or withdrawal.
+  startupRepairs = import("./cashFlows.js")
+    .then(async (m) => { await m.repairDec15Transfers(); await m.repairDec15TransfersV2(); await m.repairDec16Credit(); })
+    .catch((err) => logger.warn(`[autotrade] balance repairs: ${err instanceof Error ? err.message : String(err)}`));
   setTimeout(() => void clearCreditHalts().catch((err) => logger.warn(`[autotrade] credit halt check: ${err instanceof Error ? err.message : String(err)}`)), 8_000);
   if (started) return;
   started = true;
