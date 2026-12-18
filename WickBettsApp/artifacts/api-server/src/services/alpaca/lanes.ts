@@ -19,6 +19,7 @@ import { entryTags, genesisIdea, isGenesisSignal, OPTION_SIGNALS, signalLabel, u
 import type { Tags } from "../autotrade/confluence.js";
 import { flowConfirms, tapeEvidence, type FlowRead } from "./flow.js";
 import { planStrike } from "./liquidity.js";
+import { recordT } from "./edgeMath.js";
 
 export type Horizon = "0dte" | "day" | "swing";
 export const HORIZONS: Horizon[] = ["0dte", "day", "swing"];
@@ -503,6 +504,13 @@ export interface LaneStats {
   /** 0–1: steady (high) vs streaky (low). */
   consistency: number;
   score: number;
+  /**
+   * t-statistic of the mean R with same-day trades summed into one observation
+   * (edgeMath.ts recordT, guide 06). Optional: records saved before Dec 18 lack it.
+   */
+  tStat?: number;
+  /** Distinct trading days in the record (the t-statistic's sample size). */
+  days?: number;
 }
 
 /** ISO-ish week key (Monday date) for a YYYY-MM-DD. */
@@ -549,6 +557,10 @@ export function laneStats(trades: Array<{ date: string; pnlUsd: number; r: numbe
     totalUsd: total,
     consistency,
     score,
+    ...(() => {
+      const rt = recordT(trades);
+      return { tStat: rt.t, days: rt.days };
+    })(),
   };
 }
 
@@ -558,8 +570,13 @@ export const PROMOTION = {
   /** Swings are one position at a time over daily signals: fewer trades per backtest. */
   swingBacktestMinTrades: 8,
   backtestMinWinningWeeks: 0.5,
-  /** paper → proven: a week of paper record at most (live unlock is checked separately, over 7 days). */
-  paperMinTrades: 5,
+  /**
+   * paper → proven. Guide 06: a short record can be luck, so the paper record needs
+   * 10 trades AND a t-statistic of 2 on its mean R, same-day trades counted as one
+   * (was 5 trades and a winning week, Dec 18).
+   */
+  paperMinTrades: 10,
+  paperMinT: 2,
   paperMinWeeks: 1,
   paperMinWinningWeeks: 0.6,
   /** retire a paper lane */
@@ -596,10 +613,15 @@ export function nextStage(stage: Stage, bt: LaneStats | null, paper: LaneStats |
     if (!bt) return { stage, why: "waiting for its backtest" };
     const minT = horizon === "swing" ? PROMOTION.swingBacktestMinTrades : PROMOTION.backtestMinTrades;
     if (bt.trades < minT) return { stage: "retired", why: `only ${bt.trades} backtest trades: the rules rarely fire` };
+    // Guide 03/08: expected value after costs is the edge, not the win rate (a +150% / −50%
+    // lane breaks even at 25% wins). A lane that makes money per trade in its backtest earns a
+    // paper test even under the win-rate floor; the floor still gates Active (proven).
     const gap = qualityGap(bt, horizon);
-    if (bt.expectancyR > 0 && bt.winningWeeks >= PROMOTION.backtestMinWinningWeeks && !gap) return { stage: "paper", why: `backtest ${fmtR(bt.expectancyR)} per trade, ${pct(bt.winRate)} wins, ${pct(bt.winningWeeks)} winning weeks: testing it on paper` };
-    if (gap) return { stage: "retired", why: `backtest ${gap}` };
-    return { stage: "retired", why: `backtest ${fmtR(bt.expectancyR)} per trade, ${pct(bt.winningWeeks)} winning weeks` };
+    if (bt.expectancyR > 0 && bt.winningWeeks >= PROMOTION.backtestMinWinningWeeks && (bt.profitFactor === null || bt.profitFactor >= 1)) {
+      return { stage: "paper", why: `backtest ${fmtR(bt.expectancyR)} per trade, ${pct(bt.winRate)} wins, ${pct(bt.winningWeeks)} winning weeks: testing it on paper${gap ? ` (probation: ${gap} for Active)` : ""}` };
+    }
+    if (bt.expectancyR <= 0) return { stage: "retired", why: `backtest ${fmtR(bt.expectancyR)} per trade after costs: no edge` };
+    return { stage: "retired", why: `backtest ${fmtR(bt.expectancyR)} per trade, ${pct(bt.winningWeeks)} winning weeks${gap ? `, ${gap}` : ""}` };
   }
   if (!paper || paper.trades === 0) return { stage, why: "0 paper trades so far" };
   if (stage === "proven" && recentPaper && recentPaper.trades >= 10 && recentPaper.expectancyR < 0) return { stage: "paper", why: `last ${recentPaper.trades} paper trades lost ${fmtR(recentPaper.expectancyR)} per trade: back to paper only` };
@@ -607,7 +629,10 @@ export function nextStage(stage: Stage, bt: LaneStats | null, paper: LaneStats |
   if (stage === "paper" && paper.trades >= PROMOTION.paperMinTrades && paper.expectancyR > 0 && paper.weeks >= PROMOTION.paperMinWeeks && paper.winningWeeks >= PROMOTION.paperMinWinningWeeks) {
     const gap = qualityGap(paper, horizon);
     if (gap) return { stage, why: `paper ${fmtR(paper.expectancyR)} per trade, but ${gap}: still testing` };
-    return { stage: "proven", why: `paper ${fmtR(paper.expectancyR)} per trade, ${pct(paper.winRate)} wins, PF ${paper.profitFactor === null ? "∞" : paper.profitFactor.toFixed(2)}: active` };
+    // Guide 06: count the days, not the trades, and ask whether the record could be luck.
+    const t = paper.tStat ?? 0;
+    if (t < PROMOTION.paperMinT) return { stage, why: `paper ${fmtR(paper.expectancyR)} per trade over ${paper.days ?? paper.trades} days, t = ${t.toFixed(2)} (needs ${PROMOTION.paperMinT}): could still be luck, still testing` };
+    return { stage: "proven", why: `paper ${fmtR(paper.expectancyR)} per trade, ${pct(paper.winRate)} wins, PF ${paper.profitFactor === null ? "∞" : paper.profitFactor.toFixed(2)}, t = ${(paper.tStat ?? 0).toFixed(2)}: active` };
   }
   return { stage, why: `paper ${fmtR(paper.expectancyR)} per trade, ${pct(paper.winningWeeks)} winning weeks` };
 }
