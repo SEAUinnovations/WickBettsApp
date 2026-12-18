@@ -11,6 +11,7 @@ import { Btn, GREEN, ORANGE, s as ui, type Api, type Run } from './shared';
 import { AddToWatchlist } from './AddToWatchlist';
 import { type Readiness } from './LiveReadinessView';
 import { useActive } from '@/hooks/useActive';
+import { LabReportView } from './LabReportView';
 
 interface Stats { trades: number; winRate: number; expectancyUsd: number; expectancyR: number; winningWeeks: number; weeks: number; consistency: number; totalUsd: number; maxDrawdownUsd: number }
 type Horizon = '0dte' | 'day' | 'swing';
@@ -53,6 +54,7 @@ export function OptionsLabCard({ adminApi, run, busy }: { adminApi: Api; run: Ru
   const [horizon, setHorizon] = useState<'all' | Horizon | 'spx'>('all');
   const [openTicker, setOpenTicker] = useState<string | null>(null);
   const [openLaneId, setOpenLaneId] = useState<string | null>(null);
+  const [showReport, setShowReport] = useState(false);
   const load = useCallback(() => api<Lab>('').then((x) => { setD(x); setErr(''); }).catch((e) => setErr((e as Error).message)), [api]);
   useEffect(() => {
     if (!active) return; // paused while not visible
@@ -91,7 +93,9 @@ export function OptionsLabCard({ adminApi, run, busy }: { adminApi: Api; run: Ru
       <View style={ui.btnRow}>
         <Btn label={busy === 'lab-bt' ? 'Backtesting…' : 'Run backtests'} icon="time-outline" disabled={!!busy || !d.status.configured} onPress={() => act('lab-bt', '/backtest')} />
         <Btn label={busy === 'lab-learn' ? 'Learning…' : 'Learn now'} icon="school-outline" disabled={!!busy || !d.status.configured} onPress={() => act('lab-learn', '/learn')} />
+        <Btn label={showReport ? 'Hide report' : 'Report'} icon="stats-chart-outline" onPress={() => setShowReport((x) => !x)} />
       </View>
+      {showReport ? <LabReportView api={api} /> : null}
 
       {open.length ? <Text style={[ui.fieldLabel, { color: colors.mutedForeground, marginTop: 10 }]}>OPEN PAPER TRADES · TAKE-PROFIT PROJECTION</Text> : null}
       {open.map((t) => <OpenTrade key={t.id} t={t} api={api} adminApi={adminApi} lane={laneLabel(t.laneId)} />)}

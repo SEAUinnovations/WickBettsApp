@@ -283,3 +283,15 @@ export async function positions(): Promise<Array<{ symbol: string; qty: number; 
 export async function closePosition(symbol: string): Promise<AlpacaOrder> {
   return toOrder(await call<any>(TRADE, `/v2/positions/${encodeURIComponent(symbol)}`, { method: "DELETE" }));
 }
+
+/**
+ * Cash dividends with an ex-date in [start, end] (YYYY-MM-DD) from Alpaca's corporate-actions
+ * data. Empty on any error: the ex-dividend check is best effort.
+ */
+export async function cashDividends(symbol: string, start: string, end: string): Promise<Array<{ exDate: string; amount: number }>> {
+  const q = new URLSearchParams({ symbols: symbol, types: "cash_dividend", start, end, limit: "50" });
+  const j = await call<{ corporate_actions?: { cash_dividends?: Array<{ symbol?: string; ex_date?: string; rate?: number | string }> } }>(DATA, `/v1/corporate-actions?${q}`).catch(() => null);
+  return (j?.corporate_actions?.cash_dividends ?? [])
+    .filter((d) => (!d.symbol || d.symbol === symbol) && typeof d.ex_date === "string" && Number(d.rate) > 0)
+    .map((d) => ({ exDate: d.ex_date!, amount: Number(d.rate) }));
+}

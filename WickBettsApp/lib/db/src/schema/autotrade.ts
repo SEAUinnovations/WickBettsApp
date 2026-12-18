@@ -453,6 +453,25 @@ export const optionPaperTradesTable = pgTable("option_paper_trades", {
 export type OptionPaperTrade = typeof optionPaperTradesTable.$inferSelect;
 
 /**
+ * Daily at-the-money implied volatility per ticker (about 30 days out), for IV rank and
+ * percentile (options guide rule 7). One row per ticker per New York trading day.
+ */
+export const optionIvDailyTable = pgTable(
+  "option_iv_daily",
+  {
+    ticker: text("ticker").notNull(),
+    /** NY trading date YYYY-MM-DD. */
+    day: text("day").notNull(),
+    iv: doublePrecision("iv").notNull(),
+    spot: doublePrecision("spot"),
+    expiry: text("expiry"),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("option_iv_daily_key").on(t.ticker, t.day)],
+);
+export type OptionIvDaily = typeof optionIvDailyTable.$inferSelect;
+
+/**
  * Starting capital for demo / paper trading: each demo bot sizes, tracks P&L
  * and paces its goal against its own capital from resetAt (e.g. $500), not the
  * broker's demo balance. Keys: "account:<autotrade account id>", "pumpfun",
