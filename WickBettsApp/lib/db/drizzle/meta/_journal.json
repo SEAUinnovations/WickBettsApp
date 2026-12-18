@@ -421,6 +421,13 @@
       "when": 1798300000000,
       "tag": "0059_session_levels_member_bots",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1798400000000,
+      "tag": "0060_option_iv_daily",
+      "breakpoints": true
     }
   ]
 }

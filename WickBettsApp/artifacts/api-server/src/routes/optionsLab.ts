@@ -9,7 +9,7 @@ import { backtestEvidence, estimateLane, backtestLanes, bestProvenLane, ensureSe
 import { STANDARDS } from "../services/options/liveReadiness.js";
 import { clampParams, describeLane, HORIZON_LABEL, PROMOTION, STAGE_LABEL, type LaneParams } from "../services/alpaca/lanes.js";
 import { defaultWatchlist, groupOf, OPTIONS_WATCHLIST, WATCH_GROUP_LABEL, watchlist, watchlistIsCustom } from "../services/options/watchlist.js";
-import { affordability, estimateFor, loadBotWatchlist, saveBotWatchlist } from "../services/alpaca/lab.js";
+import { affordability, estimateFor, labReport, loadBotWatchlist, saveBotWatchlist } from "../services/alpaca/lab.js";
 import { responseCache } from "../middlewares/responseCache.js";
 
 const router = Router();
@@ -65,6 +65,16 @@ router.get("/", async (_req: Request, res: Response) => {
     .sort((a, b) => (STAGE_ORDER[a.stage] ?? 9) - (STAGE_ORDER[b.stage] ?? 9) || (b.score ?? 0) - (a.score ?? 0));
   const trades = (await db.select().from(optionPaperTradesTable).orderBy(desc(optionPaperTradesTable.openedAt)).limit(40)) as OptionPaperTrade[];
   res.json({ status: st, account, lanes, trades, best: await bestProvenLane("0dte"), bestBy: { day: await bestProvenLane("day"), swing: await bestProvenLane("swing") }, groups: WATCH_GROUP_LABEL, horizons: HORIZON_LABEL, stageLabels: STAGE_LABEL, readiness: await liveReadiness().catch(() => null), standards: STANDARDS, rules: { promotion: PROMOTION, lab: LAB } });
+});
+
+// GET /api/admin/options-lab/report — the paper record as a performance report (Sharpe, Sortino, drawdown,
+// streaks, t-statistic, Kelly), by horizon and by ticker, with each horizon's calibration.
+router.get("/report", async (_req: Request, res: Response) => {
+  try {
+    res.json(await labReport());
+  } catch (e) {
+    res.status(500).json({ error: errMsg(e) });
+  }
 });
 
 router.post("/learn", async (_req: Request, res: Response) => {

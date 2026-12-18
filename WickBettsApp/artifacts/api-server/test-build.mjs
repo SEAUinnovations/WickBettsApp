@@ -34,6 +34,8 @@ const testEntries = {
   "autotrade-confluence-mix.test": path.resolve(artifactDir, "src/services/autotrade/confluenceMix.test.ts"),
   "options-math.test": path.resolve(artifactDir, "src/services/alpaca/optionsMath.test.ts"),
   "options-edge-math.test": path.resolve(artifactDir, "src/services/alpaca/edgeMath.test.ts"),
+  "options-market-implied.test": path.resolve(artifactDir, "src/services/alpaca/marketImplied.test.ts"),
+  "options-event-rules.test": path.resolve(artifactDir, "src/services/alpaca/eventRules.test.ts"),
   "autotrade-trade-approvals.test": path.resolve(artifactDir, "src/services/autotrade/tradeApprovals.test.ts"),
   "autotrade-tradelocker-bars.test": path.resolve(artifactDir, "src/services/autotrade/tradelockerBars.test.ts"),
   "anthropic-breaker.test": path.resolve(artifactDir, "src/lib/anthropic.test.ts"),

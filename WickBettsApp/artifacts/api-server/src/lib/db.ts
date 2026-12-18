@@ -151,6 +151,8 @@ export {
   type ChartPatternOutcome,
   type OptionLane,
   optionPaperTradesTable,
+  optionIvDailyTable,
+  type OptionIvDaily,
   paperCapitalTable,
   type PaperCapital,
   botWatchlistsTable,

@@ -47,6 +47,10 @@ import { wallConfluence } from "./walls.js";
 import { buyerPremiumCheck, entryTicket, OPTIONS_RULES, realizedVol } from "./optionsMath.js";
 import { normCdf, PROB, projectOverTime, targetProbability } from "./targetProb.js";
 import { optionLaneBasis } from "../tradeBasis.js";
+import { distributionEdge, tooRich } from "./marketImplied.js";
+import { dividendBlock, earningsBlock, ivBlock } from "./eventRules.js";
+import { ivStatsFor, nextEarnings, snapshotIv, upcomingDividends } from "./optionsData.js";
+import { performanceReport, type Report } from "./report.js";
 import { calibrate, costGate as costGateFees, laneKelly as laneKellyMax, type Calibration } from "./edgeMath.js";
 import { blendedScore, clampParams, COST, PROMOTION, describeLane, HORIZON_LABEL, STAGE_LABEL, laneKey, laneStats, MAX_ENTRY_PRICE, MIN_ENTRY_PRICE, mutate, nextStage, replayDay, replaySwing, seedLanes, strikeWindow, SWING, swingSignal, swingSignals, type Horizon, type LaneParams, type LaneStats, type OptionBarsDay, type ReplayTrade, type Stage } from "./lanes.js";
 
@@ -605,6 +609,27 @@ export async function backtestEvidence(laneId: string, index: number): Promise<{
   return { lane: describeLane(l.underlying, p), trade, bars, timeframe: tf };
 }
 
+/**
+ * The paper record as a performance report (report.ts): since the last capital reset, by
+ * horizon and by ticker.
+ */
+export async function labReport(): Promise<Report & { byTicker: Report["byGroup"]; since: string | null; calibration: Record<string, unknown> }> {
+  const cap = await optionsCapital().catch(() => null);
+  const lanes = new Map(((await db.select().from(optionLanesTable)) as OptionLane[]).map((l) => [l.id, l]));
+  const closed = ((await db.select().from(optionPaperTradesTable).where(eq(optionPaperTradesTable.status, "closed"))) as OptionPaperTrade[])
+    .filter((t) => t.pnlUsd !== null && (!cap || t.openedAt.getTime() >= cap.since.getTime()));
+  const rows = closed.map((t) => {
+    const l = lanes.get(t.laneId);
+    const p = l ? paramsOf(l) : clampParams({});
+    return { day: nyDate((t.closedAt ?? t.openedAt).getTime()), pnlUsd: t.pnlUsd!, r: rOf(t, p), horizon: HORIZON_LABEL[p.horizon], ticker: t.underlying };
+  });
+  const start = cap?.startUsd ?? 1000;
+  const main = performanceReport(rows.map((r) => ({ ...r, group: r.horizon })), start);
+  const byTicker = performanceReport(rows.map((r) => ({ ...r, group: r.ticker })), start).byGroup;
+  if (Date.now() - calibAt > 2 * 3_600_000) await refreshCalibration().catch(() => undefined);
+  return { ...main, byTicker, since: cap ? cap.since.toISOString() : null, calibration: Object.fromEntries(calib) };
+}
+
 /** Force-close one open lab trade at market; the exit pass records the fill and P&L. */
 export async function forceCloseLabTrade(id: string): Promise<void> {
   const [t] = (await db.select().from(optionPaperTradesTable).where(eq(optionPaperTradesTable.id, id))) as OptionPaperTrade[];
@@ -798,6 +823,39 @@ function affordableCap(cap: number): number {
 /** Starting capital for the lab (e.g. $500): equity and money tied up this run. Null = no cap. */
 let capRun: { equity: number; openCost: number } | null = null;
 
+/**
+ * The guide checks that need outside data, after a contract is picked:
+ *   earnings or a large ex-dividend inside the hold (eventRules.ts),
+ *   IV rank at the top of the ticker's year (once 60 days are stored),
+ *   page 1/3: the contract's value across the market's own distribution (its chain) against a
+ *   lognormal at the stock's realized volatility; skipped only when clearly rich.
+ * Missing data leaves its check out; what was found is kept on the trade.
+ */
+async function guideChecks(x: {
+  underlying: string; horizon: Horizon; holdDays: number; side: "call" | "put"; pick: Pick | undefined; chain: Pick[];
+  spot: number; target: number | null; rv: number | null; years: number; day: string; expiry: string;
+}): Promise<{ skip?: string; features: Record<string, unknown> }> {
+  if (!x.pick) return { features: {} };
+  const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+  const holdEnd = addDays(x.day, Math.ceil((x.holdDays * 7) / 5));
+  const lastDay = x.horizon === "swing" && holdEnd < x.expiry ? holdEnd : x.expiry;
+  const [earnings, divs, iv] = await Promise.all([
+    nextEarnings(x.underlying).catch(() => null),
+    upcomingDividends(x.underlying).catch(() => [] as Array<{ exDate: string; amount: number }>),
+    ivStatsFor(x.underlying, x.spot).catch(() => null),
+  ]);
+  const dist = !isSpx(x.underlying) && x.rv && x.rv > 0 ? distributionEdge({ quotes: x.chain, side: x.side, strike: x.pick.strike, ask: x.pick.ask, spot: x.spot, sigma: x.rv, years: x.years, target: x.target }) : null;
+  const skip = earningsBlock(x.horizon, x.day, lastDay, earnings) ?? dividendBlock(x.side, x.day, lastDay, x.spot, divs) ?? ivBlock(iv) ?? tooRich(dist);
+  return {
+    skip: skip ? `skipped: ${skip}` : undefined,
+    features: {
+      events: { earnings: earnings ?? "none known", holdTo: lastDay, dividends: divs.filter((d) => d.exDate > x.day && d.exDate <= lastDay) },
+      ...(iv ? { ivRank: { rank: iv.rank, percentile: iv.percentile, iv30: iv.ivNow, days: iv.days } } : {}),
+      ...(dist ? { distribution: { edge: round2(dist.edge), model: round2(dist.model), market: round2(dist.market), qTarget: dist.qTarget, pTarget: dist.pTarget, valueRatio: dist.valueRatio === null ? null : round2(dist.valueRatio), note: dist.note } } : {}),
+    },
+  };
+}
+
 const costGate = (pick: { bid: number; ask: number } | undefined, pTp: number | null | undefined, p: { tpPct: number; slPct: number }, c: { ratio: number; trusted: boolean } | undefined) => costGateFees(pick, pTp, p, c, COST.feesUsd / 2);
 const laneKelly = (l: { backtest: unknown; paper: unknown }, p: { tpPct: number; slPct: number }, premium: number, equity: number) => laneKellyMax(l, p, premium, equity, LAB.maxQty);
 const round2 = (x: number) => Math.round(x * 100) / 100;
@@ -948,8 +1006,9 @@ export async function paperEntries(now = Date.now()): Promise<void> {
           ...(pick ? { strike: pick.strike, distancePct: ((pick.strike - sig.price) / sig.price) * 100, bid: pick.bid, ask: pick.ask, spreadPct: pick.mid > 0 ? ((pick.ask - pick.bid) / pick.mid) * 100 : null, iv: pick.iv, delta: pick.delta, theta: pick.theta } : {}),
         };
         const cSwing = costGate(pick, null, p, undefined);
-        Object.assign(features, cSwing.features);
-        await recordEntry(l, p, day, sig.side, pick, features, `${l.underlying} closed ${sig.side === "call" ? "above its 20-day high" : "below its 20-day low"} with the ${SWING.trendEma}-day trend; ${expiry} expiry.`, pcSwing && !pcSwing.ok ? `skipped: ${pcSwing.reason}` : !wSwing.read.ok ? `skipped: ${wSwing.read.reason}` : !cSwing.ok ? `skipped: ${cSwing.reason}` : undefined);
+        const gSwing = await guideChecks({ underlying: l.underlying, horizon: "swing", holdDays: p.holdDays, side: sig.side, pick, chain: await chainFor(l.underlying, expiry, sig.side), spot: sig.price, target: null, rv: rvSwing, years: calendarDaysBetween(day, expiry) / 365, day, expiry });
+        Object.assign(features, cSwing.features, gSwing.features);
+        await recordEntry(l, p, day, sig.side, pick, features, `${l.underlying} closed ${sig.side === "call" ? "above its 20-day high" : "below its 20-day low"} with the ${SWING.trendEma}-day trend; ${expiry} expiry.`, pcSwing && !pcSwing.ok ? `skipped: ${pcSwing.reason}` : !wSwing.read.ok ? `skipped: ${wSwing.read.reason}` : !cSwing.ok ? `skipped: ${cSwing.reason}` : gSwing.skip);
         continue;
       }
       // 0DTE and day trades: opening-range breakout.
@@ -1016,8 +1075,9 @@ export async function paperEntries(now = Date.now()): Promise<void> {
       const wOrb = await wallsFor(l.underlying, expiry, sig.side, sig.price, lp.plan?.target ?? null);
       Object.assign(features, prem.features, wOrb.features);
       const cg = costGate(pick, lp.plan?.probOption, p, calib.get(p.horizon));
-      Object.assign(features, cg.features);
-      const skip = lp.skip ?? (prem.check && !prem.check.ok ? `skipped: ${prem.check.reason}` : undefined) ?? (!wOrb.read.ok ? `skipped: ${wOrb.read.reason}` : undefined) ?? (!cg.ok ? `skipped: ${cg.reason}` : undefined) ?? (pick && proj && p.minReachPct && proj.reachProb * 100 < p.minReachPct ? `skipped: ${Math.round(proj.reachProb * 100)}% chance to reach the target by the time stop (lane needs ${p.minReachPct}%)` : undefined);
+      const gOrb = await guideChecks({ underlying: l.underlying, horizon: p.horizon, holdDays: 0, side: sig.side, pick, chain: await chainFor(l.underlying, expiry, sig.side), spot: sig.price, target: lp.plan?.target ?? null, rv: (prem.features as { realizedVol?: number | null }).realizedVol ?? null, years: yearsTo(minutes, day, expiry), day, expiry });
+      Object.assign(features, cg.features, gOrb.features);
+      const skip = lp.skip ?? (prem.check && !prem.check.ok ? `skipped: ${prem.check.reason}` : undefined) ?? (!wOrb.read.ok ? `skipped: ${wOrb.read.reason}` : undefined) ?? (!cg.ok ? `skipped: ${cg.reason}` : undefined) ?? gOrb.skip ?? (pick && proj && p.minReachPct && proj.reachProb * 100 < p.minReachPct ? `skipped: ${Math.round(proj.reachProb * 100)}% chance to reach the target by the time stop (lane needs ${p.minReachPct}%)` : undefined);
       await recordEntry(l, p, day, sig.side, pick, features, `${l.underlying} closed ${sig.side === "call" ? "above" : "below"} its ${p.orbMinutes}m range (${sig.rangeLow.toFixed(2)}–${sig.rangeHigh.toFixed(2)}). ${sig.flow.reason}.${lp.plan ? ` ${lp.plan.reason}.` : ""}`, skip);
     }
     logFunnel(now, all.length);
@@ -1040,6 +1100,11 @@ async function wallsFor(underlying: string, expiry: string, side: "call" | "put"
   const [callOi, putOi] = await Promise.all([oiFor(underlying, expiry, "call"), oiFor(underlying, expiry, "put")]);
   const w = wallConfluence(side, spot, target, callOi, putOi);
   return { read: w, features: { walls: { call: w.callWall, put: w.putWall, tag: w.tag, note: w.reason } } };
+}
+
+/** Years from now (NY minutes) to an expiry's close, in trading time (at least 5 minutes). */
+function yearsTo(minutes: number, day: string, expiry: string): number {
+  return Math.max(5, 16 * 60 - minutes + minutesAfterClose(day, expiry)) / (252 * 390);
 }
 
 function premiumFor(pick: { strike: number; ask: number; iv?: number | null } | null | undefined, side: "call" | "put", spot: number, hist: Bar5[], minutes: number, day: string, expiry: string) {
@@ -1112,6 +1177,7 @@ async function genesisEntry(
   const prem = premiumFor(pick, side, idea.referencePrice, hist, minutes, day, expiry);
   const wPb = await wallsFor(l.underlying, expiry, side, idea.referencePrice, lv.target);
   const costs = costGate(pick, lp.plan?.probOption, p, calib.get(p.horizon));
+  const gPb = await guideChecks({ underlying: l.underlying, horizon: p.horizon, holdDays: 0, side, pick, chain: await chainFor(l.underlying, expiry, side), spot: idea.referencePrice, target: lv.target, rv: (prem.features as { realizedVol?: number | null }).realizedVol ?? null, years: yearsTo(minutes, day, expiry), day, expiry });
   const skip =
     !cg.ok ? `skipped: ${cg.reason}`
     : !eg.ok ? `skipped: ${eg.reason}`
@@ -1120,6 +1186,7 @@ async function genesisEntry(
     : !wPb.read.ok ? `skipped: ${wPb.read.reason}`
     : greeks && !greeks.ok ? `skipped: ${greeks.reason}`
     : !costs.ok ? `skipped: ${costs.reason}`
+    : gPb.skip ? gPb.skip
     : pick && proj && p.minReachPct && proj.reachProb * 100 < p.minReachPct ? `skipped: ${Math.round(proj.reachProb * 100)}% chance to reach the target by the time stop (lane needs ${p.minReachPct}%)`
     : undefined;
   const features = {
@@ -1145,6 +1212,7 @@ async function genesisEntry(
     ...prem.features,
     ...wPb.features,
     ...costs.features,
+    ...gPb.features,
   };
   await recordEntry(l, p, day, side, pick, features, `${signalLabel(p.signal)} on ${l.underlying}: ${idea.reason}. ${flow.reason}. Underlying stop ${lv.stop.toFixed(2)}, target ${lv.target.toFixed(2)}. ${greeks?.reason ?? ""} ${cg.ok ? `(${cg.note})` : ""}`.trim(), skip);
 }
@@ -1393,6 +1461,7 @@ let started = false;
 let learnedDay = "";
 
 let regradedSlot = "";
+let ivSnapDay = "";
 
 export function startOptionsLab(): void {
   if (started) return;
@@ -1424,6 +1493,19 @@ export function startOptionsLab(): void {
     setInterval(() => void paperEntries(), 60_000).unref?.();
   }, 60_000 - (Date.now() % 60_000) + 5_000).unref?.();
   setInterval(() => void paperExits(), 10_000).unref?.();
+  // IV history for IV rank: one ATM reading per ticker per day, near the close (15:40 ET).
+  setInterval(() => {
+    const now = Date.now();
+    const { minutes, weekday } = nyClock(new Date(now));
+    const day = nyDate(now);
+    if (!alpaca.alpacaConfigured() || ivSnapDay === day || weekday < 1 || weekday > 5 || minutes < 15 * 60 + 40 || minutes >= 16 * 60) return;
+    ivSnapDay = day;
+    void (async () => {
+      const lanes = (await db.select({ u: optionLanesTable.underlying }).from(optionLanesTable)) as Array<{ u: string }>;
+      const r = await snapshotIv([...new Set([...watchlist(), ...lanes.map((x) => x.u)])], now);
+      logger.info(`[options-lab] IV snapshot ${day}: ${r.saved} tickers saved`);
+    })().catch((e) => logger.warn(`[options-lab] IV snapshot: ${e instanceof Error ? e.message : String(e)}`));
+  }, 60_000).unref?.();
   // Re-grade on paper results every two hours in the session (10:00–16:00 ET), like the Futures lanes.
   setInterval(() => {
     const now = new Date();
