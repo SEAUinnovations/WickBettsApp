@@ -86,7 +86,13 @@ test("stats put consistency first; stages follow the record", () => {
   assert.ok(a.consistency > b.consistency);
   assert.equal(nextStage("study", a, null).stage, "paper");
   assert.equal(nextStage("study", laneStats(steady.slice(0, 5)), null).stage, "retired");
-  assert.equal(nextStage("paper", a, a).stage, "proven");
+  // Guide 06: 20 days at t ≈ 1.8 could still be luck; the same edge over 40 days clears t = 2.
+  assert.ok((a.tStat ?? 0) > 0 && (a.tStat ?? 0) < 2);
+  assert.equal(nextStage("paper", a, a).stage, "paper");
+  assert.match(nextStage("paper", a, a).why, /could still be luck/);
+  const longer = laneStats([...steady, ...steady.map((t) => ({ ...t, date: t.date.replace("2026-03", "2026-04") }))]);
+  assert.ok((longer.tStat ?? 0) >= 2);
+  assert.equal(nextStage("paper", a, longer).stage, "proven");
   assert.equal(nextStage("paper", a, laneStats(steady.map((t) => ({ ...t, pnlUsd: -Math.abs(t.pnlUsd), r: -1 })))).stage, "retired");
   assert.equal(nextStage("paper", a, laneStats(steady.slice(0, 3))).stage, "paper");
 });
@@ -183,12 +189,17 @@ test("swing replay: next-day entry under the cap, trailing, out after the holdin
 });
 
 test("stages need a real win rate and profit factor, per horizon", () => {
-  const base = { trades: 30, expectancyUsd: 10, expectancyR: 0.2, maxDrawdownUsd: 50, weeks: 6, winningWeeks: 0.7, totalUsd: 300, consistency: 0.7, score: 0.2 };
-  // Profitable on paper but wins only 30%: 0DTE needs 40%.
-  assert.equal(nextStage("study", { ...base, winRate: 0.3, profitFactor: 1.6 }, null, null, "0dte").stage, "retired");
+  const base = { trades: 30, expectancyUsd: 10, expectancyR: 0.2, maxDrawdownUsd: 50, weeks: 6, winningWeeks: 0.7, totalUsd: 300, consistency: 0.7, score: 0.2, tStat: 3, days: 30 };
+  // Guide 03: expected value, not win rate, earns a paper test. 30% wins with +0.2R is on probation.
+  const lowWr = nextStage("study", { ...base, winRate: 0.3, profitFactor: 1.6 }, null, null, "0dte");
+  assert.equal(lowWr.stage, "paper");
+  assert.match(lowWr.why, /probation: win rate 30% \(needs 40%\)/);
   assert.equal(nextStage("study", { ...base, winRate: 0.42, profitFactor: 1.6 }, null, null, "0dte").stage, "paper");
-  // Day trades need 45%.
-  assert.equal(nextStage("study", { ...base, winRate: 0.42, profitFactor: 1.6 }, null, null, "day").stage, "retired");
+  // No edge after costs: retired whatever the win rate.
+  assert.equal(nextStage("study", { ...base, expectancyR: -0.05, winRate: 0.7, profitFactor: 0.9 }, null, null, "0dte").stage, "retired");
+  // The win-rate floor still gates Active: day trades need 45%.
+  assert.equal(nextStage("paper", { ...base, winRate: 0.5, profitFactor: 1.6 }, { ...base, winRate: 0.42, profitFactor: 1.6 }, null, "day").stage, "paper");
+  assert.equal(nextStage("paper", { ...base, winRate: 0.5, profitFactor: 1.6 }, { ...base, winRate: 0.5, profitFactor: 1.6 }, null, "day").stage, "proven");
   // Profit factor under 1.2 keeps a paper lane testing.
   const p = { ...base, winRate: 0.5, profitFactor: 1.1 };
   assert.equal(nextStage("paper", p, p, p, "0dte").stage, "paper");

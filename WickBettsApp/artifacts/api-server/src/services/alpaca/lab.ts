@@ -47,7 +47,8 @@ import { wallConfluence } from "./walls.js";
 import { buyerPremiumCheck, entryTicket, OPTIONS_RULES, realizedVol } from "./optionsMath.js";
 import { normCdf, PROB, projectOverTime, targetProbability } from "./targetProb.js";
 import { optionLaneBasis } from "../tradeBasis.js";
-import { blendedScore, clampParams, describeLane, HORIZON_LABEL, STAGE_LABEL, laneKey, laneStats, MAX_ENTRY_PRICE, MIN_ENTRY_PRICE, mutate, nextStage, replayDay, replaySwing, seedLanes, strikeWindow, SWING, swingSignal, swingSignals, type Horizon, type LaneParams, type LaneStats, type OptionBarsDay, type ReplayTrade, type Stage } from "./lanes.js";
+import { calibrate, costGate as costGateFees, laneKelly as laneKellyMax, type Calibration } from "./edgeMath.js";
+import { blendedScore, clampParams, COST, PROMOTION, describeLane, HORIZON_LABEL, STAGE_LABEL, laneKey, laneStats, MAX_ENTRY_PRICE, MIN_ENTRY_PRICE, mutate, nextStage, replayDay, replaySwing, seedLanes, strikeWindow, SWING, swingSignal, swingSignals, type Horizon, type LaneParams, type LaneStats, type OptionBarsDay, type ReplayTrade, type Stage } from "./lanes.js";
 
 export const LAB = {
   backtestSessions: Math.max(10, Number(process.env.ALPACA_LAB_SESSIONS) || 40),
@@ -63,8 +64,17 @@ export const LAB = {
   swingEntryMin: 15 * 60 + 45,
   /** Swing backtest: most recent signals replayed per ticker. */
   swingSignals: 60,
-  /** Failed or skipped entry tries a 0DTE / day lane may make in one day before it waits for tomorrow. */
+  /** Broker-side failures (rejected or unfilled orders) a 0DTE / day lane may have in one day before it waits for tomorrow. */
   maxRetriesPerDay: 3,
+  /**
+   * Signals a lane may pass on in one day (no strike pays, premium too rich, costs eat the edge…).
+   * Until Dec 18 these counted toward the 3 retries above, so every day-trade lane had used its
+   * day by about 10:45 ET without sending one order. A pass only bounds the rows written; the
+   * lane still waits for its next fresh candle.
+   */
+  maxSkipsPerDay: 15,
+  /** Most contracts an Active (proven) lane may buy at half Kelly. Lanes on test buy one. */
+  maxQty: 5,
 } as const;
 
 const status = {
@@ -78,8 +88,32 @@ const status = {
   scansToday: 0,
   scanDay: null as string | null,
 };
+/**
+ * Guide 05: how well the lab's take-profit probabilities matched what happened, per horizon.
+ * Refreshed at every regrade; the entry gate scales probabilities by it once a horizon has
+ * CALIBRATION_MIN scored trades.
+ */
+const calib = new Map<Horizon, Calibration>();
+let calibAt = 0;
 export function labStatus() {
-  return { configured: alpaca.alpacaConfigured(), ...status };
+  return { configured: alpaca.alpacaConfigured(), ...status, calibration: Object.fromEntries(calib) };
+}
+
+/** Scores every closed paper trade's recorded P(take-profit) against whether the take-profit price was reached. */
+export async function refreshCalibration(): Promise<void> {
+  const lanes = new Map(((await db.select().from(optionLanesTable)) as OptionLane[]).map((l) => [l.id, l]));
+  const closed = (await db.select().from(optionPaperTradesTable).where(eq(optionPaperTradesTable.status, "closed"))) as OptionPaperTrade[];
+  const rows = new Map<Horizon, Array<{ p: number; hit: boolean }>>();
+  for (const t of closed) {
+    const f = (t.features ?? {}) as { optionTpProb?: unknown };
+    const l = lanes.get(t.laneId);
+    if (!l || typeof f.optionTpProb !== "number" || t.entryPrice === null) continue;
+    const p = paramsOf(l);
+    const hit = (t.bestPrice ?? t.exitPrice ?? 0) >= t.entryPrice * (1 + p.tpPct / 100) - 1e-9;
+    (rows.get(p.horizon) ?? rows.set(p.horizon, []).get(p.horizon)!).push({ p: f.optionTpProb, hit });
+  }
+  for (const h of ["0dte", "day", "swing"] as const) calib.set(h, calibrate(rows.get(h) ?? []));
+  calibAt = Date.now();
 }
 
 // ── Data: underlying sessions + that day's 0DTE option bars ────────────────
@@ -308,8 +342,22 @@ export async function affordability(balance?: number, refresh = false): Promise<
 /** Swing backtests before this used the old (too strict) rules. */
 const SWING_RULES_V2_AT = Date.parse("2026-12-09T03:00:00Z");
 
+/** Lanes retired by a backtest before the expected-value rule (Dec 18) are re-judged once on that backtest. */
+const EV_RULES_AT = Date.parse("2026-12-18T12:00:00Z");
+
 export async function ensureSeeded(): Promise<void> {
   const all = (await db.select().from(optionLanesTable)) as OptionLane[];
+  // Guide 03: a backtest that makes money per trade after costs earns a paper test even under the
+  // win-rate floor. Lanes retired only for that, with no paper record of their own, get it now.
+  for (const l of all) {
+    const bt = l.backtest as { at?: number; stats?: LaneStats } | null;
+    const paper = l.paper as LaneStats | null;
+    if (l.stage !== "retired" || !bt?.stats || (bt.at ?? 0) >= EV_RULES_AT || (paper?.trades ?? 0) > 0) continue;
+    const next = nextStage("study", bt.stats, null, null, paramsOf(l).horizon);
+    if (next.stage !== "paper") continue;
+    await db.update(optionLanesTable).set({ stage: "paper", note: `re-judged on expected value (Dec 18): ${next.why}`, updatedAt: new Date() }).where(eq(optionLanesTable.id, l.id));
+    l.stage = "paper";
+  }
   // Swing lanes retired under the old rules (15 backtest trades from 30 signals, too strict for
   // one-position-at-a-time swings) get one more study with 60 signals and an 8-trade minimum.
   for (const l of all) {
@@ -428,7 +476,11 @@ export async function regrade(): Promise<{ promoted: number; retired: number }> 
     const paper = rows.length ? laneStats(rows) : null;
     const recent = rows.length ? laneStats(rows.slice(-15)) : null;
     const bt = ((l.backtest as { stats?: LaneStats } | null)?.stats ?? null) as LaneStats | null;
-    const next = withRealRules(nextStage(l.stage as Stage, bt, paper, recent, paramsOf(l).horizon), rows.map((r) => ({ pnl: r.pnlUsd, r: r.r })), bt?.expectancyR ?? null);
+    let next = withRealRules(nextStage(l.stage as Stage, bt, paper, recent, paramsOf(l).horizon), rows.map((r) => ({ pnl: r.pnlUsd, r: r.r })), bt?.expectancyR ?? null);
+    // The real-results rule can promote on 15 trades and +0.15R; Active also needs the record not to be luck (guide 06).
+    if (next.stage === "proven" && l.stage !== "proven" && (paper?.tStat ?? 0) < PROMOTION.paperMinT) {
+      next = { stage: "paper", why: `${next.why}; but t = ${(paper?.tStat ?? 0).toFixed(2)} over ${paper?.days ?? 0} days (needs ${PROMOTION.paperMinT}): could still be luck, still testing` };
+    }
     if (next.stage !== l.stage) {
       if (next.stage === "proven") promoted++;
       if (next.stage === "retired") retired++;
@@ -436,6 +488,7 @@ export async function regrade(): Promise<{ promoted: number; retired: number }> 
     }
     await db.update(optionLanesTable).set({ stage: next.stage, paper: paper as any, score: blendedScore(bt, paper), note: next.why, updatedAt: new Date() }).where(eq(optionLanesTable.id, l.id));
   }
+  await refreshCalibration().catch((e) => logger.warn(`[options-lab] calibration: ${e instanceof Error ? e.message : String(e)}`));
   return { promoted, retired };
 }
 
@@ -745,13 +798,30 @@ function affordableCap(cap: number): number {
 /** Starting capital for the lab (e.g. $500): equity and money tied up this run. Null = no cap. */
 let capRun: { equity: number; openCost: number } | null = null;
 
+const costGate = (pick: { bid: number; ask: number } | undefined, pTp: number | null | undefined, p: { tpPct: number; slPct: number }, c: { ratio: number; trusted: boolean } | undefined) => costGateFees(pick, pTp, p, c, COST.feesUsd / 2);
+const laneKelly = (l: { backtest: unknown; paper: unknown }, p: { tpPct: number; slPct: number }, premium: number, equity: number) => laneKellyMax(l, p, premium, equity, LAB.maxQty);
+const round2 = (x: number) => Math.round(x * 100) / 100;
+
 async function recordEntry(l: OptionLane, p: LaneParams, day: string, side: "call" | "put", pick: Pick | undefined, features: Record<string, unknown>, why: string, skip?: string): Promise<void> {
   const id = randomUUID();
   // The lane's stat card as it stood at entry, kept with the trade (tradeBasis.ts).
   features = { ...features, basis: optionLaneBasis(l, why) };
+  // Guide 08: lanes on test buy one contract (evidence, not bets); Active lanes size at half Kelly
+  // from their record, and none at all when the record shows no edge.
+  let qty: number = LAB.qty;
+  if (pick && !skip) {
+    const k = laneKelly(l, p, pick.ask, capRun?.equity ?? 0);
+    if (k) features = { ...features, kelly: { p: k.pWin, b: k.b, full: round2(k.full), half: round2(k.stake), exact: round2(k.exact) } };
+    if (l.stage === "proven" && k) {
+      if (k.full <= 0) skip = `skipped: Kelly says no edge on the record (p ${Math.round(k.pWin * 100)}%, b ${k.b.toFixed(2)})`;
+      else qty = Math.max(1, Math.min(LAB.maxQty, k.contracts));
+    }
+  }
   if (pick && !skip && capRun) {
     const budget = optionsEntryBudget(capRun.equity, capRun.openCost);
-    const cost = pick.ask * 100 * LAB.qty;
+    const each = pick.ask * 100;
+    qty = Math.max(1, Math.min(qty, Math.floor(budget / each)));
+    const cost = each * qty;
     if (cost > budget) skip = `too big for the account: $${cost.toFixed(0)} for 1 contract, budget $${budget.toFixed(0)} (account $${capRun.equity.toFixed(0)}, $${capRun.openCost.toFixed(0)} in open contracts)`;
     else capRun.openCost += cost;
   }
@@ -764,14 +834,14 @@ async function recordEntry(l: OptionLane, p: LaneParams, day: string, side: "cal
   }
   if (isModelContract(pick.symbol)) {
     // SPX: no index option data or fills on Alpaca, so the fill is simulated at the modeled ask.
-    await db.insert(optionPaperTradesTable).values({ id, laneId: l.id, day, underlying: l.underlying, contract: pick.symbol, side, qty: LAB.qty, status: "open", entryOrderId: "model", entryPrice: pick.ask, features: { ...features, model: true } as any });
+    await db.insert(optionPaperTradesTable).values({ id, laneId: l.id, day, underlying: l.underlying, contract: pick.symbol, side, qty, status: "open", entryOrderId: "model", entryPrice: pick.ask, features: { ...features, model: true } as any });
     notifyAdmins({ level: "info", title: `Paper ${label} buy (model): ${pick.symbol} @ $${pick.ask.toFixed(2)}`, body: `${describeLane(l.underlying, p)}. ${why}`, email: process.env.ALPACA_LAB_EMAIL_EACH === "true", dedupeKey: `lab-buy:${id}`, nySessionOnly: true });
     return;
   }
   try {
-    const o = await alpaca.placeOrder({ symbol: pick.symbol, qty: LAB.qty, side: "buy", limitPrice: pick.ask, clientId: `lab-${id}` });
-    await db.insert(optionPaperTradesTable).values({ id, laneId: l.id, day, underlying: l.underlying, contract: pick.symbol, side, qty: LAB.qty, status: "open", entryOrderId: o.id, entryPrice: o.filledAvgPrice, features: features as any });
-    notifyAdmins({ level: "info", title: `Paper ${label} buy: ${pick.symbol} @ ≤$${pick.ask.toFixed(2)}`, body: `${describeLane(l.underlying, p)}. ${why}`, email: process.env.ALPACA_LAB_EMAIL_EACH === "true", dedupeKey: `lab-buy:${id}`, nySessionOnly: true });
+    const o = await alpaca.placeOrder({ symbol: pick.symbol, qty, side: "buy", limitPrice: pick.ask, clientId: `lab-${id}` });
+    await db.insert(optionPaperTradesTable).values({ id, laneId: l.id, day, underlying: l.underlying, contract: pick.symbol, side, qty, status: "open", entryOrderId: o.id, entryPrice: o.filledAvgPrice, features: features as any });
+    notifyAdmins({ level: "info", title: `Paper ${label} buy: ${qty > 1 ? `${qty}× ` : ""}${pick.symbol} @ ≤$${pick.ask.toFixed(2)}`, body: `${describeLane(l.underlying, p)}. ${why}`, email: process.env.ALPACA_LAB_EMAIL_EACH === "true", dedupeKey: `lab-buy:${id}`, nySessionOnly: true });
   } catch (err) {
     await db.insert(optionPaperTradesTable).values({ id, laneId: l.id, day, underlying: l.underlying, contract: pick.symbol, side, status: "failed", exitReason: (err instanceof Error ? err.message : String(err)).slice(0, 200), features: features as any });
   }
@@ -797,6 +867,7 @@ export async function paperEntries(now = Date.now()): Promise<void> {
     }
     status.scansToday++;
     status.lastEntryScanAt = now;
+    if (now - calibAt > 2 * 3_600_000) await refreshCalibration().catch(() => undefined);
     // Only tickers on the bot watchlist take new trades.
     const staged = (await db.select().from(optionLanesTable).where(inArray(optionLanesTable.stage, ["paper", "proven"]))) as OptionLane[];
     const all = staged.filter((l) => onWatchlist(l.underlying));
@@ -814,13 +885,21 @@ export async function paperEntries(now = Date.now()): Promise<void> {
     // under the cap, low reach chance) or an unfilled order used to end the lane's day too, which
     // is why the lab stopped after its first couple of trades. Now the lane waits for its next
     // fresh breakout candle after the failed try.
-    const todays = (await db.select({ laneId: optionPaperTradesTable.laneId, status: optionPaperTradesTable.status, openedAt: optionPaperTradesTable.openedAt }).from(optionPaperTradesTable).where(eq(optionPaperTradesTable.day, day))) as Array<{ laneId: string; status: string; openedAt: Date }>;
+    const todays = (await db.select({ laneId: optionPaperTradesTable.laneId, status: optionPaperTradesTable.status, openedAt: optionPaperTradesTable.openedAt, entryOrderId: optionPaperTradesTable.entryOrderId, exitReason: optionPaperTradesTable.exitReason }).from(optionPaperTradesTable).where(eq(optionPaperTradesTable.day, day))) as Array<{ laneId: string; status: string; openedAt: Date; entryOrderId: string | null; exitReason: string | null }>;
     const tradedToday = new Set(todays.filter((r) => r.status !== "failed").map((r) => r.laneId));
     const lastFailMin = new Map<string, number>();
     for (const r of todays) if (r.status === "failed") lastFailMin.set(r.laneId, Math.max(lastFailMin.get(r.laneId) ?? 0, nyMinutes(r.openedAt.getTime())));
-    // Failed tries per lane today are capped so a lane can't spam the account.
+    // Broker failures (an order rejected or not filled) are capped at 3 a day so a lane can't spam
+    // the account. Passes on a signal (a filter said no, nothing sent) are counted apart, with a
+    // higher cap: they used to burn the 3 tries and end the lane's day before any order went out.
     const failsToday = new Map<string, number>();
-    for (const r of todays) if (r.status === "failed") failsToday.set(r.laneId, (failsToday.get(r.laneId) ?? 0) + 1);
+    const skipsToday = new Map<string, number>();
+    for (const r of todays) {
+      if (r.status !== "failed") continue;
+      const pass = !r.entryOrderId && /^(skipped|too big|no )/.test(r.exitReason ?? "");
+      const m = pass ? skipsToday : failsToday;
+      m.set(r.laneId, (m.get(r.laneId) ?? 0) + 1);
+    }
     const openLanes = new Set(((await db.select({ laneId: optionPaperTradesTable.laneId }).from(optionPaperTradesTable).where(eq(optionPaperTradesTable.status, "open"))) as Array<{ laneId: string }>).map((r) => r.laneId));
     const chains = new Map<string, alpaca.ChainQuote[]>();
     const chainFor = async (u: string, expiry: string, side: "call" | "put") => {
@@ -868,7 +947,9 @@ export async function paperEntries(now = Date.now()): Promise<void> {
           ...(ticketSwing ? { ticket: ticketSwing, realizedVol: rvSwing, vrp: pcSwing?.vrp ?? null, premiumCheck: pcSwing?.reason } : {}),
           ...(pick ? { strike: pick.strike, distancePct: ((pick.strike - sig.price) / sig.price) * 100, bid: pick.bid, ask: pick.ask, spreadPct: pick.mid > 0 ? ((pick.ask - pick.bid) / pick.mid) * 100 : null, iv: pick.iv, delta: pick.delta, theta: pick.theta } : {}),
         };
-        await recordEntry(l, p, day, sig.side, pick, features, `${l.underlying} closed ${sig.side === "call" ? "above its 20-day high" : "below its 20-day low"} with the ${SWING.trendEma}-day trend; ${expiry} expiry.`, pcSwing && !pcSwing.ok ? `skipped: ${pcSwing.reason}` : !wSwing.read.ok ? `skipped: ${wSwing.read.reason}` : undefined);
+        const cSwing = costGate(pick, null, p, undefined);
+        Object.assign(features, cSwing.features);
+        await recordEntry(l, p, day, sig.side, pick, features, `${l.underlying} closed ${sig.side === "call" ? "above its 20-day high" : "below its 20-day low"} with the ${SWING.trendEma}-day trend; ${expiry} expiry.`, pcSwing && !pcSwing.ok ? `skipped: ${pcSwing.reason}` : !wSwing.read.ok ? `skipped: ${wSwing.read.reason}` : !cSwing.ok ? `skipped: ${cSwing.reason}` : undefined);
         continue;
       }
       // 0DTE and day trades: opening-range breakout.
@@ -881,7 +962,11 @@ export async function paperEntries(now = Date.now()): Promise<void> {
         continue;
       }
       if ((failsToday.get(l.id) ?? 0) >= LAB.maxRetriesPerDay) {
-        countSkip("used today's retries");
+        countSkip("used today's order retries");
+        continue;
+      }
+      if ((skipsToday.get(l.id) ?? 0) >= LAB.maxSkipsPerDay) {
+        countSkip("passed on today's signals");
         continue;
       }
       const failedAt = lastFailMin.get(l.id);
@@ -930,7 +1015,9 @@ export async function paperEntries(now = Date.now()): Promise<void> {
       const prem = premiumFor(pick, sig.side, sig.price, hist, minutes, day, expiry);
       const wOrb = await wallsFor(l.underlying, expiry, sig.side, sig.price, lp.plan?.target ?? null);
       Object.assign(features, prem.features, wOrb.features);
-      const skip = lp.skip ?? (prem.check && !prem.check.ok ? `skipped: ${prem.check.reason}` : undefined) ?? (!wOrb.read.ok ? `skipped: ${wOrb.read.reason}` : undefined) ?? (pick && proj && p.minReachPct && proj.reachProb * 100 < p.minReachPct ? `skipped: ${Math.round(proj.reachProb * 100)}% chance to reach the target by the time stop (lane needs ${p.minReachPct}%)` : undefined);
+      const cg = costGate(pick, lp.plan?.probOption, p, calib.get(p.horizon));
+      Object.assign(features, cg.features);
+      const skip = lp.skip ?? (prem.check && !prem.check.ok ? `skipped: ${prem.check.reason}` : undefined) ?? (!wOrb.read.ok ? `skipped: ${wOrb.read.reason}` : undefined) ?? (!cg.ok ? `skipped: ${cg.reason}` : undefined) ?? (pick && proj && p.minReachPct && proj.reachProb * 100 < p.minReachPct ? `skipped: ${Math.round(proj.reachProb * 100)}% chance to reach the target by the time stop (lane needs ${p.minReachPct}%)` : undefined);
       await recordEntry(l, p, day, sig.side, pick, features, `${l.underlying} closed ${sig.side === "call" ? "above" : "below"} its ${p.orbMinutes}m range (${sig.rangeLow.toFixed(2)}–${sig.rangeHigh.toFixed(2)}). ${sig.flow.reason}.${lp.plan ? ` ${lp.plan.reason}.` : ""}`, skip);
     }
     logFunnel(now, all.length);
@@ -1024,6 +1111,7 @@ async function genesisEntry(
   const proj = pick ? projectTakeProfit({ type: side, strike: pick.strike, spot: idea.referencePrice, price: pick.mid || pick.ask, entry: pick.ask, nowMin: minutes, timeStopMin: p.timeStopMin, tpPct: p.tpPct, slPct: p.slPct, minutesAfterClose: minutesAfterClose(day, expiry) }) : null;
   const prem = premiumFor(pick, side, idea.referencePrice, hist, minutes, day, expiry);
   const wPb = await wallsFor(l.underlying, expiry, side, idea.referencePrice, lv.target);
+  const costs = costGate(pick, lp.plan?.probOption, p, calib.get(p.horizon));
   const skip =
     !cg.ok ? `skipped: ${cg.reason}`
     : !eg.ok ? `skipped: ${eg.reason}`
@@ -1031,6 +1119,7 @@ async function genesisEntry(
     : prem.check && !prem.check.ok ? `skipped: ${prem.check.reason}`
     : !wPb.read.ok ? `skipped: ${wPb.read.reason}`
     : greeks && !greeks.ok ? `skipped: ${greeks.reason}`
+    : !costs.ok ? `skipped: ${costs.reason}`
     : pick && proj && p.minReachPct && proj.reachProb * 100 < p.minReachPct ? `skipped: ${Math.round(proj.reachProb * 100)}% chance to reach the target by the time stop (lane needs ${p.minReachPct}%)`
     : undefined;
   const features = {
@@ -1055,6 +1144,7 @@ async function genesisEntry(
     ...(proj ? { reachProb: Math.round(proj.reachProb * 100) / 100 } : {}),
     ...prem.features,
     ...wPb.features,
+    ...costs.features,
   };
   await recordEntry(l, p, day, side, pick, features, `${signalLabel(p.signal)} on ${l.underlying}: ${idea.reason}. ${flow.reason}. Underlying stop ${lv.stop.toFixed(2)}, target ${lv.target.toFixed(2)}. ${greeks?.reason ?? ""} ${cg.ok ? `(${cg.note})` : ""}`.trim(), skip);
 }
