@@ -182,3 +182,40 @@ test("live gate: demo promotes, approvals stick, benching sends back to demo, gr
   assert.equal(b.stage, "benched");
   assert.equal(b.approval, null);
 });
+
+test("live: demo winners are added, judged on live's own trades, and sent back when they stop paying", async () => {
+  const { liveGate, liveRecord, realStats, LIVE_RECORD } = await import("./pipeline.js");
+  const own = (rs: number[]) => liveRecord(realStats(rs.map((r) => ({ pnl: r * 10, r })), rs.length));
+  const now = "2026-12-22T00:00:00Z";
+  const no = { ok: false, why: "demo-only until proven" };
+  const yes = { ok: true, why: "proven on demo: 6 trades" };
+  const base = { grandfather: false, oldRuleTraded: false, now };
+  const demo = { by: "demo" as const, at: "2026-12-20T00:00:00Z" };
+  const st = { stage: "probation" as const, why: "backtest" };
+
+  // Not judged on a few trades, unless it is already well down.
+  assert.deepEqual([own([]).ok, own([-1, -1, -1]).ok, own([-1, -1, -1, -1]).ok], [true, true, false]);
+  // From minTrades it has to be making money.
+  assert.equal(own(Array(LIVE_RECORD.minTrades).fill(0.2)).ok, true);
+  assert.equal(own([1, 1, 1, -1, -1, -1, -1, -1]).ok, false);
+  // A good start doesn't protect a lane that stopped paying lately.
+  assert.equal(own([...Array(10).fill(2), ...Array(15).fill(-0.1)]).ok, false);
+
+  // Added even when live's own backtest grade is only probation.
+  const added = liveGate(st, { ...base, approval: null, proof: yes, record: own([]) });
+  assert.deepEqual([added.stage, added.approval], ["active", { by: "demo", at: now }]);
+  // Holding on live: stays on when demo's proof lapses, once live can judge it itself.
+  const good = own(Array(8).fill(0.3));
+  assert.equal(liveGate(st, { ...base, approval: demo, proof: no, record: good, demoLosing: true }).stage, "active");
+  // Before that, losing on demo takes it off.
+  assert.equal(liveGate(st, { ...base, approval: demo, proof: no, record: own([0.5]), demoLosing: true }).stage, "benched");
+  // Losing on live: benched even though demo still likes it.
+  const out = liveGate(st, { ...base, approval: demo, proof: yes, record: own(Array(8).fill(-0.2)) });
+  assert.deepEqual([out.stage, out.approval], ["benched", null]);
+  assert.match(out.why, /back to demo/);
+  // Proven again on demo: added again.
+  assert.equal(liveGate(st, { ...base, approval: null, proof: yes, record: own([]) }).stage, "active");
+  // A lane live already traded keeps its date, so its live losses still count.
+  const kept = liveGate(st, { ...base, approval: { by: "before-demo-proof", at: "2026-12-17T00:00:00Z" }, proof: yes, record: good });
+  assert.deepEqual(kept.approval, { by: "demo", at: "2026-12-17T00:00:00Z" });
+});

@@ -171,7 +171,7 @@ export function PipelineCard({ api, accountId }: { api: Api; accountId: string }
           ) : null}
           {acct.environment === 'live' ? (
             <Text style={[s.small, { color: colors.mutedForeground, marginTop: 6 }]}>
-              Live trades only approved lanes: ones that passed on demo (consistent and profitable on real demo trades), plus the ones live already traded before that rule. Demo tests everything else; live re-checks demo results within the hour after demo trades close. A lane live benches goes back to demo.
+              Live trades only approved lanes: ones that passed on demo (consistent and profitable on real demo trades), plus the ones live already traded before that rule. Demo tests everything else; live re-checks demo results within the hour after demo trades close. Lanes added from demo trade beside the ones live already runs, at the minimum lot on Aggressive unless they also pass its best-setups list. Live then judges each on its own trades: one that isn't profitable after 8 (or drops 4R sooner) goes back to demo and needs new winning demo trades to return.
             </Text>
           ) : null}
           <View style={[s.btnRow, { marginTop: 8 }]}>
