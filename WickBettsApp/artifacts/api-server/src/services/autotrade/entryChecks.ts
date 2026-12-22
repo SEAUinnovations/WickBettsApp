@@ -60,6 +60,11 @@ export interface EntryCheckInput {
    */
   demoTest?: boolean;
   /**
+   * LIVE lane that passed on demo (pipeline.ts liveGate): takes the setups demo took, at the
+   * minimum lot when it misses the aggressive gate. Every later check still applies. Needs allowStarter.
+   */
+  demoProven?: boolean;
+  /**
    * Small account mode (smallAccount.ts): replaces aggressive's lane gate with the small-lane
    * test (minimum lot), drops the always-required SMA stack and uses the small edge bar.
    * drought: the previous session had no bot entry (learning lanes and a lower edge bar).
@@ -95,12 +100,13 @@ export async function entryChecks(x: EntryCheckInput): Promise<EntryCheck> {
     // The lane's own grade (LIVE's demo-proof rule may have parked it as "learning"; see pipelineRunner).
     const own = ((x.lane.stats as { ownStage?: string } | null)?.ownStage ?? x.lane.stage) as string;
     const q = smallLaneQualifies(own, x.lane.stats as SmallLaneStats | null, x.small!.drought);
-    if (!q.ok) return { ok: false, reason: `Small account: lane not tradable: ${q.reason}` };
+    if (!q.ok && !x.demoProven) return { ok: false, reason: `Small account: lane not tradable: ${q.reason}` };
   } else if (x.profile.laneGate) {
     const q = laneQualifies(x.lane.stage as never, x.lane.stats as GateStats | null, x.profile.laneGate);
     if (!q.ok) {
-      const st = x.allowStarter && x.demoTest ? ({ ok: true } as const) : x.allowStarter ? starterQualifies(x.lane.playbook, x.lane.stage, x.lane.stats as GateStats | null, x.profile.laneGate.minRecordTrades) : null;
-      if (!st?.ok || (!x.demoTest && x.rr < STARTER.minRR - 1e-9)) {
+      const asDemo = !!x.demoTest || !!x.demoProven;
+      const st = x.allowStarter && asDemo ? ({ ok: true } as const) : x.allowStarter ? starterQualifies(x.lane.playbook, x.lane.stage, x.lane.stats as GateStats | null, x.profile.laneGate.minRecordTrades) : null;
+      if (!st?.ok || (!asDemo && x.rr < STARTER.minRR - 1e-9)) {
         const why = st && !st.ok && st.reason !== "not a trend playbook" ? `; no starter size: ${st.reason}` : st?.ok ? `; no starter size: pays ${x.rr.toFixed(2)}R (needs ${STARTER.minRR}R)` : "";
         return { ok: false, reason: `Aggressive takes high-probability lanes only: ${q.reason}${why}` };
       }

@@ -594,12 +594,12 @@ export function shrunkR(real: RealStats, backtestAvgR: number | null | undefined
  */
 /**
  * What LIVE needs from a lane's real DEMO trades (owner, Dec 16): consistent and
- * profitable, on any number of trades. Consistent = the consistency ratio above
+ * profitable, over at least minTrades closed trades (Dec 22). Consistent = the consistency ratio above
  * (payoff-adjusted, so low win-rate / high-payoff setups qualify); profitable =
  * positive average R, profit factor in R and money made. A few winners at least,
  * so one lucky trade can't pass it.
  */
-export const DEMO_PROOF = { minRatio: 1.15, minProfitFactor: 1.2, minWins: 3 } as const;
+export const DEMO_PROOF = { minRatio: 1.15, minProfitFactor: 1.2, minWins: 3, minTrades: 8 } as const;
 
 export function demoProof(demo: RealStats | null): { ok: true; why: string } | { ok: false; why: string } {
   const n = demo?.rCount ?? 0;
@@ -611,8 +611,8 @@ export function demoProof(demo: RealStats | null): { ok: true; why: string } | {
   const be = demo.avgLossR ? Math.round((demo.avgLossR / ((demo.avgWinR ?? 0) + demo.avgLossR)) * 100) : 0;
   const f = (x: number | null) => (x === null ? "—" : x === Infinity ? "∞" : x.toFixed(2));
   const line = `demo ${n} trades, ${wr}% wins vs ${be}% needed (consistency ${f(ratio)}), ${demo.avgR === null ? "no R" : `${demo.avgR >= 0 ? "+" : ""}${demo.avgR.toFixed(2)}R avg`}, PF ${f(pf)}`;
-  const ok = wins >= DEMO_PROOF.minWins && ratio !== null && ratio >= DEMO_PROOF.minRatio && pf >= DEMO_PROOF.minProfitFactor && demo.avgR !== null && demo.avgR > 0 && demo.pnl > 0;
-  return ok ? { ok: true, why: `proven on demo: ${line}` } : { ok: false, why: `demo-only until proven: ${line} (needs consistency ${DEMO_PROOF.minRatio}+, PF ${DEMO_PROOF.minProfitFactor}+, ${DEMO_PROOF.minWins}+ wins, a profit)` };
+  const ok = n >= DEMO_PROOF.minTrades && wins >= DEMO_PROOF.minWins && ratio !== null && ratio >= DEMO_PROOF.minRatio && pf >= DEMO_PROOF.minProfitFactor && demo.avgR !== null && demo.avgR > 0 && demo.pnl > 0;
+  return ok ? { ok: true, why: `proven on demo: ${line}` } : { ok: false, why: `demo-only until proven: ${line} (needs ${DEMO_PROOF.minTrades}+ trades, consistency ${DEMO_PROOF.minRatio}+, PF ${DEMO_PROOF.minProfitFactor}+, ${DEMO_PROOF.minWins}+ wins, a profit)` };
 }
 
 /**
@@ -666,29 +666,65 @@ export function applyRealResults(stage: { stage: Stage; why: string }, real: Rea
 // Lanes live had already approved before the demo-proof rule keep their approval.
 
 export type LiveApproval = { by: "demo" | "before-demo-proof"; at: string } | null;
+/** When LIVE sent a lane back to demo: only demo trades closed after `at` can prove it again. */
+export type LiveBench = { at: string; why: string } | null;
 
 /**
- * Live's stage for one lane. `st` = live's own grade (its backtest, pooled and own real
- * results); `grandfather` = the one-time pass that keeps lanes live already traded
- * (active, under the old rule: not an FX major, scalping, Asia reversal or a newer playbook).
- * Pure.
+ * How LIVE judges a lane demo promoted: on live's own closed trades since it was added.
+ *   from minTrades: the average R (and the last REAL_RULES.recentN trades) must stay above 0
+ *   before that:    out early once it is maxEarlyLossR down in total
+ */
+export const LIVE_RECORD = { minTrades: 8, maxEarlyLossR: -4 } as const;
+
+export function liveRecord(own: RealStats | null): { ok: boolean; judged: boolean; why: string } {
+  const n = own?.rCount ?? 0;
+  if (!own || !n || own.avgR === null) return { ok: true, judged: false, why: "no live trades yet" };
+  const r2 = (x: number) => `${x >= 0 ? "+" : ""}${x.toFixed(2)}R`;
+  const facts = `live ${n} trades, ${r2(own.avgR)} avg`;
+  if (n < LIVE_RECORD.minTrades) {
+    const total = own.avgR * n;
+    if (total <= LIVE_RECORD.maxEarlyLossR + 1e-9) return { ok: false, judged: true, why: `losing on live: ${r2(total)} in its first ${n} trades` };
+    return { ok: true, judged: false, why: `${facts} (judged from ${LIVE_RECORD.minTrades})` };
+  }
+  if (own.avgR <= 0) return { ok: false, judged: true, why: `not profitable on live: ${facts}` };
+  if (own.recentAvgR !== null && own.recentAvgR !== undefined && own.recentAvgR <= 0) {
+    return { ok: false, judged: true, why: `stopped paying on live: last ${own.recentCount} trades ${r2(own.recentAvgR)} avg (${facts})` };
+  }
+  return { ok: true, judged: true, why: `holding on live: ${facts}` };
+}
+
+/**
+ * Live's stage for one lane. `st` = live's own grade; `grandfather` = the one-time pass
+ * that keeps lanes live already traded (active, under the old rule: not an FX major,
+ * scalping, Asia reversal or a newer playbook). `record` = liveRecord for lanes demo
+ * promoted; `demoLosing` = its demo trades now lose on average. Pure.
  */
 export function liveGate(
   st: { stage: Stage; why: string },
-  x: { approval: LiveApproval; proof: { ok: boolean; why: string }; grandfather: boolean; oldRuleTraded: boolean; now: string },
+  x: {
+    approval: LiveApproval;
+    proof: { ok: boolean; why: string };
+    grandfather: boolean;
+    oldRuleTraded: boolean;
+    now: string;
+    record?: { ok: boolean; judged: boolean; why: string };
+    demoLosing?: boolean;
+  },
 ): { stage: Stage; why: string; approval: LiveApproval } {
-  if (st.stage === "benched" || st.stage === "retired") {
-    return { ...st, why: x.approval ? `${st.why}; lost its live approval: back to demo to prove itself again` : st.why, approval: null };
+  const back = (why: string) => ({ stage: "benched" as Stage, why: x.approval ? `${why}; lost its live approval: back to demo to prove itself again` : why, approval: null });
+  if (st.stage === "benched" || st.stage === "retired") return { ...back(st.why), stage: st.stage };
+  const byDemo = x.approval?.by === "demo";
+  // Demo's record can't outvote live's own.
+  if ((byDemo || x.proof.ok) && x.record && !x.record.ok) return back(x.record.why);
+  // Until live has enough trades of its own, a lane that starts losing on demo comes off.
+  if (byDemo && x.demoLosing && !x.record?.judged) return back(`now losing on demo before live could judge it: ${x.proof.why}`);
+  if (x.proof.ok || byDemo) {
+    // A lane live already traded keeps its date, so its live record isn't wiped.
+    const approval: LiveApproval = byDemo ? x.approval : { by: "demo", at: x.approval?.at ?? x.now };
+    const added = byDemo ? "approved for live" : "passed on demo: added to live";
+    return { stage: "active", why: `${added}; ${x.proof.why}${x.record ? `; ${x.record.why}` : ""}${st.stage !== "active" ? ` (live's own grade: ${st.stage})` : ""}`, approval };
   }
-  if (x.proof.ok) {
-    const approval: LiveApproval = x.approval?.by === "demo" ? x.approval : { by: "demo", at: x.now };
-    const added = x.approval?.by === "demo" ? "approved for live" : "passed on demo: added to live";
-    return { stage: "active", why: `${added}; ${x.proof.why}${st.stage !== "active" ? ` (live's own grade: ${st.stage})` : ""}`, approval };
-  }
-  if (x.approval) {
-    const tag = x.approval.by === "before-demo-proof" ? "approved for live before the demo-proof rule" : "approved for live";
-    return { ...st, why: `${tag}; ${st.why}`, approval: x.approval };
-  }
+  if (x.approval) return { ...st, why: `approved for live before the demo-proof rule; ${st.why}`, approval: x.approval };
   if (x.grandfather && x.oldRuleTraded && st.stage === "active") {
     return { ...st, why: `approved for live before the demo-proof rule; ${st.why}`, approval: { by: "before-demo-proof", at: x.now } };
   }

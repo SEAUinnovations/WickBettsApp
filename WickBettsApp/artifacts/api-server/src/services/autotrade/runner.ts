@@ -2084,6 +2084,7 @@ async function tickStrategy(
   const prof = RISK_PROFILES[profileOf((acct as { riskProfile?: string }).riskProfile)];
   // The checks every futures bot shares (entryChecks.ts): aggressive's lane gate, proven
   // confluences, mixed lanes, the 1H trend, chart patterns and the setup-edge equation.
+  const fromDemo = acct.environment === "live" && (strat.stats as { approvedLive?: { by?: string } | null } | null)?.approvedLive?.by === "demo";
   const ec = await entryChecks({
     symbol: inst.symbol,
     side: idea.side,
@@ -2101,6 +2102,8 @@ async function tickStrategy(
     allowStarter: true,
     // Demo tests every lane grading switched on: one outside aggressive's list trades at the minimum lot.
     demoTest: acct.environment !== "live" && !ctx.sprint,
+    // LIVE: a lane demo proved is added to what live trades, the same setups demo took.
+    demoProven: fromDemo,
     small: ctx.small ? { drought: ctx.small.drought } : null,
     sprint: !!ctx.sprint,
   });
@@ -2232,7 +2235,7 @@ async function tickStrategy(
           minLotMaxRiskOfEquity: STARTER.maxRiskOfCash,
         }),
         ctx.equity,
-        acct.environment !== "live",
+        acct.environment !== "live" ? "demo test of a lane" : fromDemo ? "lane added from demo" : "with-trend 1:2 lane",
       )
     : sizePosition({
     equity: ctx.equity,
@@ -2376,11 +2379,11 @@ async function tickStrategy(
 const DEMO_TEST_MAX_OPEN = 8;
 
 /** Starter trades: the minimum lot, with a note saying so; the reason in starter terms when it risks too much. */
-function starterSizing(sz: ReturnType<typeof sizePosition>, equity: number, demoTest = false): ReturnType<typeof sizePosition> {
+function starterSizing(sz: ReturnType<typeof sizePosition>, equity: number, what: string): ReturnType<typeof sizePosition> {
   if (!sz.ok) {
     return { ok: false, reason: `Starter size skipped: ${sz.reason.replace(/, over the .* budget$/, "")}, over ${STARTER.maxRiskOfCash * 100}% of cash (${(equity * STARTER.maxRiskOfCash).toFixed(2)})` };
   }
-  return { ...sz, note: `starter size: minimum lot, risks ${sz.riskAmount.toFixed(2)} (${equity > 0 ? ((sz.riskAmount / equity) * 100).toFixed(1) : "?"}% of cash); ${demoTest ? "demo test of a lane" : "with-trend 1:2 lane"} outside aggressive's best-setups list` };
+  return { ...sz, note: `starter size: minimum lot, risks ${sz.riskAmount.toFixed(2)} (${equity > 0 ? ((sz.riskAmount / equity) * 100).toFixed(1) : "?"}% of cash); ${what} outside aggressive's best-setups list` };
 }
 
 const STRATEGY_LABELS: Record<string, string> = {

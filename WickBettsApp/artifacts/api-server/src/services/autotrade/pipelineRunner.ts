@@ -43,6 +43,9 @@ import {
   isSettled,
   promoteSettled,
   demoProof,
+  DEMO_PROOF,
+  liveRecord,
+  type LiveBench,
   type LaneStats,
   type Stage,
 } from "./pipeline.js";
@@ -131,20 +134,20 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
 
     // Closed real trades per lane (from the journal), to check the backtest against reality.
     const closedReal = await db
-      .select({ strategyId: autotradeTradesTable.strategyId, pnl: autotradeTradesTable.pnl, side: autotradeTradesTable.side, entry: autotradeTradesTable.entryPrice, exit: autotradeTradesTable.exitPrice, risk: autotradeTradesTable.risk })
+      .select({ strategyId: autotradeTradesTable.strategyId, pnl: autotradeTradesTable.pnl, side: autotradeTradesTable.side, entry: autotradeTradesTable.entryPrice, exit: autotradeTradesTable.exitPrice, risk: autotradeTradesTable.risk, closedAt: autotradeTradesTable.closedAt })
       .from(autotradeTradesTable)
       .where(eq(autotradeTradesTable.accountId, acct.id))
       // Oldest first: the learning rules read recent results from the tail.
       .orderBy(autotradeTradesTable.closedAt);
-    type RealRow = { strategyId: string | null; pnl: number | null; side: string; entry: number; exit: number | null; risk: number | null };
+    type RealRow = { strategyId: string | null; pnl: number | null; side: string; entry: number; exit: number | null; risk: number | null; closedAt: Date | string | null };
     const toR = (t: RealRow) => ({ pnl: t.pnl, r: t.risk && t.exit !== null ? ((t.side === "sell" ? -1 : 1) * (t.exit - t.entry)) / t.risk : null });
     // This account's own real trades on a lane.
     const realFor = (laneId: string) => realStats((closedReal as RealRow[]).filter((t) => t.strategyId === laneId && t.side !== "adjust").map(toR), realOrders.get(laneId) ?? 0);
     // Collective data: real trades on the same playbook and symbol across every GenesisFX bot account (demo and live).
-    const { all: pool, demo: demoPool } = await pooledResults(acct);
+    const { all: pool, demoSince } = await pooledResults(acct);
     const pooledFor = (lane: AutotradeStrategy) => pool.get(`${lane.playbook}|${lane.symbol}`) ?? null;
     // LIVE trades a lane only after the demo has proven it with real trades: consistent
-    // (payoff-adjusted consistency ratio) and profitable, on any number of trades (owner, Dec 16).
+    // (payoff-adjusted consistency ratio) and profitable, over DEMO_PROOF.minTrades trades or more.
     // Every lane, not just the FX majors; demo and backtests do all the testing.
     // Demo trains, live trades what passed (liveGate in pipeline.ts). The first live grading after
     // this rule keeps the lanes live already traded under the old rule (one time, per account).
@@ -161,6 +164,25 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     const oldRuleTraded = (lane: AutotradeStrategy) =>
       PRE_RULE_PLAYBOOKS.has(lane.playbook ?? "") && !(DEMO_PROOF_SYMBOLS as readonly string[]).includes(lane.symbol) && !DEMO_PROOF_PLAYBOOKS.includes(lane.playbook ?? "");
     const approvals = new Map<string, LiveApproval>();
+    // LIVE only: lanes sent back to demo, and since when (null = clear it).
+    const benches = new Map<string, LiveBench>();
+    const approvalOf = (l: AutotradeStrategy) => ((l.stats as { approvedLive?: LiveApproval } | null)?.approvedLive ?? null) as LiveApproval;
+    // Lanes live retired before it kept this record count from when they were last graded.
+    const benchOf = (l: AutotradeStrategy): LiveBench =>
+      (l.stats as { benchedLive?: LiveBench } | null)?.benchedLive ??
+      (l.stage === "retired" && l.gradedAt ? { at: new Date(l.gradedAt).toISOString(), why: l.stageReason ?? "retired on live" } : null);
+    const demoStats = (l: AutotradeStrategy) => demoSince(`${l.playbook}|${l.symbol}`, approvalOf(l) ? null : (benchOf(l)?.at ?? null));
+    const proofFor = (l: AutotradeStrategy) => {
+      const p = demoProof(demoStats(l));
+      const b = approvalOf(l) ? null : benchOf(l);
+      return b ? { ...p, why: `${p.why} (only demo trades since live sent it back on ${b.at.slice(0, 10)} count; ${b.why})` } : p;
+    };
+    // Live's own trades on a lane since it was approved.
+    const ownSince = (l: AutotradeStrategy) => {
+      const from = new Date(approvalOf(l)?.at ?? nowIso).getTime();
+      const rows = (closedReal as RealRow[]).filter((t) => t.strategyId === l.id && t.side !== "adjust" && t.closedAt && new Date(t.closedAt).getTime() >= from);
+      return realStats(rows.map(toR), rows.length);
+    };
     const nowIso = new Date().toISOString();
     // Each lane's own grade before LIVE's demo-proof rule (small account mode reads it).
     const ownStages = new Map<string, Stage>();
@@ -168,17 +190,22 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
       ownStages.set(lane.id, st.stage);
       if (acct.environment !== "live") return st;
       const g = liveGate(st, {
-        approval: ((lane.stats as { approvedLive?: LiveApproval } | null)?.approvedLive ?? null) as LiveApproval,
-        proof: demoProof(demoPool.get(`${lane.playbook}|${lane.symbol}`) ?? null),
+        approval: approvalOf(lane),
+        proof: proofFor(lane),
+        record: liveRecord(ownSince(lane)),
+        demoLosing: (demoStats(lane)?.avgR ?? 1) <= 0,
         grandfather,
         oldRuleTraded: oldRuleTraded(lane),
         now: nowIso,
       });
       approvals.set(lane.id, g.approval);
+      benches.set(lane.id, g.approval ? null : g.stage === "benched" || g.stage === "retired" ? { at: nowIso, why: g.why.slice(0, 300) } : benchOf(lane));
       return { stage: g.stage, why: g.why };
     };
     /** Pooled results decide first; then this account's own record can still bench a lane that loses here. */
     const withReal = (st: { stage: Stage; why: string }, lane: AutotradeStrategy, backtestAvgR?: number | null) => {
+      // A lane demo promoted is judged on live's own trades since then (liveRecord, in gateLive).
+      if (acct.environment === "live" && (approvalOf(lane)?.by === "demo" || proofFor(lane).ok)) return st;
       const pooled = pooledFor(lane);
       const own = realFor(lane.id);
       const a = applyRealResults(st, pooled, backtestAvgR);
@@ -208,21 +235,21 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     // Retired lanes are done: never graded or backtested again (unless the retirement was copied from demo).
     // Scalp lanes graded under older scalp rules (retired ones too) are backtested again.
     const staleScalp = (l: AutotradeStrategy) => l.playbook === "scalp_5m" && ((l.stats as { scalpVersion?: number } | null)?.scalpVersion ?? 1) < SCALP.version;
-    let live = lanes.filter((l) => (l.stage !== "retired" || copied(l) || staleScalp(l)) && playbookByKey(l.playbook ?? ""));
+    let live = lanes.filter((l) => (l.stage !== "retired" || acct.environment === "live" || copied(l) || staleScalp(l)) && playbookByKey(l.playbook ?? ""));
     // LIVE grades only its approved lanes and the ones demo has proven (they're added now). Every other
     // lane is in demo training: no live backtest, never benched or retired by live (retired ones come
     // back), so a lane demo proves later can still be added.
     if (acct.environment === "live") {
-      const approvedOf = (l: AutotradeStrategy) => (l.stats as { approvedLive?: LiveApproval } | null)?.approvedLive ?? null;
       const training = lanes.filter((l) => {
-        if (!playbookByKey(l.playbook ?? "") || approvedOf(l)) return false;
+        if (!playbookByKey(l.playbook ?? "") || approvalOf(l)) return false;
         if (grandfather && oldRuleTraded(l)) return false;
-        return !demoProof(demoPool.get(`${l.playbook}|${l.symbol}`) ?? null).ok;
+        return !proofFor(l).ok;
       });
       const ids = new Set(training.map((l) => l.id));
       for (const lane of training) {
-        const p = demoProof(demoPool.get(`${lane.playbook}|${lane.symbol}`) ?? null);
+        const p = proofFor(lane);
         approvals.set(lane.id, null);
+        benches.set(lane.id, benchOf(lane));
         graded.push({ lane, stats: null, stage: "learning", why: `in demo training: ${p.why}` });
       }
       live = live.filter((l) => !ids.has(l.id));
@@ -294,8 +321,14 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
       }
     }
 
-    // Benched on evidence (backtest or real trades) → retired for good.
+    // Benched on evidence (backtest or real trades): demo retires it for good; LIVE sends it back
+    // to demo, where new demo trades can prove it again.
     for (const g of graded) {
+      if (acct.environment === "live" && benches.get(g.lane.id) && (g.stage === "benched" || g.stage === "retired")) {
+        g.stage = "learning";
+        g.why = `Sent back to demo: ${g.why}`;
+        continue;
+      }
       if (g.stage === "benched" && g.stats) {
         g.stage = "retired";
         g.why = `Retired: ${g.why}`;
@@ -330,7 +363,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     let gatePicks = new Set<string>();
     if (prof.laneGate) {
       const gated = pickGatedLanes(
-        graded.map((g) => ({ id: g.lane.id, symbol: g.lane.symbol, stage: g.stage, stats: { ...(g.stats ?? {}), record: records.get(g.lane.id) ?? null } as GateStats })),
+        graded.map((g) => ({ id: g.lane.id, symbol: g.lane.symbol, stage: benches.get(g.lane.id) ? "benched" : g.stage, stats: { ...(g.stats ?? {}), record: records.get(g.lane.id) ?? null } as GateStats })),
         prof.laneGate,
       );
       gatePicks = gated.on;
@@ -358,10 +391,23 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
       for (const g of graded) {
         if (pickedIds.has(g.lane.id)) continue;
         const own = ownStages.get(g.lane.id) ?? g.stage;
-        if (g.stage === "benched" || g.stage === "retired") continue;
+        if (g.stage === "benched" || g.stage === "retired" || benches.get(g.lane.id)) continue;
         if (!smallLaneQualifies(own, { ...(g.stats ?? {}), record: records.get(g.lane.id) ?? null } as SmallLaneStats, true).ok) continue;
         pickedIds.add(g.lane.id);
         smallIds.add(g.lane.id);
+      }
+    }
+    // Demo's winners are added to what LIVE already trades: one the aggressive gate leaves out is
+    // on too, at the minimum lot (the size demo tested it at), until live's own record drops it.
+    const promotedIds = new Set<string>();
+    if (gateLimits) {
+      for (const g of graded) {
+        if (g.stage !== "active" || approvals.get(g.lane.id)?.by !== "demo" || (pickedIds.has(g.lane.id) && !smallIds.has(g.lane.id))) continue;
+        // Approved under the old bar with too few demo trades: not added until demo has enough.
+        if ((demoStats(g.lane)?.rCount ?? 0) < DEMO_PROOF.minTrades) continue;
+        smallIds.delete(g.lane.id);
+        pickedIds.add(g.lane.id);
+        promotedIds.add(g.lane.id);
       }
     }
     // Sprint (sprint.ts, demo only): the entry agent and trend pullback lanes with a backtest edge,
@@ -387,6 +433,8 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
       const why = on
         ? sprintIds.has(g.lane.id)
           ? `${g.why}; sprint setup: on for sprint trades`
+          : promotedIds.has(g.lane.id)
+          ? `${g.why}; added from demo at the minimum lot`
           : smallIds.has(g.lane.id)
           ? `${g.why}; small account mode: minimum lot`
           : starterIds.has(g.lane.id)
@@ -405,9 +453,9 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
           stage: g.stage,
           stageReason: why,
           stats: g.stats
-            ? ({ ...g.stats, ownStage: ownStages.get(g.lane.id) ?? g.stage, record: records.get(g.lane.id) ?? null, realOrders: realOrders.get(g.lane.id) ?? 0, version: GRADING.version, tagsVersion: GRADING.tagsVersion, settled: g.settled === true, historyDays: g.historyDays ?? null, ...(g.lane.playbook === "scalp_5m" ? { scalpVersion: SCALP.version } : {}), ...(approvals.has(g.lane.id) ? { approvedLive: approvals.get(g.lane.id) } : {}) } as any)
+            ? ({ ...g.stats, ownStage: ownStages.get(g.lane.id) ?? g.stage, record: records.get(g.lane.id) ?? null, realOrders: realOrders.get(g.lane.id) ?? 0, version: GRADING.version, tagsVersion: GRADING.tagsVersion, settled: g.settled === true, historyDays: g.historyDays ?? null, ...(g.lane.playbook === "scalp_5m" ? { scalpVersion: SCALP.version } : {}), ...(approvals.has(g.lane.id) ? { approvedLive: approvals.get(g.lane.id), benchedLive: benches.get(g.lane.id) ?? null } : {}) } as any)
             : approvals.has(g.lane.id) && g.lane.stats
-              ? ({ ...(g.lane.stats as object), approvedLive: approvals.get(g.lane.id) } as any)
+              ? ({ ...(g.lane.stats as object), approvedLive: approvals.get(g.lane.id), benchedLive: benches.get(g.lane.id) ?? null } as any)
               : g.lane.stats,
           gradedAt: new Date(),
           enabled: on,
@@ -433,7 +481,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     await logEvent({
       accountId: acct.id,
       kind: "pipeline",
-      message: `Graded ${graded.length} strategy lanes (pooled real results from all bots)${acct.environment === "live" ? ", LIVE grades its own" : ""}: ${trading} trading${prof.laneGate ? ` (aggressive: high-probability lanes only, best per market, ${prof.laneGate.maxLanes} max${starterIds.size ? `; ${starterIds.size} more at starter size` : ""})` : ""}${smallIds.size ? ` (small account mode: ${smallIds.size} more at the minimum lot)` : ""}${sprintIds.size ? ` (sprint: ${sprintIds.size} more sprint setups)` : ""}. ${learningSummary(graded, pooledFor)}${changes.length ? `. Changes: ${changes.slice(0, 12).join("; ")}${changes.length > 12 ? ` (+${changes.length - 12} more)` : ""}` : ", no changes"}`,
+      message: `Graded ${graded.length} strategy lanes (pooled real results from all bots)${acct.environment === "live" ? ", LIVE grades its own" : ""}: ${trading} trading${prof.laneGate ? ` (aggressive: high-probability lanes only, best per market, ${prof.laneGate.maxLanes} max${starterIds.size ? `; ${starterIds.size} more at starter size` : ""})` : ""}${smallIds.size ? ` (small account mode: ${smallIds.size} more at the minimum lot)` : ""}${promotedIds.size ? ` (added from demo: ${promotedIds.size} more at the minimum lot)` : ""}${sprintIds.size ? ` (sprint: ${sprintIds.size} more sprint setups)` : ""}. ${learningSummary(graded, pooledFor)}${changes.length ? `. Changes: ${changes.slice(0, 12).join("; ")}${changes.length > 12 ? ` (+${changes.length - 12} more)` : ""}` : ", no changes"}`,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -484,31 +532,36 @@ function learningSummary(graded: Array<{ lane: AutotradeStrategy; stage: Stage; 
  * Real trades per playbook and symbol across every GenesisFX bot account (demo and
  * live, not prop): the collective record each account grades against.
  */
-async function pooledResults(acct: AutotradeAccount): Promise<{ all: Map<string, RealStats>; demo: Map<string, RealStats> }> {
+async function pooledResults(acct: AutotradeAccount): Promise<{ all: Map<string, RealStats>; demoSince: (key: string, since: string | null) => RealStats | null }> {
   const accounts = ((await db.select().from(autotradeAccountsTable)) as AutotradeAccount[]).filter(
     (a) => a.provider === acct.provider && !(a as { propFirm?: string | null }).propFirm,
   );
   const ids = accounts.map((a) => a.id);
-  if (!ids.length) return { all: new Map(), demo: new Map() };
+  if (!ids.length) return { all: new Map(), demoSince: () => null };
   const demoIds = new Set(accounts.filter((a) => a.environment !== "live").map((a) => a.id));
   const strategies = (await db
-    .select({ id: autotradeStrategiesTable.id, playbook: autotradeStrategiesTable.playbook, symbol: autotradeStrategiesTable.symbol })
+    .select({ id: autotradeStrategiesTable.id, playbook: autotradeStrategiesTable.playbook, symbol: autotradeStrategiesTable.symbol, stats: autotradeStrategiesTable.stats })
     .from(autotradeStrategiesTable)
-    .where(inArray(autotradeStrategiesTable.accountId, ids))) as Array<{ id: string; playbook: string | null; symbol: string }>;
+    .where(inArray(autotradeStrategiesTable.accountId, ids))) as Array<{ id: string; playbook: string | null; symbol: string; stats: unknown }>;
+  // Live losses on a lane demo promoted are live's to act on: they never retire it on demo, where it has to prove itself again.
+  const promoted = new Set(
+    strategies.filter((x) => { const s = x.stats as { approvedLive?: LiveApproval; benchedLive?: LiveBench } | null; return s?.approvedLive?.by === "demo" || !!s?.benchedLive; }).map((x) => x.id),
+  );
   const keyOf = new Map(strategies.map((x) => [x.id, `${x.playbook}|${x.symbol}`]));
   const trades = (await db
-    .select({ accountId: autotradeTradesTable.accountId, strategyId: autotradeTradesTable.strategyId, pnl: autotradeTradesTable.pnl, side: autotradeTradesTable.side, entry: autotradeTradesTable.entryPrice, exit: autotradeTradesTable.exitPrice, risk: autotradeTradesTable.risk })
+    .select({ accountId: autotradeTradesTable.accountId, strategyId: autotradeTradesTable.strategyId, pnl: autotradeTradesTable.pnl, side: autotradeTradesTable.side, entry: autotradeTradesTable.entryPrice, exit: autotradeTradesTable.exitPrice, risk: autotradeTradesTable.risk, closedAt: autotradeTradesTable.closedAt })
     .from(autotradeTradesTable)
     .where(and(inArray(autotradeTradesTable.accountId, ids), ne(autotradeTradesTable.side, "adjust")))
-    .orderBy(autotradeTradesTable.closedAt)) as Array<{ accountId: string; strategyId: string | null; pnl: number | null; side: string; entry: number; exit: number | null; risk: number | null }>;
+    .orderBy(autotradeTradesTable.closedAt)) as Array<{ accountId: string; strategyId: string | null; pnl: number | null; side: string; entry: number; exit: number | null; risk: number | null; closedAt: Date | string | null }>;
   const groups = new Map<string, Array<{ pnl: number | null; r: number | null }>>();
-  const demoGroups = new Map<string, Array<{ pnl: number | null; r: number | null }>>();
+  const demoGroups = new Map<string, Array<{ pnl: number | null; r: number | null; at: number }>>();
   for (const t of trades) {
     const k = t.strategyId ? keyOf.get(t.strategyId) : undefined;
     if (!k) continue;
     const r = t.risk && t.exit !== null ? ((t.side === "sell" ? -1 : 1) * (t.exit - t.entry)) / t.risk : null;
-    (groups.get(k) ?? groups.set(k, []).get(k)!).push({ pnl: t.pnl, r });
-    if (demoIds.has(t.accountId)) (demoGroups.get(k) ?? demoGroups.set(k, []).get(k)!).push({ pnl: t.pnl, r });
+    const fromLive = !demoIds.has(t.accountId);
+    if (acct.environment === "live" || !fromLive || !promoted.has(t.strategyId!)) (groups.get(k) ?? groups.set(k, []).get(k)!).push({ pnl: t.pnl, r });
+    if (demoIds.has(t.accountId)) (demoGroups.get(k) ?? demoGroups.set(k, []).get(k)!).push({ pnl: t.pnl, r, at: t.closedAt ? new Date(t.closedAt).getTime() : 0 });
   }
   // Training: the owner's hand trades that a lane's signal matched count as evidence for that lane
   // (shared pool only; demo proof still needs demo trades). Oldest first, like the rest.
@@ -516,7 +569,11 @@ async function pooledResults(acct: AutotradeAccount): Promise<{ all: Map<string,
     (groups.get(k) ?? groups.set(k, []).get(k)!).unshift(...rows);
   }
   const toStats = (m: Map<string, Array<{ pnl: number | null; r: number | null }>>) => new Map([...m].map(([k, rows]) => [k, realStats(rows, rows.length)]));
-  return { all: toStats(groups), demo: toStats(demoGroups) };
+  const demoSince = (key: string, since: string | null) => {
+    const rows = (demoGroups.get(key) ?? []).filter((x) => !since || x.at > new Date(since).getTime());
+    return rows.length ? realStats(rows, rows.length) : null;
+  };
+  return { all: toStats(groups), demoSince };
 }
 
 /** Tags each backtest entry with what every confluence said, using only bars closed by then. */
