@@ -126,7 +126,7 @@ test("backtest replays with the shared walk-forward and grades in R", async () =
 });
 
 test("paper size from the risk level; preview has entry, stop, break-even and target", () => {
-  assert.deepEqual(paperQuantity(10_000, "medium", 2), { quantity: 50, riskUsd: 100 });
+  assert.deepEqual(paperQuantity(10_000, "medium", 2), { quantity: 250, riskUsd: 500 });
   assert.equal(paperQuantity(10_000, null, 2), null);
   const small = paperQuantity(1_000, "low", 900);
   assert.ok(small && small.quantity < 1 && small.quantity > 0);

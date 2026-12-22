@@ -28,12 +28,12 @@ export type StatCard =
   | { kind: 'experience'; value: Experience; label: string; detail: string };
 
 /** Risk per trade, as the server sizes paper orders (rules.ts RISK_LEVEL_PCT). */
-export const RISK_PCT: Record<RiskLevel, number> = { low: 0.5, medium: 1, high: 2 };
+export const RISK_PCT: Record<RiskLevel, number> = { low: 2, medium: 5, high: 10 };
 
 export const STAT_CARDS: StatCard[] = [
-  { kind: 'risk', value: 'low', label: 'Low risk', detail: '0.5% a trade' },
-  { kind: 'risk', value: 'medium', label: 'Medium risk', detail: '1% a trade' },
-  { kind: 'risk', value: 'high', label: 'High risk', detail: '2% a trade' },
+  { kind: 'risk', value: 'low', label: 'Low risk', detail: `${RISK_PCT.low}% a trade` },
+  { kind: 'risk', value: 'medium', label: 'Medium risk', detail: `${RISK_PCT.medium}% a trade` },
+  { kind: 'risk', value: 'high', label: 'High risk', detail: `${RISK_PCT.high}% a trade` },
   { kind: 'experience', value: 'new', label: 'New trader', detail: 'Plain-English tips' },
   { kind: 'experience', value: 'some', label: 'Some experience', detail: 'Fewer tips' },
   { kind: 'experience', value: 'experienced', label: 'Experienced', detail: 'Straight to the numbers' },
@@ -80,11 +80,14 @@ export function riskUsd(balance: number, risk: RiskLevel | null): number | null 
   return risk ? Math.round(balance * RISK_PCT[risk]) / 100 : null;
 }
 
-/** Losing trades in a row before the balance is down 10% (risk is a share of the balance at each trade). */
-export function lossesToTenPercent(risk: RiskLevel | null): number | null {
+/** Losing streak shown on each bot for its risk level. */
+export const LOSS_STREAK: Record<RiskLevel, number> = { low: 10, medium: 5, high: 3 };
+
+/** The streak for a risk level and how far that many losses in a row take the balance down, in % (risk is a share of the balance at each trade). */
+export function lossStreak(risk: RiskLevel | null): { losses: number; drawdownPct: number } | null {
   if (!risk) return null;
-  const keep = 1 - RISK_PCT[risk] / 100;
-  return Math.ceil(Math.log(0.9) / Math.log(keep));
+  const losses = LOSS_STREAK[risk];
+  return { losses, drawdownPct: Math.round((1 - (1 - RISK_PCT[risk] / 100) ** losses) * 100) };
 }
 
 /** Which bot a template belongs to, from the symbol it was graded on (broker names like NAS100, XAUUSD, BTCUSD). */
