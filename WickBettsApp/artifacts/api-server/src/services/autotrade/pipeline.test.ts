@@ -107,7 +107,7 @@ test("settled and profitable lanes are promoted to active; unprofitable or bench
   assert.equal(promoteSettled({ stage: "benched", why: "x" }, base, true, null).stage, "benched");
 });
 
-test("demo proof: consistent (payoff-adjusted) and profitable, on any number of trades", async () => {
+test("demo proof: consistent (payoff-adjusted) and profitable, over 8 trades or more", async () => {
   const { consistencyRatio, demoProof, realStats } = await import("./pipeline.js");
   const run = (rs: number[]) => realStats(rs.map((r) => ({ pnl: r * 10, r })), rs.length);
   assert.equal(demoProof(null).ok, false);
@@ -115,7 +115,7 @@ test("demo proof: consistent (payoff-adjusted) and profitable, on any number of 
   const owner = run(Array.from({ length: 12 }, (_, i) => (i % 4 === 0 ? 4 : -1)));
   assert.equal(consistencyRatio(owner)!.toFixed(2), "1.25");
   assert.equal(demoProof(owner).ok, true);
-  // 60% wins at 1:1: break-even 50% → 1.2; passes on 10 trades (no fixed count).
+  // 60% wins at 1:1: break-even 50% → 1.2; passes on 10 trades.
   const steady = run([1, 1, -1, 1, -1, 1, 1, -1, 1, -1]);
   assert.equal(consistencyRatio(steady)!.toFixed(2), "1.20");
   assert.equal(demoProof(steady).ok, true);
@@ -123,6 +123,10 @@ test("demo proof: consistent (payoff-adjusted) and profitable, on any number of 
   const thin = run([1.1, -1, 1.1, -1, 1.1, -1, -1, 1.1, -1, 1.1]);
   assert.ok(consistencyRatio(thin)! < 1.15);
   assert.equal(demoProof(thin).ok, false);
+  // Seven winners in a row is still too few; the eighth trade makes it proof.
+  assert.equal(demoProof(run(Array(7).fill(1))).ok, false);
+  assert.match(demoProof(run(Array(7).fill(1))).why, /needs 8\+ trades/);
+  assert.equal(demoProof(run(Array(8).fill(1))).ok, true);
   // One lucky winner isn't proof (needs 3 wins).
   assert.equal(demoProof(run([5, -1])).ok, false);
   // Losing money: never.

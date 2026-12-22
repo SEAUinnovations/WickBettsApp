@@ -594,12 +594,12 @@ export function shrunkR(real: RealStats, backtestAvgR: number | null | undefined
  */
 /**
  * What LIVE needs from a lane's real DEMO trades (owner, Dec 16): consistent and
- * profitable, on any number of trades. Consistent = the consistency ratio above
+ * profitable, over at least minTrades closed trades (Dec 22). Consistent = the consistency ratio above
  * (payoff-adjusted, so low win-rate / high-payoff setups qualify); profitable =
  * positive average R, profit factor in R and money made. A few winners at least,
  * so one lucky trade can't pass it.
  */
-export const DEMO_PROOF = { minRatio: 1.15, minProfitFactor: 1.2, minWins: 3 } as const;
+export const DEMO_PROOF = { minRatio: 1.15, minProfitFactor: 1.2, minWins: 3, minTrades: 8 } as const;
 
 export function demoProof(demo: RealStats | null): { ok: true; why: string } | { ok: false; why: string } {
   const n = demo?.rCount ?? 0;
@@ -611,8 +611,8 @@ export function demoProof(demo: RealStats | null): { ok: true; why: string } | {
   const be = demo.avgLossR ? Math.round((demo.avgLossR / ((demo.avgWinR ?? 0) + demo.avgLossR)) * 100) : 0;
   const f = (x: number | null) => (x === null ? "—" : x === Infinity ? "∞" : x.toFixed(2));
   const line = `demo ${n} trades, ${wr}% wins vs ${be}% needed (consistency ${f(ratio)}), ${demo.avgR === null ? "no R" : `${demo.avgR >= 0 ? "+" : ""}${demo.avgR.toFixed(2)}R avg`}, PF ${f(pf)}`;
-  const ok = wins >= DEMO_PROOF.minWins && ratio !== null && ratio >= DEMO_PROOF.minRatio && pf >= DEMO_PROOF.minProfitFactor && demo.avgR !== null && demo.avgR > 0 && demo.pnl > 0;
-  return ok ? { ok: true, why: `proven on demo: ${line}` } : { ok: false, why: `demo-only until proven: ${line} (needs consistency ${DEMO_PROOF.minRatio}+, PF ${DEMO_PROOF.minProfitFactor}+, ${DEMO_PROOF.minWins}+ wins, a profit)` };
+  const ok = n >= DEMO_PROOF.minTrades && wins >= DEMO_PROOF.minWins && ratio !== null && ratio >= DEMO_PROOF.minRatio && pf >= DEMO_PROOF.minProfitFactor && demo.avgR !== null && demo.avgR > 0 && demo.pnl > 0;
+  return ok ? { ok: true, why: `proven on demo: ${line}` } : { ok: false, why: `demo-only until proven: ${line} (needs ${DEMO_PROOF.minTrades}+ trades, consistency ${DEMO_PROOF.minRatio}+, PF ${DEMO_PROOF.minProfitFactor}+, ${DEMO_PROOF.minWins}+ wins, a profit)` };
 }
 
 /**

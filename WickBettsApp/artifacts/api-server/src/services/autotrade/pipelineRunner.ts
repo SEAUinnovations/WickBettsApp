@@ -43,6 +43,7 @@ import {
   isSettled,
   promoteSettled,
   demoProof,
+  DEMO_PROOF,
   liveRecord,
   type LiveBench,
   type LaneStats,
@@ -146,7 +147,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     const { all: pool, demoSince } = await pooledResults(acct);
     const pooledFor = (lane: AutotradeStrategy) => pool.get(`${lane.playbook}|${lane.symbol}`) ?? null;
     // LIVE trades a lane only after the demo has proven it with real trades: consistent
-    // (payoff-adjusted consistency ratio) and profitable, on any number of trades (owner, Dec 16).
+    // (payoff-adjusted consistency ratio) and profitable, over DEMO_PROOF.minTrades trades or more.
     // Every lane, not just the FX majors; demo and backtests do all the testing.
     // Demo trains, live trades what passed (liveGate in pipeline.ts). The first live grading after
     // this rule keeps the lanes live already traded under the old rule (one time, per account).
@@ -402,6 +403,8 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     if (gateLimits) {
       for (const g of graded) {
         if (g.stage !== "active" || approvals.get(g.lane.id)?.by !== "demo" || (pickedIds.has(g.lane.id) && !smallIds.has(g.lane.id))) continue;
+        // Approved under the old bar with too few demo trades: not added until demo has enough.
+        if ((demoStats(g.lane)?.rCount ?? 0) < DEMO_PROOF.minTrades) continue;
         smallIds.delete(g.lane.id);
         pickedIds.add(g.lane.id);
         promotedIds.add(g.lane.id);
