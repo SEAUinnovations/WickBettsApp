@@ -23,7 +23,15 @@ export interface TrailParams {
   tightDistR: number;
   minStepR: number;
   breakevenAtR?: number;
+  /** Leave out the 20%-of-target break-even rule (the trail study). */
+  noEarlyBreakeven?: boolean;
 }
+
+/**
+ * The trail study's alternative (pipeline.ts altR; measured in backtests only, no bot trades it):
+ * the stop stays put until +1R, then follows 1R behind like TRAIL.
+ */
+export const LATE_TRAIL: TrailParams = { ...TRAIL, noEarlyBreakeven: true };
 
 /**
  * Break-even rule (Dec 2026, every bot): once a trade has covered this share
@@ -49,13 +57,13 @@ export function trailStop(side: Side, entry: number, risk: number, best: number,
   const T = params;
   const dir = side === "buy" ? 1 : -1;
   const gainR = (dir * (best - entry)) / risk;
-  if (gainR <= 0) return null;
+  if (gainR <= 0 || (T.noEarlyBreakeven && gainR < T.lockAtR)) return null;
   const dist = gainR >= T.tightenAtR ? T.tightDistR : T.distR;
   let stop = best - dir * dist * risk;
   if (gainR >= T.lockAtR) stop = dir === 1 ? Math.max(stop, entry + T.lockR * risk) : Math.min(stop, entry - T.lockR * risk);
   // Break-even floor once 20% of the way to the target (or at breakevenAtR, whichever comes first).
   const beEarly = T.breakevenAtR !== undefined && gainR >= T.breakevenAtR;
-  if (beEarly || dir * (best - breakevenTrigger(side, entry, risk, targetDistance)) >= 0) {
+  if (beEarly || (!T.noEarlyBreakeven && dir * (best - breakevenTrigger(side, entry, risk, targetDistance)) >= 0)) {
     const be = entry + dir * BREAKEVEN.bufferR * risk;
     stop = dir === 1 ? Math.max(stop, be) : Math.min(stop, be);
   }

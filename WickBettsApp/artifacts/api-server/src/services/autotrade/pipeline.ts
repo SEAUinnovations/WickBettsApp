@@ -37,7 +37,7 @@ import { ORB_DEFAULTS, evaluateOrbRetest } from "./orb.js";
 import { gapFillEvaluator, gapGoEvaluator } from "./gap.js";
 import { withProfileSymbol } from "./rangeProfile.js";
 import { INDEX_SYMBOLS, type CanonSymbol } from "./symbols.js";
-import { trailStop } from "./trailing.js";
+import { trailStop, type TrailParams } from "./trailing.js";
 
 // ── Playbooks ────────────────────────────────────────────────────────────────
 
@@ -170,6 +170,8 @@ export interface SimTrade {
   r: number;
   outcome: "target" | "stop" | "trail" | "timeout";
   bars: number;
+  /** The same entry managed with WalkOpts.altTrail, in R (the trail study). */
+  altR?: number;
   /** What each confluence said at entry (see confluence.ts). */
   tags?: Tags;
 }
@@ -225,6 +227,22 @@ export async function simulateLane(
 export interface WalkOpts {
   fixedRR?: number;
   noTargetOnFillBar?: boolean;
+  /** Trail settings for this walk (TRAIL when absent). */
+  trail?: TrailParams;
+  /** Also walk every entry with these trail settings and record it as altR. */
+  altTrail?: TrailParams;
+}
+
+/** Every backtested entry under today's trail and under the alternative, side by side. */
+export function trailStudy(trades: SimTrade[]): { n: number; now: number; alt: number; diff: number; t: number | null } | null {
+  const x = trades.filter((t) => typeof t.altR === "number");
+  const n = x.length;
+  if (!n) return null;
+  const mean = (a: number[]) => a.reduce((s, v) => s + v, 0) / a.length;
+  const d = x.map((t) => t.altR! - t.r);
+  const m = mean(d);
+  const sd = n > 1 ? Math.sqrt(d.reduce((s, v) => s + (v - m) ** 2, 0) / (n - 1)) : 0;
+  return { n, now: mean(x.map((t) => t.r)), alt: mean(x.map((t) => t.altR!)), diff: m, t: sd > 0 ? m / (sd / Math.sqrt(n)) : null };
 }
 
 /** Fills at bar i+1's open and walks forward to stop / target / timeout. Null if still open at the end. */
@@ -252,7 +270,7 @@ function walkTrade(bars: Bar[], i: number, idea: TradeIdea, rr: number, spread: 
     }
     // Trail after the bar closes, like the live bot (it checks once a minute).
     best = dir === 1 ? Math.max(best, b.h) : Math.min(best, b.l);
-    const next = trailStop(idea.side, entry, idea.stopDistance, best, stop, Math.abs(target - entry));
+    const next = trailStop(idea.side, entry, idea.stopDistance, best, stop, Math.abs(target - entry), w.trail);
     if (next !== null) {
       stop = next;
       trailed = true;
@@ -263,7 +281,8 @@ function walkTrade(bars: Bar[], i: number, idea: TradeIdea, rr: number, spread: 
     exit = bars[j]!.c;
   }
   const r = ((exit - entry) * dir - spread / 2) / idea.stopDistance;
-  return { trade: { t: bars[i + 1]!.t, side: idea.side, r: Number(r.toFixed(3)), outcome, bars: j - i }, exitIndex: j };
+  const alt = w.altTrail ? walkTrade(bars, i, idea, rr, spread, maxHold, { ...w, trail: w.altTrail, altTrail: undefined }) : null;
+  return { trade: { t: bars[i + 1]!.t, side: idea.side, r: Number(r.toFixed(3)), outcome, bars: j - i, ...(alt ? { altR: alt.trade.r } : {}) }, exitIndex: j };
 }
 
 /**

@@ -120,3 +120,22 @@ test("edge decision: EV decides, the edge only blocks when clearly against, and 
   assert.equal(edgeDecision(read(-0.31, 0.4), g).ok, false);
   assert.equal(edgeDecision(read(0.5, 0.1), g).ok, false);
 });
+
+test("EV pays a win what the lane's wins really make, after costs", async () => {
+  const { COST_R, edgeScore, lanePayoff } = await import("./setupScore.js");
+  // 50% wins at +0.2R a trade: wins average 1.4R, not the 3R target.
+  assert.ok(Math.abs(lanePayoff({ trades: 60, winRate: 0.5, avgR: 0.2 }, 3)! - 1.4) < 1e-9);
+  // Never more than the target; unknown without a backtest.
+  assert.equal(lanePayoff({ trades: 60, winRate: 0.2, avgR: 0.5 }, 2), 2);
+  assert.equal(lanePayoff({ winRate: 0.5 }, 2), null);
+  assert.equal(lanePayoff(null, 2), null);
+  // Losing real trades pull it down as they add up.
+  const real = (n: number) => lanePayoff({ trades: 60, winRate: 0.5, avgR: 0.2, record: { n, avgR: -0.4 } }, 3)!;
+  assert.ok(real(30) < real(10) && real(10) < 1.4);
+  // With no edge either way, the EV is the lane's own average less costs.
+  const at = (o: object) => edgeScore([], "buy", { baseWinRate: 0.5, rr: 3, ...o }).ev;
+  assert.ok(Math.abs(at({}) - 1) < 1e-9);
+  assert.ok(Math.abs(at({ payoffR: 1.4, costR: COST_R }) - 0.1) < 1e-9);
+  // A lane whose backtest loses no longer looks good because its target is far away.
+  assert.ok(at({ payoffR: lanePayoff({ trades: 60, winRate: 0.5, avgR: -0.1 }, 3), costR: COST_R }) < 0);
+});
