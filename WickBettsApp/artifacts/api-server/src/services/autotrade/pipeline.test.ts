@@ -116,7 +116,7 @@ test("demo proof: consistent (payoff-adjusted) and profitable, over 8 trades or 
   assert.equal(consistencyRatio(owner)!.toFixed(2), "1.25");
   assert.equal(demoProof(owner).ok, true);
   // 60% wins at 1:1: break-even 50% → 1.2; passes on 10 trades.
-  const steady = run([1, 1, -1, 1, -1, 1, 1, -1, 1, -1]);
+  const steady = run([1, -1, 1, -1, 1, 1, -1, 1, -1, 1]);
   assert.equal(consistencyRatio(steady)!.toFixed(2), "1.20");
   assert.equal(demoProof(steady).ok, true);
   // Barely above break-even (ratio ~1.05): not consistent enough.
@@ -222,4 +222,23 @@ test("live: demo winners are added, judged on live's own trades, and sent back w
   // A lane live already traded keeps its date, so its live losses still count.
   const kept = liveGate(st, { ...base, approval: { by: "before-demo-proof", at: "2026-12-17T00:00:00Z" }, proof: yes, record: good });
   assert.deepEqual(kept.approval, { by: "demo", at: "2026-12-17T00:00:00Z" });
+});
+
+test("demo proof: the latest demo trades have to pay too", async () => {
+  const { demoLosing, demoProof, realStats } = await import("./pipeline.js");
+  const run = (rs: number[]) => realStats(rs.map((r) => ({ pnl: r * 10, r })), rs.length);
+  // Strong overall, but the last 8 trades lose: not proof. A mild dip doesn't pull an approved lane; a bad one does.
+  const faded = run([...Array(8).fill(2), ...Array(8).fill(-0.25)]);
+  assert.ok(faded.avgR! > 0 && faded.pnl > 0);
+  assert.equal(demoProof(faded).ok, false);
+  assert.match(demoProof(faded).why, /last 8 -0\.25R avg/);
+  assert.equal(demoLosing(faded), false);
+  assert.equal(demoLosing(run([...Array(8).fill(2), ...Array(8).fill(-0.5)])), true);
+  // The other way round it passes: the losses are behind it.
+  const recovered = run([...Array(8).fill(-0.25), ...Array(8).fill(2)]);
+  assert.equal(demoProof(recovered).ok, true);
+  assert.equal(demoLosing(recovered), false);
+  // Too few trades for a recent read: only the overall average counts; no trades isn't losing.
+  assert.equal(demoLosing(run([1, 1, -1])), false);
+  assert.equal(demoLosing(null), false);
 });

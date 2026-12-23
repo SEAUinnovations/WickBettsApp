@@ -68,7 +68,7 @@ gates before one bracket order goes out. Code: `services/autotrade/`
 - **Demo trains, live trades.** Demo tests every lane (probation at half
   size). A lane reaches live only after its real demo trades prove it
   (`demoProof`: consistency ratio ≥ 1.15, profit factor ≥ 1.2, 8+ trades, 3+ wins, a
-  profit). Live grades only its approved lanes, re-checks demo within the
+  profit, and its last 8 trades above 0R on average). Live grades only its approved lanes, re-checks demo within the
   hour after demo trades close, and benches a lane that loses on live (it
   goes back to demo).
 - **Reads.** Candlesticks and liquidity grabs at key levels (`candles.ts`);

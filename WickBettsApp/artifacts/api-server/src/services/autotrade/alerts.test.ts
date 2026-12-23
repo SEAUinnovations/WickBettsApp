@@ -82,3 +82,16 @@ test("every closed trade emails, win or loss", () => {
   const tdv = alertFor({ kind: "position_closed", symbol: "MES", message: "MESZ6 closed (stop) ~7200.00, −$25.00 (estimated from the last price)" }, { ...acct, environment: "live" })!;
   assert.equal(tdv.title, "LIVE closed MES (loss)");
 });
+
+test("close alerts read as estimates, and a real fill that changes the result alerts", () => {
+  const acct = { id: "a", label: "Genesis", environment: "live" as const };
+  const close = alertFor({ kind: "position_closed", symbol: "NAS100", message: "Closed long NAS100 at \u226826600 (stop): -1.00R, -20.00 USD (estimate; the broker's real fill follows)" }, acct)!;
+  assert.equal(close.title, "LIVE closed NAS100 (loss)");
+  const fill = (real: string, est: string) => alertFor({ kind: "fill", symbol: "XAUUSD", message: `Real fills: entry 1, exit 2, 0.01 lots: ${real} (bot had ${est})` }, acct);
+  assert.equal(fill("-3.64", "+0.65")?.title, "LIVE XAUUSD real result: -$3.64");
+  assert.equal(fill("-40.40", "-1.50")?.title, "LIVE XAUUSD real result: -$40.40");
+  // Close enough, or a flip of cents: no second alert.
+  assert.equal(fill("-7.21", "-4.55"), null);
+  assert.equal(fill("-0.02", "+0.05"), null);
+  assert.equal(alertFor({ kind: "fill", symbol: "XAUUSD", message: "Real fills: entry 1, exit 2, 0.01 lots: +1.00 (bot had no figure)" }, acct), null);
+});
