@@ -22,7 +22,7 @@ import { readAgainstText, readInputFor } from "./vision/chartReadCore.js";
 import { liveTrendGate } from "./htfTrendLive.js";
 import { laneQualifies, STARTER, starterQualifies, type GateStats, type ProfileSpec } from "./riskProfile.js";
 import { activeSession } from "./sessions.js";
-import { edgeDecision, edgeScore, edgeTags, learnedWeights, styleForPlaybook, type EdgeRead } from "./setupScore.js";
+import { edgeDecision, COST_R, edgeScore, edgeTags, lanePayoff, learnedWeights, styleForPlaybook, type EdgeRead } from "./setupScore.js";
 import type { Bar } from "./strategy.js";
 import type { VBar } from "./volume.js";
 import { againstText, patternInputFor } from "./vision/visionAgent.js";
@@ -125,7 +125,7 @@ export async function entryChecks(x: EntryCheckInput): Promise<EntryCheck> {
   // The AI chart read (vision/chartRead.ts): 80%+ sure the other way blocks; otherwise a part of the edge.
   const ai = readInputFor(x.symbol, x.side, x.nowMs);
   if (ai.against) return { ok: false, reason: `${readAgainstText(ai.against)}: against this ${x.side === "buy" ? "long" : "short"}` };
-  const edge = withProfileSymbol(x.symbol, () => edgeScore(x.bars, x.side, { baseWinRate: stats?.winRate ?? null, rr: x.rr, weights: learnedWeights(stats?.confluence), pattern: pin.pattern, aiRead: ai.part, style: styleForPlaybook(x.lane.playbook) }));
+  const edge = withProfileSymbol(x.symbol, () => edgeScore(x.bars, x.side, { baseWinRate: stats?.winRate ?? null, rr: x.rr, payoffR: lanePayoff(x.lane.stats as Parameters<typeof lanePayoff>[0], x.rr), costR: COST_R, weights: learnedWeights(stats?.confluence), pattern: pin.pattern, aiRead: ai.part, style: styleForPlaybook(x.lane.playbook) }));
   const bar = sprint ? SPRINT.edge : small ? (x.small!.drought ? SMALL_ACCOUNT.droughtEdge : SMALL_ACCOUNT.edge) : starter ? STARTER.edge : x.profile.edge;
   // EV decides; the edge only blocks when clearly against, otherwise it sets the size (edgeScale).
   const eg = edgeDecision(edge, bar);

@@ -94,3 +94,17 @@ test("a candle that closed before the trade opened doesn't count", () => {
   const bars = [c(0, 101, 101.5, 99.5, 100), c(1, 99.8, 102.4, 99.6, 102)];
   assert.equal(engulfTrailStop("buy", bars, T0 + 2 * H + 60_000, 2, 98, 102.2), null);
 });
+
+test("trail study: the late trail leaves the stop alone until +1R; the default is unchanged", async () => {
+  const { LATE_TRAIL, trailStop } = await import("./trailing.js");
+  // Long at 100, risk 1, target 2R. At +0.5R today's rule goes to break-even; the late trail waits.
+  assert.equal(trailStop("buy", 100, 1, 100.5, 99, 2), 100.05);
+  assert.equal(trailStop("buy", 100, 1, 100.5, 99, 2, LATE_TRAIL), null);
+  assert.equal(trailStop("buy", 100, 1, 101.5, 99, 2, LATE_TRAIL), trailStop("buy", 100, 1, 101.5, 99, 2));
+  const { trailStudy } = await import("./pipeline.js");
+  const x = (r: number, altR?: number) => ({ t: 0, side: "buy" as const, r, outcome: "trail" as const, bars: 1, altR });
+  const s = trailStudy([x(0.05, 2), x(0.05, -1), x(1)])!;
+  assert.equal(s.n, 2);
+  assert.ok(Math.abs(s.diff - 0.45) < 1e-9);
+  assert.equal(trailStudy([x(1)]), null);
+});

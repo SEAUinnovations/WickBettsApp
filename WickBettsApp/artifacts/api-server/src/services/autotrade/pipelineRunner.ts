@@ -13,6 +13,7 @@ import { pickLaneSource, riskFieldsFrom, type RiskFields } from "./laneSource.js
 import { candleTag } from "./candles.js";
 import { gapTag } from "./gap.js";
 import { registerProfileBars, withProfileSymbol } from "./rangeProfile.js";
+import { LATE_TRAIL } from "./trailing.js";
 import { smallActive, smallLaneQualifies, type SmallLaneStats } from "./smallAccount.js";
 import { sprintLaneQualifies, sprintOn } from "./sprint.js";
 import { riskStateOf } from "./autoRisk.js";
@@ -46,6 +47,8 @@ import {
   DEMO_PROOF,
   liveRecord,
   type LiveBench,
+  trailStudy,
+  type SimTrade,
   type LaneStats,
   type Stage,
 } from "./pipeline.js";
@@ -164,6 +167,7 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     const oldRuleTraded = (lane: AutotradeStrategy) =>
       PRE_RULE_PLAYBOOKS.has(lane.playbook ?? "") && !(DEMO_PROOF_SYMBOLS as readonly string[]).includes(lane.symbol) && !DEMO_PROOF_PLAYBOOKS.includes(lane.playbook ?? "");
     const approvals = new Map<string, LiveApproval>();
+    const studied: SimTrade[] = [];
     // LIVE only: lanes sent back to demo, and since when (null = clear it).
     const benches = new Map<string, LiveBench>();
     const approvalOf = (l: AutotradeStrategy) => ((l.stats as { approvedLive?: LiveApproval } | null)?.approvedLive ?? null) as LiveApproval;
@@ -254,6 +258,8 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
       }
       live = live.filter((l) => !ids.has(l.id));
     }
+    // The trail study (demo, measurement only): each backtested entry is also managed with LATE_TRAIL.
+    const altTrail = acct.environment === "live" ? undefined : LATE_TRAIL;
     // Settled lanes keep their stored backtest; only real trades move them (a copied backtest doesn't count).
     const storedOf = (l: AutotradeStrategy) => (copied(l) || staleScalp(l) ? null : ((l.stats as (LaneStats & { settled?: boolean; historyDays?: number }) | null) ?? null));
     // Settled lanes without a confluence study get one more backtest to measure it.
@@ -311,7 +317,8 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
           const pb = playbookByKey(lane.playbook ?? "")!;
           // Let web requests and the trading loop run between backtests.
           await new Promise((r) => setImmediate(r));
-          const trades = pb.type === "mtf_pattern" ? await simulateMtfLane(bars, pb, { spread, symbol: sym, tag }) : await simulateLane(bars, pb, { spread, symbol: sym, tag });
+          const trades = pb.type === "mtf_pattern" ? await simulateMtfLane(bars, pb, { spread, symbol: sym, tag, altTrail }) : await simulateLane(bars, pb, { spread, symbol: sym, tag, altTrail });
+          if (altTrail) studied.push(...trades);
           const stats = gradeLane(trades, now);
           const graded0 = withReal(stageFor(stats), lane, stats.avgR);
           const settled = graded0.stage !== "benched" && isSettled(stats, HISTORY_DAYS[tf]);
@@ -478,6 +485,11 @@ export async function gradeAccount(acct: AutotradeAccount): Promise<void> {
     lastGraded.set(acct.id, Date.now());
     lastChanges.set(acct.id, changes.length);
     pipelineStatus[acct.id] = { at: Date.now(), lanes: graded.length, trading, error: null, running: false };
+    const study = trailStudy(studied);
+    if (study) {
+      const r = (x: number) => `${x >= 0 ? "+" : ""}${x.toFixed(3)}R`;
+      logger.info(`[autotrade] trail study ${acct.label}: ${study.n} backtested entries, today's trail ${r(study.now)} a trade, stop left alone until +1R ${r(study.alt)} a trade (difference ${r(study.diff)}, t ${study.t === null ? "n/a" : study.t.toFixed(1)}); measurement only`);
+    }
     await logEvent({
       accountId: acct.id,
       kind: "pipeline",

@@ -78,6 +78,8 @@ export interface EdgeRead {
   p: number;
   ev: number;
   note: string;
+  /** What a win is worth in R: the lane's real payoff, or the full target without one. */
+  paid?: number;
 }
 
 const clip = (x: number) => Math.max(-1, Math.min(1, x));
@@ -175,11 +177,33 @@ export function volumeRead(bars: VBar[], side: Side, style: SetupStyle = "moment
   return mean([v.rvol === null ? null : v.parts.rvol, profile]);
 }
 
+/** Expected slippage and fill costs on a trade beyond the spread, in R (autoRisk.ts AUTO_LIMITS.slippageOfStop). */
+export const COST_R = 0.1;
+/** The lane's backtest counts as this many trades against its real record (pipeline.ts REAL_RULES.priorTrades). */
+const PAYOFF_PRIOR_TRADES = 10;
+
 /**
- * The whole read. baseWinRate: the lane's own win rate (backtest), rr: target / stop.
+ * What a lane's wins really pay, in R (Dec 23). The trail and the break-even stop close most
+ * winners well before the target: 295 demo trades aimed for 2.3R on average and their wins made
+ * 0.76R, so an EV that pays every win the full target is far too high. This is the average win
+ * that gives the lane's own average R at its own win rate (losses counted as 1R), with its real
+ * trades blended in, never more than the target. Null without a backtest: the target is used.
+ */
+export function lanePayoff(s: { trades?: number; winRate?: number | null; avgR?: number | null; record?: { n: number; avgR: number } | null } | null | undefined, rr: number): number | null {
+  if (!s || !s.trades || typeof s.avgR !== "number" || typeof s.winRate !== "number") return null;
+  const p0 = Math.max(0.15, Math.min(0.85, s.winRate));
+  const n = s.record?.n ?? 0;
+  const prior = Math.max(-0.5, Math.min(0.5, s.avgR));
+  const avg = n > 0 ? (prior * PAYOFF_PRIOR_TRADES + s.record!.avgR * n) / (PAYOFF_PRIOR_TRADES + n) : prior;
+  return Math.max(0, Math.min(rr, (avg + (1 - p0)) / p0));
+}
+
+/**
+ * The whole read. payoffR: what a win really pays on this lane (lanePayoff); without it a win
+ * counts as the full target. costR: taken off the EV. baseWinRate: the lane's own win rate (backtest), rr: target / stop.
  * weights: the lane's learned weights, or the defaults.
  */
-export function edgeScore(bars: VBar[], side: Side, opts: { baseWinRate?: number | null; rr?: number | null; weights?: EdgeWeights | null; pattern?: { side: Side; p: number } | null; aiRead?: number | null; style?: SetupStyle } = {}): EdgeRead {
+export function edgeScore(bars: VBar[], side: Side, opts: { baseWinRate?: number | null; rr?: number | null; weights?: EdgeWeights | null; pattern?: { side: Side; p: number } | null; aiRead?: number | null; style?: SetupStyle; payoffR?: number | null; costR?: number } = {}): EdgeRead {
   const style = opts.style ?? "momentum";
   const pa = priceAction(bars, side);
   // Candles (patterns at levels, long-wick rejections, liquidity grabs) count double in PA (owner, Dec 16).
@@ -200,7 +224,8 @@ export function edgeScore(bars: VBar[], side: Side, opts: { baseWinRate?: number
   const p0 = Math.max(0.15, Math.min(0.85, opts.baseWinRate ?? 0.45));
   const p = sigmoid(logit(p0) + EDGE_K * e);
   const rr = opts.rr && opts.rr > 0 ? opts.rr : 2;
-  const ev = p * rr - (1 - p);
+  const paid = opts.payoffR === null || opts.payoffR === undefined ? rr : Math.min(rr, opts.payoffR);
+  const ev = p * paid - (1 - p) - (opts.costR ?? 0);
   const f = (x: number | null) => (x === null ? "n/a" : `${x >= 0 ? "+" : ""}${x.toFixed(2)}`);
   return {
     e,
@@ -209,7 +234,8 @@ export function edgeScore(bars: VBar[], side: Side, opts: { baseWinRate?: number
     weights: w,
     p,
     ev,
-    note: `edge ${f(e)} (price action ${f(parts.pa)}, order flow ${f(parts.of)}, volume ${f(parts.vol)}${parts.cp !== null ? `, chart pattern ${f(parts.cp)}` : ""}${parts.ai !== null ? `, AI chart read ${f(parts.ai)}` : ""}) → ${Math.round(p * 100)}% win odds, EV ${f(ev)}R at 1:${rr.toFixed(1)}`,
+    paid,
+    note: `edge ${f(e)} (price action ${f(parts.pa)}, order flow ${f(parts.of)}, volume ${f(parts.vol)}${parts.cp !== null ? `, chart pattern ${f(parts.cp)}` : ""}${parts.ai !== null ? `, AI chart read ${f(parts.ai)}` : ""}) → ${Math.round(p * 100)}% win odds, EV ${f(ev)}R at 1:${rr.toFixed(1)}${paid < rr ? ` (wins pay about ${paid.toFixed(2)}R)` : ""}`,
   };
 }
 

@@ -2190,7 +2190,7 @@ async function tickStrategy(
   // Auto risk: never above the engine's %, still scaled down by the market context (never up by goals or profile floors).
   // Auto risk also sizes by the setup edge: half size at the profile's bar, full from +0.6,
   // never above half the Kelly fraction the win odds justify (autoRisk.ts edgeSizing).
-  const es = auto ? edgeSizing(edge, (idea.targetDistance ?? idea.stopDistance * strat.rewardRiskRatio) / idea.stopDistance, prof.edge.minE) : null;
+  const es = auto ? edgeSizing(edge, edge.paid ?? targetDistance / idea.stopDistance, prof.edge.minE) : null;
   // The edge sets the size (entryChecks edgeScale: half size at the hard floor, full at the profile's bar);
   // auto risk also caps it at half the Kelly fraction the win odds justify.
   const finalRiskPct = auto && es ? Math.min(floored, auto.riskPct * Math.min(1, sizeMultiplier) * ec.edgeScale, es.kellyCapPct) : floored * ec.edgeScale;
