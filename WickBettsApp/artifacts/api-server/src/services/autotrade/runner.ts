@@ -1904,7 +1904,7 @@ async function journalClosedTrade(acct: AutotradeAccount, positionId: string, st
     kind: "position_closed",
     symbol: st.symbol,
     side: st.side,
-    message: `Closed ${st.side === "buy" ? "long" : "short"} ${st.symbol ?? ""} at ≈${roundPrice(exit)} (${reason}): ${r >= 0 ? "+" : ""}${r.toFixed(2)}R${pnl !== null ? `, ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} ${acct.currency ?? ""}` : ""}`,
+    message: `Closed ${st.side === "buy" ? "long" : "short"} ${st.symbol ?? ""} at ≈${roundPrice(exit)} (${reason}): ${r >= 0 ? "+" : ""}${r.toFixed(2)}R${pnl !== null ? `, ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} ${acct.currency ?? ""} (estimate; the broker's real fill follows)` : ""}`,
   });
 }
 

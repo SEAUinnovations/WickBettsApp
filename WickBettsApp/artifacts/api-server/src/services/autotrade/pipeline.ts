@@ -513,6 +513,8 @@ export interface RealStats {
   /** Average R of the most recent REAL_RULES.recentN trades with a known R. */
   recentAvgR?: number | null;
   recentCount?: number;
+  /** Average R of the last DEMO_PROOF.recentTrades trades with a known R; null until there are that many. */
+  proofRecentAvgR?: number | null;
   /** Average winning and losing trade in R (losses as a positive number), over trades with a known R. */
   avgWinR?: number | null;
   avgLossR?: number | null;
@@ -533,6 +535,7 @@ export function realStats(trades: Array<{ pnl: number | null; r: number | null }
     rCount: rs.length,
     recentAvgR: avg(recent),
     recentCount: recent.length,
+    proofRecentAvgR: rs.length >= DEMO_PROOF.recentTrades ? avg(rs.slice(-DEMO_PROOF.recentTrades)) : null,
     avgWinR: avg(rs.filter((r) => r > 0)),
     avgLossR: avg(rs.filter((r) => r < 0).map((r) => -r)),
     winsR: rs.filter((r) => r > 0).length,
@@ -599,7 +602,17 @@ export function shrunkR(real: RealStats, backtestAvgR: number | null | undefined
  * positive average R, profit factor in R and money made. A few winners at least,
  * so one lucky trade can't pass it.
  */
-export const DEMO_PROOF = { minRatio: 1.15, minProfitFactor: 1.2, minWins: 3, minTrades: 8 } as const;
+export const DEMO_PROOF = { minRatio: 1.15, minProfitFactor: 1.2, minWins: 3, minTrades: 8, recentTrades: 8 } as const;
+
+/**
+ * An approved lane's demo trades now lose: on average overall, or badly lately (REAL_RULES.recentBenchAvgR
+ * over the last DEMO_PROOF.recentTrades). Looser than the proof, which needs them above 0: a lane that wins
+ * 25% of the time at 4R has a losing run of 8 often, and that alone shouldn't send it back.
+ */
+export function demoLosing(demo: RealStats | null): boolean {
+  if (!demo || demo.avgR === null) return false;
+  return demo.avgR <= 0 || (demo.proofRecentAvgR ?? 0) <= REAL_RULES.recentBenchAvgR;
+}
 
 export function demoProof(demo: RealStats | null): { ok: true; why: string } | { ok: false; why: string } {
   const n = demo?.rCount ?? 0;
@@ -610,9 +623,9 @@ export function demoProof(demo: RealStats | null): { ok: true; why: string } | {
   const wr = Math.round((wins / n) * 100);
   const be = demo.avgLossR ? Math.round((demo.avgLossR / ((demo.avgWinR ?? 0) + demo.avgLossR)) * 100) : 0;
   const f = (x: number | null) => (x === null ? "—" : x === Infinity ? "∞" : x.toFixed(2));
-  const line = `demo ${n} trades, ${wr}% wins vs ${be}% needed (consistency ${f(ratio)}), ${demo.avgR === null ? "no R" : `${demo.avgR >= 0 ? "+" : ""}${demo.avgR.toFixed(2)}R avg`}, PF ${f(pf)}`;
-  const ok = n >= DEMO_PROOF.minTrades && wins >= DEMO_PROOF.minWins && ratio !== null && ratio >= DEMO_PROOF.minRatio && pf >= DEMO_PROOF.minProfitFactor && demo.avgR !== null && demo.avgR > 0 && demo.pnl > 0;
-  return ok ? { ok: true, why: `proven on demo: ${line}` } : { ok: false, why: `demo-only until proven: ${line} (needs ${DEMO_PROOF.minTrades}+ trades, consistency ${DEMO_PROOF.minRatio}+, PF ${DEMO_PROOF.minProfitFactor}+, ${DEMO_PROOF.minWins}+ wins, a profit)` };
+  const line = `demo ${n} trades, ${wr}% wins vs ${be}% needed (consistency ${f(ratio)}), ${demo.avgR === null ? "no R" : `${demo.avgR >= 0 ? "+" : ""}${demo.avgR.toFixed(2)}R avg`}, PF ${f(pf)}${demo.proofRecentAvgR === null || demo.proofRecentAvgR === undefined ? "" : `, last ${DEMO_PROOF.recentTrades} ${demo.proofRecentAvgR >= 0 ? "+" : ""}${demo.proofRecentAvgR.toFixed(2)}R avg`}`;
+  const ok = n >= DEMO_PROOF.minTrades && wins >= DEMO_PROOF.minWins && ratio !== null && ratio >= DEMO_PROOF.minRatio && pf >= DEMO_PROOF.minProfitFactor && demo.avgR !== null && demo.avgR > 0 && (demo.proofRecentAvgR ?? 0) > 0 && demo.pnl > 0;
+  return ok ? { ok: true, why: `proven on demo: ${line}` } : { ok: false, why: `demo-only until proven: ${line} (needs ${DEMO_PROOF.minTrades}+ trades, consistency ${DEMO_PROOF.minRatio}+, PF ${DEMO_PROOF.minProfitFactor}+, ${DEMO_PROOF.minWins}+ wins, a profit, and its last ${DEMO_PROOF.recentTrades} trades above 0R)` };
 }
 
 /**
@@ -697,7 +710,7 @@ export function liveRecord(own: RealStats | null): { ok: boolean; judged: boolea
  * Live's stage for one lane. `st` = live's own grade; `grandfather` = the one-time pass
  * that keeps lanes live already traded (active, under the old rule: not an FX major,
  * scalping, Asia reversal or a newer playbook). `record` = liveRecord for lanes demo
- * promoted; `demoLosing` = its demo trades now lose on average. Pure.
+ * promoted; `demoLosing` = its demo trades now lose, overall or lately. Pure.
  */
 export function liveGate(
   st: { stage: Stage; why: string },

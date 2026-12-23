@@ -5,7 +5,7 @@
 //   critical  daily loss limit hit, close-all failed, bot unable to trade for 15+ min,
 //             a stop enforced by the bot / a missing broker stop fixed / protection failed
 //   warning   order rejected/failed, new error, live trading armed, market data down
-//   info      order placed, positions flattened, bot on/off, restart, daily brief
+//   info      order placed, trade closed (estimate), real fill that differs, positions flattened, bot on/off, restart, daily brief
 // Orders carry the full trade plan (entry, stop, targets, R:R, risk, biases,
 // analyst view) and are always emailed. Demo orders alert too unless
 // AUTOTRADE_ALERT_DEMO_ORDERS=false.
@@ -68,6 +68,25 @@ function alertForEvent(e: AlertableEvent, acct: Pick<AutotradeAccount, "id" | "l
         email: true,
         ...(live ? { live: true } : { digest: true }),
         dedupeKey: `closed:${acct.id}:${e.symbol}:${e.message.slice(0, 80)}`,
+      };
+    }
+    // The broker's real result, only when it changes the picture the close alert gave: a win that
+    // was a loss (or the reverse), or $5+ off.
+    case "fill": {
+      if (!live && process.env.AUTOTRADE_ALERT_DEMO_ORDERS === "false") return null;
+      const m = /lots: ([+-][\d.]+) \(bot had ([+-][\d.]+)\)/.exec(e.message);
+      if (!m) return null;
+      const [real, est] = [Number(m[1]), Number(m[2])];
+      const flipped = real > 0 !== est > 0 && Math.abs(real - est) >= 0.5;
+      if (!flipped && Math.abs(real - est) < 5) return null;
+      const money = (x: number) => `${x < 0 ? "-" : "+"}$${Math.abs(x).toFixed(2)}`;
+      return {
+        level: "info",
+        title: `${live ? "LIVE " : "Demo "}${sym}real result: ${money(real)}`,
+        body: `${where}: the close alert estimated ${money(est)}; the broker's fills make it ${money(real)}. ${e.message}`,
+        email: true,
+        ...(live ? { live: true } : { digest: true }),
+        dedupeKey: `fill:${acct.id}:${e.symbol}:${e.message.slice(0, 80)}`,
       };
     }
     // Position protection (runner.ts trailOpenPositions): loud, because each one means a stop wasn't where it should be.
