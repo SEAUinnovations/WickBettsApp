@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const OUT = path.join(APP, ".test-dist");
-const TESTS = ["components/members/memberWorld.test.ts", "components/autotrade/world3d/desk.test.ts", "components/autotrade/world3d/champagne.test.ts", "components/autotrade/world3d/neighborhood.test.ts", "components/autotrade/chart/scene3d.test.ts", "lib/displayTime.test.ts", "lib/botBuilder.test.ts", "lib/tour.test.ts", "lib/strategyDock.test.ts"];
+const TESTS = ["components/members/memberWorld.test.ts", "components/autotrade/world3d/desk.test.ts", "components/autotrade/world3d/champagne.test.ts", "components/autotrade/world3d/neighborhood.test.ts", "components/autotrade/chart/scene3d.test.ts", "lib/displayTime.test.ts", "lib/botBuilder.test.ts", "lib/tour.test.ts", "lib/strategyDock.test.ts", "lib/robinhoodPaste.test.ts"];
 
 mkdirSync(OUT, { recursive: true });
 const stubs = path.join(OUT, "stubs");

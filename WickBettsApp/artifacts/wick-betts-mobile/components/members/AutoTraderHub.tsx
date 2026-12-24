@@ -46,6 +46,7 @@ import { TourTarget, useTour } from '@/components/onboarding/Tour';
 import { BotWorld } from '@/components/autotrade/world3d/BotWorld';
 import { useMemberWorld } from '@/components/members/memberWorld';
 import { useActive } from '@/hooks/useActive';
+import { addressToSubmit, hasSignInCode } from '@/lib/robinhoodPaste';
 
 type Tab = 'orders' | 'strategies' | 'credits';
 
@@ -456,7 +457,9 @@ function MemberRobinhood() {
   const [busy, setBusy] = useState(false);
   const load = useCallback(() => api<{ connected: boolean; connectedAt: string | null; lastError: string | null }>('/member/robinhood').then(setSt).catch((e) => { if ((e as { status?: number }).status === 403) setOff(true); }), [api]);
   useEffect(() => { void load(); }, [load]);
+  const [signInUrl, setSignInUrl] = useState<string | null>(null);
   const finish = async (url: string) => {
+    if (busy) return; // a code works once: never send it twice
     setBusy(true);
     try {
       await api('/member/robinhood/connect/paste', 'POST', { url });
@@ -464,6 +467,28 @@ function MemberRobinhood() {
       await load();
     } catch (e) {
       setPaste({ url, msg: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const start = async () => {
+    // Browsers block a window opened after a network call, so on web it opens on the tap itself.
+    const tab = Platform.OS === 'web' && typeof window !== 'undefined' ? window.open('', '_blank') : null;
+    setBusy(true);
+    setSignInUrl(null);
+    try {
+      const r = await api<{ url: string }>('/member/robinhood/connect', 'POST');
+      setSignInUrl(r.url);
+      setPaste({ url: '', msg: Platform.OS === 'web' && !tab ? 'Your browser blocked the Robinhood window. Tap Open Robinhood below.' : '' });
+      if (tab) {
+        tab.opener = null;
+        tab.location.href = r.url;
+      } else if (Platform.OS !== 'web') {
+        await WebBrowser.openBrowserAsync(r.url);
+      }
+    } catch (e) {
+      tab?.close();
+      setPaste({ url: '', msg: (e as Error).message });
     } finally {
       setBusy(false);
     }
@@ -484,12 +509,13 @@ function MemberRobinhood() {
           <Text style={[ui.small, { color: colors.mutedForeground }]}>
             Sign in and approve in the Robinhood window. It then lands on a localhost page that won't load: that's expected. Copy that page's full address (http://localhost:8976/callback?code=…), come back and tap Paste & finish. First time? Robinhood opens your Agentic account first.
           </Text>
-          <TextInput value={paste.url} onChangeText={(v) => { setPaste({ ...paste, url: v }); if (/[?&]code=[^&\s]+/.test(v) && /[?&]state=[^&\s]+/.test(v)) void finish(v); }}
+          <TextInput value={paste.url} onChangeText={(v) => { setPaste({ ...paste, url: v }); if (hasSignInCode(v)) void finish(v); }}
             placeholder="http://localhost:8976/callback?code=…" placeholderTextColor={colors.mutedForeground} autoCapitalize="none"
             style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 8, padding: 8, color: colors.foreground, fontSize: 12 }} />
           <View style={{ flexDirection: 'row', gap: 8 }}>
             <Pressable disabled={busy} onPress={() => void (async () => {
-              const text = await (globalThis as { navigator?: { clipboard?: { readText?: () => Promise<string> } } }).navigator?.clipboard?.readText?.().catch(() => '') ?? '';
+              const clip = hasSignInCode(paste.url) ? '' : await (globalThis as { navigator?: { clipboard?: { readText?: () => Promise<string> } } }).navigator?.clipboard?.readText?.().catch(() => '') ?? '';
+              const text = addressToSubmit(paste.url, clip);
               if (!text) { setPaste({ ...paste, msg: "Couldn't read the clipboard here: paste the address into the box." }); return; }
               await finish(text);
             })()} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: GREEN }}>
@@ -500,22 +526,27 @@ function MemberRobinhood() {
             </Pressable>
           </View>
           {paste.msg ? <Text style={[ui.small, { color: colors.destructive }]}>{paste.msg}</Text> : null}
+          <View style={{ flexDirection: 'row', gap: 16 }}>
+            {signInUrl ? (
+              <Pressable accessibilityRole="link" onPress={() => void Linking.openURL(signInUrl)}>
+                <Text style={{ color: colors.primary, fontSize: 12, fontFamily: 'Inter_600SemiBold' }}>Open Robinhood</Text>
+              </Pressable>
+            ) : null}
+            <Pressable disabled={busy} onPress={() => void start()}>
+              <Text style={{ color: colors.primary, fontSize: 12, fontFamily: 'Inter_600SemiBold' }}>Start over with a new code</Text>
+            </Pressable>
+          </View>
         </View>
       ) : (
-        <Pressable disabled={busy} onPress={() => void (async () => {
-          setBusy(true);
-          try {
-            const r = await api<{ url: string }>('/member/robinhood/connect', 'POST');
-            setPaste({ url: '', msg: '' });
-            await WebBrowser.openBrowserAsync(r.url);
-          } catch (e) {
-            setPaste({ url: '', msg: (e as Error).message });
-          } finally {
-            setBusy(false);
-          }
-        })()} style={{ marginTop: 8, alignSelf: 'flex-start', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: colors.border }}>
+        <View style={{ marginTop: 8, flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+        <Pressable disabled={busy} onPress={() => void start()} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: colors.border }}>
           <Text style={{ color: colors.foreground, fontSize: 12, fontFamily: 'Inter_600SemiBold' }}>Connect Robinhood</Text>
         </Pressable>
+        {/* The page can reload while they're in Robinhood: the box must be reachable without a new sign-in. */}
+        <Pressable onPress={() => setPaste({ url: '', msg: '' })}>
+          <Text style={{ color: colors.primary, fontSize: 12 }}>I have the address already</Text>
+        </Pressable>
+        </View>
       )}
     </Card>
   );
@@ -526,11 +557,11 @@ function BrokerSignup({ broker }: { broker: NonNullable<MemberMe['broker']> }) {
   return (
     <Card style={{ marginTop: 12 }} onPress={() => void Linking.openURL(broker.signupUrl)}>
       <View style={ui.rowBetween}>
-        <Text style={[ui.cardTitle, { color: colors.foreground }]}>Need a broker account?</Text>
+        <Text style={[ui.cardTitle, { color: colors.foreground }]}>No broker account needed yet</Text>
         <Ionicons name="open-outline" size={16} color={colors.mutedForeground} />
       </View>
       <Text style={[ui.small, { color: colors.mutedForeground }]}>
-        Open a {broker.name} account ({broker.platform}, server {broker.server}) for when your bot passes its test and qualifies for live. {broker.affiliateDisclosure}
+        Your bot trades a practice (paper) balance, so there's nothing to connect here, even if you already have a {broker.name} account. Don't have one and want one? Tap to open an account ({broker.platform}, server {broker.server}). {broker.affiliateDisclosure}
       </Text>
     </Card>
   );

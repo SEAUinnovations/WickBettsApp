@@ -15,6 +15,7 @@ import { eq } from "drizzle-orm";
 import { db, brokerConnectionsTable, type BrokerConnection } from "../../lib/db.js";
 import { decryptSecret, encryptSecret } from "../../lib/secretBox.js";
 import { logger } from "../../lib/logger.js";
+import { friendlyTokenError } from "./pasteBack.js";
 
 export const RH_MCP_URL = "https://agent.robinhood.com/mcp/trading";
 const ROW = "robinhood";
@@ -180,6 +181,8 @@ async function tokenRequest(form: Record<string, string>): Promise<RhTokens> {
     signal: AbortSignal.timeout(15_000),
   });
   const j: any = await res.json().catch(() => null);
+  const friendly = form.grant_type === "authorization_code" ? friendlyTokenError(j?.error) : null;
+  if (!res.ok && friendly) throw new Error(friendly);
   if (!res.ok || !j?.access_token) throw new Error(`Robinhood token request failed (${res.status}): ${j?.error_description ?? j?.error ?? "no token"}`);
   return { accessToken: j.access_token, refreshToken: j.refresh_token ?? null, expiresAt: Date.now() + (Number(j.expires_in) || 3600) * 1000 };
 }
